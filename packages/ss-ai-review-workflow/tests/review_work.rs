@@ -25,9 +25,8 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::dispatch_ledger::DispatchPool;
 use ss_ai_review_workflow::{
-    classification_shards, dispatch_ledger, findings, focus_area_expansion, focus_area_generation,
-    focus_area_map, focus_area_verify, focus_cache, review_filter, review_test_support,
-    review_work, source_checkout, worker_input,
+    classification_shards, dispatch_ledger, findings, focus_area_generation, focus_cache,
+    review_filter, review_test_support, review_work, source_checkout, worker_input,
 };
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, SystemClock, caused_by,
@@ -348,86 +347,42 @@ fn active_focus(session: &Path, clock: &dyn Clock) -> PathBuf {
 fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
     let generation = focus_area_generation::begin(session, identity, clock).unwrap();
     let preparation = Path::new(&generation.session_state);
-    focus_area_expansion::update(
-        preparation,
-        focus_area_expansion::Operation::Initialize,
+    focus_area_generation::index_active(
+        session,
+        Some(&generation.generation_id),
+        ss_ai_review_workflow::focus_area_index::IndexLimits::default(),
         clock,
     )
     .unwrap();
-    focus_area_expansion::update(
-        preparation,
-        focus_area_expansion::Operation::Finalize,
-        clock,
+    let index: Value = serde_json::from_slice(
+        &fs::read(preparation.join("instruction-set-source/focus-area-index.json")).unwrap(),
     )
     .unwrap();
-    let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
-        "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
-            "sources":[span("instruction-set-source")],"applicability":[{
-                "effectiveScope":"No explicit restriction; interpret the guideline in context.",
-                "declarations":[],"origins":[],"uncertainties":[]}]}]});
-    let map_path = preparation.join("focus-area-map.json");
-    focus_area_map::update(
-        preparation,
-        &map_path,
-        focus_area_map::MapOperation::Append(serde_json::to_vec(&map).unwrap()),
-        clock,
-    )
-    .unwrap();
-    _ = focus_area_map::assemble(preparation, &map_path, clock).unwrap();
-    let inspection = focus_area_verify::inspect(
-        preparation,
-        focus_area_verify::InspectOptions {
-            map_path: &map_path,
-            mode: focus_area_verify::InspectMode::Chapters,
-            category_id: None,
-            chapter_id: None,
-            after: None,
-            limit: NonZeroUsize::new(50).unwrap(),
-            include_text: false,
-        },
-        clock,
-    )
-    .unwrap();
-    let chapters: Vec<_> = inspection["chapters"]
+    let section_ids = index["sections"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|chapter| {
-            json!({
-                "chapterId": chapter["id"],
-                "verdict": "verified",
-                "defects": [],
-                "adjudication": null
-            })
-        })
-        .collect();
-    focus_area_verify::update_verification(
-        preparation,
-        focus_area_verify::VerificationOperation::Record(
-            serde_json::to_vec(&json!({
-                "chapters": chapters,
-                "verdict": "clean",
-                "omissions": [],
-                "summary": "Generated scope and provenance match the retained sources.",
-                "emptyMapConfirmed": false
-            }))
-            .unwrap(),
-        ),
-        focus_area_verify::VerificationOptions {
-            map_path: &map_path,
-            generation_id: Some(&generation.generation_id),
-            assignment_path: None,
-            input_path: None,
-            after: None,
-            limit: NonZeroUsize::new(50).unwrap(),
-        },
-        clock,
+        .filter_map(|section| section["id"].as_str())
+        .collect::<Vec<_>>();
+    fs::write(
+        preparation.join("focus-area-groups.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "normativeLinks": [],
+            "unresolvedNormativeImports": [],
+            "focusAreas": [{
+                "id": "rules",
+                "title": "Rules",
+                "sectionIds": section_ids,
+                "sectionOverrides": []
+            }],
+            "excludedSectionIds": []
+        }))
+        .unwrap(),
     )
     .unwrap();
     focus_area_generation::publish(session, &generation.generation_id, clock).unwrap();
 }
-
 /// Starts a new source and restore epoch without authorizing old artifacts.
 fn restore_identity(workspace: &Workspace, clock: &dyn Clock) -> String {
     let session = &workspace.0;
@@ -1313,7 +1268,6 @@ fn prepare_next_writeups_reuses_claims_and_rejects_tampered_assignments() {
             cluster_index: None,
             reviewer_directory: None,
             context_path: None,
-            continuation_path: None,
             resume: false,
             repository_instructions: false,
             include_pre_existing: false,
@@ -3376,7 +3330,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
         ResourceLock::open(&workspace.path("focus-areas"), LockMode::Exclusive, &clock).unwrap();
     let findings = workspace.path("artifacts");
     fs::create_dir_all(&findings).unwrap();
-    let held_finding = FileTransaction::open(&findings.join("focus-001.json"), &clock).unwrap();
+    let held_finding = FileTransaction::open(&findings.join("focus-rules.json"), &clock).unwrap();
     let (worker_events_tx, worker_events_rx) = mpsc::channel();
     let (worker_retry_tx, worker_retry_rx) = mpsc::channel();
     let (writer_events_tx, writer_events_rx) = mpsc::channel();
@@ -3481,7 +3435,7 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
                 skill_root: &skill,
                 executable: &executable,
                 manifest_path: Some(Path::new(result["manifestPath"].as_str().unwrap())),
-                reviewer_id: Some("focus-001"),
+                reviewer_id: manifest["reviewers"][0]["reviewerId"].as_str(),
                 writeup_id: None,
 
                 filter_manifest_path: None,
@@ -3492,7 +3446,6 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
                 reviewer_directory: None,
 
                 context_path: None,
-                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: false,
@@ -3509,38 +3462,6 @@ fn bound_work_holds_operation_lock_and_snapshots_before_replacement() {
         .unwrap();
         assert_eq!(page["content"], original);
         assert_eq!(page["complete"], true);
-        restore_identity(&workspace, &SystemClock::default());
-        let preparation_assignment = worker_input::create_assignment(
-            &worker_input::AssignmentOptions {
-                shard_manifest_path: None,
-                shard_id: None,
-                phase: "focusAreas",
-                session_state: &session,
-                scope_path: Some(&scope_path),
-                output_directory: &session.join("preparation-attempt"),
-                skill_root: &skill,
-                executable: &executable,
-                manifest_path: None,
-                reviewer_id: None,
-                writeup_id: None,
-
-                filter_manifest_path: None,
-
-                group_id: None,
-                candidates_path: None,
-                cluster_index: None,
-                reviewer_directory: None,
-
-                context_path: None,
-                continuation_path: None,
-                resume: false,
-                repository_instructions: false,
-                include_pre_existing: false,
-            },
-            &SystemClock::default(),
-        )
-        .unwrap();
-        assert!(preparation_assignment["assignmentPath"].is_string());
     });
 }
 

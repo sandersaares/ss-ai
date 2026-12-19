@@ -517,15 +517,14 @@ fn create_internal(
     }
     // The seal binds each generated identifier to one filename, so replacing a
     // directory with an equal-sized but differently named set cannot reassign it.
-    for (index, (area, _)) in areas.iter().enumerate() {
-        let focus_area_id = format!("focus-{:03}", index + 1);
+    for (area, _) in &areas {
         let file_name = area
             .file_name()
             .and_then(OsStr::to_str)
             .ok_or_else(|| invalid("Focus-area filename is not Unicode"))?;
         if !sealed_focus_areas
             .iter()
-            .any(|focus| focus["focusAreaId"] == focus_area_id && focus["fileName"] == file_name)
+            .any(|focus| focus["fileName"] == file_name)
         {
             return Err(invalid("Focus areas differ from the sealed filter matrix"));
         }
@@ -589,8 +588,18 @@ fn create_internal(
     let group_index = index_groups(&groups)?;
     let mut reviewers = Vec::new();
     let mut excluded_count = 0_usize;
-    for (index, (area, text)) in areas.iter().enumerate() {
-        let focus_area_id = format!("focus-{:03}", index + 1);
+    for (area, text) in &areas {
+        let file_name = area
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| invalid("Focus-area filename is not Unicode"))?;
+        let file_name = format!("{file_name}.md");
+        let focus_area_id = array(handoff.decisions.get("focusAreas"), "focusAreas")?
+            .iter()
+            .find(|focus| focus["fileName"] == file_name)
+            .and_then(|focus| focus["focusAreaId"].as_str())
+            .ok_or_else(|| invalid("Focus area is not bound by the filter matrix"))?
+            .to_owned();
         let inventory_groups = array(Some(&groups), "groups")?;
         let (pending_group_indices, wholly_excluded_indices, excluded_by_group) =
             classify_filter_groups(
@@ -1878,7 +1887,7 @@ fn read_external_inventory(
     clock: &dyn Clock,
 ) -> Result<Vec<crate::file_inventory::InventoryEntry>, AppError> {
     let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("File inventory is missing"))?;
-    let text = crate::focus_area_source::decode_text(&bytes)?;
+    let text = crate::focus_area_index::decode_text(&bytes)?;
     let records = serde_json::from_str(&text).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1895,7 +1904,7 @@ fn read_external_groups(
     clock: &dyn Clock,
 ) -> Result<Vec<crate::file_inventory::FileGroup>, AppError> {
     let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("File groups are missing"))?;
-    let text = crate::focus_area_source::decode_text(&bytes)?;
+    let text = crate::focus_area_index::decode_text(&bytes)?;
     serde_json::from_str(&text).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,

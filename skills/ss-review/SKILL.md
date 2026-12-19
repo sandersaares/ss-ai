@@ -84,7 +84,7 @@ verify only structural support:
 1. The runtime exposes native subagent dispatch and tracking tools, including
    the operations needed to launch, inspect, and resume tasks.
 2. The task schema contains the installed `ss-review-prep`,
-   `ss-review-prep-nested`, `ss-review-worker`, and `ss-review-writeup`
+   `ss-review-worker`, and `ss-review-writeup`
    profiles.
 3. The task schema structurally exposes `reasoning_effort`, `context_tier`,
    `mode`, and `model`. Phase 1–5 profiles own their models; Phase 9 supplies
@@ -96,55 +96,13 @@ a named model supports `medium` reasoning or a phase's context tier. Defer
 compatibility to the real dispatch. If the runtime rejects a required setting,
 fail closed immediately: do not downgrade, omit, substitute an app session, or
 reduce coverage. A delegated review returns that exact blocker to its caller.
-The child owner performs the same structural gate before nested leaf dispatch.
-Do not create a session or worker merely to probe support.
+The direct Phase 1 worker performs the same structural gate. The coordinator never uses a nested owner or hand-back protocol. A runtime rejection is an unrecoverable Phase 1 blocker and follows `error-recovery.md`.
 
-The Phase 1 focus-area preparation owner uses `NESTED_TASK_DISPATCH_REQUIRED`
-only when native nested dispatch is unavailable or the runtime rejects a
-required `reasoning_effort`, `context_tier`, or `mode` setting. It never uses
-that status for timeouts, rate limits, command errors, malformed output, or
-other failures; those paths follow `error-recovery.md`. The blocked owner
-creates a native hand-back with
-`pwsh-calls/prepare-focus-area-leaf-handback.md` and returns its
-`handbackPath`. The coordinator passes that path to
-`validate-focus-area-leaf-batch --handback-path` to obtain ready descriptors.
-The hand-back contains no model or per-item arrays.
-
-The orchestrator dispatches the ready descriptors to `ss-review-prep` leaves.
-Run the bounded 16-slot rolling pool from
-`validate-focus-area-leaf-batch`, `record-focus-area-leaf-dispatch`, and
-`reconcile-focus-area-leaf-batch`. Intent records occupy capacity before
-launch and returns an `attemptToken`; acknowledgement, uncertainty, and
-resolution must return that token, and active acknowledgement must also bind
-the agent. Uncertainty continues occupying capacity until resolved. Logical dependency readiness
-comes from reconciled durable output and the drain barrier, not `mode: "sync"`.
-
-The owner stops at the continuation gate without using `create_session`,
-session messaging, inline substitution, downgraded settings, or another
-app-session primitive. The orchestrator dispatches the leaf, reconciles and
-validates durable output, then resumes the retained owner only when its handle
-is confirmed live and resumable. Owner resumability is independent of the
-leaf: a background leaf does not make a synchronous owner resumable. If the
-owner is non-resumable or terminated, launch a bounded fresh
-`ss-review-prep-nested` owner. Store the retained preparation identity,
-generation ID, preparation-state path, generation-local
-`sourceSnapshotPath`, continuation stage, and typed validated batch outcome in
-one `FocusAreasContinuation` v2 JSON file, then pass that file through
-`prepare-worker-assignment --phase focusAreasStage2 --continuation-path`.
-The native command validates the continuation and active snapshot before it
-returns the replacement owner's sole verbatim `dispatchPrompt`.
-
-A leaf result containing `NESTED_TASK_DISPATCH_REQUIRED`, or one missing a
-validated output, is invalid. Before redispatching, confirm no live writer owns
-the target artifact, reconcile and validate any durable result, and honor the
-stage restart and idempotency rules in `prepare-focus-areas.md`. Dispatch a
-bounded fresh `ss-review-prep` leaf with a clean leaf-only prompt. Count the
-initial launch within the three-total-attempt budget; stop on exhaustion or
-uncertain ownership. The continuation retains the generation and preparation
-identity. The orchestrator must not substitute an app project/chat session,
-synchronous focus-area review, worker reuse across focus areas, or reduced
-coverage. Bounded workers never advance the global workflow.
-
+One `ss-review-prep` worker reads the immutable focus-area index and writes
+`focus-area-groups.json` to the assignment's private output path. The
+coordinator validates and publishes it through the single native
+`publish-focus-areas` command. A worker never renders, caches, or verifies its
+own grouping output.
 The only scheduled entry is a confirmed `ss-review-proactor` handoff authorized by the user's explicit invocation or configured schedule. That handoff selects the PR scope, not the user's audit decisions or merge approval. All human decision gates below apply without alteration.
 
 For a proactor handoff, use its absolute review-state directory for all review artifacts and worker outputs otherwise placed directly in session state. Retain its continuation context in the review invocation's checkpoint and apply its [run-control rules](../ss-review-proactor/SKILL.md#run-control), including a direct request to make the current review the last one. That request disables further cycles without ending this review or answering a pending audit or merge question. Do not start another review from within this workflow.
@@ -231,7 +189,6 @@ Use the installed custom profiles as explicit runtime task agents:
 | Work | Agent |
 | --- | --- |
 | All non-dispatching Phase 1 preparation, every Phase 1 focus-area leaf child, Phase 2A semantic filtering, phases 3-5 workers, and their replacements | `ss-review-prep` |
-| Phase 1 `prepare-focus-areas` owner (`focus-areas-001`) and owner replacements | `ss-review-prep-nested` |
 | Phase 2B detection reviewers | `ss-review-worker` |
 | Phase 2C finding writeups | `ss-review-writeup` |
 
@@ -241,7 +198,7 @@ Phase 9 retains its Gemini 4 Neon learning profile because it is outside these
 review phases.
 
 Pass `reasoning_effort: "medium"` explicitly on every native subagent call,
-including nested workers and retries, or in a required hand-back envelope.
+including retries, or in a required hand-back envelope.
 Never place this spawn setting inside a leaf prompt.
 
 Pass any phase-specific `context_tier` explicitly rather than relying on inherited settings. Leave context tiers not specified by the workflow to runtime preferences.
@@ -515,7 +472,7 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    `workflow verify-source` before an assignment builder. The command returns
    one `source` object; pass its verified `SOURCE_ROOT`, `PINNED_COMMIT`, and
    `SOURCE_GENERATION` verbatim in every worker prompt,
-   including the `ss-review-prep-nested` owner and every authorized leaf.
+   including the direct Phase 1 grouping worker.
    Workers read reviewed source exclusively there and never create or mutate
    checkout state.
 
@@ -524,47 +481,21 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    File inventory and grouping are deterministic native Phase 1 work, not
    worker dispatches.
 
-   While the reference worker runs, execute Stage 1 of focus-area preparation directly
-   in this orchestrator:
+   While the reference worker runs, prepare focus areas directly in this orchestrator:
 
-   1. If `Repository instructions: authorized` appears in `scope.md`, identify
-      every repository instruction file that governs reviewed content.
-   2. Run `pwsh-calls/copy-instruction-sources.md` (`snapshot-instructions`).
-      Retain the durable absolute `snapshotPath`, `sourceDirectory`, every
-      `roots` entry, the optional `repositoryRoot`, and their snapshot identity
-      in the review checkpoint.
-   3. Run `pwsh-calls/restore-focus-area-cache.md`
-      (`restore-focus-area-cache`) and retain its `preparationIdentity` in the
-      checkpoint.
-   4. On `status: "Hit"`, run `pwsh-calls/validate-focus-area-artifacts.md`.
-      A `status: "Valid"` result completes focus-area preparation, so do not
-      prepare a `focusAreas` assignment or dispatch an
-      `ss-review-prep-nested` owner. If validation fails, confirm that
-      `focus-area-cache-diagnostics.json` durably records `cache: "Miss"` with
-      reason `ValidationFailed` before generation; for any other error or an
-      unconfirmed transition, apply `error-recovery.md`.
-   5. On `status: "Miss"`, or a confirmed `ValidationFailed` invalidation,
-      prepare the `focusAreasStage2` assignment with
-      `pwsh-calls/prepare-worker-assignment.md`, passing the expected commit
-      and generation into that command. Dispatch `ss-review-prep-nested`
-      concurrently with any references, file-grouping, or overview work that
-      remains active. Require the assignment's `sourceSnapshotPath` to
-      identify the retained snapshot. The worker starts at Stage 2 with the
-      immutable Stage 1 bindings and `preparationIdentity`.
-
-   If an `ss-review-prep-nested` owner reports a
-   `begin-focus-area-generation` or `publish-focus-area-generation` failure,
-   stop that generation and restart focus-area Stage 1. On a resulting miss,
-   prepare and dispatch a fresh owner, passing expected source identity
-   directly to its assignment command. If the failed owner returns
-   `NESTED_TASK_DISPATCH_REQUIRED`, consume its returned `handbackPath`. Pass
-   that path to `validate-focus-area-leaf-batch --handback-path` on every page,
-   record each
-   dispatch intent, acknowledgement, uncertainty, or resolution, and reconcile
-   the entire batch to its drain barrier. Only after durable stage output
-   validates may the coordinator resume the retained owner. Do not dispatch an
-   unvalidated ready descriptor or create an app session.
-
+   1. Snapshot configured and selected repository instructions with
+      `snapshot-instructions` and retain its immutable source identity.
+   2. Restore the focus-area cache. A complete `Hit` requires native artifact
+      validation before Phase 1 can continue.
+   3. On a cache miss, run `begin-focus-area-generation`, then
+      `index-focus-area-sources`.
+   4. Build one direct `focusAreas` assignment for `ss-review-prep`. The worker
+      writes only `focus-area-groups.json`.
+   5. Run `publish-focus-areas`. This single native command validates grouping,
+      resolves inherited alternatives, renders verbatim source text, and commits
+      the active publication.
+   6. Save a complete publication to the cache. A degraded publication remains
+      usable for `ss-review` but is never promoted as a complete cache entry.
    Do not wait for focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
    successful. A focus-area failure blocks phase 1 completion but
@@ -585,7 +516,7 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    required references, focus-area, and overview assignment and require the
    native inventory and grouped inventory receipts. Focus-area
    preparation is satisfied by either the orchestrator's validated Stage 1
-   cache hit or a completed and validated `ss-review-prep-nested` generation.
+   cache hit or a completed and validated direct Phase 1 grouping publication.
    Require successful worker completion and each expected artifact to be
    present. Apply the existing grouping and focus-area validators, and apply the
    publication-time overview hygiene checks; overview and references are

@@ -30,6 +30,31 @@ Keep developer tools off the user PATH.
 
 ## Shared access and workflow data
 
+### Outcome boundaries and minimal state
+
+Native code enforces external and structural invariants: pinned Git
+comparisons, isolated checkouts, immutable source snapshots, provider
+transactions, human authority gates, duplicate-publication prevention, and
+final domain coverage. Native code does not prove that an LLM read a passage,
+considered an option, or followed an intermediate reasoning step.
+
+- **Reference immutable sources; do not rewrite them.** Index instruction files,
+  code, and captures deterministically and pass stable local identifiers. Do
+  not materialize a second LLM-authored coordinate system or verify
+  line-interval provenance over rewritten text.
+- **Separate local worker drafts from shared transactions.** Local analysis
+  workers read immutable inputs and write private atomic output files into
+  manifest-scoped, non-overlapping paths; only the coordinator aggregates
+  completed outputs into a write-once phase artifact. Shared human decision
+  journals and external provider transactions retain locks, freshness checks,
+  uncertain-write reconciliation, and verified publication receipts.
+- **Record actionable outcomes, not negative proofs.** Persist findings,
+  merges, explicit scope exclusions, and final judgments. Do not require
+  structured logs for unmerged candidates, per-character proof-of-reading
+  receipts, or multi-round LLM self-verification ledgers.
+- **Keep schemas minimal.** Introduce a persisted schema or field only when a
+  deterministic downstream consumer or rendered user artifact requires it.
+
 Assume commands can overlap within one session. Readers permit concurrent
 readers and atomic replacement. Publish complete files atomically and hold
 retained sibling locks across read-modify-write transactions. Use bounded,

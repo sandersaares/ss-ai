@@ -122,8 +122,6 @@ enum AssignmentPhase {
     FileGroups,
     #[serde(rename = "focusAreas")]
     FocusAreas,
-    #[serde(rename = "focusAreasStage2")]
-    FocusAreasStage2,
     #[serde(rename = "overview")]
     Overview,
     #[serde(rename = "filter")]

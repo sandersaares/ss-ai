@@ -25,8 +25,8 @@ use ss_ai_runtime::{
 
 use crate::classification_shards;
 use crate::focus_area_generation;
-use crate::focus_area_map;
-use crate::focus_area_source::decode_text;
+use crate::focus_area_index::decode_text;
+use crate::focus_area_render::{FocusAreaCatalog, catalog_area};
 use crate::review_work::{self, focus_path_for_lock};
 use crate::source_checkout::verify_source;
 use crate::worker_input;
@@ -286,10 +286,15 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
                 .ok_or_else(|| invalid("Focus-area filename is not Unicode"))?,
         )?;
         focus_records.push(json!({
-            "focusAreaId": format!("focus-{:03}", index + 1),
-            "title": focus_title(&focus.text),
+            "focusAreaId": if focus.catalog_backed {
+                format!("focus-{}", focus.id)
+            } else {
+                format!("focus-{:03}", index.saturating_add(1))
+            },
+            "title": focus.title.clone(),
             "fileName": file_name,
-            "focusAreaPath": path_text(&destination)?
+            "focusAreaPath": path_text(&destination)?,
+            "applicability": focus.applicability.clone()
         }));
     }
     let catalog_path = output.join("focus-area-catalog.md");
@@ -1113,236 +1118,61 @@ fn render_catalog(records: &[Value], focus_areas: &[FocusAreaSource]) -> Result<
         if let Some(category) = record.get("categoryId").and_then(Value::as_str) {
             output.push_str(&format!("Category ID: `{category}`\n\n"));
         }
-        match focus_area_map::read_applicability(&source.text)? {
-            Some(map) => {
-                if let Some(category) = map
-                    .get("categories")
-                    .and_then(Value::as_array)
-                    .and_then(|items| items.first())
-                {
-                    output.push_str(&format!("Category ID: `{}`\n\n", field(category, "id")?));
-                }
-                let headings = chapter_headings(&source.text, &map);
-                for (chapter_index, chapter) in
-                    array(map.get("chapters"), "chapters")?.iter().enumerate()
-                {
-                    let heading = headings
-                        .get(chapter_index)
-                        .and_then(Option::as_deref)
-                        .or_else(|| chapter["id"].as_str())
-                        .unwrap_or("Unidentified chapter");
-                    output.push_str(&format!("### Chapter: {heading}\n\n"));
-                    for (alternative_index, context) in
-                        array(chapter.get("applicability"), "applicability")?
-                            .iter()
-                            .enumerate()
-                    {
-                        output.push_str(&format!(
-                            "Applicability alternative {}:\n\n",
-                            alternative_index + 1
-                        ));
-                        output.push_str(&format!(
-                            "- Effective scope: {}\n",
-                            field(context, "effectiveScope")?
-                        ));
-                        if let Some(scope) = context
-                            .get("necessaryPathScope")
-                            .filter(|value| !value.is_null())
-                        {
-                            let patterns = array(scope.get("include"), "include")?
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            output.push_str(&format!(
-                                "- Path criteria: {}: {}\n",
-                                field(scope, "base")?,
-                                patterns
-                            ));
-                        } else {
-                            output.push_str("- Path criteria: None (semantic / unrestricted)\n");
-                        }
-                        let origins = array(context.get("origins"), "origins")?
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>();
-                        if !origins.is_empty() {
-                            output.push_str(&format!("- Origins: {}\n", origins.join("; ")));
-                        }
-                        let uncertainties = array(context.get("uncertainties"), "uncertainties")?;
-                        if !uncertainties.is_empty() {
-                            for uncertainty in uncertainties {
-                                output.push_str(&format!(
-                                    "- Uncertainty: {}\n",
-                                    field(uncertainty, "reason")?
-                                ));
-                            }
-                        }
-                        output.push('\n');
-                    }
-                }
+        for (alternative_index, context) in array(record.get("applicability"), "applicability")?
+            .iter()
+            .enumerate()
+        {
+            output.push_str(&format!(
+                "Applicability alternative {}:\n\n",
+                alternative_index.saturating_add(1)
+            ));
+            if let Some(scope) = context
+                .get("necessaryPathScope")
+                .filter(|value| !value.is_null())
+            {
+                let patterns = array(scope.get("include"), "include")?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                output.push_str(&format!(
+                    "- Path criteria: {}: {}\n",
+                    field(scope, "base")?,
+                    patterns
+                ));
+            } else {
+                output.push_str("- Path criteria: None (semantic / unrestricted)\n");
             }
-            None => {
-                for heading in markdown_headings(&source.text) {
-                    output.push_str(&format!("- {heading}\n"));
-                }
-                output.push_str(
-                    "\nEffective scope: No explicit restriction; inspect the snapshotted focus-area file if needed and interpret the guideline in context.\n\n\
-                     Path criteria: None (semantic / unrestricted)\n",
-                );
+            let uncertainties = array(context.get("uncertainties"), "uncertainties")?;
+            for uncertainty in uncertainties {
+                output.push_str(&format!(
+                    "- Uncertainty: {}\n",
+                    uncertainty
+                        .as_str()
+                        .or_else(|| uncertainty.get("reason").and_then(Value::as_str))
+                        .ok_or_else(|| invalid("Invalid focus-area uncertainty"))?
+                ));
             }
+            output.push('\n');
+        }
+        if source.text.trim().is_empty() {
+            output.push_str("- No rendered source body was present.\n");
         }
     }
     Ok(output)
-}
-
-fn chapter_headings(text: &str, map: &Value) -> Vec<Option<String>> {
-    let category_titles: HashSet<_> = map
-        .get("categories")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|category| category.get("title").and_then(Value::as_str))
-        .collect();
-    let mut current = None;
-    let mut last_heading = None;
-    let mut chapter_open = false;
-    let mut chapter_heading_level: Option<usize> = None;
-    let mut document_chapter_heading_level: Option<usize> = None;
-    let mut chapter_body_started = false;
-    let mut headings = Vec::new();
-    let lines: Vec<_> = text.lines().collect();
-    let mut index = 0;
-    while index < lines.len() {
-        let line = lines[index];
-        let hashes = line.bytes().take_while(|byte| *byte == b'#').count();
-        if (1..=6).contains(&hashes)
-            && line
-                .as_bytes()
-                .get(hashes)
-                .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
-        {
-            let heading = line
-                .get(hashes..)
-                .expect("The counted ASCII heading prefix ends at a character boundary")
-                .trim()
-                .to_owned();
-            if !category_titles.contains(heading.as_str()) {
-                // Rendered focus areas use level-one and level-two headings as
-                // legacy chapter headings. Once an open chapter's body starts,
-                // a deeper heading remains content instead of crossing the
-                // metadata boundary into the next chapter's title.
-                let is_subheading = chapter_open
-                    && chapter_body_started
-                    && hashes
-                        > chapter_heading_level
-                            .or(document_chapter_heading_level)
-                            .unwrap_or(2)
-                            .max(2);
-                if !is_subheading {
-                    last_heading = Some(heading.clone());
-                    current = Some((heading, hashes));
-                }
-            }
-            index += 1;
-            continue;
-        }
-        if let Some(level) = lines
-            .get(index + 1)
-            .and_then(|line| setext_heading_level(line))
-            && !line.trim().is_empty()
-        {
-            let heading = line.trim().to_owned();
-            if !category_titles.contains(heading.as_str()) {
-                let is_subheading = chapter_open
-                    && chapter_body_started
-                    && level
-                        > chapter_heading_level
-                            .or(document_chapter_heading_level)
-                            .unwrap_or(2)
-                            .max(2);
-                if !is_subheading {
-                    last_heading = Some(heading.clone());
-                    current = Some((heading, level));
-                }
-            }
-            index += 2;
-            continue;
-        }
-        if line == "<!-- ss-review scope metadata -->" {
-            // Generated focus areas put each chapter heading immediately before
-            // its metadata marker. The first-chapter fallback preserves older
-            // rendered inputs whose marker followed chapter prose.
-            let selected = current.take().or_else(|| {
-                headings
-                    .is_empty()
-                    .then(|| last_heading.clone().map(|heading| (heading, 1)))
-                    .flatten()
-            });
-            chapter_heading_level = selected.as_ref().map(|(_, level)| *level);
-            if let Some(level) = chapter_heading_level {
-                document_chapter_heading_level = Some(level);
-            }
-            chapter_open = true;
-            chapter_body_started = false;
-            headings.push(selected.map(|(heading, _)| heading));
-            last_heading = None;
-        } else if line == "<!-- end ss-review scope metadata -->" {
-            current = None;
-            last_heading = None;
-            chapter_body_started = true;
-        } else if !line.trim().is_empty() {
-            // Body text breaks immediate heading adjacency. A subheading in
-            // the preceding chapter therefore cannot label a headingless
-            // chapter whose metadata follows that body.
-            current = None;
-            if chapter_open {
-                chapter_body_started = true;
-            }
-        }
-        index += 1;
-    }
-    headings
-}
-
-/// Identifies the level encoded by a Markdown Setext heading underline.
-fn setext_heading_level(line: &str) -> Option<usize> {
-    let line = line.trim_matches([' ', '\t']);
-    if line.is_empty() {
-        return None;
-    }
-    if line.bytes().all(|byte| byte == b'=') {
-        Some(1)
-    } else if line.bytes().all(|byte| byte == b'-') {
-        Some(2)
-    } else {
-        None
-    }
-}
-
-fn markdown_headings(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| {
-            line.strip_prefix("## ")
-                .or_else(|| line.strip_prefix("### "))
-                .map(|heading| heading.trim().to_owned())
-        })
-        .collect()
-}
-
-fn focus_title(text: &str) -> String {
-    text.lines()
-        .find_map(|line| line.strip_prefix("# "))
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .unwrap_or("Untitled focus area")
-        .to_owned()
 }
 
 fn read_focus_area_sources(
     path: &Path,
     clock: &dyn Clock,
 ) -> Result<Vec<FocusAreaSource>, AppError> {
+    let catalog_path = path
+        .parent()
+        .ok_or_else(|| invalid("Focus-area directory has no publication parent"))?
+        .join("catalog.json");
+    let catalog = read_bytes(&catalog_path, clock)?
+        .map(|bytes| FocusAreaCatalog::parse(&bytes))
+        .transpose()?;
     let mut result = Vec::new();
     for entry in fs::read_dir(path).map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
@@ -1358,11 +1188,46 @@ fn read_focus_area_sources(
             if text.trim().is_empty() {
                 return Err(invalid("Focus area is empty"));
             }
+            let path = entry.path();
+            let id = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(|stem| stem.strip_prefix("focus-").unwrap_or(stem))
+                .ok_or_else(|| invalid("Invalid focus-area filename"))?
+                .to_owned();
+            let (id, title, applicability, catalog_backed) = if let Some(catalog) = &catalog {
+                let area = catalog_area(catalog, &id)?;
+                (
+                    area.id.clone(),
+                    area.title.clone(),
+                    serde_json::to_value(&area.applicability)?,
+                    true,
+                )
+            } else {
+                (
+                    id,
+                    text.lines()
+                        .find_map(|line| line.strip_prefix("# "))
+                        .map_or("Untitled focus area", str::trim)
+                        .to_owned(),
+                    json!([{
+                        "sectionId": "standalone",
+                        "alternativeChain": [],
+                        "necessaryPathScope": null,
+                        "uncertainties": []
+                    }]),
+                    false,
+                )
+            };
             result.push(FocusAreaSource {
                 file_name,
                 bytes,
                 text,
                 snapshot_path: PathBuf::new(),
+                id,
+                title,
+                applicability,
+                catalog_backed,
             });
         }
     }
@@ -1541,4 +1406,49 @@ struct FocusAreaSource {
     bytes: Vec<u8>,
     text: String,
     snapshot_path: PathBuf,
+    id: String,
+    title: String,
+    applicability: Value,
+    catalog_backed: bool,
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use super::{FocusAreaSource, render_catalog};
+
+    #[test]
+    fn published_string_uncertainty_reaches_filter_catalog() {
+        let record = json!({
+            "focusAreaId": "focus-rule",
+            "title": "Rule",
+            "fileName": "focus-rule.md",
+            "focusAreaPath": "/publication/focus-areas/focus-rule.md",
+            "applicability": [{
+                "sectionId": "s1",
+                "alternativeChain": [],
+                "necessaryPathScope": null,
+                "uncertainties": ["The inherited path scope remains uncertain."]
+            }]
+        });
+        let source = FocusAreaSource {
+            file_name: "focus-rule.md".into(),
+            bytes: b"# Rule\n".to_vec(),
+            text: "# Rule\n".into(),
+            snapshot_path: PathBuf::from("/publication/focus-areas/focus-rule.md"),
+            id: "rule".into(),
+            title: "Rule".into(),
+            applicability: record["applicability"].clone(),
+            catalog_backed: true,
+        };
+        let rendered = render_catalog(&[record], &[source]).unwrap();
+        assert!(
+            rendered.contains("The inherited path scope remains uncertain."),
+            "{rendered}"
+        );
+    }
 }

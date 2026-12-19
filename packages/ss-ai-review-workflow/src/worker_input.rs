@@ -34,10 +34,6 @@ use crate::classification_shards::resolve_shard_for_assignment;
 use crate::dispatch_ledger::{self, ClaimItem, DispatchPool};
 use crate::findings;
 use crate::focus_area_generation;
-use crate::focus_area_leaf::{
-    FocusAreaLeafBatchStage, read_batch_manifest_bytes, reconcile_batch_continuation,
-    validate_drained_batch_dispatch,
-};
 use crate::instruction_sources;
 use crate::review_filter;
 use crate::review_work;
@@ -54,15 +50,6 @@ pub const MIN_OUTPUT_LIMIT: usize = 4 * 1024;
 
 /// Largest caller-selectable worker response budget.
 pub const MAX_OUTPUT_LIMIT: usize = 64 * 1024;
-
-/// Bounds a continuation file to the largest native workflow response budget.
-const MAX_CONTINUATION_BYTES: usize = MAX_OUTPUT_LIMIT;
-/// Bounds opaque continuation identifiers while keeping them useful for logs.
-const MAX_CONTINUATION_ID_BYTES: usize = 256;
-/// Bounds serialized paths so a continuation cannot transport unbounded text.
-const MAX_CONTINUATION_PATH_BYTES: usize = 16 * 1024;
-/// Bounds the optional selector carried by a compact leaf status.
-const MAX_CONTINUATION_ITEM_ID_BYTES: usize = 128;
 
 /// Selects the shell syntax embedded in one bounded worker dispatch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -433,8 +420,6 @@ pub struct AssignmentOptions<'a> {
     pub reviewer_directory: Option<&'a Path>,
     /// Optional canonical pull request capture.
     pub context_path: Option<&'a Path>,
-    /// Retained owner continuation state for a replacement `focusAreas` attempt.
-    pub continuation_path: Option<&'a Path>,
     /// Whether a replacement reviewer resumes.
     pub resume: bool,
     /// Whether repository instructions are authorized.
@@ -511,8 +496,6 @@ struct Assignment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     finding_artifact_paths: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    continuation_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     source_snapshot_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     queue_path: Option<String>,
@@ -547,122 +530,6 @@ struct MaterializeAdjudicationInput<'a> {
     validated: &'a ValidatedAdjudication,
     /// Optional review manifest that supplies scope and authorization.
     manifest: Option<&'a Value>,
-}
-
-/// Bounded continuation stage retained for a replacement focus-area owner.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "The persisted continuation v2 stage set is an application-internal fixed contract"
-)]
-pub enum ContinuationStage {
-    /// Reference expansion has a durable validated artifact.
-    ReferenceExpansion,
-    /// Chapter categorization has a durable validated artifact.
-    ChapterCategorization,
-    /// The focus-area map is ready for the next assembly step.
-    MapAssembly,
-    /// One scope-verification shard has produced a result.
-    ScopeVerificationShard,
-    /// The whole-map verification finalizer is ready.
-    ScopeVerificationFinalizer,
-    /// Publication is ready to run.
-    Publication,
-}
-
-/// Bounded outcome emitted by one validated focus-area leaf.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "The persisted continuation v2 outcome set is an application-internal fixed contract"
-)]
-pub enum LeafOutcomeKind {
-    /// The stage completed with work materialized.
-    Completed,
-    /// The stage verified that no changes are required.
-    VerifiedClean,
-    /// The stage requires owner-side repair.
-    NeedsRepair,
-    /// The stage verified that the empty result is authoritative.
-    EmptyConfirmed,
-}
-
-/// Validated leaf evidence passed to a replacement owner.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "The persisted continuation v2 outcome variants are an application-internal fixed contract"
-)]
-pub enum ValidatedOutcome {
-    /// A persisted artifact whose exact bytes are bound by a digest.
-    ArtifactPath {
-        /// Absolute artifact path.
-        path: String,
-        /// Uppercase hexadecimal SHA-256 digest.
-        sha256: String,
-    },
-    /// A compact stage outcome that carries no unbounded result body.
-    StatusSummary {
-        /// Stage that emitted this summary.
-        stage: ContinuationStage,
-        /// Bounded categorical outcome.
-        outcome: LeafOutcomeKind,
-        /// Bounded item selector.
-        #[serde(rename = "itemId")]
-        item_id: String,
-    },
-    /// Validated completion summary for one immutable leaf batch.
-    LeafBatch {
-        /// Canonical absolute manifest path.
-        #[serde(rename = "batchManifestPath")]
-        batch_manifest_path: String,
-        /// SHA-256 digest of the exact manifest bytes.
-        #[serde(rename = "batchManifestSha256")]
-        batch_manifest_sha256: String,
-        /// Generation bound by the batch.
-        #[serde(rename = "generationId")]
-        generation_id: String,
-        /// Preparation stage completed by the batch.
-        stage: FocusAreaLeafBatchStage,
-        /// Aggregate outcome after reconciliation.
-        outcome: LeafOutcomeKind,
-        /// Items with durable completed stage outcomes.
-        #[serde(rename = "completedCount")]
-        completed_count: u32,
-        /// Items requiring owner-side repair.
-        #[serde(rename = "needsRepairCount")]
-        needs_repair_count: u32,
-    },
-}
-
-/// Preserves the validated state required to replace a focus-area owner.
-///
-/// The strict schema prevents an untrusted continuation file from silently
-/// changing how a replacement owner is resumed.
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "The persisted continuation v2 fields are an application-internal fixed contract"
-)]
-pub struct FocusAreasContinuation {
-    /// Stable identity of the preparation attempt being continued.
-    pub schema_version: u32,
-    /// Stable identity of the preparation attempt being continued.
-    pub preparation_identity: String,
-    /// Generation whose durable leaf output the replacement must consume.
-    pub generation_id: String,
-    /// Absolute preparation directory shared by owner and leaf operations.
-    pub preparation_state: String,
-    /// Generation-local immutable instruction source snapshot.
-    pub source_snapshot_path: String,
-    /// Exact workflow stage at which the replacement resumes.
-    pub continuation_stage: ContinuationStage,
-    /// Validated leaf batch, verdict, or artifact, not an unexamined raw result.
-    pub validated_outcome: ValidatedOutcome,
 }
 
 /// Identity and integrity metadata for an assigned Markdown document.
@@ -778,7 +645,7 @@ pub fn create_assignment_with_expectations(
 ) -> Result<Value, AppError> {
     let session = absolute(options.session_state)?;
     let phase = canonical_phase(options.phase)?;
-    if phase == "focusAreasStage2" {
+    if phase == "focusAreas" {
         let source_lock = lock_optional_source_record(&session, clock)?;
         let verified_source = source_lock.verify_record_with_expectations(
             expected_commit,
@@ -1313,11 +1180,6 @@ fn create_assignment_inner(
     let phase = canonical_phase(options.phase)?;
     let required_source = || source.ok_or_else(|| invalid("Review source record is missing"));
     let verified_session = absolute(options.session_state)?;
-    if !matches!(phase, "focusAreas" | "focusAreasStage2") && options.continuation_path.is_some() {
-        return Err(invalid(
-            "Worker continuation path applies only to focusAreas phases",
-        ));
-    }
     if (options.shard_manifest_path.is_some() != (phase == "autoApprove"))
         || (options.shard_id.is_some() != (phase == "autoApprove"))
     {
@@ -1351,7 +1213,7 @@ fn create_assignment_inner(
     let output = normalize_output_directory(options.output_directory)?;
     let session = verified_session.clone();
     let scope = options.scope_path.map(absolute).transpose()?;
-    if phase != "focusAreasStage2" && scope.is_none() {
+    if phase != "focusAreas" && scope.is_none() {
         return Err(invalid("Worker phase requires a scope path"));
     }
     let diagnostics = output.join("input-diagnostics.json");
@@ -1376,8 +1238,8 @@ fn create_assignment_inner(
     if phase == "autoApprove" && (options.resume || options.reviewer_id.is_some()) {
         return Err(invalid("Auto-approval rejects reviewer and resume options"));
     }
-    if phase == "focusAreasStage2" && options.resume {
-        return Err(invalid("Focus-area Stage 2 rejects resume mode"));
+    if phase == "focusAreas" && options.resume {
+        return Err(invalid("Focus-area assignment rejects resume mode"));
     }
     if options.filter_manifest_path.is_some() || options.group_id.is_some() {
         return Err(invalid("Filter manifest and group apply only to filter"));
@@ -1578,92 +1440,44 @@ fn create_assignment_inner(
         return Err(invalid("Worker recovery policy is empty"));
     }
     let dispatch_recovery = recovery;
-    let continuation = options
-        .continuation_path
-        .map(|path| read_focus_areas_continuation(path, &session, clock))
-        .transpose()?;
-    let initial_focus_binding_required =
-        matches!(phase, "focusAreas" | "focusAreasStage2") && continuation.is_none();
-    let mut initial_focus_binding = None;
-    let source_snapshot_path = if phase == "focusAreasStage2" {
+    let focus_generation = if phase == "focusAreas" {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
-        if let Some((_, continuation, _)) = &continuation {
-            let snapshot = focus_area_generation::validate_generation_snapshot_locked(
-                &lock,
-                Path::new(&continuation.preparation_state),
-                clock,
-            )?;
-            if source.is_none()
-                && (snapshot.mode
-                    != instruction_sources::InstructionSourceMode::UserInstructionsOnly
-                    || options.repository_instructions)
-            {
-                return Err(invalid("Review source record is missing"));
-            }
-            if Path::new(&continuation.source_snapshot_path)
-                != Path::new(&continuation.preparation_state)
-                    .join(instruction_sources::SNAPSHOT_RECORD_FILE)
-                || fs::canonicalize(&snapshot.source_directory).map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Cannot resolve snapshot source directory",
-                        error,
-                    )
-                })? != focus_area_generation::active_source_directory_locked(&lock, clock)?
-            {
-                return Err(invalid(
-                    "Continuation source snapshot does not match its active generation",
-                ));
-            }
-            Some(continuation.source_snapshot_path.clone())
-        } else {
-            let (snapshot, _) = focus_area_generation::active_snapshot_locked(&lock, clock)?
-                .ok_or_else(|| invalid("Instruction snapshot identity is not active"))?;
-            if source.is_none()
-                && (snapshot.mode
-                    != instruction_sources::InstructionSourceMode::UserInstructionsOnly
-                    || options.repository_instructions)
-            {
-                return Err(invalid("Review source record is missing"));
-            }
-            let identity = focus_area_generation::active_snapshot_identity_locked(&lock, clock)?
-                .ok_or_else(|| invalid("Instruction snapshot identity is not active"))?;
-            if snapshot.snapshot_identity != identity {
-                return Err(invalid(
-                    "Instruction source snapshot record does not match active identity",
-                ));
-            }
-            if initial_focus_binding_required {
-                initial_focus_binding = Some(
-                    focus_area_generation::read_confirmed_miss_binding_locked(&lock, clock)?,
-                );
-            }
-            Some(path_text(
-                &session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
-            )?)
+        let active = focus_area_generation::read_active_generation_locked(&lock, clock)?;
+        let snapshot = focus_area_generation::validate_generation_snapshot_locked(
+            &lock,
+            &active.preparation_state,
+            clock,
+        )?;
+        if source.is_none()
+            && (snapshot.mode != instruction_sources::InstructionSourceMode::UserInstructionsOnly
+                || options.repository_instructions)
+        {
+            return Err(invalid("Review source record is missing"));
         }
-    } else if let Some((_, continuation, _)) = &continuation {
-        Some(continuation.source_snapshot_path.clone())
+        if snapshot.repository_root.is_some() && !options.repository_instructions {
+            return Err(invalid(
+                "Repository instructions are present but not authorized for this assignment",
+            ));
+        }
+        let index_path = active
+            .preparation_state
+            .join("instruction-set-source/focus-area-index.json");
+        _ = text(&index_path, clock)?;
+        Some(active)
     } else {
         None
     };
-    if phase == "focusAreasStage2" || continuation.is_some() {
-        assignment_source_snapshot.clone_from(&source_snapshot_path);
-    }
-    if initial_focus_binding_required && initial_focus_binding.is_none() {
-        let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
-        initial_focus_binding = Some(focus_area_generation::read_confirmed_miss_binding_locked(
-            &lock, clock,
-        )?);
-    }
-    if let Some(binding) = &initial_focus_binding
-        && binding.repository_root.is_some()
-        && !options.repository_instructions
-    {
-        return Err(invalid(
-            "Repository instructions are present but not authorized for this assignment",
-        ));
-    }
+    let source_snapshot_path = focus_generation
+        .as_ref()
+        .map(|active| {
+            path_text(
+                &active
+                    .preparation_state
+                    .join(instruction_sources::SNAPSHOT_RECORD_FILE),
+            )
+        })
+        .transpose()?;
+    assignment_source_snapshot.clone_from(&source_snapshot_path);
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     if phase == "writeup" {
@@ -1802,19 +1616,26 @@ fn create_assignment_inner(
             bindings.insert(placeholder, format!("{{{{{placeholder}}}}}"));
         }
     }
-    if matches!(phase, "focusAreas" | "focusAreasStage2") {
-        // Focus-area assignments bind a private generation in or before the dispatched workflow.
-        bindings.insert("PREPARATION_STATE", "{{PREPARATION_STATE}}".to_owned());
-        if let Some(binding) = &initial_focus_binding {
-            bindings.insert("PREPARATION_IDENTITY", binding.preparation_identity.clone());
-            bindings.insert("SOURCE_DIRECTORY", binding.source_directory.clone());
-            if phase == "focusAreas" {
-                bindings.insert("SOURCE_ROOTS", serde_json::to_string(&binding.roots)?);
-            }
-            if let Some(repository_root) = &binding.repository_root {
-                bindings.insert("REPOSITORY_ROOT", serde_json::to_string(repository_root)?);
-            }
-        }
+    if let Some(binding) = &focus_generation {
+        bindings.insert("PREPARATION_STATE", path_text(&binding.preparation_state)?);
+        bindings.insert("PREPARATION_IDENTITY", binding.preparation_identity.clone());
+        bindings.insert("GENERATION_ID", binding.generation_id.clone());
+        bindings.insert(
+            "FOCUS_AREA_INDEX_PATH",
+            path_text(
+                &binding
+                    .preparation_state
+                    .join("instruction-set-source/focus-area-index.json"),
+            )?,
+        );
+        bindings.insert(
+            "FOCUS_AREA_GROUPS_PATH",
+            path_text(&binding.preparation_state.join("focus-area-groups.json"))?,
+        );
+        bindings.insert(
+            "SOURCE_DIRECTORY",
+            path_text(&binding.preparation_state.join("instruction-set-source"))?,
+        );
     }
     let template = prepared.map_or_else(
         || text(&skill.join(template), clock),
@@ -1915,31 +1736,13 @@ fn create_assignment_inner(
         String::new(),
         dispatch_recovery,
     ]);
-    if matches!(phase, "focusAreas" | "focusAreasStage2") {
-        if let Some(binding) = &initial_focus_binding {
-            header.extend([
-                "Stage 1 snapshot-instructions and restore-focus-area-cache are already complete in SESSION_STATE. Enter directly at Stage 2.".to_owned(),
-                format!(
-                    "Run begin-focus-area-generation --session-state SESSION_STATE --preparation-identity {} before creating or using PREPARATION_STATE.",
-                    binding.preparation_identity
-                ),
-                "Never rerun snapshot-instructions or restore-focus-area-cache for this assignment.".to_owned(),
-            ]);
-        }
+    if phase == "focusAreas" {
         header.extend([
-            "This Phase 1 focusAreas assignment is owned by ss-review-prep-nested. Prepare authority-bound leaf batches and dispatch their ready items through a bounded rolling pool as ss-review-prep.".to_owned(),
-            "For each permitted leaf dispatch, pass reasoning_effort: \"medium\" on the native task call or in the orchestrator hand-back envelope only, use agent_type: \"ss-review-prep\", and prefer mode: \"background\". Never put the reasoning setting inside the leaf prompt.".to_owned(),
-            "If the task tool or any required spawn setting is unavailable, do not weaken the settings or substitute another primitive. Stop at that gate and return one NESTED_TASK_DISPATCH_REQUIRED hand-back with an orchestrator-only envelope.".to_owned(),
-            "The envelope must contain only the batch manifest path and SHA-256 digest, continuationGate, and blocker. Do not copy ready item IDs, attempt names, assignment paths, or prompts. The coordinator obtains those dispatch descriptors by paging validate-focus-area-leaf-batch and forwards each validated ready prompt.".to_owned(),
-            "Return the batch manifest path and digest with continuationGate. The continuation gate becomes ready only after the coordinator pages validate-focus-area-leaf-batch from that manifest, records each ready prompt's dispatch attempt, the batch drain barrier reports no live ownership, and durable stage output passes reconciliation. Single-child prose hand-backs are invalid; consume the validated batch manifest outcome.".to_owned(),
+            "Read the immutable focus-area index and grouping guide from the resolved paths below.".to_owned(),
+            "Write exactly one private focus-area-groups.json to FOCUS_AREA_GROUPS_PATH.".to_owned(),
+            "Classify normative links, retain every complete applicability chain, and account for every reachable section without rewriting source text.".to_owned(),
+            "Do not validate, render, cache, or publish the grouping and do not dispatch nested work. Return the private output path to the coordinator.".to_owned(),
         ]);
-        if phase == "focusAreasStage2" {
-            header.push(if continuation.is_none() {
-                "Begin at Stage 2 using begin-focus-area-generation. Read source roots exclusively from sourceSnapshotPath; never rerun snapshot-instructions or restore-focus-area-cache.".to_owned()
-            } else {
-                "Resume directly at continuationStage in preparationState. Never call begin-focus-area-generation, snapshot-instructions, or restore-focus-area-cache.".to_owned()
-            });
-        }
     } else if phase == "review" {
         if let Some(shard_context) = shard_context {
             header.push(shard_context);
@@ -1956,25 +1759,6 @@ fn create_assignment_inner(
             .iter()
             .map(|(key, value)| format!("{key}: {value}")),
     );
-    if let Some((_, continuation, _)) = &continuation {
-        header.extend([
-            String::new(),
-            "# Retained continuation state".to_owned(),
-            String::new(),
-            "Consume validatedOutcome and resume directly at continuationStage in preparationState. Do not rerun Stage 1 discovery or cache restore, and do not execute begin-focus-area-generation; the active generation already exists.".to_owned(),
-            format!("preparationIdentity: {}", continuation.preparation_identity),
-            format!("generationId: {}", continuation.generation_id),
-            format!("preparationState: {}", continuation.preparation_state),
-            format!(
-                "continuationStage: {}",
-                serde_json::to_string(&continuation.continuation_stage)?
-            ),
-            format!(
-                "validatedOutcome: {}",
-                serde_json::to_string_pretty(&continuation.validated_outcome)?
-            ),
-        ]);
-    }
     header.push(String::new());
     header.push(rendered);
     let prompt = output.join("prompt.md");
@@ -2091,10 +1875,6 @@ fn create_assignment_inner(
         component_finding_count: None,
         requires_coordinator_reconciliation: None,
         finding_artifact_paths: None,
-        continuation_path: continuation
-            .as_ref()
-            .map(|(path, _, _)| path_text(path))
-            .transpose()?,
         source_snapshot_path: assignment_source_snapshot,
         writeup_id: options.writeup_id.map(str::to_owned),
         queue_path: assignment_queue,
@@ -2108,31 +1888,18 @@ fn create_assignment_inner(
             "Review replacement requires its retained coordinator claim transaction",
         ));
     }
-    // Initial miss bindings and continuation generations are mutually exclusive.
-    // Keep the operation lock from final revalidation through publication so a
-    // concurrent snapshot or restore cannot invalidate either assignment gate.
-    let _focus_operation = if let Some((_, continuation, reconciliation)) = &continuation {
+    // The operation lock fences source and generation state through final
+    // assignment publication.
+    let _focus_operation = if let Some(expected) = &focus_generation {
         let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
-        validate_focus_areas_continuation(
-            continuation,
-            &lock,
-            reconciliation.as_ref(),
-            true,
-            clock,
-        )?;
-        Some(lock)
-    } else if let Some(expected) = &initial_focus_binding {
-        let lock = focus_area_generation::OperationLock::exclusive(&session, clock)?;
-        let current = focus_area_generation::read_confirmed_miss_binding_locked(&lock, clock)?;
+        let current = focus_area_generation::read_active_generation_locked(&lock, clock)?;
         if current.preparation_identity != expected.preparation_identity
-            || current.source_directory != expected.source_directory
-            || serde_json::to_value(&current.roots)? != serde_json::to_value(&expected.roots)?
-            || serde_json::to_value(&current.repository_root)?
-                != serde_json::to_value(&expected.repository_root)?
+            || current.generation_id != expected.generation_id
+            || current.preparation_state != expected.preparation_state
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::StaleGeneration,
-                "Focus-area source mapping changed during assignment preparation",
+                "Focus-area generation changed during assignment preparation",
             ));
         }
         Some(lock)
@@ -2488,7 +2255,6 @@ fn create_filter_assignment(
         component_finding_count: None,
         requires_coordinator_reconciliation: None,
         finding_artifact_paths: None,
-        continuation_path: None,
         source_snapshot_path: None,
         queue_path: None,
         documents,
@@ -2825,7 +2591,6 @@ fn materialize_writeup_assignment(
         component_finding_count: None,
         requires_coordinator_reconciliation: None,
         finding_artifact_paths: None,
-        continuation_path: None,
         source_snapshot_path: None,
         queue_path: Some(path_text(&queue_path)?),
         documents,
@@ -3358,7 +3123,6 @@ fn materialize_adjudicate_assignment(
                 })
                 .collect::<Result<BTreeMap<_, _>, AppError>>()?,
         ),
-        continuation_path: None,
         source_snapshot_path: None,
         queue_path: None,
         documents,
@@ -3681,7 +3445,6 @@ pub fn prepare_writeup_assignments(
                 cluster_index: None,
                 reviewer_directory: None,
                 context_path: options.context_path,
-                continuation_path: None,
                 resume: false,
                 repository_instructions: manifest["repositoryInstructions"] == true,
                 include_pre_existing: manifest["includePreExisting"] == true,
@@ -3921,7 +3684,6 @@ pub fn prepare_adjudicator_assignments(
                 cluster_index: unit.cluster_indices.first().copied(),
                 reviewer_directory: Some(options.reviewer_directory),
                 context_path: options.context_path,
-                continuation_path: None,
                 resume: false,
                 repository_instructions,
                 include_pre_existing,
@@ -4168,7 +3930,6 @@ pub fn prepare_next_classification_shards(
                     cluster_index: None,
                     reviewer_directory: None,
                     context_path: context_path.as_deref(),
-                    continuation_path: None,
                     resume: false,
                     repository_instructions,
                     include_pre_existing,
@@ -4482,7 +4243,6 @@ pub fn prepare_next_reviewers(
                 cluster_index: None,
                 reviewer_directory: None,
                 context_path: options.context_path,
-                continuation_path: None,
                 resume: true,
                 repository_instructions,
                 include_pre_existing,
@@ -4946,7 +4706,6 @@ pub fn prepare_next_writeups(
                     cluster_index: None,
                     reviewer_directory: None,
                     context_path: options.context_path,
-                    continuation_path: None,
                     resume: false,
                     repository_instructions,
                     include_pre_existing,
@@ -5621,7 +5380,6 @@ pub fn prepare_next_filter_groups(
                 cluster_index: None,
                 reviewer_directory: None,
                 context_path: options.context_path,
-                continuation_path: None,
                 resume: false,
                 repository_instructions,
                 include_pre_existing,
@@ -6771,7 +6529,6 @@ fn canonical_phase(phase: &str) -> Result<&'static str, AppError> {
     [
         "references",
         "focusAreas",
-        "focusAreasStage2",
         "overview",
         "filter",
         "review",
@@ -6784,259 +6541,11 @@ fn canonical_phase(phase: &str) -> Result<&'static str, AppError> {
     .ok_or_else(|| invalid("Unknown worker phase"))
 }
 
-/// Reads and validates the state that binds a replacement focus-area owner.
-fn read_focus_areas_continuation(
-    path: &Path,
-    session: &Path,
-    clock: &dyn Clock,
-) -> Result<(PathBuf, FocusAreasContinuation, Option<Value>), AppError> {
-    let absolute = absolute(path)?;
-    let absolute = fs::canonicalize(&absolute).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::Io,
-            "Cannot resolve worker continuation path",
-            error,
-        )
-    })?;
-    let bytes = read_bytes(&absolute, clock)?
-        .ok_or_else(|| invalid("Worker continuation state is missing"))?;
-    if bytes.len() > MAX_CONTINUATION_BYTES {
-        return Err(invalid(
-            "Focus-areas continuation exceeds the bounded file size",
-        ));
-    }
-    let continuation: FocusAreasContinuation = serde_json::from_slice(&bytes)
-        .map_err(|error| invalid(format!("Invalid focus-areas continuation: {error}")))?;
-    if continuation.schema_version != 2 {
-        return Err(invalid("Invalid focus-areas continuation schema version"));
-    }
-    for (name, value, limit) in [
-        (
-            "preparationIdentity",
-            continuation.preparation_identity.as_str(),
-            MAX_CONTINUATION_ID_BYTES,
-        ),
-        (
-            "generationId",
-            continuation.generation_id.as_str(),
-            MAX_CONTINUATION_ID_BYTES,
-        ),
-        (
-            "preparationState",
-            continuation.preparation_state.as_str(),
-            MAX_CONTINUATION_PATH_BYTES,
-        ),
-        (
-            "sourceSnapshotPath",
-            continuation.source_snapshot_path.as_str(),
-            MAX_CONTINUATION_PATH_BYTES,
-        ),
-    ] {
-        if value.trim().is_empty() || value.len() > limit {
-            return Err(invalid(format!(
-                "Worker continuation field {name} violates its bounded contract"
-            )));
-        }
-    }
-    if !Path::new(&continuation.preparation_state).is_absolute() {
-        return Err(invalid(
-            "Worker continuation preparationState must be an absolute path",
-        ));
-    }
-    if !Path::new(&continuation.source_snapshot_path).is_absolute() {
-        return Err(invalid(
-            "Worker continuation sourceSnapshotPath must be an absolute path",
-        ));
-    }
-    match &continuation.validated_outcome {
-        ValidatedOutcome::ArtifactPath { path, sha256 } => {
-            if path.len() > MAX_CONTINUATION_PATH_BYTES
-                || sha256.len() != 64
-                || !sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
-            {
-                return Err(invalid(
-                    "Continuation artifact result has invalid bounded metadata",
-                ));
-            }
-        }
-        ValidatedOutcome::StatusSummary { item_id, .. } => {
-            if item_id.is_empty() || item_id.len() > MAX_CONTINUATION_ITEM_ID_BYTES {
-                return Err(invalid(
-                    "Continuation status itemId violates the bounded identifier contract",
-                ));
-            }
-        }
-        ValidatedOutcome::LeafBatch { .. } => {}
-    }
-    // The generation lock is retained while a continuation proves its session,
-    // path, generation, and manifest digest before any drain check can observe
-    // or rewrite state belonging to a different owner.
-    let lock = focus_area_generation::OperationLock::exclusive(session, clock)?;
-    validate_focus_areas_continuation(&continuation, &lock, None, false, clock)?;
-    let batch_reconciliation = if let ValidatedOutcome::LeafBatch {
-        batch_manifest_path,
-        ..
-    } = &continuation.validated_outcome
-    {
-        Some(reconcile_batch_continuation(
-            Path::new(&continuation.preparation_state),
-            Path::new(batch_manifest_path),
-            &lock,
-            clock,
-        )?)
-    } else {
-        None
-    };
-    if batch_reconciliation.is_some() {
-        validate_focus_areas_continuation(
-            &continuation,
-            &lock,
-            batch_reconciliation.as_ref(),
-            true,
-            clock,
-        )?;
-    }
-    Ok((absolute, continuation, batch_reconciliation))
-}
-
-/// Revalidates a parsed replacement binding against the locked active generation.
-fn validate_focus_areas_continuation(
-    continuation: &FocusAreasContinuation,
-    lock: &focus_area_generation::OperationLock,
-    batch_reconciliation: Option<&Value>,
-    require_reconciliation: bool,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    let preparation_state = fs::canonicalize(&continuation.preparation_state).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Cannot resolve worker continuation preparationState",
-            error,
-        )
-    })?;
-    let active = focus_area_generation::read_active_generation_locked(lock, clock)?;
-    if continuation.generation_id != active.generation_id {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Worker continuation generationId is not the active generation",
-        ));
-    }
-    if continuation.preparation_identity != active.preparation_identity {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Worker continuation preparationIdentity is not the active preparation",
-        ));
-    }
-    if preparation_state != active.preparation_state {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Worker continuation preparationState is not the active generation directory",
-        ));
-    }
-    let expected_source_snapshot =
-        preparation_state.join(instruction_sources::SNAPSHOT_RECORD_FILE);
-    let supplied_source_snapshot =
-        fs::canonicalize(&continuation.source_snapshot_path).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Cannot resolve worker continuation sourceSnapshotPath",
-                error,
-            )
-        })?;
-    if supplied_source_snapshot != expected_source_snapshot {
-        return Err(invalid(
-            "Worker continuation sourceSnapshotPath is not the generation-local record",
-        ));
-    }
-    focus_area_generation::validate_generation_snapshot_locked(lock, &preparation_state, clock)?;
-    match &continuation.validated_outcome {
-        ValidatedOutcome::ArtifactPath { path, sha256 }
-            if continuation.continuation_stage == ContinuationStage::MapAssembly =>
-        {
-            let artifact = fs::canonicalize(path).map_err(|error| {
-                caused_by(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Cannot resolve worker continuation artifact",
-                    error,
-                )
-            })?;
-            if !artifact.starts_with(&preparation_state)
-                || !fs::metadata(&artifact)
-                    .map_err(|error| {
-                        caused_by(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Cannot inspect worker continuation artifact",
-                            error,
-                        )
-                    })?
-                    .is_file()
-                || bytes_hash(
-                    &read_bytes(&artifact, clock)?
-                        .ok_or_else(|| invalid("Worker continuation artifact is missing"))?,
-                ) != *sha256
-            {
-                return Err(invalid(
-                    "Worker continuation artifact does not match its bound digest and generation",
-                ));
-            }
-        }
-        ValidatedOutcome::StatusSummary { stage, .. }
-            if continuation.continuation_stage == ContinuationStage::Publication
-                && *stage == ContinuationStage::Publication => {}
-        ValidatedOutcome::LeafBatch { .. } => {}
-        ValidatedOutcome::ArtifactPath { .. } | ValidatedOutcome::StatusSummary { .. } => {
-            return Err(invalid(
-                "Worker continuation outcome is not valid for its stage",
-            ));
-        }
-    }
-    if let ValidatedOutcome::LeafBatch {
-        batch_manifest_path,
-        generation_id,
-        ..
-    } = &continuation.validated_outcome
-    {
-        let (manifest, batch_manifest, _) =
-            read_batch_manifest_bytes(&preparation_state, Path::new(batch_manifest_path), clock)?;
-        if generation_id != &continuation.generation_id
-            || batch_manifest.generation_id != continuation.generation_id
-        {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::StaleGeneration,
-                "Worker continuation batch manifest is not the active generation",
-            ));
-        }
-        validate_drained_batch_dispatch(&manifest, &batch_manifest, clock)?;
-        if !require_reconciliation {
-            return Ok(());
-        }
-        let reconciliation = batch_reconciliation
-            .ok_or_else(|| invalid("Worker continuation leaf batch reconciliation is missing"))?;
-        let reconciled_incomplete = reconciliation
-            .get("incompleteItemIds")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("Worker continuation batch incomplete summary is invalid"))?;
-        if reconciliation.get("batchComplete").and_then(Value::as_bool) != Some(true)
-            || reconciliation.get("drainComplete").and_then(Value::as_bool) != Some(true)
-            || !reconciled_incomplete.is_empty()
-        {
-            return Err(invalid(
-                "Worker continuation batch reconciliation is incomplete",
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Selects only the canonical phase template and structured-data guide.
 fn phase_files(phase: &str) -> Result<(&'static str, Option<&'static str>), AppError> {
     match phase {
         "references" => Ok(("prepare-references.md", None)),
-        "focusAreas" | "focusAreasStage2" => {
-            Ok(("prepare-focus-areas.md", Some("data-guides/focus-areas.md")))
-        }
+        "focusAreas" => Ok(("prepare-focus-areas.md", Some("data-guides/focus-areas.md"))),
         "overview" => Ok(("prepare-content-overview.md", None)),
         "filter" => Ok(("", None)),
         "review" => Ok(("review.md", Some("data-guides/review-coverage.md"))),

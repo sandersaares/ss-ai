@@ -33,16 +33,12 @@ success, except `--help` and `--version`. Failures return a nonzero exit status.
 Most write diagnostics to stderr without a JSON result. Publication commands
 also emit durable partial outcomes when a transaction needs intervention.
 
-Phase 1 focus-area leaf work uses
-`workflow prepare-focus-area-leaf-batch`,
-`validate-focus-area-leaf-batch`,
-`record-focus-area-leaf-dispatch`, and
-`reconcile-focus-area-leaf-batch`. The commands persist an immutable typed
-manifest and a sibling ownership journal, bound dispatch ownership to 16
-concurrent slots, require the exact `attemptToken` returned by `intent` for
-later ownership transitions, distinguish incomplete observations from
-verified repair evidence, and emit `FocusAreasContinuation` schema version 2
-only after drain and durable reconciliation.
+Phase 1 runs `snapshot-instructions`, `restore-focus-area-cache`,
+`begin-focus-area-generation`, `index-focus-area-sources`, one direct
+`worker-assignment --phase focusAreas`, and `publish-focus-areas`. The publisher
+is the sole native validation and rendering boundary. It commits a verbatim
+publication and `catalog.json`, while degraded publications remain unavailable
+as complete cache hits.
 
 ```powershell
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" `
@@ -545,13 +541,6 @@ defaults to `file-inventory.json` beneath session state. Use
 and require `--replace` for an existing destination. `change` inventories use
 `--base-commit` and default their head to the verified pinned commit.
 
-`workflow prepare-focus-area-leaf-handback` writes a schema-version-1 hand-back
-for a nonempty live batch. `validate-focus-area-leaf-batch` accepts either
-`--batch-manifest-path` or `--handback-path`; when both are supplied their
-canonical identities must agree. Batch manifest schema version 3 omits
-`model`. The installed `ss-review-prep` profile selects the model, while the
-manifest still binds `agentType`, `reasoningEffort`, and `contextTier`.
-
 `workflow build-learning-plan` combines verbatim `--proposal-id` choices and
 an optional adjustments JSON array into `approved-learning-plan.json`. Native
 code binds proposal digests, resolves any user-selected target, verifies the
@@ -1029,68 +1018,22 @@ without interpreting applicability on the agent's behalf. Snapshot commands
 persist the active source identity in the session directory; restore infers it
 from `--session-state` and persists the active `preparationIdentity` and
 resolved cache options. On a cache miss, `begin-focus-area-generation` uses
-`--session-state` and the exact `--preparation-identity`, then returns the isolated
-preparation `sessionState` and `generationId`. Supply this preparation path and
-authored input paths explicitly to the map and expansion commands.
-`update-focus-area-expansion` supports `initialize`, `register`, `complete`,
-`fail`, `read`, and `finalize`; register and outcome operations require a typed
-JSON input file. A read may select a reference using `--reference-id`.
-`reopen-focus-area-expansion` selects the active unpublished generation and
-optionally fences it with `--generation-id`, changes finalized expansion from
-`Complete` or `Degraded` to `Unknown`, and invalidates prior scope verification.
-`update-focus-area-map` supports `append`, `replace`, `remove`, and `regroup`.
-Replace accepts repeatable `--remove-chapter-id` values when a repair merges
-chapters into a retained chapter; removal happens atomically before replacement.
-Remove requires one or more repeatable `--chapter-id` values, never creates a
-missing map directory, and prunes categories with no chapters. Removing every
-chapter is invalid; use the explicit `empty` operation for an intentionally
-empty map. Regroup accepts its category title inline or through `--title-path`;
-a file-backed title may end in one LF or CRLF line ending. `validate-focus-area-map` checks a worker
-map; `--complete` also requires complete coverage. `assemble-focus-areas`
-validates finalized expansion and the complete map before rendering documents
-within the preparation directory and returns the assembled map's `mapSha256`
-and rendered-output identity `outputsSha256`.
-`inspect-focus-area-map` provides bounded `summary`, `chapters`, and `compare`
-inspection, with category, chapter, paging, limit, and optional resolved-text
-selection. `update-focus-area-verification` supports `status`, `record`, and
-`reset`; record merges chapter observations for the active chapter digest and
-can set the whole-map verdict, omissions, summary, and empty-map confirmation.
-In assignment-backed verification generations, record accepts
-`--assignment-path` or resolves the immutable assignment from the canonical
-`--input-path`; stale, unrelated, and out-of-scope results are rejected.
-Parallel shards use `appendOmissions` to retain and
-order-deduplicate additions; `omissions` replaces or clears the complete list.
-Record rejects a bare `needsRepair` submission without a current defect or
-omission, preserves the existing summary on partial records, and requires a
-fresh nonblank summary for a clean verdict. Status exposes `omissions` and
-`summary`; its defect counts include only current chapters with matching current
-digests. Removed chapter records are pruned when recording. The command derives and compares the active map and rendered-output digests
-before storing the verdict. Omitting `omissions` in a later
-batch preserves the prior list, so callers submit an explicit empty list to
-clear it. Status reports the output digest plus whether the staged rendered
-outputs still match the map. After semantic verification,
-`publish-focus-area-generation` infers the active generation from
-`--session-state`, requires `scope-verification.json` with a matching clean
-verdict bound to the final map and rendered-output digests, then independently
-validates the staged preparation, publishes it, and records its receipt.
-Publication and cache-restore receipts carry `focusAreaDirectory`,
-`categoriesPath`, `rawDirectory`, `sourceDirectory`, and `revisionId`. These
-paths identify immutable `fa/p-<8-hex>/` or `fa/c-<8-hex>/` revisions.
-Each source snapshot writes directly into one fresh `is/<8-hex>/` directory and
-commits schema version 2 `instruction-source-snapshot.json` before schema
-version 4 `focus-area-source-identity.json`. Active generation work writes
-into `fa/g-<8-hex>/`; each assembly uses `fa/g-<8-hex>/a-<8-hex>/`.
-`assembly-current.json` and `generation-seal.json` use schema version 1.
-Schema version 4 `focus-area-generation.json` commits the validated publication
-or restore last. These identities are write-once, so incomplete revisions stay
-inert without replacing or deleting another directory.
+`--session-state` and the exact `--preparation-identity`. The
+`index-focus-area-sources` command snapshots frontmatter, preamble, heading
+ancestry, offsets, and compact link edges into the generation. A single direct
+`focusAreas` worker writes `focus-area-groups.json`. `publish-focus-areas`
+validates that one record, resolves complete applicability chains, renders
+verbatim `focus-<id>.md` documents, writes `catalog.json`, and commits the active
+publication pointer. There is no separate grouping validation, leaf, map,
+assembly, or scope-verification command.
 
-Scope-verification attempts use schema version 4 and retain every verification
-round and attempt. Leaf dispatch journals use schema version 4 and record
-durable batch reconciliation for completed drains. A repair that changes the
-map digest can start another targeted round only after every prior active shard
-has drained and reconciled; stale dispatches, cursors, and validations reject
-against the newly active round.
+Each source snapshot writes directly into one fresh `is/<8-hex>/` directory and
+commits its source record before the schema version 5 source identity. Active
+work writes beneath `fa/g-<8-hex>/`; local publications use `fa/p-<8-hex>/` and
+cache restores use `fa/c-<8-hex>/`. Schema version 5
+`focus-area-generation.json` commits the validated publication or restore last.
+Degraded publications remain usable for ordinary review but cannot become a
+complete autoreapproval cache hit.
 Artifact validation and cache storage both infer the active preparation
 identity from `--session-state`. Cache storage also loads the persisted cache
 options from `--session-state` and requires the publication receipt. Each command emits a JSON result or fails without falling

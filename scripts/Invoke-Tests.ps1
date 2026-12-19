@@ -71,11 +71,11 @@ function Test-PesterBlockHasRunnableTest {
 $failed = $false
 if ($Suite -in @('All', 'Pester')) {
     $pester = Get-Module -ListAvailable Pester |
-        Where-Object { $_.Version.Major -eq 5 } |
+        Where-Object { $_.Version.Major -ge 5 } |
         Sort-Object Version -Descending |
         Select-Object -First 1
     if (-not $pester) {
-        throw 'Pester 5 is required. Install it for the current user before running this offline test suite.'
+        throw 'Pester 5 or newer is required. Install it for the current user before running this offline test suite.'
     }
 
     Import-Module $pester.Path -Force

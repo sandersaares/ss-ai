@@ -23,7 +23,6 @@ PowerShell serialization or quote-escaping tutorials.
 | `SOURCE_DIRECTORY` | Exact `sourceDirectory` returned by `snapshot-instructions`. |
 | `REPOSITORY_SCHEDULE_PATH` | Absolute output path of the natively materialized multi-repository `repository-schedule-plan` file. Omit this input for a convenient single-repository scalar invocation. |
 | `FOCUS_ASSIGNMENT_OUTPUT` | Fresh absolute output directory for the Stage 2 worker assignment. |
-| `CONTINUATION_PATH` | Absolute retained `FocusAreasContinuation` v2 path used only when replacing a Stage 2 owner. |
 | `FOCUS_AREA_ID` | Next focus-area identifier returned by `focus-areas`. |
 | `POLICY` | Absolute path to this installed skill's `significance.md`. |
 | `TENANT` | User-selected Azure tenant for the active repository; supplied once to `discover` (omit when not supplied) and persisted in `RUN`. |
@@ -105,39 +104,25 @@ ss-ai workflow validate-focus-area-artifacts --session-state "{{FOCUS_AREAS_SESS
 
 `CACHE_DIRECTORY` is the absolute
 `~/.copilot/cache/ss-review/focus-areas/v1` path. Run validation only after a
-`Hit`. On a miss, or after validation confirms `cache: "Miss"` with
-`reason: "ValidationFailed"`, create the Stage 2 assignment. Do not copy roots
+`Hit`. on a miss, or after validation confirms `cache: "Miss"` with
+`reason: "ValidationFailed"`, begin and index a generation, then create one
+direct grouping assignment. Do not copy roots
 or `workflowData` into the dispatch. The orchestrator retains the immutable
 `preparationIdentity` and original `FOCUS_AREAS_SESSION`. The native
 assignment binds the persisted source snapshot and workflow data:
 
 ```powershell
-ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}"
+ss-ai workflow begin-focus-area-generation --session-state "{{FOCUS_AREAS_SESSION}}" --preparation-identity "{{PREPARATION_IDENTITY}}"
+ss-ai workflow index-focus-area-sources --session-state "{{FOCUS_AREAS_SESSION}}" --generation-id "{{GENERATION_ID}}"
+ss-ai workflow worker-assignment --phase focusAreas --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}"
 ```
-
-For a replacement Stage 2 owner, use the otherwise identical command with
-`--continuation-path`:
-
-```powershell
-ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}" --continuation-path "{{CONTINUATION_PATH}}"
-```
-
-The first launch omits this argument and starts the retained generation with
-`begin-focus-area-generation`.
-Replacement dispatch resumes the retained `preparationState` and
-`continuationStage` directly. Neither form reruns snapshotting, begins a new
-generation on replacement, restores a cache, or weakens the degraded-expansion
-approval prohibition.
 
 Read the result's `assignmentPath` and `dispatchPrompt`, retain the immutable
 assignment path, and forward `dispatchPrompt` verbatim to
-`ss-review-prep-nested` with the fixed role and bounded execution settings. Do
+`ss-review-prep` with the fixed role and bounded execution settings. Do
 not summarize, truncate, rewrite, or replace the generated prompt with only
-the assignment path. On initial dispatch, require the assignment's
-`sourceSnapshotPath` to match the retained Stage 1 `snapshotPath` from
-`snapshot-instructions`. On replacement dispatch, require
-`sourceSnapshotPath` to match the validated continuation's generation-local
-`sourceSnapshotPath`. A failure is a Stage 2 preparation failure and blocks
+the assignment path. Require the assignment's `sourceSnapshotPath` to match the retained snapshot.
+A failure is a Phase 1 preparation failure and blocks
 `prepare`.
 
 For an inspected snapshot, prepare and reserve in one tool call. Focus-area

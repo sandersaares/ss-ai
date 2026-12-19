@@ -9,17 +9,15 @@ Workers read reviewed source exclusively from that verified root. They never
 create or remove worktrees, run `git checkout`, or mutate checkout state. A
 missing source root, or disagreement with the immutable `scope`, is a blocker
 reported to the orchestrator rather than a reason to resolve an ad-hoc
-checkout. The `focusAreasStage2` phase may carry null `sourceRoot`,
-`sourceGeneration`, and `pinnedCommit` only when its verified active
-instruction snapshot contains user instructions only, no source expectations
-were supplied, and repository instructions were not authorized. A present
-source record is always verified and populates the source fields.
+checkout. The direct `focusAreas` phase may omit repository source bindings when
+the instruction snapshot is user-instructions-only and the command explicitly
+supplies no repository source expectation.
 
 `workerAssignment` v4 binds a bounded phase, its resume flag, optional
 canonical capture path (null when absent), diagnostics path, phase selectors,
 and `sharedDocument` records. Its `sourceRoot`, `sourceGeneration`, and
 `pinnedCommit` fields are all present or all null. Supported phases are
-`references`, `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
+`references`, `focusAreas`, `overview`, `filter`, `review`, `autoApprove`,
 `writeup`, and `adjudicate`. A `filter` assignment requires `groupId` and
 `manifestPath`; `review` requires `reviewerId`, `manifestPath`, and
 `progressPath`; `autoApprove` requires `manifestPath`, `shardManifestPath`, and
@@ -41,21 +39,13 @@ envelopes use `schemaVersion: 1`.
 | Phase | Required selectors or paths | Document roles |
 | --- | --- | --- |
 | `references` | `scopePath` | `prompt`, `scope`, optional query recipe |
-| `focusAreas` | `scopePath`; optional continuation | `prompt`, `scope`, `workflowData`, optional query recipe |
-| `focusAreasStage2` | active `sourceSnapshotPath`; optional continuation and scope | `prompt`, `workflowData`, optional scope/query recipe |
+| `focusAreas` | active `sourceSnapshotPath` and private grouping output | `prompt`, `workflowData`, grouping guide, source index, optional scope |
 | `overview` | `scopePath` | `prompt`, `scope`, `references`, optional query recipe |
 | `filter` | `scopePath`, `groupId`, filter manifest | `prompt`, `scope`, `workflowData`, focus-area catalog, overview, optional query recipe |
 | `review` | `scopePath`, manifest, reviewer ID | `prompt`, `scope`, `workflowData`, references, focus area, overview, optional query recipe |
 | `autoApprove` | `scopePath`, review-work manifest, active shard manifest, shard ID | `prompt`, `scope`, `workflowData`, auto-approval rules, optional query recipe |
 | `writeup` | `scopePath`, manifest, reviewer ID, writeup ID, queue, staging path | `prompt`, `scope`, optional query recipe |
 | `adjudicate` | candidates, authorized cluster indices, component metadata, optional manifest | `prompt`, `workflowData`, candidates and cluster reader inputs, optional query recipe |
-
-`FocusAreasContinuation` v2 persists `preparationIdentity`, `generationId`,
-`preparationState`, generation-local `sourceSnapshotPath`, `continuationStage`,
-and one tagged `validatedOutcome`. An outcome is an artifact path with its
-digest, a bounded status summary, or an immutable leaf-batch manifest binding
-with its aggregate outcome. Source-root maps and free-form leaf results are not
-part of this contract.
 
 Coordinator dispatch queues are separate from worker assignments. Phase 2A
 `filterGroups` and Phase 2B `focusAreas` queues use schema version 2 and retain

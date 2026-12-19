@@ -122,7 +122,7 @@ fn committed_focus_areas_stage_two_assignment_authorizes_diagnostics() {
     .unwrap();
     fs::write(
         attempt.join("assignment.json"),
-        serde_json::to_vec(&assignment_manifest(&attempt, "focusAreasStage2")).unwrap(),
+        serde_json::to_vec(&assignment_manifest(&attempt, "focusAreas")).unwrap(),
     )
     .unwrap();
 

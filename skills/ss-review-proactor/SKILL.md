@@ -352,7 +352,7 @@ identifiers needed to invoke `ss-review`.
 Invoke `ss-review` with `target.webUrl` as the PR scope. Before delegating the
 whole review, establish that the destination can dispatch and track the
 background runtime task workers that `ss-review` requires, through the
-installed `ss-review-prep`, `ss-review-prep-nested`, `ss-review-worker`, and
+installed `ss-review-prep`, `ss-review-worker`, and
 `ss-review-writeup` custom agent profiles and with every required model,
 reasoning-effort, context-tier, and mode setting. This capability includes
 independent finding writeup tasks and focus-area leaf tasks that the Phase 1

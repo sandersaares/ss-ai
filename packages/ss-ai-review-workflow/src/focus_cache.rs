@@ -14,13 +14,13 @@ use ss_ai_runtime::{
     require_existing_directory,
 };
 
-use crate::focus_area_expansion;
 use crate::focus_area_generation::{self, CacheConfig, OperationLock};
+use crate::focus_area_render::FocusAreaCatalog;
 
 /// Distinguishes this layout and key format from the PowerShell cache.
-const SCHEMA: u32 = 4;
-const MANIFEST_SCHEMA: u32 = 4;
-const SESSION_IDENTITY_SCHEMA: u32 = 4;
+const SCHEMA: u32 = 5;
+const MANIFEST_SCHEMA: u32 = 5;
+const SESSION_IDENTITY_SCHEMA: u32 = 5;
 /// Keeps the identity separate from hashes of other workflow documents.
 const DOMAIN: &str = "ss-review-native-focus-area-cache";
 /// Cache retention and count match the focus-area reuse policy.
@@ -29,34 +29,20 @@ const MAX_ENTRIES: usize = 64;
 /// Abandoned staging directories remain long enough for an interrupted writer.
 const STAGING_RETENTION_SECONDS: i64 = 24 * 60 * 60;
 /// Only these generation outputs form the reusable artifact set.
-const ARTIFACTS: [&str; 3] = [
-    "instruction-set-raw",
-    "instruction-set-categories.md",
+const ARTIFACTS: [&str; 4] = [
+    "instruction-set-source",
+    "catalog.json",
+    "focus-area-groups.json",
     "focus-areas",
 ];
-/// Marks a published map that was deliberately verified to contain no chapters.
-pub(crate) const EMPTY_FOCUS_AREAS_MARKER: &str = "<!-- ss-review empty-focus-areas v1 -->";
 /// Explicit installed inputs follow the generation contract, not reviewed content.
 const GENERATION_FILES: &[&str] = &[
-    "pwsh-calls/copy-instruction-sources.md",
-    "focus-area-format.md",
-    "schemas/focus-area-map.schema.json",
-    "schemas/focus-area-skeleton.schema.json",
-    "pwsh-calls/generate-focus-area-skeleton.md",
-    "pwsh-calls/prepare-categorization-shards.md",
-    "pwsh-calls/validate-focus-area-map.md",
-    "pwsh-calls/assemble-focus-areas.md",
     "workflow-data.md",
     "data-guides/focus-areas.md",
     "schemas/workflow-data.schema.json",
     "pwsh-calls/prepare-worker-assignment.md",
     "pwsh-calls/begin-focus-area-generation.md",
-    "pwsh-calls/publish-focus-area-generation.md",
-    "pwsh-calls/update-focus-area-expansion.md",
-    "pwsh-calls/update-focus-area-map.md",
-    "pwsh-calls/reopen-focus-area-expansion.md",
-    "pwsh-calls/inspect-focus-area-map.md",
-    "pwsh-calls/update-focus-area-verification.md",
+    "prepare-focus-areas.md",
 ];
 
 /// Inputs that define a reusable generation, without review or session identity.
@@ -181,6 +167,7 @@ struct Record {
 struct Identity {
     domain: &'static str,
     schema: u32,
+    mode: crate::instruction_sources::InstructionSourceMode,
     generator_profile: String,
     freshness_days: u32,
     freshness_bucket: i64,
@@ -375,11 +362,6 @@ fn restore_inner(
         clock,
     )?;
     let restore_revision = focus_area_generation::allocate_focus_revision(session, "c", clock)?;
-    focus_area_generation::seal_active_generation_for_restore_locked(
-        session,
-        &restore_revision.0,
-        clock,
-    )?;
     let snapshot_valid = match expected_snapshot_identity {
         Some(expected) => focus_area_generation::verify_snapshot_locked(session, expected, clock),
         None => focus_area_generation::active_snapshot_identity_locked(&lock, clock)
@@ -405,6 +387,12 @@ fn restore_inner(
         options.session,
         options.input_directory,
         Some(cache_config(options)?),
+        clock,
+    )?;
+    focus_area_generation::bind_cache_key_locked(
+        options.session,
+        &preparation_identity,
+        &descriptor.key,
         clock,
     )?;
     let result = match descriptor {
@@ -646,9 +634,8 @@ fn validate_artifacts_locked(
     match validation {
         Ok((published, mut result)) => {
             result.focus_area_directory = Some(path_text(&published.join("focus-areas"))?);
-            result.categories_path =
-                Some(path_text(&published.join("instruction-set-categories.md"))?);
-            result.raw_directory = Some(path_text(&published.join("instruction-set-raw"))?);
+            result.categories_path = Some(path_text(&published.join("catalog.json"))?);
+            result.raw_directory = Some(path_text(&published.join("instruction-set-source"))?);
             result.source_directory = Some(path_text(
                 &focus_area_generation::required_source_directory(session, clock)?,
             )?);
@@ -774,9 +761,16 @@ fn compute_descriptor(
     ));
     inputs.sort_by(|a, b| a.path.cmp(&b.path));
     let seconds = i64::from(options.freshness_days).saturating_mul(24 * 60 * 60);
+    let snapshot_bytes = fs::read(
+        options
+            .session
+            .join(crate::instruction_sources::SNAPSHOT_RECORD_FILE),
+    )?;
+    let snapshot = crate::instruction_sources::read_snapshot_record_bytes(&snapshot_bytes)?;
     let identity = Identity {
         domain: DOMAIN,
         schema: SCHEMA,
+        mode: snapshot.mode,
         generator_profile: options.generator_profile.to_owned(),
         freshness_days: options.freshness_days,
         freshness_bucket: clock.now().as_second().div_euclid(seconds),
@@ -937,11 +931,15 @@ fn restore_entry(
             return Ok(result);
         }
     };
+    let catalog = FocusAreaCatalog::parse(&fs::read(stage.join("catalog.json"))?)?;
+    if catalog.degraded || !catalog.expansion_complete {
+        return Ok(outcome("Restore", "Miss", Some("DegradedEntry"), key, 0));
+    }
     let hit = outcome("Restore", "Hit", None, key, count);
     let mut hit = hit;
     hit.focus_area_directory = Some(path_text(&stage.join("focus-areas"))?);
-    hit.categories_path = Some(path_text(&stage.join("instruction-set-categories.md"))?);
-    hit.raw_directory = Some(path_text(&stage.join("instruction-set-raw"))?);
+    hit.categories_path = Some(path_text(&stage.join("catalog.json"))?);
+    hit.raw_directory = Some(path_text(&stage.join("instruction-set-source"))?);
     hit.source_directory = Some(path_text(options.input_directory)?);
     hit.revision_id = Some(revision_id.clone());
     write_diagnostics(
@@ -962,6 +960,7 @@ fn restore_entry(
         &revision_id,
         &format!("fa/{revision_id}"),
         &staged_digest,
+        catalog.degraded,
         clock,
     )?;
     Ok(hit)
@@ -1075,7 +1074,7 @@ fn store_entry(
     let entry = cache.join(&descriptor.key);
     let mut warnings = Vec::new();
     match valid_entry(&entry, &descriptor.key) {
-        Ok(Some(_)) => {
+        Ok(Some(existing)) if publication_matches(&existing.outputs, &outputs) => {
             let mut result = outcome("Store", "Existing", None, key, count);
             result.warnings.extend(maintenance(
                 &cache,
@@ -1084,6 +1083,12 @@ fn store_entry(
             ));
             return Ok((result, Some(state)));
         }
+
+        Ok(Some(_)) => {
+            warnings
+                .push("Replacing cache entry because its publication identity changed".to_owned());
+        }
+
         Ok(None) => {}
         Err(error) => warnings.push(format!("Replacing invalid cache entry: {error}")),
     }
@@ -1170,6 +1175,11 @@ fn store_entry(
     Ok((result, Some(state)))
 }
 
+/// Reports whether a discovery entry contains the exact new publication outputs.
+fn publication_matches(existing: &[Record], refreshed: &[Record]) -> bool {
+    existing == refreshed
+}
+
 /// Keeps generation validation and diagnostics even when caching is unavailable.
 fn bypass_store(
     options: &CacheOptions<'_>,
@@ -1203,13 +1213,9 @@ fn expansion_state(
     published: &Path,
     clock: &dyn Clock,
 ) -> Result<InputState, AppError> {
-    let expansion = focus_area_expansion::read_locked_split(
-        &focus_area_generation::required_source_directory(session, clock)?,
-        published,
-        clock,
-        true,
-    )?;
-    Ok(if expansion.is_complete() {
+    _ = focus_area_generation::required_source_directory(session, clock)?;
+    let catalog = FocusAreaCatalog::parse(&fs::read(published.join("catalog.json"))?)?;
+    Ok(if catalog.expansion_complete {
         InputState::Complete
     } else {
         InputState::Degraded
@@ -1429,27 +1435,32 @@ fn record(path: &str, bytes: &[u8]) -> Record {
 /// Verifies the complete artifact shape before hashing its files.
 fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
     ensure_directory(root)?;
-    let raw = tree_records(&root.join(ARTIFACTS[0]), ARTIFACTS[0])?;
-    let category_path = root.join(ARTIFACTS[1]);
-    let category = file_record(&category_path, ARTIFACTS[1])?;
-    let category_bytes = fs::read(&category_path)?;
-    let marked_empty = String::from_utf8(category_bytes)?
-        .lines()
-        .any(|line| line.trim() == EMPTY_FOCUS_AREAS_MARKER);
-    if raw.is_empty() && !marked_empty {
+    let source = tree_records(&root.join(ARTIFACTS[0]), ARTIFACTS[0])?;
+    let catalog_path = root.join(ARTIFACTS[1]);
+    let catalog = file_record(&catalog_path, ARTIFACTS[1])?;
+    let parsed_catalog = FocusAreaCatalog::parse(&fs::read(&catalog_path)?)?;
+    let unique_area_ids = parsed_catalog
+        .focus_areas
+        .iter()
+        .map(|area| area.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    if parsed_catalog.publication_sha256.is_empty()
+        || parsed_catalog.focus_areas.len() != unique_area_ids.len()
+    {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Expanded instruction set is empty",
+            "Focus-area catalog identity is invalid",
         ));
     }
-    if category.length == 0 {
+    if source.is_empty() || catalog.length == 0 {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Instruction categories are empty",
+            "Focus-area source or catalog is empty",
         ));
     }
-    let focus_path = root.join(ARTIFACTS[2]);
-    let focus = tree_records(&focus_path, ARTIFACTS[2])?;
+    let groups = file_record(&root.join(ARTIFACTS[2]), ARTIFACTS[2])?;
+    let focus_path = root.join(ARTIFACTS[3]);
+    let focus = tree_records(&focus_path, ARTIFACTS[3])?;
     let mut count = 0_usize;
     for entry in fs::read_dir(&focus_path)? {
         let entry = entry?;
@@ -1471,14 +1482,15 @@ fn artifact_records(root: &Path) -> Result<(Vec<Record>, usize), AppError> {
             count = count.saturating_add(1);
         }
     }
-    if count == 0 && !marked_empty {
+    if count != parsed_catalog.focus_areas.len() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
-            "Focus-area set is empty",
+            "Focus-area catalog and rendered files differ",
         ));
     }
-    let mut records = raw;
-    records.push(category);
+    let mut records = source;
+    records.push(catalog);
+    records.push(groups);
     records.extend(focus);
     records.sort_by(|a, b| a.path.cmp(&b.path));
     Ok((records, count))
@@ -1784,7 +1796,7 @@ fn staging_key(name: &str) -> Option<&str> {
 mod tests {
     use ss_ai_runtime::fail;
 
-    use super::{Record, maintenance, verify_staged};
+    use super::{Record, maintenance, publication_matches, verify_staged};
 
     #[test]
     fn maintenance_preserves_foreign_uuid_like_staging_directories() {
@@ -1797,6 +1809,22 @@ mod tests {
 
         assert!(maintenance(cache.path(), &"b".repeat(64), i64::MAX).is_empty());
         assert!(foreign.is_dir());
+    }
+
+    #[test]
+    fn changed_groups_or_references_require_cache_publication_refresh() {
+        let existing = vec![Record {
+            path: "catalog.json".into(),
+            length: 1,
+            sha256: "old".into(),
+        }];
+        let refreshed = vec![Record {
+            path: "catalog.json".into(),
+            length: 1,
+            sha256: "new".into(),
+        }];
+        assert!(!publication_matches(&existing, &refreshed));
+        assert!(publication_matches(&refreshed, &refreshed));
     }
 
     #[test]

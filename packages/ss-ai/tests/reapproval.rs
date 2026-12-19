@@ -26,13 +26,9 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai::{Clock, Http, HttpResponse, NativeProcess, Process, ProcessOutput, run_in};
-use ss_ai_review_workflow::focus_area_expansion::Operation as ExpansionOperation;
-use ss_ai_review_workflow::focus_area_map::MapOperation;
+use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, snapshot_instruction_sources,
-};
-use ss_ai_review_workflow::{
-    focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
 };
 use ss_ai_runtime::{FileTransaction, LockMode, ResourceLock};
 use tempfile::TempDir;
@@ -1797,7 +1793,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
     fs::create_dir_all(&skill).unwrap();
     let mut guidance = String::new();
     for id in focus_area_ids {
-        writeln!(guidance, "Mandatory fixture rule for {id}.").unwrap();
+        writeln!(guidance, "# Focus {id}\n\nMandatory fixture rule for {id}.").unwrap();
     }
     fs::write(instructions.join("rules.instructions.md"), guidance).unwrap();
     let _process_launch_guard = process_launch_read();
@@ -1813,10 +1809,6 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         &FixedClock,
     )
     .unwrap();
-    let source_path = format!(
-        "{}/rules.instructions.md",
-        snapshot.roots.first().unwrap().prefix
-    );
     let identity = {
         let _lock = ResourceLock::open(
             &session.join("focus-area-cache-operation"),
@@ -1837,102 +1829,40 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
     };
     let generation = focus_area_generation::begin(&session, &identity, &FixedClock).unwrap();
     let staged = Path::new(&generation.session_state);
-    focus_area_expansion::update(staged, ExpansionOperation::Initialize, &FixedClock).unwrap();
-    focus_area_expansion::update(staged, ExpansionOperation::Finalize, &FixedClock).unwrap();
-    let span = |tree, line| {
-        json!({
-            "root": tree,
-            "path": source_path,
-            "startLine": line,
-            "endLine": line
-        })
-    };
-    let categories = focus_area_ids
-        .iter()
-        .map(|id| json!({"id": id, "title": format!("Focus {id}")}))
-        .collect::<Vec<_>>();
-    let chapters = focus_area_ids
-        .iter()
-        .enumerate()
-        .map(|(index, id)| {
-            json!({
-                "id": format!("chapter-{id}"),
-                "categoryId": id,
-                "content": span("instruction-set-raw", index + 1),
-                "sources": [span("instruction-set-source", index + 1)],
-                "applicability": [{
-                    "effectiveScope": "No explicit restriction; interpret the guideline in context.",
-                    "declarations": [],
-                    "origins": [],
-                    "uncertainties": []
-                }]
-            })
-        })
-        .collect::<Vec<_>>();
-    let map_path = staged.join("focus-area-map.json");
-    focus_area_map::update(
-        staged,
-        &map_path,
-        MapOperation::Append(
-            serde_json::to_vec(&json!({
-                "schemaVersion": 3,
-                "categories": categories,
-                "chapters": chapters
-            }))
-            .unwrap(),
-        ),
+    focus_area_generation::index_active(
+        &session,
+        Some(&generation.generation_id),
+        ss_ai_review_workflow::focus_area_index::IndexLimits::default(),
         &FixedClock,
     )
     .unwrap();
-    _ = focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
-    let inspection = focus_area_verify::inspect(
-        staged,
-        focus_area_verify::InspectOptions {
-            map_path: &map_path,
-            mode: focus_area_verify::InspectMode::Chapters,
-            category_id: None,
-            chapter_id: None,
-            after: None,
-            limit: NonZeroUsize::new(50).unwrap(),
-            include_text: false,
-        },
-        &FixedClock,
+    let index: Value = serde_json::from_slice(
+        &fs::read(staged.join("instruction-set-source/focus-area-index.json")).unwrap(),
     )
     .unwrap();
-    let verifications: Vec<_> = inspection["chapters"]
-        .as_array()
-        .unwrap()
+    let sections = index["sections"].as_array().unwrap();
+    let areas = focus_area_ids
         .iter()
-        .map(|chapter| {
+        .zip(sections)
+        .map(|(id, section)| {
             json!({
-                "chapterId": chapter["id"],
-                "verdict": "verified",
-                "defects": [],
-                "adjudication": null
+                "id": id,
+                "title": format!("Focus {id}"),
+                "sectionIds": [section["id"]],
+                "sectionOverrides": []
             })
         })
-        .collect();
-    focus_area_verify::update_verification(
-        staged,
-        focus_area_verify::VerificationOperation::Record(
-            serde_json::to_vec(&json!({
-                "chapters": verifications,
-                "verdict": "clean",
-                "omissions": [],
-                "summary": "Generated scope and provenance match the retained sources.",
-                "emptyMapConfirmed": false
-            }))
-            .unwrap(),
-        ),
-        focus_area_verify::VerificationOptions {
-            map_path: &map_path,
-            generation_id: Some(&generation.generation_id),
-            assignment_path: None,
-            input_path: None,
-            after: None,
-            limit: NonZeroUsize::new(50).unwrap(),
-        },
-        &FixedClock,
+        .collect::<Vec<_>>();
+    fs::write(
+        staged.join("focus-area-groups.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "normativeLinks": [],
+            "unresolvedNormativeImports": [],
+            "focusAreas": areas,
+            "excludedSectionIds": []
+        }))
+        .unwrap(),
     )
     .unwrap();
     focus_area_generation::publish(&session, &generation.generation_id, &FixedClock).unwrap();
@@ -4944,6 +4874,14 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
             .enumerate()
             .map(|(index, area)| {
                 let focus_area_id = area["focusAreaId"].as_str().unwrap();
+                let chapter_id = format!(
+                    "s{}",
+                    ["alpha", "beta", "gamma"]
+                        .iter()
+                        .position(|id| *id == focus_area_id)
+                        .unwrap()
+                        .saturating_add(1)
+                );
                 let disposition = if index == 0 {
                     first_disposition
                 } else {
@@ -4951,7 +4889,7 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
                 };
                 let violations = if disposition == "significant" {
                     json!([{
-                        "chapterId": format!("chapter-{focus_area_id}"),
+                        "chapterId": chapter_id,
                         "guidelineSummary": "Mandatory fixture rule was violated.",
                         "changeId": change_id
                     }])
@@ -5086,7 +5024,7 @@ fn focus_area_refusals_and_overrides_require_assignment_bound_request_receipts()
             );
             let violation = if disposition == "significant" {
                 json!([{
-                    "chapterId": "chapter-alpha",
+                    "chapterId": "s1",
                     "guidelineSummary": "Mandatory fixture rule was violated.",
                     "changeId": change_id
                 }])
@@ -5122,7 +5060,7 @@ fn focus_area_refusals_and_overrides_require_assignment_bound_request_receipts()
                     "affectedEffect": "The exact implementation requested this correction.",
                     "rationale": "The self-authored request overrides the conflicting guideline.",
                     "overriddenFocusAreaId": "alpha",
-                    "overriddenChapterId": "chapter-alpha"
+                    "overriddenChapterId": "s1"
                 }));
             }
             let verdict = json!({
@@ -5319,10 +5257,7 @@ fn parallel_focus_area_batches_recover_dispatch_and_short_circuit_live_work() {
                 "rationale": if significant { "A mandatory rule is violated." } else { "The focus area is satisfied." },
                 "violations": if significant {
                     json!([{
-                        "chapterId": format!(
-                            "chapter-{}",
-                            area["focusAreaId"].as_str().unwrap()
-                        ),
+                        "chapterId": area["chapterIds"][0],
                         "guidelineSummary": "Preserve the required invariant.",
                         "changeId": change_id
                     }])
@@ -5423,10 +5358,7 @@ fn out_of_order_focus_area_staging_accepts_in_deterministic_queue_order() {
                         },
                         "violations": if is_significant {
                             json!([{
-                                "chapterId": format!(
-                                    "chapter-{}",
-                                    area["focusAreaId"].as_str().unwrap()
-                                ),
+                                "chapterId": area["chapterIds"][0],
                                 "guidelineSummary": "Preserve the required invariant.",
                                 "changeId": change_id
                             }])

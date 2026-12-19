@@ -26,7 +26,7 @@ use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
 
 use crate::audit;
 use crate::findings;
-use crate::focus_area_map;
+use crate::focus_area_render::{FocusAreaCatalog, catalog_area};
 use crate::instruction_sources;
 use crate::review_work;
 
@@ -479,8 +479,20 @@ fn project_manifest(
         let focus_path = reviewer["focusArea"]
             .as_str()
             .ok_or_else(|| invalid("Review manifest lacks focusArea"))?;
-        let focus = read_text(Path::new(focus_path), clock)?;
-        let applicability = focus_area_map::read_applicability(&focus)?;
+        let focus = Path::new(focus_path);
+        _ = read_text(focus, clock)?;
+        let catalog_path = focus
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| invalid("Focus area lacks a publication parent"))?
+            .join("catalog.json");
+        let catalog = FocusAreaCatalog::parse(&fs::read(&catalog_path)?)?;
+        let id = focus
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.strip_prefix("focus-"))
+            .ok_or_else(|| invalid("Review focus area has an invalid filename"))?;
+        let applicability = Some(serde_json::to_value(catalog_area(&catalog, id)?)?);
         let sources = applicability
             .as_ref()
             .map(|value| project_sources(value, snapshot))
@@ -562,106 +574,25 @@ fn project_manifest(
 /// Resolves validated applicability spans into original source provenance.
 fn project_sources(
     applicability: &Value,
-    snapshot: Option<&instruction_sources::InstructionSourceSnapshot>,
+    _snapshot: Option<&instruction_sources::InstructionSourceSnapshot>,
 ) -> Result<Vec<Value>, AppError> {
     let mut sources = Vec::new();
-    for chapter in applicability["chapters"]
+    for span in applicability["sectionIds"]
         .as_array()
-        .ok_or_else(|| invalid("Applicability map lacks chapters"))?
+        .ok_or_else(|| invalid("Applicability record lacks sections"))?
     {
-        let chapter_id = chapter["id"]
+        let chapter_id = span
             .as_str()
-            .ok_or_else(|| invalid("Applicability chapter lacks id"))?;
-        for span in chapter["sources"]
+            .ok_or_else(|| invalid("Applicability section lacks id"))?;
+        let source = applicability["applicability"]
             .as_array()
-            .ok_or_else(|| invalid("Applicability chapter lacks sources"))?
-        {
-            let root = span["root"]
-                .as_str()
-                .ok_or_else(|| invalid("Applicability source lacks root"))?;
-            let snapshot_path = span["path"]
-                .as_str()
-                .ok_or_else(|| invalid("Applicability source lacks path"))?
-                .replace('\\', "/");
-            if snapshot_path
-                .split(['/', '\\'])
-                .any(|segment| segment.is_empty() || segment == "." || segment == "..")
-                || Path::new(&snapshot_path).is_absolute()
-                || Path::new(&snapshot_path)
-                    .components()
-                    .any(|component| !matches!(component, Component::Normal(_)))
-            {
-                return Err(invalid("Applicability source path escapes its root"));
-            }
-            let source = if root == "instruction-set-raw" {
-                json!({
-                    "root": root,
-                    "snapshotPath": snapshot_path,
-                    "chapterId": chapter_id,
-                    "startLine": span["startLine"],
-                    "endLine": span["endLine"],
-                    "kind": "expanded-reference",
-                    "originalPath": null,
-                    "provenance": "unresolved"
-                })
-            } else if snapshot_path == "skill/focus-areas.md" {
-                json!({
-                    "root": root,
-                    "snapshotPath": snapshot_path,
-                    "chapterId": chapter_id,
-                    "startLine": span["startLine"],
-                    "endLine": span["endLine"],
-                    "kind": "skill",
-                    "originalPath": null,
-                    "provenance": "skill"
-                })
-            } else {
-                let kind = if snapshot_path.starts_with("external/") {
-                    "external"
-                } else if snapshot_path.starts_with("review-repository/") {
-                    "review-repository"
-                } else {
-                    return Err(invalid("Unknown instruction source namespace"));
-                };
-                let original = snapshot.and_then(|snapshot| {
-                    let configured = snapshot
-                        .roots
-                        .iter()
-                        .find(|root| {
-                            snapshot_path == root.prefix
-                                || snapshot_path
-                                    .strip_prefix(&root.prefix)
-                                    .is_some_and(|suffix| suffix.starts_with('/'))
-                        })
-                        .or_else(|| {
-                            snapshot.repository_root.as_ref().filter(|root| {
-                                snapshot_path == root.prefix
-                                    || snapshot_path
-                                        .strip_prefix(&root.prefix)
-                                        .is_some_and(|suffix| suffix.starts_with('/'))
-                            })
-                        });
-                    configured.map(|root| {
-                        let suffix = snapshot_path
-                            .strip_prefix(&root.prefix)
-                            .unwrap_or_default()
-                            .trim_start_matches('/');
-                        PathBuf::from(&root.path).join(suffix)
-                    })
-                });
-                let resolved = original.is_some();
-                json!({
-                    "root": root,
-                    "snapshotPath": snapshot_path,
-                    "chapterId": chapter_id,
-                    "startLine": span["startLine"],
-                    "endLine": span["endLine"],
-                    "kind": kind,
-                    "originalPath": original.map(|path| path.to_string_lossy().into_owned()),
-                    "provenance": if resolved { "resolved" } else { "unresolved" }
-                })
-            };
-            sources.push(source);
+            .and_then(|items| items.iter().find(|item| item["sectionId"] == chapter_id));
+        if let Some(source) = source {
+            sources.push(json!({
+                "chapterId": chapter_id,
+                "alternativeChain": source["alternativeChain"],
+                "provenance": "indexed"
+            }));
         }
     }
     Ok(sources)

@@ -15,14 +15,11 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::json;
 use ss_ai_review_workflow::focus_area_generation::active_preparation_identity;
-use ss_ai_review_workflow::focus_area_map::MapOperation as NativeMapOperation;
-use ss_ai_review_workflow::focus_area_source::decode_text;
 use ss_ai_review_workflow::{
     anchors, approved, audit, classification_shards, completion, dispatch_ledger, file_inventory,
-    findings, focus_area_expansion, focus_area_generation, focus_area_leaf, focus_area_map,
-    focus_area_skeleton, focus_area_verify, focus_cache, instruction_sources, learning,
-    learning_summary, markdown, markdown_preparation, proactor, report_html, report_tools,
-    review_filter, review_work, source_checkout, worker_input, workflow_plan,
+    findings, focus_area_generation, focus_cache, instruction_sources, learning, learning_summary,
+    markdown, markdown_preparation, proactor, report_html, report_tools, review_filter,
+    review_work, source_checkout, worker_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -51,8 +48,6 @@ enum WorkflowCommand {
     #[command(flatten)]
     FocusCache(Box<FocusCacheCommand>),
     #[command(flatten)]
-    FocusPreparationTransactions(Box<FocusPreparationTransactionsCommand>),
-    #[command(flatten)]
     FocusPreparationArtifacts(Box<FocusPreparationArtifactsCommand>),
     #[command(flatten)]
     ReviewSource(Box<ReviewSourceCommand>),
@@ -62,8 +57,6 @@ enum WorkflowCommand {
     ReviewExecution(Box<ReviewExecutionCommand>),
     #[command(flatten)]
     ReviewWriteups(Box<ReviewWriteupsCommand>),
-    #[command(flatten)]
-    FocusAreaLeaf(Box<FocusAreaLeafCommand>),
     #[command(flatten)]
     WorkerPreparation(Box<WorkerPreparationCommand>),
     #[command(flatten)]
@@ -398,8 +391,29 @@ enum FocusCacheCommand {
         #[arg(long)]
         preparation_identity: String,
     },
-    /// Publish the active, verified preparation and its receipt.
-    PublishFocusAreaGeneration {
+    /// Index immutable focus-area sources for direct grouping.
+    IndexFocusAreaSources {
+        /// Path for session state.
+        #[arg(long)]
+        session_state: PathBuf,
+        /// Active generation identifier, when supplied.
+        #[arg(long)]
+        generation_id: Option<String>,
+        /// Maximum imported documents before declaring truncation.
+        #[arg(
+            long,
+            default_value_t = ss_ai_review_workflow::focus_area_index::DEFAULT_MAX_DOCUMENTS
+        )]
+        max_documents: usize,
+        /// Maximum reference depth before declaring truncation.
+        #[arg(
+            long,
+            default_value_t = ss_ai_review_workflow::focus_area_index::DEFAULT_MAX_DEPTH
+        )]
+        max_depth: usize,
+    },
+    /// Validate grouping and publish complete verbatim focus-area artifacts.
+    PublishFocusAreas {
         /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
@@ -421,189 +435,23 @@ enum FocusCacheCommand {
     },
 }
 
-/// Selects focus-area preparation transaction operations.
-#[derive(Debug, Subcommand)]
-enum FocusPreparationTransactionsCommand {
-    /// Reopen the active unpublished generation for late referral recovery.
-    ReopenFocusAreaExpansion {
-        /// Path for session state.
-        #[arg(long)]
-        session_state: PathBuf,
-        /// Optional generation id value.
-        #[arg(long)]
-        generation_id: Option<String>,
-    },
-    /// Maintain the reference-expansion manifest.
-    UpdateFocusAreaExpansion {
-        /// Path for session state.
-        #[arg(long)]
-        session_state: PathBuf,
-        /// Operation value used by this command.
-        #[arg(long, value_enum)]
-        operation: ExpansionOperation,
-        /// Optional path for input path.
-        #[arg(
-            long,
-            required_if_eq_any = [
-                ("operation", "register"),
-                ("operation", "complete"),
-                ("operation", "fail")
-            ]
-        )]
-        input_path: Option<PathBuf>,
-        /// Optional reference id value.
-        #[arg(long)]
-        reference_id: Option<String>,
-    },
-    /// Merge or regroup authored focus-area map contributions.
-    UpdateFocusAreaMap {
-        /// Path for session state.
-        #[arg(long)]
-        session_state: PathBuf,
-        /// Path for path.
-        #[arg(long)]
-        path: PathBuf,
-        /// Operation value used by this command.
-        #[arg(long, value_enum)]
-        operation: MapOperation,
-        /// Optional path for input path.
-        #[arg(
-            long,
-            required_if_eq_any = [
-                ("operation", "append"),
-                ("operation", "replace")
-            ]
-        )]
-        input_path: Option<PathBuf>,
-        /// Optional category id value.
-        #[arg(long, required_if_eq("operation", "regroup"))]
-        category_id: Option<String>,
-        /// Optional new category id value.
-        #[arg(long, required_if_eq("operation", "regroup"))]
-        new_category_id: Option<String>,
-        /// Optional title value.
-        #[arg(long, conflicts_with = "title_path")]
-        title: Option<String>,
-        /// Optional path for title path.
-        #[arg(long, conflicts_with = "title")]
-        title_path: Option<PathBuf>,
-        /// Chapter identities to remove.
-        #[arg(long = "chapter-id", required_if_eq("operation", "remove"))]
-        chapter_ids: Vec<String>,
-        /// Existing chapter identities to remove before a replacement merge.
-        #[arg(long = "remove-chapter-id")]
-        remove_chapter_ids: Vec<String>,
-    },
-    /// Validate a partial or complete focus-area map.
-    ValidateFocusAreaMap {
-        /// Path for session state.
-        #[arg(long)]
-        session_state: PathBuf,
-        /// Path for map path.
-        #[arg(long)]
-        map_path: PathBuf,
-        /// Enables complete behavior.
-        #[arg(long)]
-        complete: bool,
-    },
-}
-
-/// Selects focus-area artifact and instruction snapshot operations.
+/// Selects the retained instruction snapshot operation.
 #[derive(Debug, Subcommand)]
 enum FocusPreparationArtifactsCommand {
-    /// Generate the deterministic source-chapter skeleton.
-    GenerateFocusAreaSkeleton {
-        /// Canonical private generation directory.
-        #[arg(long)]
-        preparation_state: PathBuf,
-    },
-    /// Publish focus-area documents from a complete map.
-    AssembleFocusAreas {
-        /// Path for session state.
-        #[arg(long)]
-        session_state: PathBuf,
-        /// Path for map path.
-        #[arg(long)]
-        map_path: PathBuf,
-    },
-    /// Inspect a preparation map or compare its staged rendered artifacts.
-    InspectFocusAreaMap {
-        /// Path for session state.
-        #[arg(long)]
-        session_state: PathBuf,
-        /// Path for map path.
-        #[arg(long)]
-        map_path: PathBuf,
-        /// Mode value used by this command.
-        #[arg(long, value_enum, default_value_t = InspectMode::Summary)]
-        mode: InspectMode,
-        /// Optional category id value.
-        #[arg(long)]
-        category_id: Option<String>,
-        /// Optional chapter id value.
-        #[arg(long)]
-        chapter_id: Option<String>,
-        /// Optional after value.
-        #[arg(long)]
-        after: Option<String>,
-        /// Limit value used by this command.
-        #[arg(long, default_value = "10")]
-        limit: NonZeroUsize,
-        /// Enables include text behavior.
-        #[arg(long)]
-        include_text: bool,
-    },
-    /// Record or inspect semantic scope verification for a preparation map.
-    UpdateFocusAreaVerification {
-        /// Path for session state.
-        #[arg(long)]
-        session_state: PathBuf,
-        /// Path for map path.
-        #[arg(long)]
-        map_path: PathBuf,
-        /// Operation value used by this command.
-        #[arg(long, value_enum)]
-        operation: VerificationOperation,
-        /// Optional generation id value.
-        #[arg(long)]
-        generation_id: Option<String>,
-        /// Optional path for input path.
-        #[arg(
-            long,
-            required_if_eq("operation", "record"),
-            help = "Verification input JSON; valid only for --operation record"
-        )]
-        input_path: Option<PathBuf>,
-        /// Immutable verification assignment; valid only for --operation record.
-        #[arg(long)]
-        assignment_path: Option<PathBuf>,
-        /// Optional after value.
-        #[arg(long)]
-        after: Option<String>,
-        /// Limit value used by this command.
-        #[arg(long, default_value = "10")]
-        limit: NonZeroUsize,
-    },
     /// Snapshot built-in and user-configured instruction sources.
     SnapshotInstructions {
-        /// Path for session state.
         #[arg(long)]
         session_state: PathBuf,
-        /// Path for skill root.
         #[arg(long)]
         skill_root: PathBuf,
-        /// Optional path for repository root.
         #[arg(long)]
         repository_root: Option<PathBuf>,
-        /// Path for repository instruction.
         #[arg(long)]
         repository_instruction: Vec<PathBuf>,
-        /// Exclude built-in and repository guidance, retaining only configured user instructions.
         #[arg(long)]
         user_instructions_only: bool,
     },
 }
-
 /// Selects authoritative source checkout lifecycle operations.
 #[derive(Debug, Subcommand)]
 enum ReviewSourceCommand {
@@ -1122,157 +970,9 @@ enum ReviewWriteupsCommand {
     },
 }
 
-/// Isolates focus-area leaf parsing from other worker preparation commands.
-///
-/// The separate flattened group keeps Clap's generated command builders below
-/// the bounded stack used for Linux workflow integration tests.
-#[derive(Subcommand)]
-enum FocusAreaLeafCommand {
-    /// Prepare one immutable Phase 1 leaf assignment.
-    PrepareFocusAreaLeaf {
-        #[arg(long, value_enum)]
-        stage: FocusAreaLeafPreparationStage,
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        reference_id: String,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        output_path: PathBuf,
-    },
-    /// Validate one immutable Phase 1 leaf assignment.
-    ValidateFocusAreaLeaf {
-        #[arg(long, value_enum)]
-        stage: FocusAreaLeafValidationStage,
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        assignment_path: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-    },
-    /// Prepare one immutable batch of Phase 1 leaf assignments.
-    PrepareFocusAreaLeafBatch {
-        #[arg(long, value_enum)]
-        stage: FocusAreaLeafBatchStage,
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        assignment_paths_file: Option<PathBuf>,
-        #[arg(long)]
-        map_path: Option<PathBuf>,
-        #[arg(long)]
-        selection_path: Option<PathBuf>,
-    },
-    /// Materialize a bounded nested-dispatch hand-back request.
-    PrepareFocusAreaLeafHandback {
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        batch_manifest_path: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        continuation_gate: Option<String>,
-        #[arg(long)]
-        blocker: String,
-        #[arg(long)]
-        output_path: Option<PathBuf>,
-    },
-    /// Validate a Phase 1 leaf batch and page ready dispatch descriptors.
-    ValidateFocusAreaLeafBatch {
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long, required_unless_present = "handback_path")]
-        batch_manifest_path: Option<PathBuf>,
-        #[arg(long)]
-        handback_path: Option<PathBuf>,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        expected_manifest_sha256: Option<String>,
-        #[arg(long)]
-        after: Option<String>,
-        #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
-        limit: NonZeroUsize,
-        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
-        max_bytes: usize,
-    },
-    /// Record one durable Phase 1 batch ownership transition.
-    RecordFocusAreaLeafDispatch {
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        batch_manifest_path: PathBuf,
-        #[arg(long)]
-        item_id: String,
-        #[arg(long, value_enum)]
-        operation: FocusAreaLeafDispatchOperation,
-        #[arg(long)]
-        dispatch_attempt_token: Option<String>,
-        #[arg(long)]
-        agent_id: Option<String>,
-        #[arg(long, value_enum)]
-        outcome: Option<FocusAreaLeafDispatchOutcome>,
-    },
-    /// Reconcile one drained Phase 1 batch and optionally emit continuation.
-    ReconcileFocusAreaLeafBatch {
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        batch_manifest_path: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        continuation_output_path: Option<PathBuf>,
-    },
-}
-
 /// Selects worker assignment preparation operations.
 #[derive(Subcommand)]
 enum WorkerPreparationCommand {
-    /// Prepare immutable categorization assignments from the active skeleton.
-    PrepareCategorizationShards {
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        after: Option<usize>,
-        #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
-        limit: NonZeroUsize,
-        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
-        max_bytes: usize,
-    },
-    /// Prepare a paged set of scope-verification assignments.
-    PrepareVerificationShards {
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        map_path: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        selection_path: Option<PathBuf>,
-        #[arg(long)]
-        after: Option<String>,
-        #[arg(long, default_value_t = NonZeroUsize::new(16).expect("The page limit is nonzero"))]
-        limit: NonZeroUsize,
-        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
-        max_bytes: usize,
-    },
-    /// Prepare the whole-map verification finalizer assignment.
-    PrepareVerificationFinalizer {
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        map_path: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-    },
     /// Validate a typed Phase 9 proposal presentation.
     ValidateLearningProposals {
         #[arg(long)]
@@ -1544,9 +1244,6 @@ enum WorkerAssignmentCommand {
         /// Optional PR capture supplying links and review context.
         #[arg(long)]
         context_path: Option<PathBuf>,
-        /// Focus-area continuation state; valid only for the focusAreas phase.
-        #[arg(long)]
-        continuation_path: Option<PathBuf>,
         /// Resume an existing review assignment; requires its manifest.
         #[arg(
             long,
@@ -1649,8 +1346,6 @@ enum WorkerPhase {
     References,
     #[value(name = "focusAreas")]
     FocusAreas,
-    #[value(name = "focusAreasStage2")]
-    FocusAreasStage2,
     Overview,
     Filter,
     Review,
@@ -1666,7 +1361,6 @@ impl WorkerPhase {
         match self {
             Self::References => "references",
             Self::FocusAreas => "focusAreas",
-            Self::FocusAreasStage2 => "focusAreasStage2",
             Self::Overview => "overview",
             Self::Filter => "filter",
             Self::Review => "review",
@@ -1698,9 +1392,6 @@ impl RenderDestination {
 impl Debug for WorkerPreparationCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
-            Self::PrepareCategorizationShards { .. } => "PrepareCategorizationShards",
-            Self::PrepareVerificationShards { .. } => "PrepareVerificationShards",
-            Self::PrepareVerificationFinalizer { .. } => "PrepareVerificationFinalizer",
             Self::ValidateLearningProposals { .. } => "ValidateLearningProposals",
             Self::ValidateLearningPlan { .. } => "ValidateLearningPlan",
             Self::BuildLearningPlan { .. } => "BuildLearningPlan",
@@ -1725,116 +1416,6 @@ impl Debug for WorkerAssignmentCommand {
             .field("variant", &"WorkerAssignment")
             .field("phase", phase)
             .finish_non_exhaustive()
-    }
-}
-
-impl Debug for FocusAreaLeafCommand {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let variant = match self {
-            Self::PrepareFocusAreaLeaf { .. } => "PrepareFocusAreaLeaf",
-            Self::ValidateFocusAreaLeaf { .. } => "ValidateFocusAreaLeaf",
-            Self::PrepareFocusAreaLeafBatch { .. } => "PrepareFocusAreaLeafBatch",
-            Self::PrepareFocusAreaLeafHandback { .. } => "PrepareFocusAreaLeafHandback",
-            Self::ValidateFocusAreaLeafBatch { .. } => "ValidateFocusAreaLeafBatch",
-            Self::RecordFocusAreaLeafDispatch { .. } => "RecordFocusAreaLeafDispatch",
-            Self::ReconcileFocusAreaLeafBatch { .. } => "ReconcileFocusAreaLeafBatch",
-        };
-        let mut debug = f.debug_struct(type_name::<Self>());
-        debug.field("variant", &variant);
-        debug.finish_non_exhaustive()
-    }
-}
-
-/// Selects the leaf preparer supported by `prepare-focus-area-leaf`.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum FocusAreaLeafPreparationStage {
-    /// Expand one registered reference.
-    ReferenceExpansion,
-}
-
-/// Selects the leaf validator supported by `validate-focus-area-leaf`.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum FocusAreaLeafValidationStage {
-    /// Validate a source-bound reference-expansion assignment.
-    ReferenceExpansion,
-    /// Validate frozen chapter categorization inputs.
-    ChapterCategorization,
-}
-
-/// Selects a Phase 1 batch stage.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum FocusAreaLeafBatchStage {
-    /// Prepare registered reference expansion assignments.
-    ReferenceExpansion,
-    /// Prepare disjoint source chapter categorization assignments.
-    ChapterCategorization,
-    /// Prepare category-partition verification assignments.
-    ScopeVerificationShard,
-    /// Prepare the one-item whole-map finalizer assignment.
-    ScopeVerificationFinalizer,
-}
-
-impl FocusAreaLeafBatchStage {
-    /// Returns the native stage used by the workflow implementation.
-    fn native(self) -> focus_area_leaf::FocusAreaLeafBatchStage {
-        match self {
-            Self::ReferenceExpansion => {
-                focus_area_leaf::FocusAreaLeafBatchStage::ReferenceExpansion
-            }
-            Self::ChapterCategorization => {
-                focus_area_leaf::FocusAreaLeafBatchStage::ChapterCategorization
-            }
-            Self::ScopeVerificationShard => {
-                focus_area_leaf::FocusAreaLeafBatchStage::ScopeVerificationShard
-            }
-            Self::ScopeVerificationFinalizer => {
-                focus_area_leaf::FocusAreaLeafBatchStage::ScopeVerificationFinalizer
-            }
-        }
-    }
-}
-
-/// Selects a durable batch ownership transition.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum FocusAreaLeafDispatchOperation {
-    /// Claim one pending or retryable failed item.
-    Intent,
-    /// Bind a launched item to its agent identity.
-    Acknowledge,
-    /// Preserve ownership capacity after an ambiguous launch.
-    Uncertain,
-    /// Resolve active or uncertain ownership.
-    Resolve,
-}
-
-impl FocusAreaLeafDispatchOperation {
-    /// Returns the stable command protocol spelling.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Intent => "intent",
-            Self::Acknowledge => "acknowledge",
-            Self::Uncertain => "uncertain",
-            Self::Resolve => "resolve",
-        }
-    }
-}
-
-/// Selects the terminal result of a resolved ownership attempt.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum FocusAreaLeafDispatchOutcome {
-    /// The leaf completed its ownership attempt.
-    Completed,
-    /// The leaf attempt failed.
-    Failed,
-}
-
-impl FocusAreaLeafDispatchOutcome {
-    /// Returns the stable command protocol spelling.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-        }
     }
 }
 
@@ -3123,22 +2704,6 @@ fn run_report(
     }
 }
 
-/// Loads an authored input before handing it to the native transaction.
-fn focus_input(path: Option<PathBuf>, clock: &dyn Clock) -> Result<Vec<u8>, AppError> {
-    let path = path.ok_or_else(|| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Operation requires an input path",
-        )
-    })?;
-    read_bytes(&absolute(path)?, clock)?.ok_or_else(|| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Focus-area input is missing",
-        )
-    })
-}
-
 /// Computes the next atomic advance-review claim size.
 ///
 /// Atomic batch claims remain bounded so the coordinator can launch and bind
@@ -3788,10 +3353,6 @@ where
         },
         WorkflowCommand::Report(command) => run_report_command(*command, process, clock),
         WorkflowCommand::FocusCache(command) => run_focus_cache(*command, clock),
-        WorkflowCommand::FocusPreparationTransactions(command) => {
-            run_focus_preparation_transactions(*command, clock)
-        }
-
         WorkflowCommand::FocusPreparationArtifacts(command) => {
             run_focus_preparation_artifacts(*command, clock)
         }
@@ -3801,7 +3362,6 @@ where
         }
         WorkflowCommand::ReviewExecution(command) => run_review_execution(*command, clock),
         WorkflowCommand::ReviewWriteups(command) => run_review_writeups(*command, clock),
-        WorkflowCommand::FocusAreaLeaf(command) => run_focus_area_leaf(*command, clock),
         WorkflowCommand::WorkerPreparation(command) => run_worker_preparation(*command, clock),
         WorkflowCommand::WorkerUtilities(command) => run_worker_utilities(*command, clock),
         WorkflowCommand::Audit(command) => run_audit(*command, process, clock),
@@ -3855,11 +3415,22 @@ fn run_focus_cache(command: FocusCacheCommand, clock: &dyn Clock) -> Result<Stri
             &preparation_identity,
             clock,
         )?)?),
-        FocusCacheCommand::PublishFocusAreaGeneration { session_state } => {
-            Ok(serde_json::to_string(
-                &focus_area_generation::publish_active(&absolute(session_state)?, clock)?,
-            )?)
-        }
+        FocusCacheCommand::IndexFocusAreaSources {
+            session_state,
+            generation_id,
+            max_documents,
+            max_depth,
+        } => Ok(serde_json::to_string(
+            &focus_area_generation::index_active(
+                &absolute(session_state)?,
+                generation_id.as_deref(),
+                ss_ai_review_workflow::focus_area_index::IndexLimits::new(max_documents, max_depth),
+                clock,
+            )?,
+        )?),
+        FocusCacheCommand::PublishFocusAreas { session_state } => Ok(serde_json::to_string(
+            &focus_area_generation::publish_active(&absolute(session_state)?, clock)?,
+        )?),
         FocusCacheCommand::SaveFocusAreaCache {
             session_state,
             now_utc,
@@ -3881,316 +3452,13 @@ fn run_focus_cache(command: FocusCacheCommand, clock: &dyn Clock) -> Result<Stri
     }
 }
 
-/// Dispatches the `FocusPreparationTransactions` command family on an independent stack frame.
-///
-/// Keeping this frame separate bounds debug-build locals after the CLI graph
-/// has moved each command family's payload onto the heap.
-#[inline(never)]
-fn run_focus_preparation_transactions(
-    command: FocusPreparationTransactionsCommand,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    match command {
-        FocusPreparationTransactionsCommand::ReopenFocusAreaExpansion {
-            session_state,
-            generation_id,
-        } => Ok(serde_json::to_string(
-            &focus_area_generation::reopen_expansion(
-                &absolute(session_state)?,
-                generation_id.as_deref(),
-                clock,
-            )?,
-        )?),
-
-        FocusPreparationTransactionsCommand::UpdateFocusAreaExpansion {
-            session_state,
-            operation,
-            input_path,
-            reference_id,
-        } => {
-            let operation = match operation {
-                ExpansionOperation::Initialize => focus_area_expansion::Operation::Initialize,
-                ExpansionOperation::Register => {
-                    let input = focus_input(input_path, clock)?;
-                    let input = serde_json::from_str::<focus_area_expansion::ReferenceInput>(
-                        &decode_text(&input)?,
-                    )
-                    .map_err(|error| {
-                        caused_by(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Invalid reference input",
-                            error,
-                        )
-                    })?;
-                    focus_area_expansion::Operation::Register(input)
-                }
-                ExpansionOperation::Complete | ExpansionOperation::Fail => {
-                    let input = focus_input(input_path, clock)?;
-                    let input = serde_json::from_str::<focus_area_expansion::ReferenceResult>(
-                        &decode_text(&input)?,
-                    )
-                    .map_err(|error| {
-                        caused_by(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Invalid reference result",
-                            error,
-                        )
-                    })?;
-                    if matches!(operation, ExpansionOperation::Complete) {
-                        focus_area_expansion::Operation::Complete(input)
-                    } else {
-                        focus_area_expansion::Operation::Fail(input)
-                    }
-                }
-                ExpansionOperation::Finalize => focus_area_expansion::Operation::Finalize,
-                ExpansionOperation::Read => {
-                    focus_area_expansion::Operation::Read(reference_id.clone())
-                }
-            };
-            Ok(serde_json::to_string(
-                &focus_area_expansion::update_with_reference(
-                    &absolute(session_state)?,
-                    operation,
-                    reference_id.as_deref(),
-                    clock,
-                )?,
-            )?)
-        }
-
-        FocusPreparationTransactionsCommand::UpdateFocusAreaMap {
-            session_state,
-            path,
-            operation,
-            input_path,
-            category_id,
-            new_category_id,
-            title,
-            title_path,
-            chapter_ids,
-            remove_chapter_ids,
-        } => {
-            let operation = match operation {
-                MapOperation::Empty => {
-                    if input_path.is_some()
-                        || category_id.is_some()
-                        || new_category_id.is_some()
-                        || title.is_some()
-                        || title_path.is_some()
-                        || !chapter_ids.is_empty()
-                        || !remove_chapter_ids.is_empty()
-                    {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Empty map operation cannot include contribution or regroup fields",
-                        ));
-                    }
-                    NativeMapOperation::Empty
-                }
-                MapOperation::Append => {
-                    if category_id.is_some()
-                        || new_category_id.is_some()
-                        || title.is_some()
-                        || title_path.is_some()
-                        || !chapter_ids.is_empty()
-                        || !remove_chapter_ids.is_empty()
-                    {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Append only accepts an input path",
-                        ));
-                    }
-                    NativeMapOperation::Append(focus_input(input_path, clock)?)
-                }
-                MapOperation::Replace => {
-                    if category_id.is_some()
-                        || new_category_id.is_some()
-                        || title.is_some()
-                        || title_path.is_some()
-                        || !chapter_ids.is_empty()
-                    {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Replace only accepts an input path and chapter removals",
-                        ));
-                    }
-                    NativeMapOperation::Replace {
-                        bytes: focus_input(input_path, clock)?,
-                        remove_chapter_ids,
-                    }
-                }
-                MapOperation::Remove => {
-                    if input_path.is_some()
-                        || category_id.is_some()
-                        || new_category_id.is_some()
-                        || title.is_some()
-                        || title_path.is_some()
-                        || !remove_chapter_ids.is_empty()
-                    {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Remove cannot include contribution or regroup fields",
-                        ));
-                    }
-                    NativeMapOperation::Remove { chapter_ids }
-                }
-                MapOperation::Regroup => {
-                    if input_path.is_some()
-                        || !chapter_ids.is_empty()
-                        || !remove_chapter_ids.is_empty()
-                    {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Regroup only accepts category and title fields",
-                        ));
-                    }
-                    NativeMapOperation::Regroup {
-                        category_id: category_id.ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Regroup requires category ID",
-                            )
-                        })?,
-                        new_category_id: new_category_id.ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Regroup requires new category ID",
-                            )
-                        })?,
-                        title: choose_single_line_text(
-                            title,
-                            title_path,
-                            "Regroup requires title",
-                        )?,
-                    }
-                }
-            };
-            Ok(serde_json::to_string(&focus_area_map::update(
-                &absolute(session_state)?,
-                &absolute(path)?,
-                operation,
-                clock,
-            )?)?)
-        }
-
-        FocusPreparationTransactionsCommand::ValidateFocusAreaMap {
-            session_state,
-            map_path,
-            complete,
-        } => Ok(serde_json::to_string(&focus_area_map::validate(
-            &absolute(session_state)?,
-            &absolute(map_path)?,
-            clock,
-            complete,
-        )?)?),
-    }
-}
-
-/// Dispatches the `FocusPreparationArtifacts` command family on an independent stack frame.
-///
-/// Keeping this frame separate bounds debug-build locals after the CLI graph
-/// has moved each command family's payload onto the heap.
+/// Runs the retained immutable instruction snapshot operation.
 #[inline(never)]
 fn run_focus_preparation_artifacts(
     command: FocusPreparationArtifactsCommand,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     match command {
-        FocusPreparationArtifactsCommand::GenerateFocusAreaSkeleton { preparation_state } => {
-            Ok(serde_json::to_string(&focus_area_skeleton::generate(
-                &absolute(preparation_state)?,
-                clock,
-            )?)?)
-        }
-
-        FocusPreparationArtifactsCommand::AssembleFocusAreas {
-            session_state,
-            map_path,
-        } => Ok(serde_json::to_string(&focus_area_map::assemble(
-            &absolute(session_state)?,
-            &absolute(map_path)?,
-            clock,
-        )?)?),
-
-        FocusPreparationArtifactsCommand::InspectFocusAreaMap {
-            session_state,
-            map_path,
-            mode,
-            category_id,
-            chapter_id,
-            after,
-            limit,
-            include_text,
-        } => {
-            let session_state = absolute(session_state)?;
-            let mode = match mode {
-                InspectMode::Summary => focus_area_verify::InspectMode::Summary,
-                InspectMode::Chapters => focus_area_verify::InspectMode::Chapters,
-                InspectMode::Compare => focus_area_verify::InspectMode::Compare,
-            };
-            let value = focus_area_verify::inspect(
-                &session_state,
-                focus_area_verify::InspectOptions {
-                    map_path: &absolute(map_path)?,
-                    mode,
-                    category_id: category_id.as_deref(),
-                    chapter_id: chapter_id.as_deref(),
-                    after: after.as_deref(),
-                    limit,
-                    include_text,
-                },
-                clock,
-            )?;
-            emit_focus_result(&value, &session_state, "inspect-focus-area-map")
-        }
-
-        FocusPreparationArtifactsCommand::UpdateFocusAreaVerification {
-            session_state,
-            map_path,
-            operation,
-            generation_id,
-            input_path,
-            assignment_path,
-            after,
-            limit,
-        } => {
-            let session_state = absolute(session_state)?;
-            if !matches!(operation, VerificationOperation::Record) && input_path.is_some() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Only record verification accepts an input path",
-                ));
-            }
-            if !matches!(operation, VerificationOperation::Record) && assignment_path.is_some() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Only record verification accepts an assignment path",
-                ));
-            }
-            let input_path = input_path.map(absolute).transpose()?;
-            let assignment_path = assignment_path.map(absolute).transpose()?;
-            let operation = match operation {
-                VerificationOperation::Status => focus_area_verify::VerificationOperation::Status,
-                VerificationOperation::Record => focus_area_verify::VerificationOperation::Record(
-                    focus_input(input_path.clone(), clock)?,
-                ),
-                VerificationOperation::Reset => focus_area_verify::VerificationOperation::Reset,
-            };
-            let value = focus_area_verify::update_verification(
-                &session_state,
-                operation,
-                focus_area_verify::VerificationOptions {
-                    map_path: &absolute(map_path)?,
-                    generation_id: generation_id.as_deref(),
-                    assignment_path: assignment_path.as_deref(),
-                    input_path: input_path.as_deref(),
-                    after: after.as_deref(),
-                    limit,
-                },
-                clock,
-            )?;
-            emit_focus_result(&value, &session_state, "update-focus-area-verification")
-        }
-
         FocusPreparationArtifactsCommand::SnapshotInstructions {
             session_state,
             skill_root,
@@ -4211,7 +3479,6 @@ fn run_focus_preparation_artifacts(
                 }
             };
             let repository_root = repository_root.map(absolute).transpose()?;
-            // Validate incomplete selections inside the snapshot transaction.
             let missing_root = PathBuf::new();
             let repository_sources =
                 if repository_root.is_some() || !repository_instruction.is_empty() {
@@ -4236,42 +3503,29 @@ fn run_focus_preparation_artifacts(
                     clock,
                 )?;
             let mut result = serde_json::to_value(snapshot)?;
-            result
-                .as_object_mut()
-                .ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Snapshot result is not an object",
-                    )
-                })?
-                .insert(
-                    "snapshotPath".to_owned(),
-                    json!(
-                        session_state
-                            .join(instruction_sources::SNAPSHOT_RECORD_FILE)
-                            .to_str()
-                            .ok_or_else(|| {
-                                fail(
-                                    ss_ai_runtime::ErrorKind::InvalidInput,
-                                    "Snapshot path is not Unicode",
-                                )
-                            })?
-                    ),
-                );
-            result
-                .as_object_mut()
-                .ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Snapshot result is not an object",
-                    )
-                })?
-                .insert("sourceDigest".to_owned(), json!(source_digest));
+            let object = result.as_object_mut().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Snapshot result is not an object",
+                )
+            })?;
+            object.insert(
+                "snapshotPath".to_owned(),
+                json!(
+                    session_state
+                        .join(instruction_sources::SNAPSHOT_RECORD_FILE)
+                        .to_str()
+                        .ok_or_else(|| fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Snapshot path is not Unicode",
+                        ))?
+                ),
+            );
+            object.insert("sourceDigest".to_owned(), json!(source_digest));
             Ok(serde_json::to_string(&result)?)
         }
     }
 }
-
 /// Dispatches coordinator-owned review-source lifecycle commands.
 #[inline(never)]
 fn run_review_source(
@@ -4881,219 +4135,6 @@ fn run_review_writeups(
     }
 }
 
-/// Dispatches focus-area leaf commands on an independent stack frame.
-///
-/// This boundary keeps the larger leaf payload and its dispatch match separate
-/// from the remaining worker preparation commands on bounded-stack platforms.
-#[inline(never)]
-fn run_focus_area_leaf(
-    command: FocusAreaLeafCommand,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    match command {
-        FocusAreaLeafCommand::PrepareFocusAreaLeaf {
-            stage: FocusAreaLeafPreparationStage::ReferenceExpansion,
-            session_state,
-            reference_id,
-            skill_root,
-            output_path,
-        } => Ok(serde_json::to_string(
-            &focus_area_leaf::prepare_reference_expansion(
-                &focus_area_leaf::PrepareReferenceExpansionOptions {
-                    preparation_state: &absolute(session_state)?,
-                    reference_id: &reference_id,
-                    skill_root: &absolute(skill_root)?,
-                    executable: &absolute(std::env::current_exe()?)?,
-                    output_path: &absolute(output_path)?,
-                },
-                clock,
-            )?,
-        )?),
-        FocusAreaLeafCommand::ValidateFocusAreaLeaf {
-            stage: FocusAreaLeafValidationStage::ReferenceExpansion,
-            session_state,
-            assignment_path,
-            skill_root,
-        } => Ok(serde_json::to_string(
-            &focus_area_leaf::validate_reference_expansion(
-                &absolute(session_state)?,
-                &absolute(assignment_path)?,
-                &absolute(skill_root)?,
-                &absolute(std::env::current_exe()?)?,
-                clock,
-            )?,
-        )?),
-        FocusAreaLeafCommand::ValidateFocusAreaLeaf {
-            stage: FocusAreaLeafValidationStage::ChapterCategorization,
-            session_state,
-            assignment_path,
-            skill_root,
-        } => Ok(serde_json::to_string(
-            &focus_area_leaf::validate_chapter_categorization(
-                &absolute(session_state)?,
-                &absolute(assignment_path)?,
-                &absolute(skill_root)?,
-                &absolute(std::env::current_exe()?)?,
-                clock,
-            )?,
-        )?),
-        FocusAreaLeafCommand::PrepareFocusAreaLeafBatch {
-            stage,
-            session_state,
-            skill_root,
-            assignment_paths_file,
-            map_path,
-            selection_path,
-        } => {
-            let session_state = absolute(session_state)?;
-            let skill_root = absolute(skill_root)?;
-            let assignment_paths_file = assignment_paths_file.map(absolute).transpose()?;
-            let map_path = map_path.map(absolute).transpose()?;
-            let selection_path = selection_path.map(absolute).transpose()?;
-            Ok(serde_json::to_string(
-                &focus_area_leaf::prepare_focus_area_leaf_batch(
-                    &focus_area_leaf::PrepareFocusAreaLeafBatchOptions {
-                        preparation_state: &session_state,
-                        stage: stage.native(),
-                        skill_root: &skill_root,
-                        executable: &absolute(std::env::current_exe()?)?,
-                        assignment_paths_file: assignment_paths_file.as_deref(),
-                        map_path: map_path.as_deref(),
-                        selection_path: selection_path.as_deref(),
-                    },
-                    clock,
-                )?,
-            )?)
-        }
-        FocusAreaLeafCommand::PrepareFocusAreaLeafHandback {
-            session_state,
-            batch_manifest_path,
-            skill_root,
-            continuation_gate,
-            blocker,
-            output_path,
-        } => {
-            let batch_manifest_path = absolute(batch_manifest_path)?;
-            let output_path = output_path.map(absolute).transpose()?.unwrap_or_else(|| {
-                let name = batch_manifest_path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("leaf-batch.manifest.json");
-                let batch_id = name.strip_suffix(".manifest.json").unwrap_or("leaf-batch");
-                batch_manifest_path
-                    .parent()
-                    .unwrap_or_else(|| Path::new(""))
-                    .join(format!("{batch_id}.handback.json"))
-            });
-            Ok(serde_json::to_string(
-                &focus_area_leaf::prepare_focus_area_leaf_handback(
-                    &focus_area_leaf::PrepareFocusAreaLeafHandbackOptions {
-                        preparation_state: &absolute(session_state)?,
-                        batch_manifest_path: &batch_manifest_path,
-                        skill_root: &absolute(skill_root)?,
-                        executable: &absolute(std::env::current_exe()?)?,
-                        continuation_gate: continuation_gate.as_deref(),
-                        blocker: &blocker,
-                        output_path: &output_path,
-                    },
-                    clock,
-                )?,
-            )?)
-        }
-        FocusAreaLeafCommand::ValidateFocusAreaLeafBatch {
-            session_state,
-            batch_manifest_path,
-            handback_path,
-            skill_root,
-            expected_manifest_sha256,
-            after,
-            limit,
-            max_bytes,
-        } => {
-            let session_state = absolute(session_state)?;
-            let skill_root = absolute(skill_root)?;
-            let executable = absolute(std::env::current_exe()?)?;
-            let batch_manifest_path = batch_manifest_path.map(absolute).transpose()?;
-            if let Some(handback_path) = handback_path {
-                Ok(serde_json::to_string(
-                    &focus_area_leaf::validate_focus_area_leaf_batch_from_handback(
-                        &session_state,
-                        &absolute(handback_path)?,
-                        batch_manifest_path.as_deref(),
-                        &skill_root,
-                        &executable,
-                        expected_manifest_sha256.as_deref(),
-                        after.as_deref(),
-                        limit,
-                        max_bytes,
-                        clock,
-                    )?,
-                )?)
-            } else {
-                Ok(serde_json::to_string(
-                    &focus_area_leaf::validate_focus_area_leaf_batch_with_manifest_sha256(
-                        &session_state,
-                        batch_manifest_path.as_deref().ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Batch manifest path is required",
-                            )
-                        })?,
-                        &skill_root,
-                        &executable,
-                        expected_manifest_sha256.as_deref(),
-                        after.as_deref(),
-                        limit,
-                        max_bytes,
-                        clock,
-                    )?,
-                )?)
-            }
-        }
-        FocusAreaLeafCommand::RecordFocusAreaLeafDispatch {
-            session_state,
-            batch_manifest_path,
-            item_id,
-            operation,
-            dispatch_attempt_token,
-            agent_id,
-            outcome,
-        } => Ok(serde_json::to_string(
-            &focus_area_leaf::record_focus_area_leaf_dispatch(
-                &absolute(session_state)?,
-                &absolute(batch_manifest_path)?,
-                &item_id,
-                operation.name(),
-                dispatch_attempt_token.as_deref(),
-                agent_id.as_deref(),
-                outcome.map(FocusAreaLeafDispatchOutcome::name),
-                clock,
-            )?,
-        )?),
-        FocusAreaLeafCommand::ReconcileFocusAreaLeafBatch {
-            session_state,
-            batch_manifest_path,
-            skill_root,
-            continuation_output_path,
-        } => {
-            let session_state = absolute(session_state)?;
-            let batch_manifest_path = absolute(batch_manifest_path)?;
-            let skill_root = absolute(skill_root)?;
-            let continuation_output_path = continuation_output_path.map(absolute).transpose()?;
-            Ok(serde_json::to_string(
-                &focus_area_leaf::reconcile_focus_area_leaf_batch(
-                    &session_state,
-                    &batch_manifest_path,
-                    &skill_root,
-                    &absolute(std::env::current_exe()?)?,
-                    continuation_output_path.as_deref(),
-                    clock,
-                )?,
-            )?)
-        }
-    }
-}
-
 /// Dispatches the `WorkerPreparation` command family on an independent stack frame.
 ///
 /// Keeping this frame separate bounds debug-build locals after the CLI graph
@@ -5104,74 +4145,6 @@ fn run_worker_preparation(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     match command {
-        WorkerPreparationCommand::PrepareCategorizationShards {
-            session_state,
-            skill_root,
-            after,
-            limit,
-            max_bytes,
-        } => {
-            let session_state = absolute(session_state)?;
-            let skill_root = absolute(skill_root)?;
-            let result = focus_area_leaf::prepare_categorization_shards(
-                &focus_area_leaf::PrepareCategorizationShardsOptions {
-                    preparation_state: &session_state,
-                    skill_root: &skill_root,
-                    executable: &absolute(std::env::current_exe()?)?,
-                    after,
-                    limit,
-                    max_bytes,
-                },
-                clock,
-            )?;
-            emit_focus_result(&result, &session_state, "prepare-categorization-shards")
-        }
-
-        WorkerPreparationCommand::PrepareVerificationShards {
-            session_state,
-            map_path,
-            skill_root,
-            selection_path,
-            after,
-            limit,
-            max_bytes,
-        } => {
-            let session_state = absolute(session_state)?;
-            let map_path = absolute(map_path)?;
-            let skill_root = absolute(skill_root)?;
-            let selection_path = selection_path.map(absolute).transpose()?;
-            let result = focus_area_leaf::prepare_verification_shards(
-                &focus_area_leaf::PrepareVerificationShardsOptions {
-                    preparation_state: &session_state,
-                    map_path: &map_path,
-                    skill_root: &skill_root,
-                    executable: &absolute(std::env::current_exe()?)?,
-                    selection_path: selection_path.as_deref(),
-                    after: after.as_deref(),
-                    limit,
-                    max_bytes,
-                },
-                clock,
-            )?;
-            emit_focus_result(&result, &session_state, "prepare-verification-shards")
-        }
-
-        WorkerPreparationCommand::PrepareVerificationFinalizer {
-            session_state,
-            map_path,
-            skill_root,
-        } => Ok(serde_json::to_string(
-            &focus_area_leaf::prepare_verification_finalizer(
-                &focus_area_leaf::PrepareVerificationFinalizerOptions {
-                    preparation_state: &absolute(session_state)?,
-                    map_path: &absolute(map_path)?,
-                    skill_root: &absolute(skill_root)?,
-                    executable: &absolute(std::env::current_exe()?)?,
-                },
-                clock,
-            )?,
-        )?),
-
         WorkerPreparationCommand::ValidateLearningProposals { path } => {
             let path = absolute(path)?;
             let validated = learning::validate_learning_proposals(&path, clock)?;
@@ -5553,7 +4526,6 @@ fn run_worker_assignment(
         cluster_index,
         reviewer_directory,
         context_path,
-        continuation_path,
         resume,
         repository_instructions,
         include_pre_existing,
@@ -5601,7 +4573,6 @@ fn run_worker_assignment(
                 .transpose()?
                 .as_deref(),
             context_path: context_path.as_deref(),
-            continuation_path: continuation_path.as_deref(),
             resume,
             repository_instructions,
             include_pre_existing,
@@ -6382,31 +5353,19 @@ fn choose_text(
     }
 }
 
-/// Reads a single-line field while preserving inline CLI argument bytes.
-fn choose_single_line_text(
-    inline: Option<String>,
-    path: Option<PathBuf>,
-    missing: &'static str,
-) -> Result<String, AppError> {
-    match (inline, path) {
-        (Some(value), None) => Ok(value),
-        (None, Some(path)) => {
-            let value = fs::read_to_string(absolute(path)?)?;
-            Ok(strip_single_line_ending(value))
-        }
-        _ => Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, missing)),
-    }
+/// Uses the caller's timestamp while retaining the ordinary retry wait policy.
+struct FixedTimestampClock<'a> {
+    timestamp: Timestamp,
+    clock: &'a dyn Clock,
 }
 
-/// Removes the one line ending commonly added to a file-backed CLI field.
-fn strip_single_line_ending(value: String) -> String {
-    if let Some(value) = value
-        .strip_suffix("\r\n")
-        .or_else(|| value.strip_suffix('\n'))
-    {
-        value.to_owned()
-    } else {
-        value
+impl Clock for FixedTimestampClock<'_> {
+    fn now(&self) -> Timestamp {
+        self.timestamp
+    }
+
+    fn wait(&self, duration: Duration) -> Result<(), AppError> {
+        self.clock.wait(duration)
     }
 }
 
@@ -6422,31 +5381,6 @@ fn emit_workflow_result(
         )
     })?;
     emit_bounded_json(value, spill_directory, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
-}
-
-/// Emits bounded focus preparation diagnostics beside the private generation.
-fn emit_focus_result(
-    value: &serde_json::Value,
-    session_state: &Path,
-    prefix: &str,
-) -> Result<String, AppError> {
-    emit_bounded_json(value, session_state, prefix, DEFAULT_OUTPUT_BUDGET_BYTES)
-}
-
-/// Uses the caller's timestamp while retaining the ordinary retry wait policy.
-struct FixedTimestampClock<'a> {
-    timestamp: Timestamp,
-    clock: &'a dyn Clock,
-}
-
-impl Clock for FixedTimestampClock<'_> {
-    fn now(&self) -> Timestamp {
-        self.timestamp
-    }
-
-    fn wait(&self, duration: Duration) -> Result<(), AppError> {
-        self.clock.wait(duration)
-    }
 }
 
 #[cfg(test)]

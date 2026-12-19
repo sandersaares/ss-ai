@@ -19,12 +19,9 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::dispatch_ledger::{self, DispatchPool};
 use ss_ai_review_workflow::review_filter::{self, CreateOptions};
@@ -695,7 +692,7 @@ fn creation_snapshots_inputs_and_uses_collision_free_decision_paths() {
             .replace('\\', "/")
             .contains("review-filter/focus-areas/focus-general.md")
     );
-    assert!(catalog.contains("No explicit restriction"));
+    assert!(catalog.contains("None (semantic / unrestricted)"));
     assert!(catalog.contains("Path criteria: None (semantic / unrestricted)"));
 }
 
@@ -778,105 +775,6 @@ impl Drop for EventFinishGuard {
     fn drop(&mut self) {
         _ = self.0.send("finished");
     }
-}
-
-#[test]
-fn catalog_preserves_every_embedded_applicability_alternative() {
-    let workspace = Workspace::new("catalog");
-    let content = "# Rules\n\n## Script contracts\n\nKeep contracts stable.\n\n<!-- ss-review scope metadata -->\n";
-    let span = json!({
-        "root":"instruction-set-raw",
-        "path":"rules.md",
-        "startLine":1,
-        "endLine":1
-    });
-    let alternative = |scope, origin: &str, uncertainty: Option<&str>| {
-        let value = json!({
-            "effectiveScope":scope,
-            "necessaryPathScope":{"base":"scripts","include":["**/*.ps1"]},
-            "declarations":[span],
-            "origins":[origin],
-            "uncertainties": uncertainty.map_or_else(
-                || json!([]),
-                |reason| json!([{"reason":reason,"evidence":[span]}])
-            )
-        });
-        value
-    };
-    let metadata = json!({
-        "schemaVersion":2,
-        "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
-        "map":{
-            "schemaVersion":3,
-            "categories":[{"id":"scripts","title":"Scripts"}],
-            "chapters":[{
-                "id":"script-contracts",
-                "categoryId":"scripts",
-                "content":span,
-                "sources":[span],
-                "applicability":[
-                    alternative("Direct script rules", "direct", None),
-                    alternative("Rules reached through references", "parent -> child", Some("Context may vary"))
-                ]
-            }]
-        }
-    });
-    fs::create_dir_all(workspace.0.join("focus")).unwrap();
-    fs::write(
-        workspace.0.join("focus/focus-scripts.md"),
-        format!(
-            "<!-- ss-review applicability {} -->\n{}",
-            STANDARD.encode(serde_json::to_vec(&metadata).unwrap()),
-            content
-        ),
-    )
-    .unwrap();
-    let source = workspace.write_json(
-        "inventory.json",
-        &json!([{
-            "path":workspace.0.join("script.ps1"),
-            "sizeBytes":1,
-            "change":"modified"
-        }]),
-    );
-    let groups = workspace.write_json(
-        "groups.json",
-        &json!([{
-            "groupId":"scripts",
-            "files":[{
-                "path":workspace.0.join("script.ps1"),
-                "sizeBytes":1,
-                "change":"modified"
-            }]
-        }]),
-    );
-    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
-    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
-    let created = review_filter::create(
-        &CreateOptions {
-            session_state: &workspace.0,
-            scope_path: &workspace.0.join("scope.md"),
-            overview_path: &workspace.0.join("content-overview.md"),
-            inventory_path: &source,
-            file_groups_path: &groups,
-            focus_area_directory: &workspace.0.join("focus"),
-            repository_root: &workspace.0,
-            output_directory: &workspace.0.join("review-filter"),
-            include_pre_existing: false,
-            repository_instructions: false,
-            preparation: None,
-            context_path: None,
-        },
-        &YieldClock,
-    )
-    .unwrap();
-    let catalog = fs::read_to_string(created["catalogPath"].as_str().unwrap()).unwrap();
-    assert!(catalog.contains("Direct script rules"));
-    assert!(catalog.contains("Rules reached through references"));
-    assert!(catalog.contains("scripts: **/*.ps1"));
-    assert!(catalog.contains("parent -> child"));
-    assert!(catalog.contains("Context may vary"));
-    assert!(catalog.contains("Script contracts"));
 }
 
 #[test]
@@ -1430,7 +1328,6 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
             cluster_index: None,
             reviewer_directory: None,
             context_path: None,
-            continuation_path: None,
             resume: false,
             repository_instructions: true,
             include_pre_existing: true,
@@ -1530,7 +1427,6 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
                 cluster_index: None,
                 reviewer_directory: None,
                 context_path: None,
-                continuation_path: None,
                 resume: false,
                 repository_instructions: false,
                 include_pre_existing: true,
@@ -1638,247 +1534,6 @@ fn bom_focus_area_is_valid_for_review_handoff() {
     .unwrap();
     let _: Value =
         serde_json::from_slice(&fs::read(work["manifestPath"].as_str().unwrap()).unwrap()).unwrap();
-}
-
-#[test]
-fn catalog_keeps_mixed_heading_and_headingless_chapters_aligned() {
-    let workspace = Workspace::new("mixed-headings");
-    let content = "# Focus category\n\n\
-        # Level one\n\n<!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nOne.\n\n\
-        ## Level two\n\n<!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nTwo.\n\n\
-        Setext heading\n==============\n\n<!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nThree.\n\n\
-        ## Internal detail\n\nStill part of three.\n\n\
-        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nFour.\n";
-    let span = json!({
-        "root":"instruction-set-raw",
-        "path":"rules.md",
-        "startLine":1,
-        "endLine":1
-    });
-    let chapters: Vec<_> = ["one", "two", "three", "four"]
-        .into_iter()
-        .map(|id| {
-            json!({
-                "id":id,
-                "categoryId":"rules",
-                "content":span,
-                "sources":[span],
-                "applicability":[{
-                    "effectiveScope":"Applicable",
-                    "declarations":[span],
-                    "origins":[],
-                    "uncertainties":[]
-                }]
-            })
-        })
-        .collect();
-    let metadata = json!({
-        "schemaVersion":2,
-        "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
-        "map":{
-            "schemaVersion":3,
-            "categories":[{"id":"rules","title":"Focus category"}],
-            "chapters":chapters
-        }
-    });
-    fs::create_dir_all(workspace.0.join("focus")).unwrap();
-    fs::write(
-        workspace.0.join("focus/focus-rules.md"),
-        format!(
-            "<!-- ss-review applicability {} -->\n{}",
-            STANDARD.encode(serde_json::to_vec(&metadata).unwrap()),
-            content
-        ),
-    )
-    .unwrap();
-    let file = json!({"path":workspace.0.join("rule.rs"),"sizeBytes":1,"change":"modified"});
-    let inventory = workspace.write_json("inventory.json", &json!([file]));
-    let groups = workspace.write_json("groups.json", &json!([{"groupId":"rules","files":[file]}]));
-    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
-    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
-    let result = review_filter::create(
-        &CreateOptions {
-            session_state: &workspace.0,
-            scope_path: &workspace.0.join("scope.md"),
-            overview_path: &workspace.0.join("content-overview.md"),
-            inventory_path: &inventory,
-            file_groups_path: &groups,
-            focus_area_directory: &workspace.0.join("focus"),
-            repository_root: &workspace.0,
-            output_directory: &workspace.0.join("review-filter"),
-            include_pre_existing: false,
-            repository_instructions: false,
-            preparation: None,
-            context_path: None,
-        },
-        &YieldClock,
-    )
-    .unwrap();
-    let catalog = fs::read_to_string(result["catalogPath"].as_str().unwrap()).unwrap();
-    let level_one = catalog.find("### Chapter: Level one").unwrap();
-    let level_two = catalog.find("### Chapter: Level two").unwrap();
-    let setext = catalog.find("### Chapter: Setext heading").unwrap();
-    let headingless = catalog.find("### Chapter: four").unwrap();
-    assert!(level_one < level_two && level_two < setext && setext < headingless);
-}
-
-#[test]
-fn catalog_does_not_reuse_trailing_subheading_for_headingless_chapter() {
-    let workspace = Workspace::new("trailing-subheading");
-    let content = "# Focus category\n\n\
-        ## Chapter one\n\n\
-        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\n\
-        One.\n\n### Subheading\n\n\n\
-        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nTwo.\n";
-    let span = json!({
-        "root":"instruction-set-raw",
-        "path":"rules.md",
-        "startLine":1,
-        "endLine":1
-    });
-    let chapters: Vec<_> = ["one", "two"]
-        .into_iter()
-        .map(|id| {
-            json!({
-                "id":id,
-                "categoryId":"rules",
-                "content":span,
-                "sources":[span],
-                "applicability":[{
-                    "effectiveScope":"Applicable",
-                    "declarations":[span],
-                    "origins":[],
-                    "uncertainties":[]
-                }]
-            })
-        })
-        .collect();
-    let metadata = json!({
-        "schemaVersion":2,
-        "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
-        "map":{
-            "schemaVersion":3,
-            "categories":[{"id":"rules","title":"Focus category"}],
-            "chapters":chapters
-        }
-    });
-    fs::create_dir_all(workspace.0.join("focus")).unwrap();
-    fs::write(
-        workspace.0.join("focus/focus-rules.md"),
-        format!(
-            "<!-- ss-review applicability {} -->\n{}",
-            STANDARD.encode(serde_json::to_vec(&metadata).unwrap()),
-            content
-        ),
-    )
-    .unwrap();
-    let file = json!({"path":workspace.0.join("rule.rs"),"sizeBytes":1,"change":"modified"});
-    let inventory = workspace.write_json("inventory.json", &json!([file]));
-    let groups = workspace.write_json("groups.json", &json!([{"groupId":"rules","files":[file]}]));
-    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
-    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
-    let result = review_filter::create(
-        &CreateOptions {
-            session_state: &workspace.0,
-            scope_path: &workspace.0.join("scope.md"),
-            overview_path: &workspace.0.join("content-overview.md"),
-            inventory_path: &inventory,
-            file_groups_path: &groups,
-            focus_area_directory: &workspace.0.join("focus"),
-            repository_root: &workspace.0,
-            output_directory: &workspace.0.join("review-filter"),
-            include_pre_existing: false,
-            repository_instructions: false,
-            preparation: None,
-            context_path: None,
-        },
-        &YieldClock,
-    )
-    .unwrap();
-    let catalog = fs::read_to_string(result["catalogPath"].as_str().unwrap()).unwrap();
-
-    assert!(catalog.contains("### Chapter: Chapter one"));
-    assert!(catalog.contains("### Chapter: two"));
-    assert!(!catalog.contains("### Chapter: Subheading"));
-}
-
-#[test]
-fn catalog_does_not_reuse_subheading_between_headingless_chapters() {
-    let workspace = Workspace::new("headingless-subheading");
-    let content = "# Focus category\n\n\
-        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\n\
-        One.\n\n### Subheading\n\n\n\
-        <!-- ss-review scope metadata -->\n<!-- end ss-review scope metadata -->\nTwo.\n";
-    let span = json!({
-        "root":"instruction-set-raw",
-        "path":"rules.md",
-        "startLine":1,
-        "endLine":1
-    });
-    let chapters: Vec<_> = ["one", "two"]
-        .into_iter()
-        .map(|id| {
-            json!({
-                "id":id,
-                "categoryId":"rules",
-                "content":span,
-                "sources":[span],
-                "applicability":[{
-                    "effectiveScope":"Applicable",
-                    "declarations":[span],
-                    "origins":[],
-                    "uncertainties":[]
-                }]
-            })
-        })
-        .collect();
-    let metadata = json!({
-        "schemaVersion":2,
-        "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
-        "map":{
-            "schemaVersion":3,
-            "categories":[{"id":"rules","title":"Focus category"}],
-            "chapters":chapters
-        }
-    });
-    fs::create_dir_all(workspace.0.join("focus")).unwrap();
-    fs::write(
-        workspace.0.join("focus/focus-rules.md"),
-        format!(
-            "<!-- ss-review applicability {} -->\n{}",
-            STANDARD.encode(serde_json::to_vec(&metadata).unwrap()),
-            content
-        ),
-    )
-    .unwrap();
-    let file = json!({"path":workspace.0.join("rule.rs"),"sizeBytes":1,"change":"modified"});
-    let inventory = workspace.write_json("inventory.json", &json!([file]));
-    let groups = workspace.write_json("groups.json", &json!([{"groupId":"rules","files":[file]}]));
-    fs::write(workspace.0.join("scope.md"), "# Scope\n").unwrap();
-    fs::write(workspace.0.join("content-overview.md"), "# Overview\n").unwrap();
-    let result = review_filter::create(
-        &CreateOptions {
-            session_state: &workspace.0,
-            scope_path: &workspace.0.join("scope.md"),
-            overview_path: &workspace.0.join("content-overview.md"),
-            inventory_path: &inventory,
-            file_groups_path: &groups,
-            focus_area_directory: &workspace.0.join("focus"),
-            repository_root: &workspace.0,
-            output_directory: &workspace.0.join("review-filter"),
-            include_pre_existing: false,
-            repository_instructions: false,
-            preparation: None,
-            context_path: None,
-        },
-        &YieldClock,
-    )
-    .unwrap();
-    let catalog = fs::read_to_string(result["catalogPath"].as_str().unwrap()).unwrap();
-
-    assert!(catalog.contains("### Chapter: one"));
-    assert!(catalog.contains("### Chapter: two"));
-    assert!(!catalog.contains("### Chapter: Subheading"));
 }
 
 #[test]
@@ -2081,7 +1736,6 @@ fn prepares_filter_groups_and_replaces_the_claim_without_redequeue() {
             cluster_index: None,
             reviewer_directory: None,
             context_path: None,
-            continuation_path: None,
             resume: false,
             repository_instructions: true,
             include_pre_existing: true,
@@ -2158,7 +1812,6 @@ fn assert_direct_filter_assignment_rejected_after_seal(
                 cluster_index: None,
                 reviewer_directory: None,
                 context_path: None,
-                continuation_path: None,
                 resume: false,
                 repository_instructions: true,
                 include_pre_existing: true,

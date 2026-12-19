@@ -1331,38 +1331,12 @@ mod tests {
             complete: true,
         };
         let applicability = |base: &str| {
-            json!({
-                "schemaVersion": 3,
-                "categories": [{"id": "guidance", "title": "Guidance"}],
-                "chapters": [{
-                    "id": "rule",
-                    "categoryId": "guidance",
-                    "content": {
-                        "root": "instruction-set-raw",
-                        "path": "rules.md",
-                        "startLine": 1,
-                        "endLine": 1
-                    },
-                    "sources": [{
-                        "root": "instruction-set-source",
-                        "path": "rules.md",
-                        "startLine": 1,
-                        "endLine": 1
-                    }],
-                    "applicability": [{
-                        "effectiveScope": "Selected files",
-                        "necessaryPathScope": {"base": base, "include": ["**"]},
-                        "declarations": [{
-                            "root": "instruction-set-source",
-                            "path": "rules.md",
-                            "startLine": 1,
-                            "endLine": 1
-                        }],
-                        "origins": [],
-                        "uncertainties": []
-                    }]
-                }]
-            })
+            json!([{
+                "sectionId": "rule",
+                "alternativeChain": [],
+                "necessaryPathScope": {"base": base, "include": ["**"]},
+                "uncertainties": []
+            }])
         };
         let original = VerifiedUserFocusAreas {
             source_digest: "source".to_owned(),
@@ -1411,38 +1385,12 @@ mod tests {
                 file_path: PathBuf::from("fa/p-11111111/focus-areas/focus-guidance.md"),
                 file_sha256: "digest".to_owned(),
                 chapter_ids: vec!["rule".to_owned()],
-                applicability_map: json!({
-                    "schemaVersion": 3,
-                    "categories": [{"id": "guidance", "title": "Guidance"}],
-                    "chapters": [{
-                        "id": "rule",
-                        "categoryId": "guidance",
-                        "content": {
-                            "root": "instruction-set-raw",
-                            "path": "rules.md",
-                            "startLine": 1,
-                            "endLine": 1
-                        },
-                        "sources": [{
-                            "root": "instruction-set-source",
-                            "path": "rules.md",
-                            "startLine": 1,
-                            "endLine": 1
-                        }],
-                        "applicability": [{
-                            "effectiveScope": "All files",
-                            "necessaryPathScope": null,
-                            "declarations": [{
-                                "root": "instruction-set-source",
-                                "path": "rules.md",
-                                "startLine": 1,
-                                "endLine": 1
-                            }],
-                            "origins": [],
-                            "uncertainties": []
-                        }]
-                    }]
-                }),
+                applicability_map: json!([{
+                    "sectionId": "rule",
+                    "alternativeChain": [],
+                    "necessaryPathScope": null,
+                    "uncertainties": []
+                }]),
             }],
         };
         let existing = prepare_binding(&verified, &inventory).unwrap();

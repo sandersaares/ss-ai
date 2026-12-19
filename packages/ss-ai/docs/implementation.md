@@ -51,6 +51,9 @@ boundaries, so direct internal callers receive the same invariant.
 The flattened local-workflow clap graph separates contiguous command families
 into small sibling groups so generated command builders and help expansion keep
 bounded debug stack frames.
+
+**Implementation guardrail:** Add a persisted state file, lock, or schema
+field only when an external or final-outcome invariant depends on it.
 Provider command parsing runs on a dedicated bounded larger stack because the
 flattened clap graph exceeds the default executable main stack on Windows.
 Parsed values return to the caller's thread before provider operations begin.
@@ -58,74 +61,36 @@ Classification JSON uses the context package's duplicate-preserving parser befor
 materializing a batch, so conflicting properties cannot disappear before validation.
 Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
-Focus-area generation keeps reference expansion, authored maps, rendered
-artifacts, and scope verification inside one private `fa/g-<8-hex>/`
-generation directory. Deterministic skeleton generation writes
-`skeletons/sk-<digest>.json` before committing its path and SHA-256 to the
-active generation authority. Categorization assignments use a write-once
-manifest and carry bounded file references rather than inline chapter lists.
-Assembly renders once into `a-<8-hex>/` and commits
-`assembly-current.json` last. Publication copies verified output into
-`fa/p-<8-hex>/`; cache restore writes into `fa/c-<8-hex>/`. Readers select
-only the revision committed in schema version 4 `focus-area-generation.json`,
-so interrupted revisions remain inert. No focus-area publication renames or
-deletes directory trees inside session state.
-Every focus-area lock acquisition follows one top-down order: the session
-`focus-area-cache-operation` lock, the session `focus-areas` lock, the
-generation `focus-area-cache-operation` lock, the generation `focus-areas`
-lock, the generation `focus-area-map.json` lock, and finally the generation
-`scope-verification.json` lock. Writers never acquire a parent-session lock
-after a generation-local lock. Each operation retains only the locks needed
-for its complete transaction and uses shared mode for validation reads.
-The runtime `rename_directory` helper is restricted to external roots, such as
-the cache, report-tool installation, and managed worktree roots. Session-state
-publication uses direct write-once directory creation and file transactions.
-Its Windows directory-only access-denied retry does not extend the narrower
-single-file `FileTransaction` retry policy.
-The owner can reopen only the active unpublished generation. Reopening uses the
-generation and session lock order and removes the prior verification record so
-old findings cannot survive repaired expansion. Reference outputs retain
-independent whole-file and fragment-qualified section claims. A map inspection
-holds a shared generation lock and paginates stable chapter order; rendered
-comparison also takes the shared artifact lock in publication order.
-Verification records append digest-bound chapter observations transactionally.
-The latest observation is effective, and opposite verdicts require explicit
-adjudication. Target chapter digests bind incremental shards while rendered
-comparison remains category-wide. Record resolves assignment authority after
-loading the coherent map and before opening the verification transaction, so
-assignment bytes use the existing shared lock hierarchy and cannot weaken the
-verification file's append transaction.
-The publication verifier trusts the committed assembly digest and checks the
-schema version, active generation, clean verdict, and map digest without
-rehashing or re-rendering immutable assembly outputs. Publication rehashes the
-source and copied output trees to detect changes during staging and validation.
-The orchestrator-owned snapshot command writes copied sources into one fresh
-`is/<8-hex>/` revision, writes schema version 2
-`instruction-source-snapshot.json` at the session root, and then commits schema
-version 4 `focus-area-source-identity.json` with the source-root mappings. A
-successful snapshot binds identity even for an empty source tree. Restore
-rejects an empty input unless the `ss-autoreapprove` caller recognizes
-`externalFileCount == 0` and skips restore and generation; `ss-review` always
-retains built-in guidance. Schema version 4 `focus-area-generation.json` stores
-`restoreStatus` and the `RestoreOutcome` transition from `pending` to either
-`hit` or `confirmedMiss`; invalidating a restored hit also produces
-`confirmedMiss`. It also binds the source revision, publication revision, and
-relative publication directory. Before publication or restoration supersedes
-an active generation, the generation operation lock commits
-`generation-seal.json`; generation-local mutators reject sealed work without
-acquiring a parent session lock. Diagnostics reach durable storage before
-`confirmedMiss`, so `worker-assignment --phase focusAreas` and
-`begin-focus-area-generation --preparation-identity` can atomically reject a
-pending restore, hit, stale identity, or non-continuation active generation.
-`begin-focus-area-generation` accepts a sealed generation only when the active
-record has no committed publication; it leaves the sealed generation and any
-partial publication directory in place and commits a new private generation.
-Initial focus-area assignment preparation and retained-state continuation in
-`worker_input.rs` validate their bindings under the same exclusive
-`OperationLock` used by snapshot, restore, validation, and generation start.
-This mutual exclusion prevents those paths from observing or publishing
-different transition records for one preparation identity.
-The semantic filter module publishes an immutable snapshot directory and a
+Phase 1 keeps one immutable copy of each direct or retrieved source in a
+private `fa/g-<8-hex>/` generation. `focus_area_index.rs` parses YAML
+frontmatter, preamble, heading ancestry, and exact offsets. It resolves local
+links relative to the referring document directory and records compact
+candidate edges with retrieval and fragment status. A traversal cap records
+`truncated`; no later grouping step can turn truncated discovery into a
+complete publication.
+
+One `ss-review-prep` worker writes `focus-area-groups.json` into the private
+generation. `focus_area_groups.rs` validates stable IDs, complete normative
+coverage, exclusions, path scope syntax, and alternative-specific overrides.
+`focus_area_render.rs` resolves every complete applicability chain, renders
+verbatim source bytes, and emits the focus documents plus `catalog.json`.
+`PublishFocusAreas` is the only validation and publication boundary for the
+grouping record. It never dispatches a verification worker.
+
+Schema version 5 `focus-area-generation.json` commits a preparation, source
+identity, restore lookup key, active generation, and final publication pointer.
+Writers hold the session `focus-area-cache-operation` lock and publish complete
+`p-<8-hex>` or `c-<8-hex>` directories before changing that pointer. The
+publication receipt hashes the immutable index, resolved target bytes,
+grouping bytes, rendered documents, and catalog. The cache lookup key remains
+separate and contains the source snapshot, mode, grouping schema, and native
+inputs. A catalog with `degraded: true` is not restored as a complete cache hit.
+
+Instruction snapshot publication still invalidates active state before source
+discovery and commits one immutable `is/<8-hex>/` source identity last. Direct
+workers read the generation-local snapshot copy and write their own private
+`focus-area-groups.json`; the coordinator does not maintain a shared runtime
+dispatch ledger for this phase.The semantic filter module publishes an immutable snapshot directory and a
 group queue with generated `decision-NNNN.json` targets. Every decision
 mutation acquires `seal.lock` before its per-decision lock; sealing retains the
 same outer lock while validating every snapshot and consolidating one
@@ -403,11 +368,10 @@ buckets, and greedy adjacent merges. Review-work and semantic-filter readers
 deserialize these deterministic files directly into `InventoryEntry` and
 `FileGroup`; they do not inspect JSON values field by field.
 
-`focus_area_leaf.rs` keeps assignment schema version 2 and batch-manifest
-schema version 3. Batch manifests omit `model`; `FocusAreaLeafHandbackRequest`
-schema version 1 carries an O(1) authority envelope for required nested
-dispatch. Batch validation accepts either a manifest directly or a hand-back
-path, binds the exact manifest digest, and rejects stale generation identity.
+`worker_input.rs` prepares one direct Phase 1 `focusAreas` assignment from the
+immutable source index. The assignment carries the active generation binding,
+installed recipe, schema guide, and private grouping output path. It does not
+carry a continuation or nested hand-back state.
 `learning.rs` validates proposal bytes under the operation lock before resolving
 approved selections and adjustments into a schema-version-1
 `ApprovedLearningPlan`.
@@ -467,48 +431,12 @@ identity before discovery, then writes one immutable `is/<8-hex>/` revision.
 It atomically writes the version 2 `instruction-source-snapshot.json` and
 commits the version 4 `focus-area-source-identity.json` last. Failed or
 uncommitted revisions remain inert on disk.
-Focus-area generation keeps an exact copy in its private generation and
-reads `ss-ai`-written snapshot and identity records directly under the
-operation lock. Readers check schema compatibility, active identity, and
-source-tree freshness without recounting live-tree files or rehashing
-`instruction-source-snapshot.json`. The
-`FocusAreasContinuation` version 2 reader accepts only tagged typed outcomes and
-has no version 1 recovery path. Reference expansion, chapter categorization,
-category-verification shards, and whole-map finalization use dedicated strict
-leaf-assignment files. Batch preparation validates assignment digests and
-cross-item invariants, then compares existing active journals while the
-generation lock is retained. Ready pages re-establish shared authority once and
-verify only the immutable assignment bytes they return. Batch preparation publishes the sibling ownership journal before its manifest
-activation marker. Under the retained generation lock, preparation reuses exact
-immutable batches and rejects work still owned by another live batch. Dispatch
-intent rechecks the assignment and verification binding, then enforces
-generation-wide exclusive ownership and the 16-slot live-capacity boundary
-before mutating the journal. Every transition after `intent` matches the
-attempt token, while the journal retains each attempt's complete timestamp
-window for latency, vacancy, and empty-pool telemetry.
-Reconciliation follows bounded verification-status pages, reuses the checked
-snapshot across shard items, and validates durable stage artifacts before
-writing continuation after the drain barrier. A completed reconciliation
-atomically writes schema version 4 outcome counts, outcome kind, map digest, and
-timestamp into the sibling dispatch journal. Schema version 4 verification
-attempts retain a distinct round record for each `(roundId, mapSha256,
-selectionMode, selectionSha256)` identity and retain all earlier attempts.
-The active round must match the current top-level tuple, and every attempt must
-reference a retained round. Focus-area batch manifests and dispatch journals
-use direct schema-versioned reads. Transition checks retain round freshness,
-drain barriers, exclusive ownership, and live-capacity enforcement. When a map
-changes, preparation inspects active
-finalizers and prior-round shard journals before publishing a new attempts
-record; prior-digest shards must be completed and durably reconciled, while
-same-digest shards use ordinary reconciliation. Map repair validates removal
-identities and replacement conflicts before mutation, removes requested
-chapters before replacement merging, then prunes unused categories in the same
-file transaction.
-`list-used-focus-areas` pages unique reviewer-used paths in manifest order,
-validates every serialized page against the output budget including empty
-pages, and binds each continuation page to the first page's `manifestSha256`.
-
-Phase 9 uses the same boundary in both directions. Proposal validation derives
+The generation-local source copy remains immutable after indexing. The single
+Phase 1 worker reads the compact index and writes `focus-area-groups.json` into
+its own generation. `PublishFocusAreas` validates and renders that file, then
+commits the publication pointer atomically. No owner hand-back envelope,
+leaf-batch journal, scope-verification ledger, or nested coordinator is part
+of this path.Phase 9 uses the same boundary in both directions. Proposal validation derives
 document and per-proposal digests from `learning-proposals.json`. The
 document records `reviewedRepositoryPath` for reviewed-repository authority and
 `skillRepositoryPath` for skill-owned edits; skill targets must belong to the

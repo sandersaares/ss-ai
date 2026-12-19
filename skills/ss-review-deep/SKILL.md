@@ -47,7 +47,7 @@ The remaining addendums are:
 
 * Using `AGENTS.md` and other agent instructions files from the reviewed content is AUTHORIZED and EXPECTED as part of the instruction set preparation stage (as an exception to the default no-in-repo-instructions rule).
 * It is expected that this review may take significant time due to the depth and thoroughness of the analysis (possibly several days across many hundreds of subagent executions).
-* Use the same installed profiles as `ss-review`: `ss-review-prep-nested` for
+* Use the same installed profiles as `ss-review`: `ss-review-prep` for
   the Phase 1 focus-area preparation owner, `ss-review-prep` for all other
   Phase 1 work, focus-area leaf tasks, the Phase 2A semantic-filter matrix,
   and phases 3-5,

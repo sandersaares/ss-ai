@@ -194,7 +194,7 @@ eligible, the candidate is also discarded.
 If the claim holds, the primary agent hands off to the ordinary `ss-review`
 workflow. It may delegate the whole review only when the destination can
 dispatch and track `ss-review`'s required background runtime task workers
-through the installed `ss-review-prep`, `ss-review-prep-nested`,
+through the installed `ss-review-prep`,
 `ss-review-worker`, and `ss-review-writeup` custom agent profiles and with the
 required model, reasoning-effort, context-tier, and mode settings. The
 destination must also dispatch independent finding writeup tasks and any

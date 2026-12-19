@@ -158,34 +158,16 @@ user-scoped focus-area session for the invocation:
    worker assignment binds the persisted source snapshot and materializes the
    required focus-area guide.
 4. Restore from `~/.copilot/cache/ss-review/focus-areas/v1` and retain the
-   returned `preparationIdentity`. On `Hit`, validate the restored artifacts
-   and skip Stage 2 dispatch only when validation succeeds. On any durable
-   `Miss`, or a confirmed `ValidationFailed` transition, continue to Stage 2.
-5. Create an assignment with `ss-ai workflow worker-assignment
-   --phase focusAreasStage2`, passing the original `FOCUS_AREAS_SESSION`, the
-   fresh worker output directory, authoritative absolute `SKILL_ROOT`, and
-   resolved absolute `ss-ai` executable path through the assignment contract.
-   On initial dispatch, require the assignment's `sourceSnapshotPath` to equal
-   the retained Stage 1 `snapshotPath` and its Stage 1 binding to retain
-   `preparationIdentity`. On replacement dispatch, require
-   `sourceSnapshotPath` to equal the validated continuation's generation-local
-   `sourceSnapshotPath`.
-   Dispatch `ss-review-prep-nested` with the returned `dispatchPrompt` forwarded
-   verbatim, together with the fixed role and bounded execution settings.
-   Retain the immutable `assignmentPath`; never replace the generated prompt
-   with only that path. Its recipes use absolute paths under `SKILL_ROOT`.
-   - On first launch, omit `--continuation-path`. The assignment validates
-     `{{FOCUS_AREAS_SESSION}}/instruction-source-snapshot.json` against the
-     active locked snapshot identity and directs the owner to begin Stage 2
-     with `begin-focus-area-generation --preparation-identity`.
-   - On replacement-owner recovery, pass `--continuation-path` for the retained
-     `FocusAreasContinuation` v2 file. The replacement resumes directly at the
-     persisted `continuationStage` in `preparationState`; it never starts a new
-     generation.
-   - Both launch forms never rerun `snapshot-instructions` or
-     `restore-focus-area-cache`; Stage 1 remains owned by this orchestrator.
-6. Treat failed or degraded reference expansion as incomplete preparation.
-   Do not call `prepare`, approve, or publish a needs-review notice.
+   returned `preparationIdentity`. Accept only a complete cache hit. A degraded
+   entry is a miss and cannot authorize autoreapproval.
+5. On a miss, run `begin-focus-area-generation` and
+   `index-focus-area-sources`. Dispatch one `ss-review-prep` worker with a direct
+   `focusAreas` assignment. Forward its verbatim prompt and retain the private
+   `focus-area-groups.json` path. The worker never dispatches a child, renders
+   source text, or validates its own grouping.
+6. Run `publish-focus-areas` as the sole grouping validation and rendering
+   command. Require `expansionComplete: true`, `degraded: false`, and a
+   user-instructions-only source snapshot before calling `prepare`.
 
 Cached and uncached focus-area preparation remains outside every PR's time
 budget. `prepare` starts a PR's budget only after it has loaded and validated

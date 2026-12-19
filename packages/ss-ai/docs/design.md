@@ -8,6 +8,22 @@ standard bin directory for non-login or non-interactive shells). It owns determi
 service/file transactions. Agents own repository selection, checkout preparation,
 review judgments, and human interaction.
 
+## Outcome integrity and minimal state
+
+Native code enforces outcome invariants: immutable source authority and Git
+comparisons, isolated source checkouts, provider freshness and uncertain-write
+reconciliation, human authority gates, final domain coverage, and bounded
+transport. It does not prove that an LLM read a passage, considered an option,
+or followed an intermediate reasoning step.
+
+Workers read immutable inputs and write local, non-overlapping drafts. A
+coordinator publishes one sealed aggregate from completed drafts. Shared human
+decision journals and provider transactions retain their locks, freshness
+checks, reconciliation, and publication receipts. Source-rewriting provenance,
+per-character reading receipts, mandatory negative-decision logs, shared
+runtime dispatch ledgers, and multi-round LLM self-verification records do not
+carry outcome authority and do not enter persisted state.
+
 ## Validation boundaries
 
 Workflow stages prefer free-form text when they rely on LLM output. Structured
@@ -701,79 +717,44 @@ results.
 ## Semantic review filtering
 
 Review preparation snapshots the scope, overview, inventory, file groups, and
-lossless focus-area applicability guidance before reviewer dispatch. The
-precursor matrix records an explicit decision for every focus area and file
-group. A worker may exclude a group only through its scoped semantic decision,
-and a complete matrix seals into one immutable handoff.
+verbatim focus-area guidance before reviewer dispatch. The precursor matrix
+records an explicit decision for every focus area and file group. A complete
+matrix seals into one immutable handoff.
 
-Focus-area preparation binds reference expansion to one isolated active
-generation. A late normative referral reopens that unpublished generation
-without crossing the generation fence, returns expansion to an unknown state,
-and invalidates the earlier semantic verdict. Fragment-qualified target
-references preserve section-only imports independently from whole-file
-references. Semantic verification uses bounded map and rendered-artifact
-inspection; the verifying worker records chapter observations against exact chapter digests and the current generation.
-Concurrent shard records merge under one generation-wide lock order and retain
-append-only omissions until an independent finalizer explicitly clears them.
-Assignment-backed verification binds every record to the immutable shard or
-finalizer assignment that owns its draft input, including its map digest,
-categories, and target chapter digests. The command rejects stale records after
-repair and requires matching assignment identity instead of accepting an
-arbitrary result path.
-Publication accepts only a clean record with full current chapter coverage, no
-current defects or omissions, and a fresh summary, or an explicitly confirmed
-clean empty map. Observations remain append-only by chapter and observed digest;
-only the latest observation for the current digest is effective.
+Phase 1 snapshots instruction files exactly once and indexes their true YAML
+frontmatter, preamble, heading tree, byte ranges, and line ranges. Each section
+retains an independent parent chain. Native indexing resolves relative links
+from the referring document directory, retrieves each canonical target once,
+and separates document retrieval from fragment selection. A fragment marks only
+the selected heading subtree as reachable; unrelated sibling chapters do not
+enter coverage.
 
-The owning orchestrator completes instruction-source snapshotting and cache
-restore before any generation worker starts. A successful snapshot binds an
-identity even when it contains an empty source tree; cache restore rejects
-empty inputs. `ss-autoreapprove --user-instructions-only` treats
-`externalFileCount == 0` as a verified empty focus-area set and skips restore
-and generation. `ss-review` retains built-in focus-area guidance and therefore
-continues through cache restore. The snapshot record persists `sourceDirectory`,
-`roots`, and optional `repositoryRoot` with the snapshot identity so later
-worker assignment binds to the exact tree.
+One directly dispatched `ss-review-prep` worker classifies normative links,
+records unresolved normative prose imports, groups reachable sections, and
+lists excluded operational sections. The worker never rewrites normative text
+and never emits line-interval provenance. `PublishFocusAreas` validates the
+single `focus-area-groups.json` record, resolves full multi-path inheritance
+chains, renders exact source bytes, and publishes a `catalog.json`. The command
+accounts for every direct or normatively reachable section exactly once.
 
-Focus-area generations use write-once directories beneath `fa/`: active work
-uses `g-<8-hex>`, generated publications use `p-<8-hex>`, and cache restores
-use `c-<8-hex>`. A generation assembles each verified rendering into
-`a-<8-hex>/`. Schema version 4 `focus-area-generation.json` is the only
-readiness authority and commits the active skeleton path and publication
-revision and their paths last.
-Readers ignore uncommitted revisions. Published generation seals prevent late
-generation-local mutations without requiring parent-session locks.
-`create-review-filter` resolves the active publication from `--session-state`;
-callers may supply `--focus-area-directory` only for a standalone copy outside
-the session's `fa/` tree. A published generation with degraded reference
-expansion remains usable for ordinary review; autoreapproval consumers apply
-their stricter complete-expansion requirement.
+Every section carries an applicability alternative for the direct context and
+for each complete normative import chain. A section-wide override cannot
+narrow inherited alternatives. A path-specific override names one complete
+alternative chain. The native catalog keeps a conservative
+`necessaryPathScope` and uncertainties for every alternative. A focus area is
+excluded by changed paths only when every section and alternative has a valid
+scope, has no uncertainty, and no changed path matches any alternative.
 
-Cache restore exposes one durable `RestoreOutcome`: `pending`, `hit`, or
-`confirmedMiss`. A cache-hit validation failure can move `hit` to
-`confirmedMiss`; other transitions do not revive a completed restore.
-Generation requires the confirmed-miss outcome for the exact
-`preparationIdentity` and runs
-`begin-focus-area-generation --preparation-identity`. The command rejects a
-pending restore, a cache hit, a stale identity, an unsealed active generation,
-and a published generation. It supersedes a sealed but unpublished active
-generation so an interrupted publication cannot wedge a new preparation. A
-cache miss or `ValidationFailed` invalidation reaches confirmed-miss state only
-after the diagnostic record is durably written; this ordering prevents a
-worker from generating from an uncommitted restore decision. An initial
-`worker-assignment --phase focusAreas` applies the same confirmed-miss and
-identity gate, while a retained-state owner replacement continues its
-already-active generation.
+Publication is complete only when every normative link resolves, every
+normative fragment matches, unresolved normative imports is empty, and no
+candidate traversal was truncated. `ss-review` accepts a degraded publication
+with a warning. `ss-autoreapprove` requires a complete publication and a
+user-instructions-only snapshot.
 
-Preparation distinguishes a conservative `necessaryPathScope` from a complete
-path-only `pathScope`. Consumers can reject a focus area before queueing only
-when every applicability alternative has an effective necessary path scope and
-no changed path matches it; semantic uncertainty remains conservative. Native
-skeleton preparation extracts true frontmatter and structural preamble,
-preserves substantive headingless guidance as chapters, derives canonical
-unchanged-direct provenance, and partitions categorization into write-once
-assignments. The rendered chapter body and inherited local context are implicit
-evidence; only external or inherited declarations require explicit spans.
+Discovery cache lookup uses the immutable source snapshot, mode, and grouping
+schema. The immutable publication identity separately binds the index, resolved
+reference bytes, grouping record, catalog, and rendered focus files. A degraded
+publication never serves as a complete cache hit for `ss-autoreapprove`.
 
 Review work schema version 4 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes

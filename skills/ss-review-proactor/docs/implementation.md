@@ -7,7 +7,7 @@ preparation, the skill handoff, and human interaction. It may execute the
 handoff directly or delegate the whole `ss-review` invocation only after
 establishing that the destination can dispatch and track all required
 background runtime task workers through the installed `ss-review-prep`,
-`ss-review-prep-nested`, `ss-review-worker`, and `ss-review-writeup` custom
+`ss-review-prep`, `ss-review-worker`, and `ss-review-writeup` custom
 agent profiles and required model, reasoning-effort, context-tier, and mode
 settings. This includes independent finding writeup tasks and Phase 1
 hand-back leaves, but not advance proof of child-native nested-task support.

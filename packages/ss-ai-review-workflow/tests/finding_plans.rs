@@ -19,8 +19,8 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::{
-    findings, focus_area_expansion, focus_area_generation, focus_area_map, focus_area_source,
-    focus_cache, instruction_sources, review_work, worker_input, workflow_plan,
+    findings, focus_area_generation, focus_cache, instruction_sources, review_work, worker_input,
+    workflow_plan,
 };
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, fail};
 use tempfile::{Builder, TempDir};
@@ -1346,19 +1346,8 @@ fn public_records_are_unwind_safe() {
     assert_traits::<findings::InitializationResult>();
     assert_traits::<findings::IndexResult>();
     assert_traits::<findings::ConsolidationResult>();
-    assert_traits::<focus_area_expansion::Referrer>();
-    assert_traits::<focus_area_expansion::ReferenceInput>();
-    assert_traits::<focus_area_expansion::ReferenceResult>();
-    assert_traits::<focus_area_expansion::ReferenceOutput>();
-    assert_traits::<focus_area_expansion::OutputSpan>();
-    assert_traits::<focus_area_expansion::Expansion>();
-    assert_traits::<focus_area_expansion::Operation>();
     assert_traits::<focus_area_generation::Generation>();
     assert_traits::<focus_area_generation::CacheConfig>();
-    assert_traits::<focus_area_map::ValidatedMap>();
-    assert_traits::<focus_area_map::MapOperation>();
-    assert_traits::<focus_area_source::Span>();
-    assert_traits::<focus_area_source::SourceSnapshot>();
     assert_traits::<focus_cache::CacheOptions<'static>>();
     assert_traits::<focus_cache::CacheResult>();
     assert_traits::<focus_cache::ArtifactValidation>();
