@@ -25,7 +25,9 @@ use ss_ai_review_workflow::focus_area_generation::{
     begin, bind_restore_locked, bind_snapshot_locked, invalidate_locked,
     invalidate_snapshot_locked, publish, record_confirmed_miss_locked, reopen_expansion,
 };
-use ss_ai_review_workflow::focus_area_leaf::{self, PrepareVerificationFinalizerOptions};
+use ss_ai_review_workflow::focus_area_leaf::{
+    self, PrepareVerificationFinalizerOptions, ScopeVerificationFinalizerAssignment,
+};
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
 use ss_ai_review_workflow::focus_area_skeleton;
 use ss_ai_review_workflow::focus_area_verify::{
@@ -179,6 +181,8 @@ fn verification_options<'a>(generation_id: &'a str, map_path: &'a Path) -> Verif
     VerificationOptions {
         map_path,
         generation_id: Some(generation_id),
+        assignment_path: None,
+        input_path: None,
         after: None,
         limit: NonZeroUsize::new(50).unwrap(),
     }
@@ -782,7 +786,9 @@ fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
         skill_root: &skill,
         executable: &executable,
     };
-    focus_area_leaf::prepare_verification_finalizer(&finalizer, &SystemClock::default()).unwrap();
+    let finalizer_page =
+        focus_area_leaf::prepare_verification_finalizer(&finalizer, &SystemClock::default())
+            .unwrap();
     let raw_path = preparation.join("instruction-set-raw/guide.md");
     let raw = fs::read(&raw_path).unwrap();
     fs::write(&raw_path, b"# One changed\nFirst.\n# Two\nSecond.\n").unwrap();
@@ -796,16 +802,30 @@ fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
         &SystemClock::default(),
     )
     .unwrap();
-    record(
+    let assignment_path = PathBuf::from(finalizer_page["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationFinalizerAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters": [],
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "The reordered map and staged outputs agree."
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+    update_verification(
         preparation,
-        &generation.generation_id,
-        &map_path,
-        json!({
-            "chapters": [],
-            "verdict": "clean",
-            "omissions": [],
-            "summary": "The reordered map and staged outputs agree."
-        }),
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::MIN,
+        },
+        &SystemClock::default(),
     )
     .unwrap();
     let status = update_verification(

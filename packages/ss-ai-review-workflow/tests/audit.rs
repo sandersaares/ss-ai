@@ -1096,9 +1096,11 @@ fn shard_commit_rejects_history_wide_conflicts() {
             &json!({"findingId":"F-1","decision":"needs-audit","reason":"Current audit reason"}),
             &clock,
         );
+        confirm_shard_terminated(&prepared.manifest, "shard-001", &clock);
         fs::write(
             &prepared.decisions,
             to_vec(&json!({
+                "schemaVersion":1,
                 "decisions":[
                     {
                         "findingId":"F-1",
@@ -1119,17 +1121,20 @@ fn shard_commit_rejects_history_wide_conflicts() {
         .unwrap();
         let before = fs::read(&prepared.decisions).unwrap();
 
+        let error = add_shard_decisions(
+            &prepared.decisions,
+            &prepared.staging,
+            &prepared.manifest,
+            "shard-001",
+            false,
+            "2026-02-01T00:00:00Z",
+            &clock,
+        )
+        .unwrap_err();
         assert!(
-            add_shard_decisions(
-                &prepared.decisions,
-                &prepared.staging,
-                &prepared.manifest,
-                "shard-001",
-                false,
-                "2026-02-01T00:00:00Z",
-                &clock,
-            )
-            .is_err()
+            format!("{error:?}")
+                .contains("Shard decision conflicts with journal history for 'F-1'"),
+            "{error:?}"
         );
         assert_eq!(fs::read(&prepared.decisions).unwrap(), before);
     }

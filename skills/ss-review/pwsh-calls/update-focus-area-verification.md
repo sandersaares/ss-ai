@@ -1,5 +1,5 @@
 ```text
-ss-ai workflow update-focus-area-verification --session-state "{{PREPARATION_STATE}}" --map-path "{{MAP_PATH}}" --operation status|record|reset [--generation-id "{{GENERATION_ID}}"] [--input-path "{{INPUT_PATH}}"] [--after "{{AFTER_CHAPTER_ID}}"] [--limit "{{LIMIT}}"]
+ss-ai workflow update-focus-area-verification --session-state "{{PREPARATION_STATE}}" --map-path "{{MAP_PATH}}" --operation status|record|reset [--generation-id "{{GENERATION_ID}}"] [--input-path "{{INPUT_PATH}}"] [--assignment-path "{{ASSIGNMENT_PATH}}"] [--after "{{AFTER_CHAPTER_ID}}"] [--limit "{{LIMIT}}"]
 ```
 
 | Placeholder | Description |
@@ -8,6 +8,7 @@ ss-ai workflow update-focus-area-verification --session-state "{{PREPARATION_STA
 | `MAP_PATH` | Canonical absolute path to that generation's `focus-area-map.json`. |
 | `GENERATION_ID` | Retained generation identifier for a fenced worker result. |
 | `INPUT_PATH` | JSON input for `record`; omit for `status` and `reset`. |
+| `ASSIGNMENT_PATH` | Immutable shard or finalizer assignment that owns `record`; valid only for `record`. |
 | `AFTER_CHAPTER_ID` | Exact cursor from the preceding status page. |
 | `LIMIT` | Positive remaining-chapter page size; the default is 10. |
 
@@ -86,6 +87,12 @@ and current digest while retaining the canonical
 lock order `OPERATION_LOCK -> focus-areas -> map_path ->
 scope-verification.json`. Concurrent shard results therefore cannot clobber
 one another, and stale digest history remains available for audit.
+Assignment-backed generations bind `record` to the immutable shard or finalizer
+assignment. Pass `--assignment-path` explicitly, or use the assignment's
+`draftInputPath` as `--input-path` for automatic resolution. The native command
+rejects missing or mismatched assignments, assignment paths outside the
+preparation state, stale whole-map or target-chapter digests, chapters outside
+the shard's category scope, and chapter submissions from a finalizer.
 
 Run `status` after every shard drain and repair cycle. Page `remainingChapterIds`
 with `nextAfter` until it is `null`, not until `complete` changes. The response

@@ -44,7 +44,8 @@ decision conflicts before it carries any unmerged finding forward.
 An adjudicator submits an `outcomes`-only draft. Native ingestion derives the
 candidate plan, digest, and assigned `clusterIndices` from the immutable
 assignment and loaded candidate plan, then validates the outcomes in one pass.
-Every outcome must claim only assigned clusters and partition them exactly once.
+Every outcome must claim only assigned clusters, and the outcomes together must
+cover every assigned cluster at least once.
 
 Overlapping candidate clusters remain permitted hypotheses. One reconciled
 merge outcome can list all covered `clusterIndices` when one decision resolves
@@ -56,8 +57,8 @@ findings to `sourceFindingIds`. This prevents one merge outcome from combining
 disjoint candidate clusters. Every `sourceFindingId` belongs to the clusters
 named by that outcome, and merge outcomes do not share source finding IDs. A
 `keep-separate` outcome cannot share a cluster index with another outcome. A
-`merge` outcome cannot merge two or more findings from a cluster marked
-`keep-separate`. When an overlapping cluster belongs in the same merge,
+`merge` outcome cannot consume any finding from a cluster marked `keep-separate`.
+When an overlapping cluster belongs in the same merge,
 reconcile the clusters into one `merge` outcome that covers every relevant
 `clusterIndices` value instead of keeping one cluster separate. Resolve these
 relationships during adjudication; consolidation rejects conflicting or

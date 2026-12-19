@@ -91,7 +91,10 @@ comparison also takes the shared artifact lock in publication order.
 Verification records append digest-bound chapter observations transactionally.
 The latest observation is effective, and opposite verdicts require explicit
 adjudication. Target chapter digests bind incremental shards while rendered
-comparison remains category-wide.
+comparison remains category-wide. Record resolves assignment authority after
+loading the coherent map and before opening the verification transaction, so
+assignment bytes use the existing shared lock hierarchy and cannot weaken the
+verification file's append transaction.
 The publication verifier trusts the committed assembly digest and checks the
 schema version, active generation, clean verdict, and map digest without
 rehashing or re-rendering immutable assembly outputs. Publication rehashes the

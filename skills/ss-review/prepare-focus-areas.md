@@ -441,6 +441,8 @@ semantic re-judging. For every assigned category the leaf:
    verifies that the staged category artifact matches the rendered map.
 3. Records current-digest `verified` or `defect` chapter observations with
    `update-focus-area-verification --operation record`. It uses
+   the immutable `--assignment-path`, or records from that assignment's
+   `draftInputPath`, so a stale result cannot survive a repair. It uses
    `appendOmissions` for omissions. A defect requires non-empty structured
    `defects`; a verified observation requires `defects: []`. It omits `verdict`
    for a neutral shard and

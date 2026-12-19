@@ -715,6 +715,11 @@ references. Semantic verification uses bounded map and rendered-artifact
 inspection; the verifying worker records chapter observations against exact chapter digests and the current generation.
 Concurrent shard records merge under one generation-wide lock order and retain
 append-only omissions until an independent finalizer explicitly clears them.
+Assignment-backed verification binds every record to the immutable shard or
+finalizer assignment that owns its draft input, including its map digest,
+categories, and target chapter digests. The command rejects stale records after
+repair and requires matching assignment identity instead of accepting an
+arbitrary result path.
 Publication accepts only a clean record with full current chapter coverage, no
 current defects or omissions, and a fresh summary, or an explicitly confirmed
 clean empty map. Observations remain append-only by chapter and observed digest;

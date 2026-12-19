@@ -1047,6 +1047,9 @@ inspection, with category, chapter, paging, limit, and optional resolved-text
 selection. `update-focus-area-verification` supports `status`, `record`, and
 `reset`; record merges chapter observations for the active chapter digest and
 can set the whole-map verdict, omissions, summary, and empty-map confirmation.
+In assignment-backed verification generations, record accepts
+`--assignment-path` or resolves the immutable assignment from the canonical
+`--input-path`; stale, unrelated, and out-of-scope results are rejected.
 Parallel shards use `appendOmissions` to retain and
 order-deduplicate additions; `omissions` replaces or clears the complete list.
 Record rejects a bare `needsRepair` submission without a current defect or

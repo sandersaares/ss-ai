@@ -590,29 +590,33 @@ fn overlapping_keep_separate_clusters_allow_a_single_shared_merge_member() {
             {"findingIds":["g1-2","g1-3"]}
         ]}),
     );
-    let plan = workspace.write(
-        "plan.json",
-        &json!({"schemaVersion":2,"outcomes":[
-            {"decision":"keep-separate","clusterIndices":[0],
-                "findingIds":["g1-1","g1-2"],"reason":"Distinct"},
-            {"decision":"merge","clusterIndices":[1],
-                "sourceFindingIds":["g1-2","g1-3"],"findingPath":"merged.json"}
-        ]}),
-    );
-    let output = workspace.path("consolidated.json");
+    let separate = json!({"decision":"keep-separate","clusterIndices":[0],
+        "findingIds":["g1-1","g1-2"],"reason":"Distinct"});
+    let merge = json!({"decision":"merge","clusterIndices":[1],
+        "sourceFindingIds":["g1-2","g1-3"],"findingPath":"merged.json"});
+    for (index, outcomes) in [json!([separate, merge]), json!([merge, separate])]
+        .into_iter()
+        .enumerate()
+    {
+        let plan = workspace.write(
+            &format!("plan-{index}.json"),
+            &json!({"schemaVersion":2,"outcomes":outcomes}),
+        );
+        let output = workspace.path(&format!("consolidated-{index}.json"));
 
-    let result = findings::consolidate_result(
-        &workspace.path("reviewers"),
-        &candidates,
-        &plan,
-        &output,
-        &FixedClock,
-    )
-    .unwrap();
+        let result = findings::consolidate_result(
+            &workspace.path("reviewers"),
+            &candidates,
+            &plan,
+            &output,
+            &FixedClock,
+        )
+        .unwrap();
 
-    assert_eq!(result.finding_count, 2);
-    assert_eq!(result.merged_count, 1);
-    assert_eq!(result.carried_over_count, 1);
+        assert_eq!(result.finding_count, 2);
+        assert_eq!(result.merged_count, 1);
+        assert_eq!(result.carried_over_count, 1);
+    }
 }
 
 /// Multi-cluster merges require pair support and one connected source graph.

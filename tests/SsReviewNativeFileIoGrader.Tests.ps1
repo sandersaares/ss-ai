@@ -37,9 +37,7 @@ BeforeAll {
             assessments = $assessments
             artifactPath = $ArtifactPath
             findingIds = $findingIds
-            pendingFindings = @(
-                $Payload.pendingFindings | ForEach-Object { [string] $_.assessment }
-            )
+            pendingFindings = [string[]] @($Payload.pendingFindings)
         }
         $compact = ConvertTo-Json -InputObject $canonical -Depth 100 -Compress
         $output = [Text.StringBuilder]::new()
@@ -194,7 +192,7 @@ BeforeAll {
                     reason = ''
                 })
                 findingIds = @()
-                pendingFindings = @(@{ assessment = $assessmentText })
+                pendingFindings = @($assessmentText)
             }
             $queue = @{
                 completedGroupIds = @('group-001')

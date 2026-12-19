@@ -610,6 +610,8 @@ fn write_scope_verification(
         VerificationOptions {
             map_path: &map_path,
             generation_id: Some(&generation.generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(50).unwrap(),
         },

@@ -184,14 +184,23 @@ pub(crate) fn validate_merge_cluster_outcome(
                     source_finding_ids: draft.source_finding_ids.clone(),
                     finding_path: draft.finding_path.clone(),
                 });
+                let unique_clusters = draft
+                    .cluster_indices
+                    .iter()
+                    .copied()
+                    .collect::<HashSet<_>>();
+                if unique_clusters.len() != draft.cluster_indices.len() {
+                    return Err(invalid(format!(
+                        "outcomes[{outcome_index}].clusterIndices: merge clusterIndices must be distinct"
+                    )));
+                }
                 for cluster_index in &draft.cluster_indices {
-                    if kept_separate_clusters.contains(cluster_index)
-                        || !merged_clusters.insert(*cluster_index)
-                    {
+                    if kept_separate_clusters.contains(cluster_index) {
                         return Err(invalid(format!(
                             "outcomes[{outcome_index}].clusterIndices: clusterIndex {cluster_index} is claimed more than once"
                         )));
                     }
+                    merged_clusters.insert(*cluster_index);
                 }
                 (outcome, draft.cluster_indices.as_slice())
             }
@@ -202,11 +211,7 @@ pub(crate) fn validate_merge_cluster_outcome(
                     "outcomes[{outcome_index}].clusterIndices: clusterIndex {cluster_index} is not assigned"
                 )));
             }
-            if !claimed_clusters.insert(*cluster_index) {
-                return Err(invalid(format!(
-                    "outcomes[{outcome_index}].clusterIndices: clusterIndex {cluster_index} is duplicated"
-                )));
-            }
+            claimed_clusters.insert(*cluster_index);
         }
         let outcome_findings = selected_clusters
             .iter()

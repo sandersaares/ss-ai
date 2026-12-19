@@ -1927,6 +1927,8 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         focus_area_verify::VerificationOptions {
             map_path: &map_path,
             generation_id: Some(&generation.generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(50).unwrap(),
         },

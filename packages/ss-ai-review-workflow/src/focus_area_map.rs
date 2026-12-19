@@ -1758,7 +1758,11 @@ fn resolve_repair_content(
         let Some(object) = chapter.as_object_mut() else {
             continue;
         };
-        if object.contains_key("content") || object.contains_key("boundaryAdjustment") {
+        if object.contains_key("content")
+            || object
+                .get("boundaryAdjustment")
+                .is_some_and(|value| !value.is_null())
+        {
             continue;
         }
         let Some(chapter_id) = object.get("id").and_then(Value::as_str) else {

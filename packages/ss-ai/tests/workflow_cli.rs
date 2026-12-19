@@ -17,7 +17,12 @@ use serde_json::{Value, json};
 use ss_ai_review_workflow::{
     classification_shards,
     dispatch_ledger::{self, ClaimItem, DispatchBinding, DispatchPool, DispatchState},
-    focus_area_expansion, focus_area_generation, focus_area_map, focus_area_verify,
+    focus_area_expansion, focus_area_generation,
+    focus_area_leaf::{
+        PrepareVerificationShardsOptions, ScopeVerificationShardAssignment,
+        prepare_verification_shards,
+    },
+    focus_area_map, focus_area_verify,
     focus_cache::{self, CacheOptions, CacheResult},
     instruction_sources::{self, InstructionSourceOptions},
     review_filter, review_work, source_checkout, worker_input,
@@ -222,6 +227,157 @@ fn bind_snapshot(session: &Path, clock: &SystemClock) -> String {
         },
     )
     .unwrap()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+fn verification_cli_binds_assignments_and_rejects_non_record_options() {
+    let directory = TempDir::new().unwrap();
+    let session = directory.path();
+    let source = session.join("is/aaaaaaaa");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("guide.md"), "Verify this source.\n").unwrap();
+    let clock = SystemClock::default();
+    let identity = {
+        let _operation = ResourceLock::open(
+            &session.join("focus-area-cache-operation"),
+            LockMode::Exclusive,
+            &clock,
+        )
+        .unwrap();
+        focus_area_generation::invalidate_locked(session, &clock).unwrap();
+        focus_area_generation::invalidate_snapshot_locked(session, &clock).unwrap();
+        bind_snapshot(session, &clock);
+        let identity =
+            focus_area_generation::bind_restore_locked(session, &source, None, &clock).unwrap();
+        focus_area_generation::record_confirmed_miss_locked(session, &identity, &clock).unwrap();
+        identity
+    };
+    let generation = focus_area_generation::begin(session, &identity, &clock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    focus_area_expansion::update(
+        preparation,
+        focus_area_expansion::Operation::Initialize,
+        &clock,
+    )
+    .unwrap();
+    focus_area_expansion::update(
+        preparation,
+        focus_area_expansion::Operation::Finalize,
+        &clock,
+    )
+    .unwrap();
+    let map_path = preparation.join("focus-area-map.json");
+    focus_area_map::update(
+        preparation,
+        &map_path,
+        focus_area_map::MapOperation::Append(
+            serde_json::to_vec(&json!({
+                "schemaVersion":3,
+                "categories":[{"id":"rules","title":"Rules"}],
+                "chapters":[{
+                    "id":"rule",
+                    "categoryId":"rules",
+                    "content":{"root":"instruction-set-raw","path":"guide.md","startLine":1,"endLine":1},
+                    "sources":[{"root":"instruction-set-source","path":"guide.md","startLine":1,"endLine":1}],
+                    "applicability":[{
+                        "effectiveScope":"Verify this source.",
+                        "declarations":[],
+                        "origins":[],
+                        "uncertainties":[]
+                    }]
+                }]
+            }))
+            .unwrap(),
+        ),
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
+    let skill_root =
+        fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"))
+            .unwrap();
+    let executable = Path::new(env!("CARGO_BIN_EXE_ss-ai"));
+    let page = prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: preparation,
+            map_path: &map_path,
+            skill_root: &skill_root,
+            executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    let input_path = PathBuf::from(assignment.draft_input_path);
+    fs::write(
+        &input_path,
+        serde_json::to_vec(&json!({
+            "chapters":[{
+                "chapterId":"rule",
+                "verdict":"verified",
+                "defects":[],
+                "adjudication":null
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    for assignment_option in [true, false] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
+        command
+            .args([
+                "workflow",
+                "update-focus-area-verification",
+                "--session-state",
+            ])
+            .arg(preparation)
+            .arg("--map-path")
+            .arg(&map_path)
+            .args(["--operation", "record", "--generation-id"])
+            .arg(&generation.generation_id)
+            .arg("--input-path")
+            .arg(&input_path);
+        if assignment_option {
+            command.arg("--assignment-path").arg(&assignment_path);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    for operation in ["status", "reset"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args([
+                "workflow",
+                "update-focus-area-verification",
+                "--session-state",
+            ])
+            .arg(preparation)
+            .arg("--map-path")
+            .arg(&map_path)
+            .args(["--operation", operation, "--assignment-path"])
+            .arg(&assignment_path)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).starts_with("invalidInput: "),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 /// Preserves self-review rendering, including empty and policy-sensitive findings.
@@ -468,6 +624,8 @@ fn prepare_published_focus_cache(
         focus_area_verify::VerificationOptions {
             map_path: &map_path,
             generation_id: Some(&generation.generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(50).unwrap(),
         },
@@ -837,6 +995,12 @@ fn batch2_learning_and_verification_commands_round_trip() {
     );
     let shards: Value = serde_json::from_slice(&shard_output.stdout).unwrap();
     assert_eq!(shards["items"].as_array().unwrap().len(), 2);
+    // The next scenario exercises direct empty-map verification in the same
+    // fixture, so discard the preceding immutable shard scenario before changing its map.
+    fs::remove_file(preparation.join("scope-verification-attempts.json")).unwrap();
+    for item in shards["items"].as_array().unwrap() {
+        fs::remove_file(item["assignmentPath"].as_str().unwrap()).unwrap();
+    }
 
     fs::write(
         preparation.join("focus-area-expansion-status.json"),
@@ -864,6 +1028,8 @@ fn batch2_learning_and_verification_commands_round_trip() {
     let verification_options = focus_area_verify::VerificationOptions {
         map_path: &map_path,
         generation_id: Some(&generation.generation_id),
+        assignment_path: None,
+        input_path: None,
         after: None,
         limit: NonZeroUsize::MIN,
     };
@@ -1334,6 +1500,8 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         focus_area_verify::VerificationOptions {
             map_path: &map_path,
             generation_id: Some(&generation.generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(50).unwrap(),
         },

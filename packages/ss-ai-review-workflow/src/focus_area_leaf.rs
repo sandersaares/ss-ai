@@ -31,7 +31,8 @@ use crate::worker_input::{
     ValidatedOutcome,
 };
 
-const SCHEMA_VERSION: u32 = 2;
+/// Schema version shared by immutable focus-area leaf assignments.
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 /// Batch persistence version after profile-owned model selection.
 const BATCH_MANIFEST_SCHEMA_VERSION: u32 = 3;
 /// Version of the bounded nested-dispatch hand-back envelope.
@@ -3853,6 +3854,8 @@ fn reconcile_focus_area_leaf_batch_impl(
                     focus_area_verify::VerificationOptions {
                         map_path: Path::new(&assignment.map_path),
                         generation_id: Some(&assignment.generation_id),
+                        assignment_path: None,
+                        input_path: None,
                         after: None,
                         limit: NonZeroUsize::new(VERIFICATION_STATUS_PAGE_LIMIT)
                             .expect("The verification status page bound is nonzero"),
@@ -4089,6 +4092,8 @@ fn read_verification_snapshot(
             focus_area_verify::VerificationOptions {
                 map_path: &map_path,
                 generation_id: Some(&manifest.generation_id),
+                assignment_path: None,
+                input_path: None,
                 after: after.as_deref(),
                 limit: NonZeroUsize::new(VERIFICATION_STATUS_PAGE_LIMIT)
                     .expect("The verification status page bound is nonzero"),

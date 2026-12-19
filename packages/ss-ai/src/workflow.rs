@@ -574,6 +574,9 @@ enum FocusPreparationArtifactsCommand {
             help = "Verification input JSON; valid only for --operation record"
         )]
         input_path: Option<PathBuf>,
+        /// Immutable verification assignment; valid only for --operation record.
+        #[arg(long)]
+        assignment_path: Option<PathBuf>,
         /// Optional after value.
         #[arg(long)]
         after: Option<String>,
@@ -4141,6 +4144,7 @@ fn run_focus_preparation_artifacts(
             operation,
             generation_id,
             input_path,
+            assignment_path,
             after,
             limit,
         } => {
@@ -4151,10 +4155,18 @@ fn run_focus_preparation_artifacts(
                     "Only record verification accepts an input path",
                 ));
             }
+            if !matches!(operation, VerificationOperation::Record) && assignment_path.is_some() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Only record verification accepts an assignment path",
+                ));
+            }
+            let input_path = input_path.map(absolute).transpose()?;
+            let assignment_path = assignment_path.map(absolute).transpose()?;
             let operation = match operation {
                 VerificationOperation::Status => focus_area_verify::VerificationOperation::Status,
                 VerificationOperation::Record => focus_area_verify::VerificationOperation::Record(
-                    focus_input(input_path, clock)?,
+                    focus_input(input_path.clone(), clock)?,
                 ),
                 VerificationOperation::Reset => focus_area_verify::VerificationOperation::Reset,
             };
@@ -4164,6 +4176,8 @@ fn run_focus_preparation_artifacts(
                 focus_area_verify::VerificationOptions {
                     map_path: &absolute(map_path)?,
                     generation_id: generation_id.as_deref(),
+                    assignment_path: assignment_path.as_deref(),
+                    input_path: input_path.as_deref(),
                     after: after.as_deref(),
                     limit,
                 },

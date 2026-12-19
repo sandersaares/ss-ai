@@ -218,6 +218,8 @@ fn assemble_generation(session: &Path, generation_id: &str) {
         VerificationOptions {
             map_path: &path,
             generation_id: Some(generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(50).unwrap(),
         },
@@ -865,6 +867,36 @@ fn map_repair_resolves_omitted_content_from_the_active_skeleton() {
 }
 
 #[test]
+fn map_repair_resolves_omitted_content_when_boundary_adjustment_is_null() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+
+    let map_path = preparation.join("focus-area-map.json");
+    let mut replacement: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    let expected_content = replacement["chapters"][0]["content"].clone();
+    let chapter = replacement["chapters"][0].as_object_mut().unwrap();
+    chapter.remove("content");
+    chapter.insert("boundaryAdjustment".to_owned(), Value::Null);
+
+    update_map(
+        preparation,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&replacement).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &TestClock,
+    )
+    .unwrap();
+
+    let saved: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    assert_eq!(saved["chapters"][0]["content"], expected_content);
+}
+
+#[test]
 fn publication_rejects_scope_verification_after_rendered_output_mutation() {
     let fixture = Fixture::new();
     let (_, identity) = fixture.prepare_identity();
@@ -983,6 +1015,8 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
         VerificationOptions {
             map_path: &map_path,
             generation_id: Some(&generation.generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(10).unwrap(),
         },
