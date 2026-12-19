@@ -16,7 +16,7 @@ inputs:
 
     Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
     - `list-pending-writeups -ReviewerId r03`
-    - `dispatch-writeup -ReviewerId r03 -WriteupId <id> -Model mai-code-2 -ReasoningEffort medium -ContextTier default`
+    - `dispatch-writeup -ReviewerId r03 -WriteupId <id> -ReasoningEffort medium -ContextTier default`
     - `materialize-writeup -ReviewerId r03 -WriteupId <id>`
     - `validate-review-writeups -ReviewerId r03`
 

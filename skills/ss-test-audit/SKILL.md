@@ -132,49 +132,30 @@ Read [discovery-reconciliation.md](discovery-reconciliation.md) for scanner rule
 # Stage 3: classify assertions in batches
 
 When delegating bounded evidence or classification work, use
-`ss-test-audit-worker` and a coordinator-written file-backed assignment.
-Materialize the assignment under the active audit state and pass only its
-bounded bootstrap identity and path in the runtime prompt. The assignment must
-follow [audit-assignment.schema.json](schemas/audit-assignment.schema.json) and
-use `schemaVersion: 1`, `stateDir` (absolute state-directory path), `auditId`,
-`batchPath` (immutable native `Batch` export), `batchFingerprint`,
-`displayPath`, `contractProfilePath`, `submissionOutputPath`, `skillRoot`,
-`executable`, and `authority` (the bounded role designation):
+`ss-test-audit-worker` and a file-backed assignment produced by
+`ss-ai test-audit prepare-assignment`. Materialize the assignment under the
+active audit state with [Prepare an audit assignment](commands.md#prepare-an-audit-assignment).
+The native command validates the active state, immutable `Batch`, contract
+profile, installed skill root, authority, and all destination paths before it
+atomically publishes the assignment. Its receipt supplies the assignment path
+and SHA-256 digest, so do not author or hash assignment JSON separately.
+
+Select the assignment authority from the worker's bounded role:
 
 - `evidenceOnly`: the worker may gather and return evidence, but must not classify
-  assertions or author a semantic submission.
+  assertions or author a semantic submission. Omit `--submission-output-path`;
+  the native assignment records `submissionOutputPath` as `null`.
 - `semanticClassification`: the worker is explicitly authorized to classify
-  the assigned immutable batch and write the contract-shaped submission.
+  the assigned immutable batch and write the contract-shaped submission. Supply
+  `--submission-output-path`.
 
-Validate the completed assignment with [Validate an audit assignment](commands.md#validate-an-audit-assignment)
-before dispatch, retain its SHA-256 digest, and pass only the assignment path,
-that `assignmentSha256`, expected `auditId`, expected `batchFingerprint`, expected
-`workerAuthority`, and the authoritative paths needed to validate it in the
-minimal runtime bootstrap prompt. The worker independently verifies schema
-validity and an exact digest match on the same bytes, then verifies that the
-assignment's audit ID, batch fingerprint, and authority exactly match the
-trusted bootstrap before reading any named input or writing
-`submissionOutputPath`. A failed producer or consumer validation is an
-input-contract blocker; do not reinterpret the envelope or fall back to inline
-values.
-
-A complete v1 assignment has this shape:
-
-```json
-{
-  "schemaVersion": 1,
-  "stateDir": "C:\\session\\audit-state",
-  "auditId": "0123456789abcdef01234567",
-  "batchPath": "C:\\session\\audit-state\\batch-0001.json",
-  "batchFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "displayPath": "C:\\session\\audit-state\\batch-0001.md",
-  "contractProfilePath": "C:\\session\\audit-state\\contract-profile.json",
-  "submissionOutputPath": "C:\\session\\audit-state\\submission-0001.json",
-  "skillRoot": "C:\\skills\\ss-test-audit",
-  "executable": "C:\\tools\\ss-ai.exe",
-  "authority": "semanticClassification"
-}
-```
+Pass only the assignment path, its `assignmentSha256`, expected `auditId`,
+expected `batchFingerprint`, expected `workerAuthority`, and the authoritative
+paths needed to consume it in the minimal runtime bootstrap prompt. The worker
+parses the assignment directly as the current version, checks the trusted
+bootstrap identity, and then reads the named artifacts. A failed validation is
+an input-contract blocker; do not reinterpret the envelope or fall back to
+inline values.
 
 Preserve explicit `model`, `reasoning_effort`, and `context_tier` spawn
 overrides on every primary or replacement `ss-test-audit-worker` dispatch. Never

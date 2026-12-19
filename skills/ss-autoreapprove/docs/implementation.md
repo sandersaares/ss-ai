@@ -1,5 +1,12 @@
 # Automatic reapproval implementation
 
+The primary agent resolves the complete ordered repository scope and calls
+`ss-ai workflow prepare-repository-schedule` before remote repository work.
+The native command validates supported repository URLs, tenant associations,
+dry-run mode, and the policy file, then atomically publishes the schedule and a
+digest-bound receipt. Consumers deserialize this `ss-ai`-written deterministic
+record directly instead of sending it through `validate-workflow-input`.
+
 Automatic reapproval creates one temporary focus-area session when an inspected
 pull request requires assessment. Stage 1 writes user-scoped instructions into
 one immutable `is/<8-hex>/` revision. The schema version 2

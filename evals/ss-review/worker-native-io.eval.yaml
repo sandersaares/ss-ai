@@ -1,7 +1,7 @@
 name: ss-review-worker-native-io
 description: >
   Reproduce the Phase 2 ss-review worker's native file-reading and payload
-  persistence path with the production gpt-6.2-sol prompt inputs.
+  persistence path with profile-owned production prompt inputs.
 skill: ss-review
 version: '1.0'
 config:
@@ -9,7 +9,7 @@ config:
   timeout_seconds: 600
   parallel: false
   executor: copilot-sdk
-  model: gpt-6.2-sol
+  model: gpt-6.1-terra
   inject_skill_body: false
 metrics:
   - name: pass_rate

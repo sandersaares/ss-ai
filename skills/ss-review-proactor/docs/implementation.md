@@ -21,17 +21,19 @@ revalidation.
 It emits one JSON result and keeps a local journal in session state.
 
 A delegated review returns a complete file-backed user-gate handoff rather
-than question text alone. The delegate writes a strict `proactor-user-prompt`
-file that binds the cycle, decision, validated handoff, and presentation
-digests. The primary agent checks active reservation ownership, presents the
+than question text alone. The delegate calls
+`ss-ai workflow prepare-proactor-prompt`, which binds the cycle, decision,
+active handoff, and presentation digests while registering one pending
+decision. The primary agent checks active reservation ownership, presents the
 exact finding or document material, links, pull request reminder, question, and
-ordered choices, and writes a digest-bound `proactor-user-response`. It relays
-only the validated path and resumes the same review.
+ordered choices, and calls `ss-ai workflow record-proactor-response`. It relays
+only the returned path and resumes the same review. Consumers deserialize
+these `ss-ai`-written envelopes directly instead of re-validating them.
 
 Loop control belongs to the primary agent, not the selection executable.
 The agent repeats stages 1 through 5 by default and runs only one review under
 the user's explicit one-shot instruction. It retains the latest instruction in
-the validated handoff's optional path and derives recovery from cycle-bound
+the materialized handoff's optional path and derives recovery from cycle-bound
 state files through `ss-review`, pauses, and compaction. A request to make the
 current review the last one disables the
 next cycle without interrupting that review or answering its human gates.
@@ -104,7 +106,7 @@ and fresh paths, selection supplies the pull request, and confirmation supplies
 the checkout and established active state. Those stages can create the record
 when no previous active cycle remains; stage 4 and later require an existing
 matching identity. The agent never mixes two cycle roots in a command, worker
-batch, or turn. Stage 4 validates `proactor-handoff.json` and passes only that
+batch, or turn. Stage 4 materializes `proactor-handoff.json` natively and passes only that
 path plus bounded identifiers to the delegated review.
 
 Before final review publication, a resumed cycle runs the read-only

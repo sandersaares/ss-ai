@@ -25,7 +25,7 @@ inputs:
     - `dispatch-worker -ReviewerId <id>`
     - `verify-finding-artifacts -Phase detection`
     - `list-pending-writeups -ReviewerId <id>`
-    - `dispatch-writeup -ReviewerId <id> -WriteupId <id> -Model mai-code-2 -ReasoningEffort medium -ContextTier default`
+    - `dispatch-writeup -ReviewerId <id> -WriteupId <id> -ReasoningEffort medium -ContextTier default`
     - `materialize-writeup -ReviewerId <id> -WriteupId <id>`
     - `verify-finding-artifacts -Phase writeups`
 

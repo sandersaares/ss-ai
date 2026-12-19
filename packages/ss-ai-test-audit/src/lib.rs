@@ -1,6 +1,7 @@
 //! Deterministic inventory and resumable classification support for test audits.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod assignment;
 mod batch;
 mod compare;
 mod coverage;
@@ -12,6 +13,10 @@ mod state;
 mod submission;
 mod viewer;
 
+pub use assignment::{
+    AUDIT_ASSIGNMENT_SCHEMA_VERSION, AuditAssignment, AuditAssignmentAuthority,
+    PrepareAssignmentOptions, PrepareAssignmentResult, prepare_assignment,
+};
 pub use batch::{DEFAULT_BATCH_SIZE, advance, next_batch, record_batch, submit};
 pub use compare::compare;
 pub use inventory::{

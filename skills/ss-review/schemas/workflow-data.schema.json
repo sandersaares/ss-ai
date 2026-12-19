@@ -69,7 +69,7 @@
       "required": ["schemaVersion", "phase", "resume", "sourceRoot", "sourceGeneration", "pinnedCommit", "diagnosticsPath", "contextPath", "documents"],
       "properties": {
         "schemaVersion": { "const": 4 },
-        "phase": { "enum": ["references", "fileGroups", "focusAreas", "focusAreasStage2", "overview", "filter", "review", "autoApprove", "writeup", "adjudicate"] },
+        "phase": { "enum": ["references", "focusAreas", "focusAreasStage2", "overview", "filter", "review", "autoApprove", "writeup", "adjudicate"] },
         "resume": { "type": "boolean" },
         "sourceRoot": { "type": ["string", "null"], "minLength": 1, "pattern": "\\S" },
         "sourceGeneration": { "type": ["integer", "null"], "minimum": 1 },

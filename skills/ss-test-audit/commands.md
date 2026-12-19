@@ -16,67 +16,41 @@ correction, and profile payloads; pass their paths to `ss-ai`. Never generate th
 `Set-Content`, `Out-File`, or `ConvertTo-Json` pipelines. Path placeholders use
 literal single-quoted PowerShell values.
 
-## Validate an audit assignment
+## Prepare an audit assignment
 
-Validate a coordinator-produced worker assignment before dispatch, and
-independently validate the same immutable file before consuming it:
-
-```powershell
-$assignmentPath = '{{AUDIT_ASSIGNMENT_PATH}}'
-$schemaPath = Join-Path '{{SKILL_ROOT}}' 'schemas\audit-assignment.schema.json'
-$assignmentBytes = [IO.File]::ReadAllBytes($assignmentPath)
-$assignmentJson = [Text.Encoding]::UTF8.GetString($assignmentBytes)
-$valid = Test-Json `
-  -Json $assignmentJson `
-  -SchemaFile $schemaPath
-if (-not $valid) {
-    throw "Audit assignment failed schema validation: $assignmentPath"
-}
-$assignmentSha256 = [Convert]::ToHexString(
-  [Security.Cryptography.SHA256]::HashData($assignmentBytes)
-).ToLowerInvariant()
-```
-
-The coordinator stops without dispatching unless schema validation returns
-`true`. It retains the exact `$assignmentSha256` and supplies it with the
-assignment path and the expected `auditId`, `batchFingerprint`, and
-`workerAuthority` in the minimal bootstrap prompt.
-
-Before consuming any path or artifact named by the assignment, the worker
-repeats the validation above for the same bootstrap path and then compares the
-trusted bootstrap values:
+Materialize an immutable worker assignment after exporting its native batch.
+Resolve `ss-ai` as described above and run:
 
 ```powershell
-$assignment = $assignmentJson | ConvertFrom-Json
-
-if (-not [StringComparer]::Ordinal.Equals(
-    $assignmentSha256, '{{ASSIGNMENT_SHA256}}'
-  )) {
-    throw "Audit assignment digest does not match its bootstrap identity."
-}
-if ($assignment.auditId -cne '{{AUDIT_ID}}') {
-    throw 'Audit assignment auditId does not match the bootstrap identity.'
-}
-if ($assignment.batchFingerprint -cne '{{BATCH_FINGERPRINT}}') {
-    throw 'Audit assignment batchFingerprint does not match the bootstrap identity.'
-}
-if ($assignment.authority -cne '{{WORKER_AUTHORITY}}') {
-    throw 'Audit assignment authority does not match the bootstrap authority.'
-}
+ss-ai test-audit prepare-assignment `
+  --state-directory '{{STATE_DIRECTORY}}' `
+  --batch-path '{{BATCH_PATH}}' `
+  --display-path '{{DISPLAY_PATH}}' `
+  --contract-profile-path '{{CONTRACT_PROFILE_PATH}}' `
+  --skill-root '{{SKILL_ROOT}}' `
+  --authority '{{WORKER_AUTHORITY}}' `
+  --submission-output-path '{{SUBMISSION_OUTPUT_PATH}}' `
+  --output-path '{{AUDIT_ASSIGNMENT_PATH}}'
 ```
 
 | Placeholder | Description |
 |-------------|-------------|
-| `AUDIT_ASSIGNMENT_PATH` | Absolute path of the strict v1 audit assignment under the active audit state. |
-| `SKILL_ROOT` | Authoritative absolute installed `ss-test-audit` skill root supplied by the coordinator. |
-| `ASSIGNMENT_SHA256` | Lowercase SHA-256 digest computed by the coordinator and supplied in the trusted worker bootstrap. |
-| `AUDIT_ID` | Bounded audit identity supplied in the trusted worker bootstrap. |
-| `BATCH_FINGERPRINT` | Bounded immutable-batch identity supplied in the trusted worker bootstrap. |
-| `WORKER_AUTHORITY` | Expected bounded `evidenceOnly` or `semanticClassification` authority supplied in the trusted worker bootstrap. |
+| `STATE_DIRECTORY` | Active audit state directory. |
+| `BATCH_PATH` | Immutable JSON path returned by `next-batch`, `advance`, or `submit`. |
+| `DISPLAY_PATH` | Optional display companion path. Omit this argument to use `<BATCH_PATH>.txt`. |
+| `CONTRACT_PROFILE_PATH` | Contract profile path used to initialize the active audit. |
+| `SKILL_ROOT` | Absolute installed `ss-test-audit` skill root. |
+| `WORKER_AUTHORITY` | `evidenceOnly` or `semanticClassification`; camel-case and kebab-case spellings are accepted. |
+| `SUBMISSION_OUTPUT_PATH` | Required for `semanticClassification`; reject and omit for `evidenceOnly`. |
+| `AUDIT_ASSIGNMENT_PATH` | Destination for the immutable v1 assignment. |
 
-The worker rejects on schema failure, digest mismatch, or any identity or
-authority mismatch. Do not reinterpret a valid but different assignment as the
-requested work.
+Stop if the command fails. On success, retain the JSON receipt's
+`assignmentPath`, `assignmentSha256`, `auditId`, `batchFingerprint`, and
+`authority` as the worker's independently trusted bootstrap. The worker parses
+the assignment bytes directly, rejects unsupported versions, verifies those
+bootstrap values, and uses the assignment's `stateDir`, `batchPath`,
+`displayPath`, `contractProfilePath`, `submissionOutputPath`, `skillRoot`, and
+`executable`.
 
 ## Validate a revalidation selection
 

@@ -40,7 +40,7 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 
 | Placeholder | Description |
 | --- | --- |
-| `PHASE` | `references`, `fileGroups`, `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`, `writeup`, or `adjudicate`. |
+| `PHASE` | `references`, `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`, `writeup`, or `adjudicate`. |
 | `SESSION_STATE` | Absolute review session-state directory containing the prepared inputs. |
 | `SCOPE_PATH` | Absolute path to the prose scope document. Required for every phase except `focusAreasStage2`. |
 | `ATTEMPT_DIRECTORY` | New absolute directory for this assignment attempt. Keep previous attempts for recovery. |
@@ -179,13 +179,13 @@ static worker policy. The prompt does not embed the recovery document or
 Phase 1 `focusAreas` tasks.
 
 If a dispatched Phase 1 focus-area owner returns
-`NESTED_TASK_DISPATCH_REQUIRED`, the hand-back has an orchestrator-only
-envelope and ready batch-page prompts. The owning review orchestrator dispatches
-each O(1) verbatim prompt as an `ss-review-prep` child through the bounded
-rolling pool. The envelope binds the batch manifest path and digest plus each
-validated item identity and immutable assignment path. Preserve the envelope's
-exact model, `reasoning_effort: "medium"`, context tier, mode, inputs, output
-validator, retained state, and continuation gate. Prefer
+`NESTED_TASK_DISPATCH_REQUIRED`, consume its native `handbackPath` with
+`pwsh-calls/validate-focus-area-leaf-batch.md`. The owning review orchestrator
+dispatches each ready O(1) prompt as an `ss-review-prep` child through the
+bounded rolling pool. The command binds the batch manifest, active generation,
+identity, digest, ready item, and immutable assignment path. Omit `model`;
+the installed profile owns it. Preserve `reasoning_effort: "medium"`, the
+manifest's context tier, and mode. Prefer
 `mode: "background"`; wait for durable output validation rather than treating
 spawn mode as completion.
 
@@ -239,8 +239,7 @@ or `apply_patch`, using `*** Add File` for a new file) and pass only file paths
 to native commands.
 
 The `workflowData` document contains the common rules from `workflow-data.md`
-and only the phase's canonical data guide: `data-guides/file-groups.md` for
-`fileGroups`, `data-guides/focus-areas.md` for `focusAreas`,
+and only the phase's canonical data guide: `data-guides/focus-areas.md` for `focusAreas`,
 `data-guides/review-coverage.md` for `review`, or the embedded semantic-filter
 decision contract for `filter`. The builder combines their text with normalized
 LF line endings into an attempt-local snapshot; do not reread the source guides

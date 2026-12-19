@@ -168,7 +168,7 @@ switch ($Action) {
         $expectedIds = @($completion.pendingWriteups | ForEach-Object { $_.writeupId })
         if ($ReviewerId -notin @($state.listedReviewerIds) -or
             $WriteupId -notin $expectedIds -or
-            $Model -ne 'mai-code-2' -or
+            -not [string]::IsNullOrEmpty($Model) -or
             $ReasoningEffort -ne 'medium' -or
             $ContextTier -ne 'default') {
             throw "The writeup task was not an exact fresh shard assignment for $key."

@@ -1,15 +1,16 @@
 //! Local test-audit inventory, classification, and reporting commands.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{PathBuf, absolute};
 
 use clap::error::ErrorKind as ClapErrorKind;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use ohno::AppError;
 use ss_ai_runtime::{DEFAULT_OUTPUT_BUDGET_BYTES, Process, caused_by, emit_bounded_json, fail};
 use ss_ai_test_audit::{
-    DEFAULT_BATCH_SIZE, advance, compare, initialize_from_diff_comparison, initialize_from_refs,
-    initialize_with_profile, inspect_assertion, inspect_evidence, next_batch, record_batch,
+    AuditAssignmentAuthority, DEFAULT_BATCH_SIZE, PrepareAssignmentOptions, advance, compare,
+    initialize_from_diff_comparison, initialize_from_refs, initialize_with_profile,
+    inspect_assertion, inspect_evidence, next_batch, prepare_assignment, record_batch,
     reinitialize, report_with_review, rerender_viewer, review_candidates, search_many, submit,
 };
 
@@ -63,6 +64,33 @@ enum TestAuditCommand {
         /// Path for state directory.
         #[arg(long)]
         state_directory: PathBuf,
+    },
+    /// Materialize an immutable worker assignment for one exported batch.
+    PrepareAssignment {
+        /// Path for the active audit state directory.
+        #[arg(long)]
+        state_directory: PathBuf,
+        /// Path for the immutable exported batch.
+        #[arg(long)]
+        batch_path: PathBuf,
+        /// Optional path for the batch display; defaults to the batch path plus `.txt`.
+        #[arg(long)]
+        display_path: Option<PathBuf>,
+        /// Path for the contract profile bound to the audit snapshot.
+        #[arg(long)]
+        contract_profile_path: PathBuf,
+        /// Absolute installed `ss-test-audit` skill directory.
+        #[arg(long)]
+        skill_root: PathBuf,
+        /// Worker authority granted by the assignment.
+        #[arg(long, ignore_case = true)]
+        authority: AuditAssignmentAuthorityArg,
+        /// Semantic submission path required for classification authority.
+        #[arg(long)]
+        submission_output_path: Option<PathBuf>,
+        /// Path for the assignment record.
+        #[arg(long)]
+        output_path: PathBuf,
     },
     /// Export one bounded page of possible assertion sites for review before classifying assertions.
     ReviewCandidates {
@@ -210,6 +238,27 @@ enum TestAuditCommand {
     },
 }
 
+/// Maps CLI authority spellings to the canonical native assignment authority.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum AuditAssignmentAuthorityArg {
+    /// Permits evidence collection without semantic classification.
+    #[value(alias = "evidenceOnly")]
+    EvidenceOnly,
+    /// Permits semantic classification and compact submission.
+    #[value(alias = "semanticClassification")]
+    SemanticClassification,
+}
+
+impl AuditAssignmentAuthorityArg {
+    /// Converts the CLI representation to the persisted camel-case authority.
+    fn native(self) -> AuditAssignmentAuthority {
+        match self {
+            Self::EvidenceOnly => AuditAssignmentAuthority::EvidenceOnly,
+            Self::SemanticClassification => AuditAssignmentAuthority::SemanticClassification,
+        }
+    }
+}
+
 /// Runs local commands with an injected process and clock boundary.
 pub fn run<I, T>(arguments: I, process: &dyn Process, clock: &dyn Clock) -> Result<String, AppError>
 where
@@ -294,6 +343,46 @@ where
                 }
                 _ => unreachable!("Clap enforces exact commit or ref selection modes"),
             }
+        }
+        TestAuditCommand::PrepareAssignment {
+            state_directory,
+            batch_path,
+            display_path,
+            contract_profile_path,
+            skill_root,
+            authority,
+            submission_output_path,
+            output_path,
+        } => {
+            require_directory_arg("--state-directory", &state_directory)?;
+            if !skill_root.is_absolute() {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "--skill-root must be an absolute path",
+                ));
+            }
+            require_directory_arg("--skill-root", &skill_root)?;
+            let state_directory = absolute(state_directory)?;
+            let result = prepare_assignment(
+                &PrepareAssignmentOptions {
+                    state_directory: &state_directory,
+                    batch_path: &batch_path,
+                    display_path: display_path.as_deref(),
+                    contract_profile_path: &contract_profile_path,
+                    skill_root: &absolute(skill_root)?,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    authority: authority.native(),
+                    submission_output_path: submission_output_path.as_deref(),
+                    output_path: &output_path,
+                },
+                clock,
+            )?;
+            emit_bounded_json(
+                &serde_json::to_value(result)?,
+                &state_directory,
+                "prepare-assignment",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
         }
         TestAuditCommand::ReviewCandidates {
             state_directory,
@@ -390,7 +479,7 @@ fn bounded_state_result(
 ) -> Result<String, AppError> {
     emit_bounded_json(
         &serde_json::from_str(output)?,
-        &std::path::absolute(state_directory)?,
+        &absolute(state_directory)?,
         prefix,
         DEFAULT_OUTPUT_BUDGET_BYTES,
     )

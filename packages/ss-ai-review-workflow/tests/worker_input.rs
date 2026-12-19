@@ -102,6 +102,7 @@ impl Workspace {
                 origin_repository_root: None,
                 source_root: Some(&workspace.0),
                 pinned_commit: None,
+                base_commit: None,
                 head_commit: None,
                 diff_capture_path: None,
                 reuse_existing: false,
@@ -2705,7 +2706,7 @@ fn exact_unicode_pages_and_native_dispatch() {
         "😀"
     );
     let scope = workspace.put("scope.md", &expected);
-    let result = create(&workspace, "fileGroups", &scope);
+    let result = create(&workspace, "references", &scope);
     let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
     let dispatch = result["dispatchPrompt"].as_str().unwrap();
     let executable = test_executable(&workspace);
@@ -2732,15 +2733,6 @@ fn exact_unicode_pages_and_native_dispatch() {
     assert!(dispatch.contains("complete: true"));
     assert!(dispatch.contains("execute prompt.md"));
     assert_eq!(collect(assignment_path, "scope"), expected);
-    let data = collect(assignment_path, "workflowData");
-    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
-    let expected_data = format!(
-        "{}\n\n{}",
-        fs::read_to_string(skill.join("workflow-data.md")).unwrap(),
-        fs::read_to_string(skill.join("data-guides/file-groups.md")).unwrap()
-    )
-    .replace("\r\n", "\n");
-    assert_eq!(data, expected_data);
     let prompt = collect(assignment_path, "prompt");
     assert!(prompt.contains("read-spill --path <descriptor.path> --offset <offset>"));
     assert!(prompt.contains("Read ordinary files with native view tools"));
@@ -2756,7 +2748,7 @@ fn exact_unicode_pages_and_native_dispatch() {
 fn worker_document_records_first_activity_once() {
     let workspace = Workspace::new("first-activity");
     let scope = workspace.put("scope.md", "scope");
-    let result = create(&workspace, "fileGroups", &scope);
+    let result = create(&workspace, "references", &scope);
     let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
     let first = "2026-12-16T12:00:00Z".parse().unwrap();
     let later = "2026-12-16T12:05:00Z".parse().unwrap();
@@ -2983,7 +2975,6 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let common = fs::read_to_string(skill.join("workflow-data.md")).unwrap();
     let guides = [
-        "data-guides/file-groups.md",
         "data-guides/focus-areas.md",
         "data-guides/review-coverage.md",
     ];
@@ -3032,18 +3023,13 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
         ("references", None, &["prompt", "scope"][..]),
         ("overview", None, &["prompt", "scope", "references"][..]),
         (
-            "fileGroups",
+            "focusAreas",
             Some(guides[0]),
             &["prompt", "scope", "workflowData"][..],
         ),
         (
-            "focusAreas",
-            Some(guides[1]),
-            &["prompt", "scope", "workflowData"][..],
-        ),
-        (
             "review",
-            Some(guides[2]),
+            Some(guides[1]),
             &[
                 "prompt",
                 "scope",
@@ -3139,7 +3125,7 @@ fn each_phase_registers_only_its_required_workflow_guidance() {
             assert!(prompt.replace('\n', " ").contains("leaf replacement"));
             assert!(!dispatch.contains("write_agent"));
             assert!(!dispatch.contains("ss-review-prep-nested"));
-        } else if matches!(phase, "references" | "fileGroups" | "overview") {
+        } else if matches!(phase, "references" | "overview") {
             for owner_directive in [
                 "NESTED_TASK_DISPATCH_REQUIRED",
                 "write_agent",
@@ -3698,6 +3684,7 @@ fn stale_materialized_source_roots_are_rejected_then_rebuilt() {
                 origin_repository_root: None,
                 source_root: Some(&repository),
                 pinned_commit: None,
+                base_commit: None,
                 head_commit: None,
                 diff_capture_path: None,
                 reuse_existing: false,
@@ -5395,9 +5382,9 @@ fn concurrent_reads_preserve_diagnostics() {
 fn concurrent_reads_child() {
     let workspace = Workspace::new("concurrent");
     let scope = workspace.put("scope.md", "shared scope");
-    let result = create(&workspace, "fileGroups", &scope);
+    let result = create(&workspace, "references", &scope);
     let path = PathBuf::from(result["assignmentPath"].as_str().unwrap());
-    let ids = ["scope", "prompt", "workflowData", "missing"];
+    let ids = ["scope", "prompt", "missing"];
     let diagnostics = workspace.0.join("attempt O'Brien/input-diagnostics.json");
     let lock = FileTransaction::open(&diagnostics, &TestClock).unwrap();
     let (events, received) = mpsc::channel();
@@ -5452,7 +5439,7 @@ fn concurrent_reads_child() {
         }
     });
     waiting.sort_unstable();
-    assert_eq!(waiting, ["missing", "prompt", "scope", "workflowData"]);
+    assert_eq!(waiting, ["missing", "prompt", "scope"]);
     assert_eq!(completed.len(), ids.len());
     for (id, result) in completed {
         if id == "missing" {
@@ -5519,7 +5506,7 @@ fn concurrent_phase_one_preparations_child() {
             let options = AssignmentOptions {
                 shard_manifest_path: None,
                 shard_id: None,
-                phase: "fileGroups",
+                phase: "references",
                 session_state: &workspace.0,
                 scope_path: Some(&scope),
                 output_directory: &output,
@@ -5600,7 +5587,6 @@ fn concurrent_phase_one_preparations_child() {
     for path in [
         output.join("assignment.json"),
         output.join("prompt.md"),
-        output.join("workflow-data.md"),
         output.join("input-diagnostics.json"),
         workspace.0.join("attempt O'Brien.lock"),
         output.join("assignment.json.lock"),

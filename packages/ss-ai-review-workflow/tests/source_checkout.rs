@@ -8,10 +8,12 @@
 use std::fs;
 #[cfg(windows)]
 use std::fs::OpenOptions;
+use std::io;
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::Duration;
@@ -23,7 +25,10 @@ use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, ReviewSourceRecord, SourceCheckoutKind, SourceCheckoutState,
     cleanup_source, prepare_source, prune_abandoned_worktrees, verify_source,
 };
-use ss_ai_runtime::{Clock, LockMode, NativeProcess, ResourceLock, SystemClock, classification};
+use ss_ai_runtime::{
+    Clock, LockMode, NativeProcess, Process, ProcessOutput, ResourceLock, SystemClock,
+    classification,
+};
 use tempfile::Builder;
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
@@ -43,6 +48,37 @@ struct Fixture {
 /// Supplies deterministic timestamps for owner schema assertions.
 #[derive(Clone, Copy, Debug)]
 struct FixedClock;
+
+/// Records process commands while retaining real Git behavior for partial clones.
+struct RecordingProcess {
+    process: NativeProcess,
+    commands: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl RecordingProcess {
+    /// Runs one real command and retains its argument vector for later assertions.
+    fn new(root: &Path) -> Self {
+        Self {
+            process: NativeProcess::new(root),
+            commands: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Process for RecordingProcess {
+    fn execute(
+        &self,
+        program: &str,
+        arguments: &[String],
+        input: &[u8],
+    ) -> io::Result<ProcessOutput> {
+        self.commands
+            .lock()
+            .unwrap()
+            .push((program.to_owned(), arguments.to_vec()));
+        self.process.execute(program, arguments, input)
+    }
+}
 
 impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
@@ -118,6 +154,7 @@ impl Fixture {
             origin_repository_root: Some(&self.origin),
             source_root: None,
             pinned_commit: Some(commit),
+            base_commit: None,
             head_commit: None,
             diff_capture_path: None,
             reuse_existing: false,
@@ -265,6 +302,49 @@ fn pinned_source_creates_detached_clean_worktree_and_reuses_it_idempotently() {
 }
 
 #[test]
+fn partial_clone_existing_state_review_succeeds_without_base_prefetch() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.origin,
+        &["config", "remote.origin.promisor", "true"],
+    );
+
+    let record = prepare_source(
+        &fixture.pinned(fixture.commits[1].as_str()),
+        &fixture.process,
+        &SystemClock::default(),
+    )
+    .unwrap();
+
+    assert_eq!(record.state, SourceCheckoutState::Ready);
+}
+
+#[test]
+fn partial_clone_change_review_prefetches_base_to_head_diff_blobs() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.origin,
+        &["config", "remote.origin.promisor", "true"],
+    );
+    let process = RecordingProcess::new(fixture.root.path());
+    let mut options = fixture.pinned(fixture.commits[1].as_str());
+    options.base_commit = Some(fixture.commits[0].as_str());
+
+    prepare_source(&options, &process, &SystemClock::default()).unwrap();
+
+    let commands = process.commands.lock().unwrap();
+    assert!(commands.iter().any(|(_, arguments)| {
+        arguments.iter().any(|argument| argument == "diff-tree")
+            && arguments
+                .iter()
+                .any(|argument| argument == fixture.commits[0].as_str())
+            && arguments
+                .iter()
+                .any(|argument| argument == fixture.commits[1].as_str())
+    }));
+}
+
+#[test]
 fn owner_marker_uses_the_injected_clock_for_created_at() {
     let fixture = Fixture::new();
     let record = prepare_source(
@@ -351,6 +431,7 @@ fn managed_worktree_rejects_session_local_origins() {
             origin_repository_root: Some(&origin),
             source_root: None,
             pinned_commit: Some(&commit),
+            base_commit: None,
             head_commit: None,
             diff_capture_path: None,
             reuse_existing: false,
@@ -767,6 +848,7 @@ fn verify_source_normalizes_uppercase_snapshot_head_commit() {
             origin_repository_root: Some(&fixture.origin),
             source_root: Some(&source),
             pinned_commit: None,
+            base_commit: None,
             head_commit: Some(fixture.commits[0].as_str()),
             diff_capture_path: None,
             reuse_existing: false,
@@ -1241,6 +1323,7 @@ fn snapshot_modes_skip_git_head_checks_and_cleanup_preserves_user_files() {
             origin_repository_root: Some(&fixture.origin),
             source_root: Some(&source),
             pinned_commit: None,
+            base_commit: None,
             head_commit: Some(fixture.commits[0].as_str()),
             diff_capture_path: Some(&diff),
             reuse_existing: false,
@@ -1267,6 +1350,7 @@ fn snapshot_modes_skip_git_head_checks_and_cleanup_preserves_user_files() {
             origin_repository_root: None,
             source_root: Some(&source),
             pinned_commit: None,
+            base_commit: None,
             head_commit: None,
             diff_capture_path: None,
             reuse_existing: false,

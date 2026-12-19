@@ -390,6 +390,44 @@ identity rules without requiring a selection journal.
 
 ## File-backed workflow inputs
 
+`ss-ai-review-workflow` exposes typed inventory and group readers from
+`file_inventory.rs`. The inventory builder retains the shared verified-source
+lock through Git or filesystem enumeration and atomic publication. Change
+inventories use `ss-ai-git` name-status records with batched endpoint object
+sizes; existing-state inventories recursively enumerate regular files and skip
+`.git` and symlinks. Grouping uses stable path ordering, bounded directory
+buckets, and greedy adjacent merges. Review-work and semantic-filter readers
+deserialize these deterministic files directly into `InventoryEntry` and
+`FileGroup`; they do not inspect JSON values field by field.
+
+`focus_area_leaf.rs` keeps assignment schema version 2 and batch-manifest
+schema version 3. Batch manifests omit `model`; `FocusAreaLeafHandbackRequest`
+schema version 1 carries an O(1) authority envelope for required nested
+dispatch. Batch validation accepts either a manifest directly or a hand-back
+path, binds the exact manifest digest, and rejects stale generation identity.
+`learning.rs` validates proposal bytes under the operation lock before resolving
+approved selections and adjustments into a schema-version-1
+`ApprovedLearningPlan`.
+
+`completion.rs` verifies Phase 1 inventory, Phase 2 filter and review-work
+barriers, consolidated findings, policy classification, source cleanup, and the
+selected terminal destination. It aggregates failures into one invalid-state
+diagnostic. Paused and escalated checks remain structured observational reports.
+
+`ss-ai-git` detects promisor remotes and prefetches raw-diff blob object IDs
+through an authenticated batched `cat-file` request. It then repeats the object
+check with promisor fetching disabled, so `prepare-source` cannot hand a
+partial clone to isolated workers while required blobs remain missing.
+
+`ss-ai-test-audit` materializes schema-version-1 `audit-assignment` envelopes
+from a validated active audit, exported batch, contract profile, skill root, and
+selected worker authority. `proactor.rs` materializes repository schedules,
+handoffs, prompts, responses, and schema-version-2 retained decision state. The
+state records every consumed prompt identifier so an older prompt cannot reopen
+after a later decision. These native outputs are parsed directly by consumers;
+`workflow_input.rs` remains limited to unavoidable LLM-authored merge outcomes,
+authorship batches, and revalidation selections.
+
 Workflow producers write immutable, typed files with an explicit
 `schemaVersion`. Native readers deserialize these records into the same Rust
 types where the workflow uses a typed boundary. Other readers deserialize

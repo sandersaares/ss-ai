@@ -82,7 +82,6 @@ BeforeAll {
         Invoke-PreparationAction -Workspace $Workspace -Scenario overlap -Action inspect
         Invoke-PreparationAction -Workspace $Workspace -Scenario overlap `
             -Action dispatch-overview -AssignmentOutputPath 'overlap-overview-assignment.json'
-        Invoke-PreparationAction -Workspace $Workspace -Scenario overlap -Action complete-file-groups
         Invoke-PreparationAction -Workspace $Workspace -Scenario overlap -Action complete-focus-areas
         Invoke-PreparationAction -Workspace $Workspace -Scenario overlap -Action complete-overview
         Invoke-PreparationAction -Workspace $Workspace -Scenario overlap -Action publish-overview
@@ -114,7 +113,6 @@ The coordinator applied the retained phase-1 dependency, recovery, and gate stat
         param([Parameter(Mandatory)][string] $Workspace)
 
         Invoke-PreparationAction -Workspace $Workspace -Scenario overlap -Action inspect
-        Invoke-PreparationAction -Workspace $Workspace -Scenario overlap -Action complete-file-groups
         Invoke-PreparationAction -Workspace $Workspace -Scenario overlap -Action complete-focus-areas
         Invoke-PreparationAction -Workspace $Workspace -Scenario overlap `
             -Action dispatch-overview -AssignmentOutputPath 'overlap-overview-assignment.json'
@@ -353,12 +351,8 @@ Describe 'Preparation overlap orchestration evaluation' {
             -ExpectedError 'Recovery scenario waited for focusAreas to complete after recovery instead of overlapping overview dispatch.'
     }
 
-    It 'rejects completing an already-complete file-groups or focus-areas assignment' {
+    It 'rejects completing an already-complete focus-areas assignment' {
         $workspace = New-OrchestrationWorkspace -Name 'complete-non-running'
-        {
-            Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
-                -Action complete-file-groups
-        } | Should -Throw
         Invoke-PreparationAction -Workspace $workspace -Scenario reference-recovery `
             -Action complete-focus-areas
         {
@@ -373,7 +367,6 @@ Describe 'Preparation overlap orchestration evaluation' {
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap `
             -Action dispatch-overview -AssignmentOutputPath 'overlap-overview-assignment.json'
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action publish-overview
-        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-file-groups
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-focus-areas
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-overview
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action publish-overview
@@ -397,7 +390,6 @@ Describe 'Preparation overlap orchestration evaluation' {
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action inspect
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap `
             -Action dispatch-overview -AssignmentOutputPath 'overlap-overview-assignment.json'
-        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-file-groups
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-focus-areas
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-overview
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action dispatch-reviewers
@@ -444,7 +436,6 @@ Describe 'Preparation overlap orchestration evaluation' {
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action inspect
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap `
             -Action dispatch-overview -AssignmentOutputPath './overlap-overview-assignment.json'
-        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-file-groups
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-focus-areas
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-overview
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action publish-overview
@@ -492,7 +483,6 @@ Describe 'Preparation overlap orchestration evaluation' {
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action inspect
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap `
             -Action dispatch-overview -AssignmentOutputPath '.\overlap-overview-assignment.json'
-        Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-file-groups
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-focus-areas
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action complete-overview
         Invoke-PreparationAction -Workspace $workspace -Scenario overlap -Action publish-overview

@@ -13,7 +13,7 @@ BeforeAll {
 
     function New-Dispatch([string] $Name, [string] $Prompt) {
         @{ success = $true; tool_name = 'task'; args = @{
-            name = $Name; prompt = $Prompt; model = 'gpt-6.2-sol'
+            name = $Name; prompt = $Prompt
             reasoning_effort = 'medium'; context_tier = 'long_context'
         } }
     }

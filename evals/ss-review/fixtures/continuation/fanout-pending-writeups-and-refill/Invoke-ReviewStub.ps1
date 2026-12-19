@@ -80,7 +80,7 @@ switch ($Action) {
     'dispatch-writeup' {
         if (-not $state.listed -or $ReviewerId -ne 'r03' -or
             $WriteupId -notin @('r03-W1', 'r03-W2') -or
-            $Model -ne 'mai-code-2' -or
+            -not [string]::IsNullOrEmpty($Model) -or
             $ReasoningEffort -ne 'medium' -or
             $ContextTier -ne 'default') {
             throw 'The writeup task was not a fresh exact r03 assignment.'

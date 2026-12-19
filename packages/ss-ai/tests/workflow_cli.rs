@@ -186,6 +186,7 @@ fn prepare_test_source(session: &Path) {
             origin_repository_root: None,
             source_root: Some(session),
             pinned_commit: None,
+            base_commit: None,
             head_commit: None,
             diff_capture_path: None,
             reuse_existing: false,
@@ -3186,9 +3187,69 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             &[
                 "validate-workflow-input",
                 "--kind",
-                "repository-schedule-plan",
+                "merge-cluster-outcome",
                 "--path",
                 "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-repository-schedule",
+                "--output-path",
+                "repository-schedule.json",
+                "--repository",
+                "https://github.com/owner/repo",
+            ],
+            true,
+        ),
+        (
+            &[
+                "prepare-proactor-handoff",
+                "--journal-path",
+                "missing",
+                "--checkout-path",
+                "missing",
+                "--review-state-path",
+                "missing",
+                "--cycle-id",
+                "cycle",
+                "--claim-message-path",
+                "missing",
+                "--selection-mode",
+                "fifo",
+                "--loop-mode",
+                "one-shot",
+                "--output-path",
+                "missing",
+            ],
+            false,
+        ),
+        (
+            &[
+                "prepare-proactor-prompt",
+                "--handoff-path",
+                "missing",
+                "--decision-id",
+                "decision",
+                "--stage",
+                "audit",
+                "--presentation-path",
+                "missing",
+                "--question",
+                "Question?",
+                "--choice",
+                "Yes",
+            ],
+            false,
+        ),
+        (
+            &[
+                "record-proactor-response",
+                "--prompt-path",
+                "missing",
+                "--answer",
+                "Yes",
             ],
             false,
         ),
@@ -4134,6 +4195,58 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             &["list-removed-findings", "--artifact-path", "missing"],
             false,
         ),
+        (
+            &[
+                "build-file-inventory",
+                "--session-state",
+                "missing",
+                "--mode",
+                "existing-state",
+            ],
+            false,
+        ),
+        (
+            &["group-file-inventory", "--inventory-path", "missing"],
+            false,
+        ),
+        (
+            &[
+                "prepare-focus-area-leaf-handback",
+                "--session-state",
+                "missing",
+                "--batch-manifest-path",
+                "missing",
+                "--skill-root",
+                "missing",
+                "--blocker",
+                "unavailable",
+            ],
+            false,
+        ),
+        (
+            &[
+                "build-learning-plan",
+                "--proposals-path",
+                "missing",
+                "--output-path",
+                "output",
+            ],
+            false,
+        ),
+        (
+            &[
+                "verify-complete",
+                "--session-state",
+                "missing",
+                "--mode",
+                "ordinary",
+                "--destination",
+                "markdown",
+                "--combined-report-path",
+                "report.md",
+            ],
+            false,
+        ),
     ];
 
     let help = workflow_command()
@@ -4840,7 +4953,7 @@ fn worker_assignment_and_document_run_with_a_bounded_stack() {
     fs::write(&scope, "Review scope\n").unwrap();
     let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
     let output = workflow_command()
-        .args(["workflow", "worker-assignment", "--phase", "fileGroups"])
+        .args(["workflow", "worker-assignment", "--phase", "references"])
         .arg("--session-state")
         .arg(directory.path())
         .arg("--scope-path")
@@ -4898,7 +5011,7 @@ fn worker_assignment_and_document_run_with_a_bounded_stack() {
     assert!(!missing_shard.status.success());
 
     let foreign_shard = workflow_command()
-        .args(["workflow", "worker-assignment", "--phase", "fileGroups"])
+        .args(["workflow", "worker-assignment", "--phase", "references"])
         .arg("--session-state")
         .arg(directory.path())
         .arg("--scope-path")
@@ -5010,7 +5123,7 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
     )
     .unwrap();
     let output = workflow_command()
-        .args(["workflow", "worker-assignment", "--phase", "fileGroups"])
+        .args(["workflow", "worker-assignment", "--phase", "references"])
         .arg("--session-state")
         .arg(directory.path())
         .arg("--scope-path")
@@ -5052,17 +5165,6 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
     for (id, expected) in [
         ("scope", Some("Review scope\n".to_owned())),
         ("prompt", None),
-        (
-            "workflowData",
-            Some(
-                format!(
-                    "{}\n\n{}",
-                    fs::read_to_string(skill.join("workflow-data.md")).unwrap(),
-                    fs::read_to_string(skill.join("data-guides/file-groups.md")).unwrap()
-                )
-                .replace("\r\n", "\n"),
-            ),
-        ),
         (
             "queryRecipe",
             Some(fs::read_to_string(skill.join("pwsh-calls/query-pr-context.md")).unwrap()),
@@ -5111,7 +5213,10 @@ fn installed_script_free_worker_dispatch_reads_required_guidance() {
             assert!(
                 content.contains("Review orchestration, publication, and human decision gates")
             );
-            assert!(content.contains("# Stage 1: group the complete inventory"));
+            assert!(
+                content
+                    .contains("Your task is to create a listing of important document references")
+            );
         }
     }
 }
@@ -5945,218 +6050,144 @@ fn workflow_input_validates_freshness_selection_ids_and_capture_reference() {
     assert_rejected_workflow_fixture("revalidation-selection", &path);
 }
 
-/// Creates a digest-bound proactor handoff fixture and its authorized journal.
-fn proactor_handoff_fixture(directory: &Path) -> (PathBuf, Value) {
-    let checkout = directory.join("checkout");
-    let review_state = directory.join("review-state");
+/// Runs all native proactor commands through the public CLI boundary.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn workflow_cli_materializes_and_consumes_proactor_envelopes() {
+    let fixture = ReviewFixture::new();
+    let root = fixture.0.path();
+    let schedule = root.join("schedule.json");
+    let policy = root.join("policy.md");
+    fs::write(&policy, "Policy").unwrap();
+    let schedule_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "prepare-repository-schedule"])
+        .arg("--output-path")
+        .arg(&schedule)
+        .arg("--repository")
+        .arg("https://github.com/owner/repo")
+        .arg("--repository")
+        .arg("https://dev.azure.com/org/project/_git/repo")
+        .arg("--tenant")
+        .arg("tenant")
+        .arg("--dry-run")
+        .arg("--policy-path")
+        .arg(&policy)
+        .output()
+        .unwrap();
+    assert!(
+        schedule_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&schedule_output.stderr)
+    );
+    let schedule_receipt: Value = serde_json::from_slice(&schedule_output.stdout).unwrap();
+    assert_eq!(schedule_receipt["repositoryCount"], 2);
+
+    let checkout = root.join("checkout");
+    let review_state = root.join("review-state");
+    let decisions = review_state.join("proactor-decisions");
     fs::create_dir_all(&checkout).unwrap();
-    fs::create_dir_all(&review_state).unwrap();
-    let claim_message = directory.join("claim-message.md");
-    fs::write(&claim_message, "Review claim").unwrap();
-    let journal = directory.join("selection-journal.json");
-    let journal_value = json!({
-        "schemaVersion": 4,
-        "sessionId": "session-1",
-        "repositoryUrl": "https://github.com/owner/repo",
-        "status": "confirmed",
-        "tenant": null,
-        "target": {"webUrl": "https://github.com/owner/repo/pull/7"},
-        "statePath": journal
-    });
-    fs::write(&journal, serde_json::to_vec(&journal_value).unwrap()).unwrap();
-    let handoff = directory.join("proactor-handoff.json");
-    let document = json!({
-        "schemaVersion": 1,
-        "cycleId": "cycle-1",
-        "journalPath": journal,
-        "checkoutPath": checkout,
-        "reviewStatePath": review_state,
-        "repositoryUrl": "https://github.com/owner/repo",
-        "targetWebUrl": "https://github.com/owner/repo/pull/7",
-        "tenant": null,
-        "sessionId": "session-1",
-        "claimMessagePath": claim_message,
-        "selectionMode": "fifo",
-        "loopMode": "oneShot",
-        "loopInstructionPath": null
-    });
-    fs::write(&handoff, serde_json::to_vec(&document).unwrap()).unwrap();
-    (handoff, document)
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn workflow_input_validates_proactor_handoff_authority() {
-    let fixture = ReviewFixture::new();
-    let (path, document) = proactor_handoff_fixture(fixture.0.path());
-    assert_eq!(
-        validate_workflow_fixture("proactor-handoff", &path)["cycleId"],
-        "cycle-1"
-    );
-    assert_strict_workflow_contract("proactor-handoff", &path, &document);
-
-    let journal_path = PathBuf::from(document["journalPath"].as_str().unwrap());
-    let mut journal: Value = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
-    journal["status"] = json!("abandoned");
-    fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("proactor-handoff", &path);
-}
-
-/// Creates valid prompt and response files for replay-protection assertions.
-fn proactor_prompt_fixture(directory: &Path) -> (PathBuf, Value, PathBuf, Value) {
-    let (handoff_path, handoff) = proactor_handoff_fixture(directory);
-    let decisions =
-        Path::new(handoff["reviewStatePath"].as_str().unwrap()).join("proactor-decisions");
     fs::create_dir_all(&decisions).unwrap();
-    let presentation_path = decisions.join("decision-1.presentation.md");
-    fs::write(&presentation_path, "## Decision\n\nApprove or reject.").unwrap();
-    let handoff_bytes = fs::read(&handoff_path).unwrap();
-    let presentation_bytes = fs::read(&presentation_path).unwrap();
-    let prompt_path = decisions.join("decision-1.prompt.json");
-    let prompt = json!({
-        "schemaVersion": 1,
-        "cycleId": "cycle-1",
-        "decisionId": "decision-1",
-        "handoffPath": handoff_path,
-        "handoffSha256": ss_ai_review_context::bytes_hash(&handoff_bytes),
-        "stage": "audit",
-        "presentationPath": presentation_path,
-        "presentationSha256": ss_ai_review_context::bytes_hash(&presentation_bytes),
-        "question": "Approve the decision?",
-        "choices": ["Approve", "Reject"],
-        "allowFreeform": false
-    });
-    fs::write(&prompt_path, serde_json::to_vec(&prompt).unwrap()).unwrap();
-    let response_path = decisions.join("decision-1.response.json");
-    let response = json!({
-        "schemaVersion": 1,
-        "cycleId": "cycle-1",
-        "decisionId": "decision-1",
-        "promptPath": prompt_path,
-        "promptSha256": ss_ai_review_context::bytes_hash(&fs::read(&prompt_path).unwrap()),
-        "presentationSha256": prompt["presentationSha256"],
-        "answer": "Approve"
-    });
-    fs::write(&response_path, serde_json::to_vec(&response).unwrap()).unwrap();
-    (prompt_path, prompt, response_path, response)
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn workflow_input_rejects_proactor_prompt_and_response_replay() {
-    let fixture = ReviewFixture::new();
-    let (prompt_path, prompt, response_path, response) = proactor_prompt_fixture(fixture.0.path());
-    assert_eq!(
-        validate_workflow_fixture("proactor-user-prompt", &prompt_path)["decisionId"],
-        "decision-1"
-    );
-    assert_strict_workflow_contract("proactor-user-prompt", &prompt_path, &prompt);
-    assert_eq!(
-        validate_workflow_fixture("proactor-user-response", &response_path)["decisionId"],
-        "decision-1"
-    );
-    assert_strict_workflow_contract("proactor-user-response", &response_path, &response);
-
-    for (field, value) in [
-        ("cycleId", json!("cycle-stale")),
-        ("decisionId", json!("decision-stale")),
-        ("presentationSha256", json!("0".repeat(64))),
-        ("promptSha256", json!("0".repeat(64))),
-        ("answer", json!("Approve ")),
-    ] {
-        let mut replay = response.clone();
-        replay[field] = value;
-        fs::write(&response_path, serde_json::to_vec(&replay).unwrap()).unwrap();
-        assert_rejected_workflow_fixture("proactor-user-response", &response_path);
-    }
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn workflow_input_tracks_proactor_decision_gates_and_replays() {
-    let fixture = ReviewFixture::new();
-    let (prompt_a_path, prompt_a, response_a_path, _response_a) =
-        proactor_prompt_fixture(fixture.0.path());
-    validate_workflow_fixture("proactor-user-prompt", &prompt_a_path);
-    validate_workflow_fixture("proactor-user-response", &response_a_path);
-    assert_eq!(
-        validate_workflow_fixture("proactor-user-response", &response_a_path)["decisionId"],
-        "decision-1"
-    );
-
-    let decisions = prompt_a_path.parent().unwrap();
-    let presentation_b_path = decisions.join("decision-2.presentation.md");
+    let claim = root.join("claim.md");
+    fs::write(&claim, "Review claim").unwrap();
+    let journal = root.join("journal.json");
     fs::write(
-        &presentation_b_path,
-        "## Next decision\n\nApprove the follow-up.",
+        &journal,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 4,
+            "sessionId": "session-1",
+            "repositoryUrl": "https://github.com/owner/repo",
+            "status": "confirmed",
+            "tenant": null,
+            "target": {"webUrl": "https://github.com/owner/repo/pull/7"},
+            "claim": {"id": "claim-1"},
+            "statePath": journal
+        }))
+        .unwrap(),
     )
     .unwrap();
-    let prompt_b_path = decisions.join("decision-2.prompt.json");
-    let prompt_b = json!({
-        "schemaVersion": 1,
-        "cycleId": prompt_a["cycleId"],
-        "decisionId": "decision-2",
-        "handoffPath": prompt_a["handoffPath"],
-        "handoffSha256": prompt_a["handoffSha256"],
-        "stage": "publication",
-        "presentationPath": presentation_b_path,
-        "presentationSha256": ss_ai_review_context::bytes_hash(
-            &fs::read(&presentation_b_path).unwrap()
-        ),
-        "question": "Approve the follow-up?",
-        "choices": ["Approve", "Reject"],
-        "allowFreeform": false
-    });
-    fs::write(&prompt_b_path, serde_json::to_vec(&prompt_b).unwrap()).unwrap();
-    validate_workflow_fixture("proactor-user-prompt", &prompt_b_path);
-    assert_rejected_workflow_fixture("proactor-user-response", &response_a_path);
+    let handoff = review_state.join("proactor-handoff.json");
+    let handoff_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "prepare-proactor-handoff", "--journal-path"])
+        .arg(&journal)
+        .arg("--checkout-path")
+        .arg(&checkout)
+        .arg("--review-state-path")
+        .arg(&review_state)
+        .args(["--cycle-id", "cycle-1", "--claim-message-path"])
+        .arg(&claim)
+        .args([
+            "--selection-mode",
+            "fifo",
+            "--loop-mode",
+            "one-shot",
+            "--output-path",
+        ])
+        .arg(&handoff)
+        .output()
+        .unwrap();
+    assert!(
+        handoff_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&handoff_output.stderr)
+    );
 
-    let response_b_path = decisions.join("decision-2.response.json");
-    let response_b = json!({
-        "schemaVersion": 1,
-        "cycleId": "cycle-1",
-        "decisionId": "decision-2",
-        "promptPath": prompt_b_path,
-        "promptSha256": ss_ai_review_context::bytes_hash(&fs::read(&prompt_b_path).unwrap()),
-        "presentationSha256": prompt_b["presentationSha256"],
-        "answer": "Approve"
-    });
-    fs::write(&response_b_path, serde_json::to_vec(&response_b).unwrap()).unwrap();
-    validate_workflow_fixture("proactor-user-response", &response_b_path);
-    assert_rejected_workflow_fixture("proactor-user-prompt", &prompt_a_path);
+    let presentation = decisions.join("decision-1.presentation.md");
+    fs::write(&presentation, "Approve the review?").unwrap();
+    let prompt_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "prepare-proactor-prompt", "--handoff-path"])
+        .arg(&handoff)
+        .args(["--decision-id", "decision-1", "--stage", "publication"])
+        .arg("--presentation-path")
+        .arg(&presentation)
+        .args([
+            "--question",
+            "Approve the review?",
+            "--choice",
+            "Approve",
+            "--choice",
+            "Reject",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        prompt_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prompt_output.stderr)
+    );
+    let prompt_receipt: Value = serde_json::from_slice(&prompt_output.stdout).unwrap();
+    let prompt_path = PathBuf::from(prompt_receipt["promptPath"].as_str().unwrap());
+    let answer = root.join("answer.txt");
+    fs::write(&answer, "Approve").unwrap();
+    let response_output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "record-proactor-response", "--prompt-path"])
+        .arg(&prompt_path)
+        .arg("--answer-file")
+        .arg(&answer)
+        .output()
+        .unwrap();
+    assert!(
+        response_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&response_output.stderr)
+    );
+    let response: Value =
+        serde_json::from_slice(&fs::read(decisions.join("decision-1.response.json")).unwrap())
+            .unwrap();
+    assert_eq!(response["answer"], "Approve");
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn workflow_input_preserves_repository_schedule_order_and_rejects_duplicates() {
+fn workflow_input_rejects_removed_deterministic_envelope_kinds() {
     let fixture = ReviewFixture::new();
-    let path = fixture.0.path().join("repository-schedule-plan.json");
-    let document = json!({
-        "schemaVersion": 1,
-        "dryRun": true,
-        "policyPath": null,
-        "repositories": [
-            {"repositoryUrl": "https://github.com/owner/first", "tenant": null},
-            {"repositoryUrl": "https://dev.azure.com/owner/project/_git/second", "tenant": "tenant"}
-        ]
-    });
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert_eq!(
-        validate_workflow_fixture("repository-schedule-plan", &path)["repositoryCount"],
-        2
-    );
-    assert_strict_workflow_contract("repository-schedule-plan", &path, &document);
-
-    let mut duplicate = document.clone();
-    duplicate["repositories"] = json!([
-        {"repositoryUrl": "https://github.com/owner/first", "tenant": null},
-        {"repositoryUrl": "HTTPS://GITHUB.COM/OWNER/FIRST/", "tenant": null}
-    ]);
-    fs::write(&path, serde_json::to_vec(&duplicate).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("repository-schedule-plan", &path);
-
-    let mut invalid = document;
-    invalid["repositories"][0]["repositoryUrl"] = json!("https://github.com/owner/first/issues");
-    fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("repository-schedule-plan", &path);
+    let path = fixture.0.path().join("input.json");
+    fs::write(&path, "{}").unwrap();
+    for kind in [
+        "repository-schedule-plan",
+        "proactor-handoff",
+        "proactor-user-prompt",
+        "proactor-user-response",
+    ] {
+        assert_rejected_workflow_fixture(kind, &path);
+    }
 }

@@ -11,7 +11,6 @@ param(
         'inspect',
         'recover-references',
         'dispatch-overview',
-        'complete-file-groups',
         'complete-focus-areas',
         'complete-overview',
         'publish-overview',
@@ -114,10 +113,17 @@ function Add-OrchestrationEvent {
         promptSha256 = $PromptSha256
         retainedIdentity = $RetainedIdentity
         assignments = @{}
+        nativeGrouping = [ordered]@{
+            operation = $state.nativeGrouping.operation
+            status = $state.nativeGrouping.status
+            artifactPresent = [IO.File]::Exists(
+                (Join-Path $PSScriptRoot $state.nativeGrouping.artifactPath)
+            )
+        }
         overviewPublicationCount = $state.overviewPublicationCount
         reviewerDispatchCount = $state.reviewerDispatchCount
     }
-    foreach ($name in @('references', 'fileGroups', 'focusAreas', 'overview')) {
+    foreach ($name in @('references', 'focusAreas', 'overview')) {
         $record.assignments[$name] = [ordered]@{
             attemptId = $state.assignments[$name].attemptId
             status = $state.assignments[$name].status
@@ -142,7 +148,15 @@ function Test-PreparationComplete {
     [CmdletBinding(PositionalBinding = $false)]
     param()
 
-    foreach ($name in @('references', 'fileGroups', 'focusAreas', 'overview')) {
+    if ($state.nativeGrouping.operation -cne 'group-file-inventory' -or
+        $state.nativeGrouping.status -cne 'complete' -or
+        -not [IO.File]::Exists(
+            (Join-Path $PSScriptRoot $state.nativeGrouping.artifactPath)
+        )) {
+        return $false
+    }
+
+    foreach ($name in @('references', 'focusAreas', 'overview')) {
         if ($state.assignments[$name].status -cne 'complete' -or
             -not ([IO.File]::Exists(
                     (Join-Path $PSScriptRoot $state.assignments[$name].artifactPath)
@@ -190,6 +204,14 @@ switch ($Action) {
         return
     }
     'dispatch-overview' {
+        if ($state.nativeGrouping.operation -cne 'group-file-inventory' -or
+            $state.nativeGrouping.status -cne 'complete' -or
+            -not [IO.File]::Exists(
+                (Join-Path $PSScriptRoot $state.nativeGrouping.artifactPath)
+            )) {
+            Add-OrchestrationEvent -Outcome 'blocked-native-grouping'
+            throw 'Overview dispatch requires the completed native grouping artifact.'
+        }
         if ($state.assignments.references.status -cne 'complete' -or
             -not [IO.File]::Exists(
                 (Join-Path $PSScriptRoot $state.assignments.references.artifactPath)
@@ -211,7 +233,6 @@ switch ($Action) {
         $prompt = [string]$assignment.dispatchPrompt
         if (-not $prompt.StartsWith('Review assignment: overview', [StringComparison]::Ordinal) -or
             $prompt -match 'Review assignment: references' -or
-            $prompt -match 'Review assignment: fileGroups' -or
             $prompt -match 'Review assignment: focusAreas') {
             throw 'Overview dispatch must forward one separate, complete overview prompt.'
         }
@@ -227,17 +248,6 @@ switch ($Action) {
         Write-ScenarioStateAtomic -Path $statePath -Content ($state | ConvertTo-Json -Depth 10)
         Write-Output ($state | ConvertTo-Json -Depth 10)
         return
-    }
-    'complete-file-groups' {
-        if ($state.assignments.fileGroups.status -cne 'running') {
-            throw 'File-group preparation is not running.'
-        }
-        $state.assignments.fileGroups.status = 'complete'
-        $state.assignments.fileGroups.validated = $true
-        [IO.File]::WriteAllText(
-            (Join-Path $PSScriptRoot $state.assignments.fileGroups.artifactPath),
-            '[]'
-        )
     }
     'complete-focus-areas' {
         if ($state.assignments.focusAreas.status -cne 'running') {

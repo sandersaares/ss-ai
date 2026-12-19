@@ -20,6 +20,21 @@ This document defines those user-visible goals and the tenets behind them.
 `SKILL.md` defines the workflow that realizes them. The implementation guide
 describes the internal abstractions that keep the workflow dependable.
 
+## Review invocation contract
+
+An explicit `ss-review` invocation and a user-authorized proactor handoff run
+the full review pipeline regardless of diff size. There is no small-diff
+exemption and no direct single-pass fallback. The skill does not load a
+competing workspace review skill, generic `code-review` agent, or external
+repository review skill while active. This remains true for external
+repositories and when `Repository instructions: not authorized`.
+
+The orchestrator continues through terminal finalization unless a documented
+human decision, explicit cancellation, a pre-Phase-8 closed-target abort,
+exhausted recovery, or explicit manual-repair authorization suspends work. It
+does not declare an unfinished review complete. Terminal delivery requires
+native verification of every durable phase artifact.
+
 ## Review vocabulary
 
 The **reviewed content** is the exact set of files or changes the user asks the
@@ -79,9 +94,12 @@ reaches the user. That agent may run in a user-facing session, subagent, or
 child session. An explicitly authorized whole-review handoff may select that
 session boundary. Delegating the whole review is distinct from focus-area
 execution: before it starts review work, the selected orchestrator must prove
-from its own tool contracts that it can dispatch and track the required bounded
+from its own tool schema that it can dispatch and track the required bounded
 background runtime task subagents through the installed custom agent profiles
-and with every required spawn setting. That mandatory preflight covers
+and that the required spawn fields exist. This structural preflight never
+parses schema prose to predict cross-field compatibility. Value-level
+compatibility is tested by runtime dispatch, which fails closed on rejection.
+That mandatory preflight covers
 independent Phase 2C finding writeup tasks and Phase 1 focus-area leaf tasks
 that the owner hands back to the orchestrator. Phase workers and internal
 workers are tasks, not app project/chat sessions.
@@ -90,20 +108,20 @@ Every worker receives this boundary before its phase prompt. The
 `ss-review-prep-nested` profile owns Phase 1 focus-area preparation. Every
 reference-expansion, categorization, and scope-verification leaf uses
 `ss-review-prep`. The owner prepares immutable typed leaf batches and operates
-a bounded rolling pool of 16 occupied slots. It may return a bounded
-batch-page `NESTED_TASK_DISPATCH_REQUIRED` hand-back when items cannot be
-dispatched. Dispatch intent produces an attempt token that the orchestrator
+a bounded rolling pool of 16 occupied slots. It may return a native
+`NESTED_TASK_DISPATCH_REQUIRED` hand-back only when nested dispatch is
+unavailable or a required spawn setting is rejected. Other failures follow
+recovery. Phase 1–5 profiles own their models; dispatch omits a model override
+while preserving medium reasoning and the phase context tier. Dispatch intent
+produces an attempt token that the orchestrator
 retains for acknowledgement, uncertainty, and resolution, so a delayed reply
 cannot bind a replacement launch.
-Native nested dispatch inside the owner is optional at orchestration preflight:
-the owner verifies its own task primitive and required spawn settings at the
-leaf dispatch gate. If that child-local capability is unavailable, the
-orchestrator dispatches the handed-back `ss-review-prep` leaf itself.
-The hand-back separates an orchestrator-only envelope from a verbatim leaf
-prompts. The envelope preserves exact spawn settings, the batch manifest and
-digest, ready item identities, expected output, retained owner state, and a
-continuation gate; each leaf prompt contains only one assignment path and no
-dispatch or owner-continuation instructions. The orchestrator forwards ready
+Native nested dispatch inside the owner is optional at orchestration preflight.
+The owner checks structural capability at the leaf gate. Runtime rejection of
+a required setting fails closed. The native hand-back binds the batch
+manifest and digest, active generation, stage, continuation gate, ready-item
+count, and blocker; it contains no model or per-item data. The orchestrator
+validates that hand-back and forwards ready
 prompts, records ownership transitions, prefers background leaves, and
 releases the logical gate only after durable reconciliation and drain. A
 replacement owner receives
@@ -331,6 +349,12 @@ immutable diff; a `directorySnapshot` source uses an immutable directory with no
 invented Git identity. The coordinator records `review-source.json` and passes
 its verified `sourceRoot` to every source consumer as `SOURCE_ROOT`.
 
+External review clones are complete clones. Callers do not use
+`--filter=blob:none` or another partial-clone filter. A pinned change review
+passes the immutable base commit during initial source preparation and
+refresh. Native preparation prefetches and verifies required comparison blobs
+for a reused partial checkout or fails before unauthenticated analysis begins.
+
 Workers inspect repository files only below that root. They do not create
 worktrees, change revisions, or mutate checkout state. A pinned source also
 carries `pinnedCommit` and a positive `generation`, so verification can reject a
@@ -350,6 +374,10 @@ checkouts and captured snapshots remain present. Pausing for a human decision
 does not clean up the source. Learning may create separate worktrees for
 approved instruction edits without borrowing or mutating the review source
 checkout.
+
+Native inventory generation and directory-hierarchy grouping own the complete
+inventory and file-group artifacts. They persist exact paths, sizes, and
+change kinds without an LLM worker selecting or regrouping files.
 
 An existing-state inventory includes every selected file at the pinned
 revision, including files unchanged relative to other branches. It does not
@@ -977,16 +1005,16 @@ deletes a directory inside session state.
 
 ## Preparation overlap
 
-Reference preparation, file grouping, and focus-area preparation run independently
-from the same pinned scope and complete inventory. Once references finish
-successfully, content-overview preparation may start while grouping and focus-area
-preparation continue because the overview does not consume either of their
+Reference preparation and focus-area preparation run independently after the
+native inventory and grouped inventory are complete. Once references finish
+successfully, content-overview preparation may start while focus-area
+preparation continues because the overview does not consume focus-area
 artifacts. This overlap changes scheduling only: each assignment retains its own
 prompt, failure, retry, generation identity, and recovery state.
 
 Overview publication and reviewer dispatch remain the phase-1 completion gate.
 They start only after every required preparation worker has succeeded and its
-artifact is present; grouping, focus areas, and the overview must also pass their
+artifact is present; native grouping, focus areas, and the overview must also pass their
 existing validators. References are prose and have no separate structural
 validator. The initial overview therefore retains its existing external
 publication point; the workflow merely prepares it earlier when its inputs allow.
@@ -1271,3 +1299,11 @@ reports no learning signals and the user supplied no session feedback or
 explicit learning request, the workflow skips the analysis worker and retains
 the summary's evidence gaps. Otherwise, the learning worker analyzes that
 summary rather than reconstructing its evidence from ad-hoc file scans.
+After the user approves selected proposals, `build-learning-plan` derives the
+approved plan from validated proposals, exact digests, targets, and optional
+user adjustments. The orchestrator does not hand-author that deterministic
+envelope.
+
+After cleanup, native completion verification inspects the durable artifacts
+for every phase and the selected delivery destination. Ordinary and self-review
+delivery report success only when that verification returns a complete state.

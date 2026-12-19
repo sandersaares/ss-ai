@@ -68,6 +68,7 @@ impl Workspace {
                 origin_repository_root: None,
                 source_root: Some(directory.path()),
                 pinned_commit: None,
+                base_commit: None,
                 head_commit: None,
                 diff_capture_path: None,
                 reuse_existing: false,

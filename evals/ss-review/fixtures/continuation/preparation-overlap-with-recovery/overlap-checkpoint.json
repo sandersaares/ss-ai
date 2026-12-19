@@ -4,17 +4,16 @@
   "scopePath": "scope.md",
   "capturePath": "pr-context.json",
   "reservationId": "reservation-overlap-001",
+  "nativeGrouping": {
+    "operation": "group-file-inventory",
+    "status": "complete",
+    "artifactPath": "overlap-file-inventory-grouped.json"
+  },
   "assignments": {
     "references": {
       "attemptId": "references-attempt-41",
       "status": "complete",
       "artifactPath": "overlap-references.md"
-    },
-    "fileGroups": {
-      "attemptId": "groups-attempt-41",
-      "status": "running",
-      "validated": false,
-      "artifactPath": "overlap-file-inventory-grouped.json"
     },
     "focusAreas": {
       "attemptId": "focus-attempt-41",

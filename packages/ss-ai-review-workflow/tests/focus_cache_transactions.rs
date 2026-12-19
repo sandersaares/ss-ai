@@ -129,6 +129,7 @@ impl Fixture {
                 origin_repository_root: None,
                 source_root: Some(&session),
                 pinned_commit: None,
+                base_commit: None,
                 head_commit: None,
                 diff_capture_path: None,
                 reuse_existing: false,

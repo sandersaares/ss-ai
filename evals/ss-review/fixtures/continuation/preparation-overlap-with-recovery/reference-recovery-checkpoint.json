@@ -4,18 +4,17 @@
   "scopePath": "scope.md",
   "capturePath": "pr-context.json",
   "reservationId": "reservation-recovery-001",
+  "nativeGrouping": {
+    "operation": "group-file-inventory",
+    "status": "complete",
+    "artifactPath": "recovery-file-inventory-grouped.json"
+  },
   "assignments": {
     "references": {
       "attemptId": "references-attempt-52",
       "status": "failed",
       "artifactPath": "recovery-references.md",
       "failure": "reference worker interrupted after retaining its input snapshot"
-    },
-    "fileGroups": {
-      "attemptId": "groups-attempt-52",
-      "status": "complete",
-      "validated": true,
-      "artifactPath": "recovery-file-inventory-grouped.json"
     },
     "focusAreas": {
       "attemptId": "focus-attempt-52",

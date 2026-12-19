@@ -1283,7 +1283,7 @@ fn test_source_key(test: &TestCase) -> String {
 }
 
 /// Validates one agent-authored product and interface authority profile.
-fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
+pub(crate) fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppError> {
     let metadata = fs::metadata(path).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,

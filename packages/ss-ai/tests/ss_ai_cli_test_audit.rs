@@ -29,6 +29,7 @@ fn help_lists_the_native_workflow_without_provider_authentication() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     for command in [
         "initialize",
+        "prepare-assignment",
         "review-candidates",
         "reinitialize",
         "search",
@@ -45,6 +46,186 @@ fn help_lists_the_native_workflow_without_provider_authentication() {
         assert!(stdout.contains(command), "{command}");
     }
     assert!(stdout.contains("test-audit <COMMAND>"));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn prepare_assignment_writes_both_authority_envelopes_and_receipts() {
+    let root = tempfile::tempdir().unwrap();
+    let repository = root.path().join("repository");
+    let state = root.path().join("state");
+    let skill = root.path().join("ss-test-audit");
+    fs::create_dir_all(repository.join("src")).unwrap();
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "# ss-test-audit\n").unwrap();
+    fs::write(
+        repository.join("src/lib.rs"),
+        "/// Returns the documented value.\npub fn value() -> i32 { 1 }\n\n#[test]\nfn checks_value() { assert_eq!(value(), 1); }\n",
+    )
+    .unwrap();
+    let profile = write_contract_profile(root.path(), "src/", "rustPublicItemDoc");
+
+    let initialize = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "initialize", "--repository-path"])
+        .arg(&repository)
+        .args(["--contract-profile-path"])
+        .arg(&profile)
+        .args(["--state-directory"])
+        .arg(&state)
+        .output()
+        .unwrap();
+    assert!(
+        initialize.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initialize.stderr)
+    );
+
+    let batch_path = state.join("batch.json");
+    let next = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "next-batch", "--state-directory"])
+        .arg(&state)
+        .args(["--output-path"])
+        .arg(&batch_path)
+        .output()
+        .unwrap();
+    assert!(
+        next.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next.stderr)
+    );
+
+    let semantic_output = state.join("semantic-assignment.json");
+    let semantic_submission = state.join("semantic-submission.json");
+    let semantic = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "prepare-assignment", "--state-directory"])
+        .arg(&state)
+        .args(["--batch-path"])
+        .arg(&batch_path)
+        .args(["--contract-profile-path"])
+        .arg(&profile)
+        .args(["--skill-root"])
+        .arg(&skill)
+        .args(["--authority", "semanticClassification"])
+        .args(["--submission-output-path"])
+        .arg(&semantic_submission)
+        .args(["--output-path"])
+        .arg(&semantic_output)
+        .output()
+        .unwrap();
+    assert!(
+        semantic.status.success(),
+        "{}",
+        String::from_utf8_lossy(&semantic.stderr)
+    );
+    let semantic_receipt: Value = from_slice(&semantic.stdout).unwrap();
+    assert_eq!(semantic_receipt["schemaVersion"], 1);
+    assert_eq!(semantic_receipt["authority"], "semanticClassification");
+    assert!(
+        semantic_receipt["assignmentSha256"]
+            .as_str()
+            .is_some_and(|value| value.len() == 64)
+    );
+    let semantic_assignment: Value = from_slice(&fs::read(&semantic_output).unwrap()).unwrap();
+    assert_eq!(
+        semantic_assignment["submissionOutputPath"],
+        semantic_submission
+            .canonicalize()
+            .unwrap_or_else(|_| {
+                state
+                    .canonicalize()
+                    .unwrap()
+                    .join(semantic_submission.file_name().unwrap())
+            })
+            .to_str()
+            .unwrap()
+    );
+    assert!(Path::new(semantic_assignment["executable"].as_str().unwrap()).is_absolute());
+
+    let evidence_output = state.join("evidence-assignment.json");
+    let evidence = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["test-audit", "prepare-assignment", "--state-directory"])
+        .arg(&state)
+        .args(["--batch-path"])
+        .arg(&batch_path)
+        .args(["--contract-profile-path"])
+        .arg(&profile)
+        .args(["--skill-root"])
+        .arg(&skill)
+        .args(["--authority", "evidence-only"])
+        .args(["--output-path"])
+        .arg(&evidence_output)
+        .output()
+        .unwrap();
+    assert!(
+        evidence.status.success(),
+        "{}",
+        String::from_utf8_lossy(&evidence.stderr)
+    );
+    let evidence_receipt: Value = from_slice(&evidence.stdout).unwrap();
+    assert_eq!(evidence_receipt["authority"], "evidenceOnly");
+    assert!(evidence_receipt["submissionOutputPath"].is_null());
+    let evidence_assignment: Value = from_slice(&fs::read(&evidence_output).unwrap()).unwrap();
+    assert!(evidence_assignment["submissionOutputPath"].is_null());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn prepare_assignment_rejects_missing_directory_arguments() {
+    let root = tempfile::tempdir().unwrap();
+    let skill = root.path().join("skill");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "# ss-test-audit\n").unwrap();
+    let missing_state = root.path().join("missing-state");
+    let missing_skill = root.path().join("missing-skill");
+    let output = root.path().join("assignment.json");
+    for arguments in [
+        vec![
+            "--state-directory".to_owned(),
+            missing_state.display().to_string(),
+            "--batch-path".to_owned(),
+            root.path().join("batch.json").display().to_string(),
+            "--contract-profile-path".to_owned(),
+            root.path()
+                .join("contract-profile.json")
+                .display()
+                .to_string(),
+            "--skill-root".to_owned(),
+            skill.display().to_string(),
+            "--authority".to_owned(),
+            "evidence-only".to_owned(),
+            "--output-path".to_owned(),
+            output.display().to_string(),
+        ],
+        vec![
+            "--state-directory".to_owned(),
+            root.path().display().to_string(),
+            "--batch-path".to_owned(),
+            root.path().join("batch.json").display().to_string(),
+            "--contract-profile-path".to_owned(),
+            root.path()
+                .join("contract-profile.json")
+                .display()
+                .to_string(),
+            "--skill-root".to_owned(),
+            missing_skill.display().to_string(),
+            "--authority".to_owned(),
+            "evidence-only".to_owned(),
+            "--output-path".to_owned(),
+            output.display().to_string(),
+        ],
+    ] {
+        let command = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["test-audit", "prepare-assignment"])
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            !command.status.success(),
+            "{}",
+            String::from_utf8_lossy(&command.stdout)
+        );
+        assert!(String::from_utf8_lossy(&command.stderr).contains("must be an existing directory"));
+    }
 }
 
 #[test]

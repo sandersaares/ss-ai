@@ -139,6 +139,25 @@ BeforeAll {
 }
 
 Describe 'ss-test-audit skill contract' {
+    It 'uses native assignment preparation and direct typed worker parsing' {
+        $commands = Get-Content -LiteralPath (
+            Join-Path $script:Skill 'commands.md'
+        ) -Raw
+        $skill = Get-Content -LiteralPath (
+            Join-Path $script:Skill 'SKILL.md'
+        ) -Raw
+        $agent = Get-Content -LiteralPath (
+            Join-Path $script:Checkout 'agents\ss-test-audit-worker.agent.md'
+        ) -Raw
+        $schema = Join-Path $script:Skill 'schemas\audit-assignment.schema.json'
+
+        $commands | Should -Match 'test-audit prepare-assignment'
+        $skill | Should -Match 'prepare-assignment'
+        $agent | Should -Match 'parse the\s+assignment directly as the current version'
+        Test-Path -LiteralPath $schema | Should -BeFalse
+        $commands + $skill + $agent | Should -Not -Match 'audit-assignment\.schema\.json'
+    }
+
     It 'rejects a non-object final summary' -ForEach @(
         @{ Name = 'null'; Json = 'null' }
         @{ Name = 'empty array'; Json = '[]' }

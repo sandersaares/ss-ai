@@ -212,6 +212,13 @@ ss-ai test-audit evidence --state-directory '{{STATE_DIRECTORY}}' `
   --evidence-handle "{{EVIDENCE_HANDLE}}"
 ss-ai test-audit next-batch --state-directory '{{STATE_DIRECTORY}}' `
   --output-path '{{BATCH_PATH}}' --count 25
+ss-ai test-audit prepare-assignment --state-directory '{{STATE_DIRECTORY}}' `
+  --batch-path '{{BATCH_PATH}}' `
+  --contract-profile-path '{{CONTRACT_PROFILE_PATH}}' `
+  --skill-root '{{SKILL_ROOT}}' `
+  --authority semantic-classification `
+  --submission-output-path '{{SUBMISSION_PATH}}' `
+  --output-path '{{ASSIGNMENT_PATH}}'
 # Run submit for each batch after preparing its compact classification rows.
 ss-ai test-audit submit --state-directory '{{STATE_DIRECTORY}}' `
   --batch-path '{{BATCH_PATH}}' --submission-path '{{SUBMISSION_PATH}}' `
@@ -229,6 +236,13 @@ Scope paths limit the test and assertion inventory. The evidence index covers
 repository-wide text under the normal traversal exclusions plus explicitly
 selected source, so a narrow inventory scope can still search out-of-scope
 contracts.
+
+`prepare-assignment` writes schema-version-1 `audit-assignment.json` atomically
+and returns its path and SHA-256 digest. The assignment binds the active audit,
+exact exported batch fingerprint, display companion, contract profile, installed
+skill root, current executable, and worker authority. `evidence-only` emits a
+null submission path and rejects `--submission-output-path`;
+`semantic-classification` requires that path.
 
 Omit all ref and commit inputs for the ordinary working-tree audit. Supplying
 `--head-ref` selects a Git diff without requiring that ref to be checked out.
@@ -523,6 +537,32 @@ ss-ai workflow plan-initialize --kind updates --path "{{PLAN_PATH}}"
 
 The `workflow --help` output lists the finding lifecycle, audit, projection,
 rendering, validation, index, candidate, consolidation, and plan commands.
+Use `workflow build-file-inventory` with `--mode change` for a pinned committed
+range or `--mode existing-state` for a materialized snapshot. The output
+defaults to `file-inventory.json` beneath session state. Use
+`workflow group-file-inventory` to emit the default sibling
+`file-inventory-grouped.json`. Both commands publish typed records atomically
+and require `--replace` for an existing destination. `change` inventories use
+`--base-commit` and default their head to the verified pinned commit.
+
+`workflow prepare-focus-area-leaf-handback` writes a schema-version-1 hand-back
+for a nonempty live batch. `validate-focus-area-leaf-batch` accepts either
+`--batch-manifest-path` or `--handback-path`; when both are supplied their
+canonical identities must agree. Batch manifest schema version 3 omits
+`model`. The installed `ss-review-prep` profile selects the model, while the
+manifest still binds `agentType`, `reasoningEffort`, and `contextTier`.
+
+`workflow build-learning-plan` combines verbatim `--proposal-id` choices and
+an optional adjustments JSON array into `approved-learning-plan.json`. Native
+code binds proposal digests, resolves any user-selected target, verifies the
+instruction-source authority, and atomically rejects duplicates, unknown
+proposals, unauthorized targets, and stale proposal bytes.
+
+`workflow verify-complete` verifies terminal durable evidence. Pass
+`--mode ordinary` with a destination and optional Markdown report path, or
+`--mode self-review` with `--combined-report-path`. `--expected-state paused`
+and `--expected-state escalated` require a nonblank `--pause-reason` and report
+completed and incomplete phases without requiring downstream work.
 `workflow create-review-filter` copies the scope, overview, inventory, groups,
 and focus areas and emits one collision-free decision target per file group.
 The command requires `--session-state` and rejects a `--repository-root` that
@@ -595,7 +635,8 @@ session-owned source root:
 ```powershell
 ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
   --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" `
-  --commit "{{COMMIT}}" [--worktree-root "{{WORKTREE_ROOT}}"] `
+  --commit "{{COMMIT}}" [--base-commit "{{BASE_COMMIT}}"] `
+  [--worktree-root "{{WORKTREE_ROOT}}"] `
   [--reuse-existing] [--refresh]
 
 ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
@@ -627,7 +668,11 @@ fields serialize as JSON `null` when they do not apply. Pinned preparation
 uses an external `w-<16-lowercase-hex>` worktree under `--worktree-root` or the
 platform data root unless `--reuse-existing` can retain a clean origin checkout
 already at the requested commit. The external root must not resolve inside
-session state. Cleanup is idempotent. `prune-worktrees` removes only provably
+session state. For pinned change reviews on a partial clone, supply
+`--base-commit` so preparation prefetches and verifies every blob needed by
+that committed range before worker use (existing-state reviews omit
+`--base-commit`).
+Cleanup is idempotent. `prune-worktrees` removes only provably
 abandoned clean detached worktrees and reports unverifiable paths in
 `manualCleanupRequired` without forcing their removal.
 
@@ -768,6 +813,27 @@ existing low-confidence warning. The
 [self-review rendering recipe](../../skills/ss-review/self-review.md) shows the
 complete workflow.
 The result includes `auditDocumentUri` when an audit document is requested.
+
+## Proactor workflow envelopes
+
+`workflow prepare-repository-schedule` materializes an ordered, schema-version-1
+multi-repository schedule from repeatable GitHub or Azure DevOps repository
+URLs. The optional policy path and per-repository Azure tenant become canonical
+absolute and bound values.
+
+`workflow prepare-proactor-handoff` derives identity from a confirmed selection
+journal instead of accepting independently supplied repository, target, tenant,
+or session values. `workflow prepare-proactor-prompt` registers one pending
+decision in `proactor-decisions/state.json`; `workflow record-proactor-response`
+validates and consumes the exact pending prompt and presentation. State schema
+version 2 retains every consumed prompt identifier and rejects older prompts
+after later decisions have consumed them. A retained sibling lock serializes
+each state transition. Commands return schema-version-1 schedule, handoff,
+prompt, and response envelopes and digests for direct typed consumption.
+Consumers do not send repository schedules, handoffs, prompts, or responses through
+`validate-workflow-input`; that command remains for unavoidable
+LLM-authored `merge-cluster-outcome`, `comment-authorship-batch`, and
+`revalidation-selection` inputs.
 
 ## Final pull request review
 
@@ -1043,8 +1109,8 @@ consumers.
 
 `ss-ai workflow worker-assignment` prepares an immutable schema-version-4
 assignment using the active skill directory supplied with `--skill-root`.
-The supported phases are `references`, `fileGroups`, `focusAreas`, `overview`,
-`filter`, `review`, `writeup`, and `adjudicate`. The result contains the
+The supported phases are `references`, `focusAreas`, `overview`, `filter`,
+`review`, `writeup`, and `adjudicate`. The result contains the
 assignment path and an opaque `dispatchPrompt` that the coordinator forwards
 verbatim. The prompt contains a compact task boundary and one OS-native
 `workflow worker-document --all` command; the materialized prompt document and

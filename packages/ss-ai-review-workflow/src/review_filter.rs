@@ -27,7 +27,7 @@ use crate::classification_shards;
 use crate::focus_area_generation;
 use crate::focus_area_map;
 use crate::focus_area_source::decode_text;
-use crate::review_work::{self, focus_path_for_lock, validate_inventory};
+use crate::review_work::{self, focus_path_for_lock};
 use crate::source_checkout::verify_source;
 use crate::worker_input;
 use crate::workflow_plan::parse_json;
@@ -219,10 +219,24 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     };
 
     let inventory_bytes = required_bytes(&inventory_source, clock)?;
-    let inventory = parse_json(&inventory_bytes)?;
+    let inventory: Vec<crate::file_inventory::InventoryEntry> =
+        serde_json::from_slice(&inventory_bytes).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid file inventory",
+                error,
+            )
+        })?;
     let groups_bytes = required_bytes(&groups_source, clock)?;
-    let groups = parse_json(&groups_bytes)?;
-    validate_inventory_and_groups(&inventory, &groups)?;
+    let groups: Vec<crate::file_inventory::FileGroup> = serde_json::from_slice(&groups_bytes)
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid file groups",
+                error,
+            )
+        })?;
+    let inventory = crate::file_inventory::validate_external_inventory(inventory, &groups)?;
     validate_inventory_paths_within_source(&inventory, &groups, &repository_root)?;
 
     let mut focus_areas = read_focus_area_sources(&focus_snapshot, clock)?;
@@ -283,26 +297,16 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     write_new_bytes(&catalog_path, catalog.as_bytes(), clock)?;
 
     let manifest_groups = groups
-        .as_array()
-        .ok_or_else(|| invalid("Groups must be an array"))?
         .iter()
         .enumerate()
         .map(|(index, group)| {
-            let group_id = group
-                .get("groupId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid("Invalid group ID"))?;
-            let files = group
-                .get("files")
-                .and_then(Value::as_array)
-                .ok_or_else(|| invalid("Invalid group files"))?;
             let decision_path = output
                 .join("decisions")
                 .join(format!("decision-{:04}.json", index + 1));
             Ok(json!({
-                "groupId": group_id,
-                "fileCount": files.len(),
-                "files": files,
+                "groupId": group.group_id,
+                "fileCount": group.files.len(),
+                "files": group.files,
                 "decisionPath": path_text(&decision_path)?
             }))
         })
@@ -371,7 +375,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         "sealedDecisionsPath": path_text(&sealed_path)?,
         "groupCount": manifest["groups"].as_array().map_or(0, Vec::len),
         "focusAreaCount": manifest["focusAreas"].as_array().map_or(0, Vec::len),
-        "fileCount": inventory.as_array().map_or(0, Vec::len)
+        "fileCount": inventory.len()
     }))
 }
 
@@ -997,97 +1001,19 @@ pub(crate) fn check_sealed_schema(sealed: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
-fn validate_inventory_and_groups(inventory: &Value, groups: &Value) -> Result<(), AppError> {
-    validate_inventory(inventory)?;
-    let inventory = inventory
-        .as_array()
-        .ok_or_else(|| invalid("Inventory must be an array"))?;
-    let groups = groups
-        .as_array()
-        .ok_or_else(|| invalid("Groups must be an array"))?;
-    if groups.is_empty() {
-        return Err(invalid("Groups must not be empty"));
-    }
-    let by_path: HashMap<_, _> = inventory
-        .iter()
-        .filter_map(|file| file["path"].as_str().map(|path| (path, file)))
-        .collect();
-    let mut covered = HashSet::new();
-    let mut ids = HashSet::new();
-    for group in groups {
-        let id = field(group, "groupId")?;
-        if !valid_id(id) || !ids.insert(id) {
-            return Err(invalid("Invalid or duplicate group ID"));
-        }
-        let files = array(group.get("files"), "files")?;
-        if files.is_empty() {
-            return Err(invalid("Group must contain files"));
-        }
-        // These bounds preserve review-context space, matching review-work.
-        // Ref: skills/ss-review/docs/design.md, "Review coverage".
-        if files.len() > 20 {
-            return Err(invalid("Invalid group file count"));
-        }
-        validate_files(files)?;
-        let mut bytes = 0_u128;
-        for file in files {
-            let path = field(file, "path")?;
-            if !covered.insert(path) || by_path.get(path).copied() != Some(file) {
-                return Err(invalid("Group does not exactly partition inventory"));
-            }
-            bytes += u128::from(
-                file.get("sizeBytes")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| invalid("Invalid inventory size"))?,
-            );
-        }
-        // A single oversized file remains reviewable because it cannot be split.
-        // Ref: skills/ss-review/docs/design.md, "Review coverage".
-        if files.len() > 1 && bytes > 100_000 {
-            return Err(invalid("Group exceeds byte limit"));
-        }
-    }
-    if covered.len() != inventory.len() {
-        return Err(invalid("Groups do not cover inventory"));
-    }
-    Ok(())
-}
-
-fn validate_files(files: &[Value]) -> Result<(), AppError> {
-    for file in files {
-        let file = object(file, &["path", "sizeBytes", "change"])?;
-        absolute_string(file.get("path"), "path")?;
-        if file.get("sizeBytes").and_then(Value::as_u64).is_none()
-            || !matches!(
-                file.get("change").and_then(Value::as_str),
-                Some("new" | "modified" | "deleted")
-            )
-        {
-            return Err(invalid("Invalid inventory file metadata"));
-        }
-    }
-    Ok(())
-}
-
 /// Binds inventory and group paths to the verified immutable review source.
 fn validate_inventory_paths_within_source(
-    inventory: &Value,
-    groups: &Value,
+    inventory: &[crate::file_inventory::InventoryEntry],
+    groups: &[crate::file_inventory::FileGroup],
     source_root: &Path,
 ) -> Result<(), AppError> {
-    let inventory = inventory
-        .as_array()
-        .ok_or_else(|| invalid("Inventory must be an array"))?;
     for file in inventory {
-        validate_file_path_within_source(field(file, "path")?, source_root)?;
+        validate_file_path_within_source(&file.path, source_root)?;
     }
 
-    for group in groups
-        .as_array()
-        .ok_or_else(|| invalid("Groups must be an array"))?
-    {
-        for file in array(group.get("files"), "files")? {
-            validate_file_path_within_source(field(file, "path")?, source_root)?;
+    for group in groups {
+        for file in &group.files {
+            validate_file_path_within_source(&file.path, source_root)?;
         }
     }
     Ok(())

@@ -32,6 +32,12 @@ use crate::worker_input::{
 };
 
 const SCHEMA_VERSION: u32 = 2;
+/// Batch persistence version after profile-owned model selection.
+const BATCH_MANIFEST_SCHEMA_VERSION: u32 = 3;
+/// Version of the bounded nested-dispatch hand-back envelope.
+const HANDBACK_SCHEMA_VERSION: u32 = 1;
+/// Stable hand-back kind recognized by the workflow coordinator.
+pub const HANDBACK_KIND: &str = "NESTED_TASK_DISPATCH_REQUIRED";
 const DISPATCH_SCHEMA_VERSION: u32 = 4;
 /// Version for generation-bound durable dispatch round records.
 const VERIFICATION_ATTEMPTS_SCHEMA_VERSION: u32 = 5;
@@ -90,6 +96,51 @@ pub struct ReferenceExpansionAssignment {
     pub result_output_path: String,
 }
 
+/// Binds one unavailable nested dispatch to a bounded continuation artifact.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "The requested persisted schema type is named FocusAreaLeafHandbackRequest"
+)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The hand-back envelope has a fixed bounded schema"
+)]
+pub struct FocusAreaLeafHandbackRequest {
+    /// Version of the hand-back envelope.
+    pub schema_version: u32,
+    /// Continuation discriminator consumed by the coordinator.
+    pub kind: String,
+    /// Stable batch identifier.
+    pub batch_id: String,
+    /// Canonical immutable batch manifest path.
+    pub batch_manifest_path: String,
+    /// SHA-256 digest of the exact manifest bytes.
+    pub batch_manifest_sha256: String,
+    /// Active preparation identity.
+    pub preparation_identity: String,
+    /// Active generation identifier.
+    pub generation_id: String,
+    /// Canonical generation-local preparation directory.
+    pub preparation_state: String,
+    /// Batch stage requiring continuation.
+    pub stage: FocusAreaLeafBatchStage,
+    /// Coordinator gate to resume after nested dispatch.
+    pub continuation_gate: String,
+    /// Native custom-agent profile that owns model selection.
+    pub agent_type: String,
+    /// Required reasoning effort.
+    pub reasoning_effort: String,
+    /// Required model context tier when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tier: Option<String>,
+    /// Count of dispatchable batch items at materialization.
+    pub ready_item_count: usize,
+    /// Technical reason native nested dispatch was unavailable.
+    pub blocker: String,
+}
+
 /// Binds frozen source ranges and provenance to one categorization worker.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -126,6 +177,29 @@ pub struct ChapterCategorizationAssignment {
     pub validate_map_recipe_path: String,
     /// Frozen source chapters assigned to this worker.
     pub chapters: Vec<CategorizationChapterSpec>,
+}
+
+/// Inputs for materializing a bounded nested-dispatch hand-back request.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The CLI supplies every independent hand-back authority input"
+)]
+pub struct PrepareFocusAreaLeafHandbackOptions<'a> {
+    /// Active generation-local preparation directory.
+    pub preparation_state: &'a Path,
+    /// Immutable leaf batch manifest.
+    pub batch_manifest_path: &'a Path,
+    /// Installed review skill root.
+    pub skill_root: &'a Path,
+    /// `ss-ai` executable bound to leaf validation.
+    pub executable: &'a Path,
+    /// Optional coordinator continuation gate override.
+    pub continuation_gate: Option<&'a str>,
+    /// Exact technical blocker requiring parent-session dispatch.
+    pub blocker: &'a str,
+    /// Immutable destination for the hand-back request.
+    pub output_path: &'a Path,
 }
 
 /// Describes one frozen source range assigned for categorization.
@@ -378,8 +452,6 @@ pub struct FocusAreaLeafBatchManifest {
     pub max_concurrency: u32,
     /// Native task agent type.
     pub agent_type: String,
-    /// Model selected for every leaf.
-    pub model: String,
     /// Reasoning effort selected for every leaf.
     pub reasoning_effort: String,
     /// Optional model context tier.
@@ -1905,7 +1977,7 @@ pub fn prepare_focus_area_leaf_batch(
         return Err(invalid("Leaf batch identity collision"));
     }
     let manifest = FocusAreaLeafBatchManifest {
-        schema_version: SCHEMA_VERSION,
+        schema_version: BATCH_MANIFEST_SCHEMA_VERSION,
         batch_id: batch_id.clone(),
         preparation_identity,
         generation_id,
@@ -1920,7 +1992,6 @@ pub fn prepare_focus_area_leaf_batch(
         // These values match the installed ss-review-prep agent and its Phase 1
         // spawn contract; the manifest binds them rather than relying on prompts.
         agent_type: "ss-review-prep".to_owned(),
-        model: "gpt-6.2-sol".to_owned(),
         reasoning_effort: "medium".to_owned(),
         context_tier: None,
         items,
@@ -1943,6 +2014,215 @@ pub fn prepare_focus_area_leaf_batch(
         "itemCount": manifest.items.len(),
         "maxConcurrency": manifest.max_concurrency
     }))
+}
+
+/// Materializes a bounded request for coordinator-owned nested task dispatch.
+///
+/// # Errors
+///
+/// Returns an error for stale generation authority, an incompatible manifest,
+/// a drained batch, invalid blocker text, or publication failure.
+pub fn prepare_focus_area_leaf_handback(
+    options: &PrepareFocusAreaLeafHandbackOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    if options.blocker.trim().is_empty() {
+        return Err(invalid("Nested-dispatch blocker must be nonempty"));
+    }
+    let state = canonical_directory(options.preparation_state, "Preparation state")?;
+    let (generation_id, operation) = validated_generation(&state, clock)?;
+    let operation =
+        operation.ok_or_else(|| invalid("Hand-back preparation requires a generation lock"))?;
+    validate_generation_snapshot_locked(&operation, &state, clock)?;
+    let (manifest_path, manifest, manifest_bytes) =
+        read_batch_manifest_bytes(&state, options.batch_manifest_path, clock)?;
+    validate_batch_manifest(&state, &manifest, &manifest_path)?;
+    let preparation_identity =
+        focus_area_generation::active_preparation_identity_locked(&operation, clock)?;
+    if generation_id != manifest.generation_id
+        || preparation_identity != manifest.preparation_identity
+    {
+        return Err(invalid(
+            "Leaf hand-back generation or preparation identity is stale",
+        ));
+    }
+    if manifest.stage == FocusAreaLeafBatchStage::ScopeVerificationShard {
+        validate_batch_verification_round(
+            &manifest,
+            &state.join("scope-verification-attempts.json"),
+            clock,
+        )?;
+    }
+    _ = leaf_bootstrap(options.skill_root, options.executable)?;
+    let dispatch = read_batch_dispatch(
+        &batch_dispatch_path_from_manifest(&manifest_path)?,
+        &manifest,
+        clock,
+    )?;
+    let ready_item_count = dispatch
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.state,
+                FocusAreaLeafDispatchState::Pending | FocusAreaLeafDispatchState::Failed
+            ) && item.attempt_count < MAX_LEAF_ATTEMPTS
+        })
+        .count();
+    if ready_item_count == 0 {
+        return Err(invalid("Leaf batch has no dispatchable items to hand back"));
+    }
+    let gate = options.continuation_gate.unwrap_or(match manifest.stage {
+        FocusAreaLeafBatchStage::ReferenceExpansion => "referenceExpansion",
+        FocusAreaLeafBatchStage::ChapterCategorization => "chapterCategorization",
+        FocusAreaLeafBatchStage::ScopeVerificationShard => "scopeVerificationShard",
+        FocusAreaLeafBatchStage::ScopeVerificationFinalizer => "scopeVerificationFinalizer",
+    });
+    if gate.trim().is_empty() {
+        return Err(invalid("Leaf hand-back continuation gate must be nonempty"));
+    }
+    let output_path = canonical_missing_file(options.output_path)?;
+    let transaction = FileTransaction::open_existing_parent(&output_path, clock)?;
+    if transaction.read_bytes()?.is_some() {
+        return Err(invalid("Leaf hand-back destination already exists"));
+    }
+    let handback = FocusAreaLeafHandbackRequest {
+        schema_version: HANDBACK_SCHEMA_VERSION,
+        kind: HANDBACK_KIND.to_owned(),
+        batch_id: manifest.batch_id.clone(),
+        batch_manifest_path: path_text(&manifest_path)?,
+        batch_manifest_sha256: bytes_hash(&manifest_bytes),
+        preparation_identity: manifest.preparation_identity,
+        generation_id: manifest.generation_id,
+        preparation_state: path_text(&state)?,
+        stage: manifest.stage,
+        continuation_gate: gate.to_owned(),
+        agent_type: manifest.agent_type,
+        reasoning_effort: manifest.reasoning_effort,
+        context_tier: manifest.context_tier,
+        ready_item_count,
+        blocker: options.blocker.to_owned(),
+    };
+    let bytes = serde_json::to_vec(&handback)?;
+    transaction.write_bytes(&bytes)?;
+    Ok(json!({
+        "kind": handback.kind,
+        "handbackPath": path_text(&output_path)?,
+        "handbackSha256": bytes_hash(&bytes),
+        "batchId": handback.batch_id,
+        "batchManifestPath": handback.batch_manifest_path,
+        "batchManifestSha256": handback.batch_manifest_sha256,
+        "stage": handback.stage,
+        "continuationGate": handback.continuation_gate,
+        "readyItemCount": handback.ready_item_count
+    }))
+}
+
+/// Validates a leaf batch through one immutable hand-back envelope.
+///
+/// # Errors
+///
+/// Returns an error for an incompatible hand-back schema, stale binding, path
+/// mismatch, invalid blocker authority, or normal batch-validation failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Hand-back paging retains the native CLI paging and authority arguments"
+)]
+pub fn validate_focus_area_leaf_batch_from_handback(
+    preparation_state: &Path,
+    handback_path: &Path,
+    batch_manifest_path: Option<&Path>,
+    skill_root: &Path,
+    executable: &Path,
+    expected_manifest_sha256: Option<&str>,
+    after: Option<&str>,
+    limit: NonZeroUsize,
+    max_bytes: usize,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let path = canonical_file(handback_path)?;
+    let bytes = read_bytes(&path, clock)?.ok_or_else(|| invalid("Hand-back request is missing"))?;
+    let handback: FocusAreaLeafHandbackRequest =
+        serde_json::from_slice(&bytes).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid leaf hand-back request",
+                error,
+            )
+        })?;
+    if handback.schema_version != HANDBACK_SCHEMA_VERSION || handback.kind != HANDBACK_KIND {
+        return Err(invalid("Invalid leaf hand-back schema or kind"));
+    }
+    if handback.blocker.trim().is_empty()
+        || handback.continuation_gate.trim().is_empty()
+        || handback.ready_item_count == 0
+    {
+        return Err(invalid(
+            "Leaf hand-back request lacks required continuation metadata",
+        ));
+    }
+    let state = canonical_directory(preparation_state, "Preparation state")?;
+    if canonical_directory(
+        Path::new(&handback.preparation_state),
+        "Hand-back preparation state",
+    )? != state
+    {
+        return Err(invalid("Leaf hand-back preparationState is stale"));
+    }
+    let manifest_path = Path::new(&handback.batch_manifest_path);
+    if let Some(supplied) = batch_manifest_path
+        && canonical_file(supplied)? != canonical_file(manifest_path)?
+    {
+        return Err(invalid(
+            "Hand-back manifest path conflicts with --batch-manifest-path",
+        ));
+    }
+    if let Some(expected) = expected_manifest_sha256
+        && !expected.eq_ignore_ascii_case(&handback.batch_manifest_sha256)
+    {
+        return Err(invalid(
+            "Hand-back manifest digest conflicts with --expected-manifest-sha256",
+        ));
+    }
+    let result = validate_focus_area_leaf_batch_impl(
+        &state,
+        manifest_path,
+        skill_root,
+        executable,
+        Some(&handback.batch_manifest_sha256),
+        after,
+        limit,
+        max_bytes,
+        None,
+        clock,
+    )?;
+    if result.get("batchId").and_then(Value::as_str) != Some(handback.batch_id.as_str())
+        || result
+            .get("stage")
+            .and_then(|stage| serde_json::from_value::<FocusAreaLeafBatchStage>(stage.clone()).ok())
+            != Some(handback.stage)
+    {
+        return Err(invalid("Leaf hand-back batch identity is stale"));
+    }
+    let (_, manifest, _) = read_batch_manifest_bytes(&state, manifest_path, clock)?;
+    if manifest.preparation_identity != handback.preparation_identity
+        || manifest.generation_id != handback.generation_id
+        || manifest.stage != handback.stage
+    {
+        return Err(invalid("Leaf hand-back generation identity is stale"));
+    }
+    Ok(result)
+}
+
+fn canonical_missing_file(path: &Path) -> Result<PathBuf, AppError> {
+    let path = path
+        .parent()
+        .ok_or_else(|| invalid("Hand-back output requires a parent directory"))?
+        .join(
+            path.file_name()
+                .ok_or_else(|| invalid("Hand-back output requires a file name"))?,
+        );
+    Ok(std::path::absolute(path)?)
 }
 
 /// Reuses an immutable batch or reserves each currently owned workload exactly once.
@@ -3135,7 +3415,7 @@ fn validate_batch_manifest(
     manifest: &FocusAreaLeafBatchManifest,
     _path: &Path,
 ) -> Result<(), AppError> {
-    if manifest.schema_version != SCHEMA_VERSION {
+    if manifest.schema_version != BATCH_MANIFEST_SCHEMA_VERSION {
         return Err(invalid("Invalid leaf batch manifest header"));
     }
     Ok(())
@@ -3286,7 +3566,6 @@ fn pack_batch_dispatch_page(
             "stage": manifest.stage,
             "maxConcurrency": manifest.max_concurrency,
             "agentType": manifest.agent_type,
-            "model": manifest.model,
             "reasoningEffort": manifest.reasoning_effort,
             "contextTier": manifest.context_tier,
             "offset": start,
@@ -3321,7 +3600,6 @@ fn pack_batch_dispatch_page(
         "stage": manifest.stage,
         "maxConcurrency": manifest.max_concurrency,
         "agentType": manifest.agent_type,
-        "model": manifest.model,
         "reasoningEffort": manifest.reasoning_effort,
         "contextTier": manifest.context_tier,
         "offset": start,
