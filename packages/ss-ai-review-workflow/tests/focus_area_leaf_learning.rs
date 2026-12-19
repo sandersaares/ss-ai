@@ -3209,6 +3209,7 @@ fn category_shard_rejects_replacement_omissions_and_clean_finalization() {
     let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
     let assignment: ScopeVerificationShardAssignment =
         serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assert_eq!(assignment.mode, VerificationShardMode::CategoryShard);
     let input_path = PathBuf::from(&assignment.draft_input_path);
 
     for input in [
@@ -3236,6 +3237,139 @@ fn category_shard_rejects_replacement_omissions_and_clean_finalization() {
             ss_ai_runtime::ErrorKind::InvalidInput
         );
     }
+}
+
+#[test]
+fn single_category_shard_records_clean_verification_and_omissions() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(1);
+    let map_path = fixture.state.join("focus-area-map.json");
+    write_json(
+        &fixture.state.join("focus-area-expansion-status.json"),
+        &json!({"schemaVersion":2,"state":"Complete","references":[]}),
+    );
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assert_eq!(
+        assignment.mode,
+        VerificationShardMode::SingleCategoryVerifyAndFinalize
+    );
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters": [{
+            "chapterId": assignment.target_chapters[0].chapter_id,
+            "verdict": "verified",
+            "defects": [],
+            "adjudication": null
+        }],
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "The only category is fully verified.",
+        "emptyMapConfirmed": false
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+
+    let status = focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(status["verdict"], "clean");
+    assert_eq!(status["remainingCount"], 0);
+    let verification: Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(verification["verdict"], "clean");
+    assert_eq!(verification["omissions"], json!([]));
+}
+
+#[test]
+fn empty_map_shard_records_clean_confirmation_and_omissions() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(0);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assert_eq!(assignment.mode, VerificationShardMode::EmptyMapConfirm);
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters": [],
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "The empty map is intentional.",
+        "emptyMapConfirmed": true
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+
+    let status = focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(status["verdict"], "clean");
+    assert_eq!(status["emptyMapConfirmed"], true);
+    let verification: Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(verification["verdict"], "clean");
+    assert_eq!(verification["chapters"], json!([]));
+    assert_eq!(verification["emptyMapConfirmed"], true);
 }
 
 #[test]

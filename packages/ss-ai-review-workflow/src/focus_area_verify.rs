@@ -1440,7 +1440,11 @@ fn record_verification(
             error,
         )
     })?;
-    if let Some(VerificationAssignmentBinding::Shard { .. }) = assignment {
+    if let Some(VerificationAssignmentBinding::Shard {
+        mode: VerificationShardMode::CategoryShard,
+        ..
+    }) = assignment
+    {
         if input.omissions.is_some() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
