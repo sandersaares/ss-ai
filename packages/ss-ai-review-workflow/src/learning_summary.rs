@@ -502,7 +502,7 @@ fn project_manifest(
                 .as_str()
                 .ok_or_else(|| invalid("Review manifest lacks journal path"))?;
             let journal = read_required_json(Path::new(queue_path), clock)?;
-            review_work::validate_queue_value(&journal, clock)?;
+            review_work::validate_queue_value(&journal)?;
             let pending_writeup_count = journal["pendingWriteups"]
                 .as_array()
                 .ok_or_else(|| invalid("Reviewer journal lacks pendingWriteups"))?
@@ -536,7 +536,7 @@ fn project_manifest(
         ),
         clock,
     )?;
-    review_work::validate_queue_value(&dispatch, clock)?;
+    review_work::validate_queue_value(&dispatch)?;
     if dispatch["kind"] != "focusAreas" {
         return Err(invalid("Review manifest dispatch queue has the wrong kind"));
     }

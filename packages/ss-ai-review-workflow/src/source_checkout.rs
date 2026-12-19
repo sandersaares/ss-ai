@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf, absolute};
 use jiff::Timestamp;
 use ohno::AppError;
 use serde::{Deserialize, Serialize, Serializer};
-use serde_json::Value;
 use ss_ai_git::{
     WorktreeInfo, commit_has_gitlinks, is_working_tree_clean, is_working_tree_clean_for_removal,
     list_worktrees, rev_parse_head, verify_commit_exists, verify_linked_worktree_belongs_to_origin,
@@ -373,7 +372,6 @@ pub fn cleanup_source(
             .read_bytes()?
             .ok_or_else(|| invalid("Review source record is missing"))?,
     )?;
-    validate_record(&record)?;
     if !record.managed_worktree {
         record.pending_commit = None;
         record.state = SourceCheckoutState::Cleaned;
@@ -863,7 +861,6 @@ fn reconcile_preparing(
         return Ok(());
     }
     reject_gitlink_commit(process, origin, commit)?;
-    validate_record(record)?;
     let owner_transaction;
     let worktree;
     if record.managed_worktree {
@@ -1081,7 +1078,6 @@ fn verify_record_unlocked(
     expected_generation: Option<u64>,
     process: &dyn Process,
 ) -> Result<ReviewSourceRecord, AppError> {
-    validate_record(record)?;
     if record.cleaned_up || record.state != SourceCheckoutState::Ready {
         return Err(invalid(
             "Review source is not ready for source-dependent operations",
@@ -1248,30 +1244,14 @@ fn read_record_bytes(bytes: Option<Vec<u8>>) -> Result<Option<ReviewSourceRecord
 }
 
 fn parse_record(bytes: &[u8]) -> Result<ReviewSourceRecord, AppError> {
-    let value: Value = serde_json::from_slice(bytes)
-        .map_err(|error| invalid(format!("Invalid review source record: {error}")))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| invalid("Invalid review source record: expected an object"))?;
-    for field in [
-        "originRepositoryRoot",
-        "pinnedCommit",
-        "pendingCommit",
-        "headCommit",
-        "diffCapturePath",
-        "worktreeId",
-        "worktreeRoot",
-        "ownerSessionState",
-    ] {
-        if !object.contains_key(field) {
-            return Err(invalid(format!(
-                "Invalid review source record: missing required {field}"
-            )));
-        }
-    }
     let mut record: ReviewSourceRecord = serde_json::from_slice(bytes)
         .map_err(|error| invalid(format!("Invalid review source record: {error}")))?;
-    validate_record(&record)?;
+    if record.schema_version != SOURCE_SCHEMA_VERSION {
+        return Err(invalid(format!(
+            "Unsupported review source schema version {}",
+            record.schema_version
+        )));
+    }
     for commit in [
         &mut record.pinned_commit,
         &mut record.pending_commit,
@@ -1283,117 +1263,6 @@ fn parse_record(bytes: &[u8]) -> Result<ReviewSourceRecord, AppError> {
         commit.make_ascii_lowercase();
     }
     Ok(record)
-}
-
-fn validate_record(record: &ReviewSourceRecord) -> Result<(), AppError> {
-    if record.schema_version != SOURCE_SCHEMA_VERSION {
-        return Err(invalid(format!(
-            "Unsupported review source schema version {}",
-            record.schema_version
-        )));
-    }
-    if record.generation == 0 {
-        return Err(invalid("Review source generation must be positive"));
-    }
-    if !Path::new(&record.source_root).is_absolute() {
-        return Err(invalid("Review source root must be absolute"));
-    }
-    if record.cleaned_up != (record.state == SourceCheckoutState::Cleaned) {
-        return Err(invalid(
-            "Review source cleanup flag disagrees with lifecycle state",
-        ));
-    }
-    let commit_valid = |value: Option<&String>| value.is_some_and(|value| valid_commit(value));
-    let commit_absent = |value: Option<&String>| value.is_none();
-    if record.managed_worktree {
-        let worktree_id = record
-            .worktree_id
-            .as_deref()
-            .ok_or_else(|| invalid("Managed source lacks a worktree identifier"))?;
-        if !valid_worktree_id(worktree_id) {
-            return Err(invalid("Managed source has an invalid worktree identifier"));
-        }
-        let root = record
-            .worktree_root
-            .as_deref()
-            .ok_or_else(|| invalid("Managed source lacks its external worktree root"))?;
-        let owner_session = record
-            .owner_session_state
-            .as_deref()
-            .ok_or_else(|| invalid("Managed source lacks its owner session state"))?;
-        if !Path::new(root).is_absolute()
-            || !Path::new(owner_session).is_absolute()
-            || Path::new(&record.source_root) != Path::new(root).join(worktree_id)
-        {
-            return Err(invalid("Managed source worktree paths are invalid"));
-        }
-    } else if record.worktree_id.is_some()
-        || record.worktree_root.is_some()
-        || record.owner_session_state.is_some()
-    {
-        return Err(invalid(
-            "Unmanaged source unexpectedly has managed worktree identity",
-        ));
-    }
-    match record.kind {
-        SourceCheckoutKind::PinnedCommit => {
-            if record.origin_repository_root.as_deref().is_none()
-                || !Path::new(record.origin_repository_root.as_deref().unwrap_or_default())
-                    .is_absolute()
-                || !commit_valid(record.pinned_commit.as_ref())
-                || record
-                    .pending_commit
-                    .as_ref()
-                    .is_some_and(|commit| !valid_commit(commit))
-                || record.head_commit.is_some()
-                || record.diff_capture_path.is_some()
-            {
-                return Err(invalid("Pinned review source record fields are invalid"));
-            }
-            if record.state == SourceCheckoutState::Refreshing && record.pending_commit.is_none() {
-                return Err(invalid("Refreshing pinned source lacks its pending commit"));
-            }
-            if !matches!(
-                record.state,
-                SourceCheckoutState::Refreshing | SourceCheckoutState::Cleaning
-            ) && record.pending_commit.is_some()
-            {
-                return Err(invalid(
-                    "Source outside refresh recovery unexpectedly has a pending commit",
-                ));
-            }
-        }
-        SourceCheckoutKind::WorkingTreeSnapshot => {
-            if record.managed_worktree
-                || record.origin_repository_root.is_none()
-                || !commit_valid(record.head_commit.as_ref())
-                || record.pinned_commit.is_some()
-                || record.pending_commit.is_some()
-                || record
-                    .diff_capture_path
-                    .as_deref()
-                    .is_some_and(|path| !Path::new(path).is_absolute())
-            {
-                return Err(invalid(
-                    "Working-tree snapshot review source record fields are invalid",
-                ));
-            }
-        }
-        SourceCheckoutKind::DirectorySnapshot => {
-            if record.managed_worktree
-                || record.origin_repository_root.is_some()
-                || !commit_absent(record.pinned_commit.as_ref())
-                || record.pending_commit.is_some()
-                || record.head_commit.is_some()
-                || record.diff_capture_path.is_some()
-            {
-                return Err(invalid(
-                    "Directory snapshot review source record fields are invalid",
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Enforces the path and origin authority of one session-managed checkout.
@@ -2151,7 +2020,6 @@ fn write_record(
     transaction: &FileTransaction<'_>,
     record: &ReviewSourceRecord,
 ) -> Result<(), AppError> {
-    validate_record(record)?;
     transaction.write_bytes(&serde_json::to_vec(record)?)
 }
 

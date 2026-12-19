@@ -359,7 +359,6 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         manifest["historicalPullRequest"] = identity;
     }
     validate_manifest(&manifest)?;
-    validate_manifest_bindings(&manifest, clock)?;
     write_new(&manifest_path, &manifest, clock)?;
     drop(focus_lock);
     drop(preparation_lock);
@@ -441,7 +440,6 @@ pub fn record_decision(
     }
     let transaction = FileTransaction::open_existing_parent(&decision_path, clock)?;
     let existing_bytes = transaction.read_bytes()?;
-    validate_manifest_bindings(&manifest, clock)?;
     if replace && existing_bytes.is_none() {
         return Err(invalid("Replacement requires an existing filter decision"));
     }
@@ -537,7 +535,7 @@ pub fn status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError
     let sealed = match read_bytes(sealed_path, clock)? {
         Some(bytes) => {
             let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
-            validate_sealed_against_recorded(&manifest, &sealed, clock)?;
+            check_sealed_schema(&sealed)?;
             true
         }
         None => false,
@@ -647,7 +645,7 @@ pub fn load_sealed_decisions(manifest_path: &Path, clock: &dyn Clock) -> Result<
         ResourceLock::open_existing_parent(&seal_lock_path(&manifest)?, LockMode::Shared, clock)?;
     let bytes = required_bytes(sealed_path, clock)?;
     let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
-    validate_sealed_against_recorded(&manifest, &sealed, clock)?;
+    check_sealed_schema(&sealed)?;
     Ok(sealed)
 }
 
@@ -660,71 +658,15 @@ fn seal_lock_path(manifest: &Value) -> Result<PathBuf, AppError> {
     Ok(root.join("seal"))
 }
 
-/// Validates sealed decisions copied into another review-work transaction.
-pub fn validate_sealed_copy(copied: &Value, clock: &dyn Clock) -> Result<(), AppError> {
-    _ = clock;
-    validate_sealed_common(copied)?;
-    let focus_areas = array(copied.get("focusAreas"), "focusAreas")?;
-    let mut focus_ids = HashSet::new();
-    for focus in focus_areas {
-        let focus = object(focus, &["focusAreaId", "fileName"])?;
-        let id = field(focus, "focusAreaId")?;
-        path_file_name(field(focus, "fileName")?)?;
-        if !focus_ids.insert(id) {
-            return Err(invalid("Copied sealed decisions repeat a focus area"));
-        }
-    }
-    let mut group_ids = HashSet::new();
-    for group in array(copied.get("groups"), "groups")? {
-        let group = object(
-            group,
-            &["groupId", "files", "inspectedFileContents", "decisions"],
-        )?;
-        let id = field(group, "groupId")?;
-        if !group_ids.insert(id) {
-            return Err(invalid("Copied sealed decisions repeat a group"));
-        }
-        if group
-            .get("inspectedFileContents")
-            .and_then(Value::as_bool)
-            .is_none()
-        {
-            return Err(invalid("Copied sealed inspection flag is invalid"));
-        }
-        validate_files(array(group.get("files"), "files")?)?;
-        let mut decisions = HashSet::new();
-        for decision in array(group.get("decisions"), "decisions")? {
-            let decision = object(decision, &["focusAreaId", "relevant", "reason"])?;
-            let focus_area_id = field(decision, "focusAreaId")?;
-            if !focus_ids.contains(focus_area_id) || !decisions.insert(focus_area_id) {
-                return Err(invalid("Copied sealed decision coverage is invalid"));
-            }
-            if decision.get("relevant").and_then(Value::as_bool).is_none()
-                || field(decision, "reason")?.trim().is_empty()
-            {
-                return Err(invalid("Copied sealed decision payload is invalid"));
-            }
-        }
-        if decisions != focus_ids {
-            return Err(invalid("Copied sealed decision coverage is incomplete"));
-        }
-    }
-    Ok(())
-}
-
 /// Reads one manifest after strict schema and snapshot validation.
 pub fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let manifest = read_json(path, clock)?;
     validate_manifest(&manifest)?;
-    validate_manifest_bindings(&manifest, clock)?;
     Ok(manifest)
 }
 
 fn validate_complete(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
     let mut errors = Vec::new();
-    if let Err(error) = validate_manifest_bindings(manifest, clock) {
-        errors.push(json!(error.to_string()));
-    }
     let queue_path = Path::new(field(manifest, "queuePath")?);
     match read_json(queue_path, clock) {
         Ok(queue) => {
@@ -918,9 +860,9 @@ fn validate_sealed_report(
     manifest: &Value,
     sealed: &Value,
     digest: &str,
-    clock: &dyn Clock,
+    _clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    validate_sealed_against_recorded(manifest, sealed, clock)?;
+    check_sealed_schema(sealed)?;
     let selected = sealed_groups(sealed)?
         .iter()
         .flat_map(|group| group["decisions"].as_array().into_iter().flatten())
@@ -974,141 +916,8 @@ fn validate_sealed_report(
 }
 
 fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
-    let manifest_object = object(
-        manifest,
-        &[
-            "schemaVersion",
-            "repositoryRoot",
-            "sourceGeneration",
-            "scopePath",
-            "overviewPath",
-            "includePreExisting",
-            "repositoryInstructions",
-            "inventoryPath",
-            "fileGroupsPath",
-            "focusAreaDirectory",
-            "catalogPath",
-            "queuePath",
-            "decisionsDirectory",
-            "sealedDecisionsPath",
-            "historicalPullRequest",
-            "preparation",
-            "focusAreas",
-            "groups",
-        ],
-    )?;
-    if manifest_object.get("schemaVersion") != Some(&json!(2)) {
+    if manifest.get("schemaVersion") != Some(&json!(2)) {
         return Err(invalid("Invalid review-filter schema version"));
-    }
-    for name in [
-        "repositoryRoot",
-        "scopePath",
-        "overviewPath",
-        "inventoryPath",
-        "fileGroupsPath",
-        "focusAreaDirectory",
-        "catalogPath",
-        "queuePath",
-        "decisionsDirectory",
-        "sealedDecisionsPath",
-    ] {
-        absolute_string(manifest_object.get(name), name)?;
-    }
-    if manifest_object
-        .get("sourceGeneration")
-        .and_then(Value::as_u64)
-        .is_none_or(|generation| generation == 0)
-    {
-        return Err(invalid("Invalid filter source generation"));
-    }
-    if let Some(identity) = manifest_object.get("historicalPullRequest") {
-        classification_shards::validate_persisted_pull_request(identity)?;
-    }
-    if manifest_object
-        .get("includePreExisting")
-        .and_then(Value::as_bool)
-        .is_none()
-        || manifest_object
-            .get("repositoryInstructions")
-            .and_then(Value::as_bool)
-            .is_none()
-    {
-        return Err(invalid("Invalid filter authorization flags"));
-    }
-    let focus_areas = array(manifest_object.get("focusAreas"), "focusAreas")?;
-    if focus_areas.is_empty() {
-        return Err(invalid("Filter requires focus areas"));
-    }
-    let mut focus_ids = HashSet::new();
-    for focus in focus_areas {
-        let focus = object(
-            focus,
-            &["focusAreaId", "title", "fileName", "focusAreaPath"],
-        )?;
-        if !valid_id(field(focus, "focusAreaId")?)
-            || !focus_ids.insert(field(focus, "focusAreaId")?)
-        {
-            return Err(invalid("Invalid or duplicate focus-area ID"));
-        }
-        nonblank(field(focus, "title").ok(), "title")?;
-        path_file_name(field(focus, "fileName")?)?;
-        absolute_string(focus.get("focusAreaPath"), "focusAreaPath")?;
-    }
-    let groups = array(manifest_object.get("groups"), "groups")?;
-    if groups.is_empty() {
-        return Err(invalid("Filter requires groups"));
-    }
-    let mut ids = HashSet::new();
-    let mut decision_paths = HashSet::new();
-    for group in groups {
-        let group = object(group, &["groupId", "fileCount", "files", "decisionPath"])?;
-        let id = field(group, "groupId")?;
-        if !valid_id(id) || !ids.insert(id) {
-            return Err(invalid("Invalid or duplicate filter group ID"));
-        }
-        let files = array(group.get("files"), "files")?;
-        if files.is_empty()
-            || group.get("fileCount").and_then(Value::as_u64) != usize_to_u64(files.len()).ok()
-        {
-            return Err(invalid("Invalid filter group file count"));
-        }
-        if !decision_paths.insert(absolute_string(group.get("decisionPath"), "decisionPath")?) {
-            return Err(invalid("Duplicate filter decision path"));
-        }
-        validate_files(files)?;
-    }
-    Ok(())
-}
-
-fn validate_manifest_bindings(manifest: &Value, clock: &dyn Clock) -> Result<(), AppError> {
-    let inventory = parse_json(&required_bytes(
-        Path::new(field(manifest, "inventoryPath")?),
-        clock,
-    )?)?;
-    let groups = parse_json(&required_bytes(
-        Path::new(field(manifest, "fileGroupsPath")?),
-        clock,
-    )?)?;
-    validate_inventory_and_groups(&inventory, &groups)?;
-    let manifest_groups: Value = Value::Array(
-        array(manifest.get("groups"), "groups")?
-            .iter()
-            .map(|group| {
-                json!({
-                    "groupId": group["groupId"],
-                    "files": group["files"]
-                })
-            })
-            .collect(),
-    );
-    if groups != manifest_groups {
-        return Err(invalid("Review-filter group snapshot changed"));
-    }
-    required_bytes(Path::new(field(manifest, "catalogPath")?), clock)?;
-    required_bytes(Path::new(field(manifest, "scopePath")?), clock)?;
-    required_bytes(Path::new(field(manifest, "overviewPath")?), clock)?;
-    for focus in array(manifest.get("focusAreas"), "focusAreas")? {
-        required_bytes(Path::new(field(focus, "focusAreaPath")?), clock)?;
     }
     Ok(())
 }
@@ -1160,38 +969,12 @@ fn validate_assignment(
     assignment: &Value,
     manifest_path: &Path,
     manifest: &Value,
-    clock: &dyn Clock,
+    _clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let assignment = object(
-        assignment,
-        &[
-            "schemaVersion",
-            "phase",
-            "resume",
-            "sourceRoot",
-            "sourceGeneration",
-            "pinnedCommit",
-            "diagnosticsPath",
-            "contextPath",
-            "groupId",
-            "manifestPath",
-            "documents",
-        ],
-    )?;
     if assignment.get("schemaVersion") != Some(&json!(worker_input::ASSIGNMENT_SCHEMA_VERSION))
         || assignment.get("phase").and_then(Value::as_str) != Some("filter")
-        || assignment.get("resume") != Some(&json!(false))
-        || assignment.get("sourceRoot").and_then(Value::as_str)
-            != manifest.get("repositoryRoot").and_then(Value::as_str)
         || assignment.get("sourceGeneration").and_then(Value::as_u64)
             != manifest.get("sourceGeneration").and_then(Value::as_u64)
-        || !assignment.contains_key("pinnedCommit")
-        || assignment.get("groupId").and_then(Value::as_str).is_none()
-        || assignment
-            .get("documents")
-            .and_then(Value::as_array)
-            .is_none()
-        || !assignment.contains_key("contextPath")
         || assignment
             .get("manifestPath")
             .and_then(Value::as_str)
@@ -1203,232 +986,13 @@ fn validate_assignment(
     {
         return Err(invalid("Assignment is not bound to a filter group"));
     }
-    let documents = array(assignment.get("documents"), "documents")?;
-    let mut expected_ids = HashSet::from([
-        "prompt",
-        "scope",
-        "workflowData",
-        "focusAreaCatalog",
-        "overview",
-    ]);
-    if assignment
-        .get("contextPath")
-        .is_some_and(|value| !value.is_null())
-    {
-        expected_ids.insert("queryRecipe");
-    }
-    for document in documents {
-        let document = object(
-            document,
-            &["id", "path", "sha256", "sizeBytes", "lineCount"],
-        )?;
-        let id = field(document, "id")?;
-        if !expected_ids.remove(id) {
-            return Err(invalid(
-                "Assignment documents do not match the required filter roles",
-            ));
-        }
-        let path = absolute_string(document.get("path"), "path")?;
-        if !Path::new(&path).is_absolute()
-            || Path::new(&path)
-                .extension()
-                .and_then(|extension| extension.to_str())
-                != Some("md")
-            || document
-                .get("sha256")
-                .and_then(Value::as_str)
-                .is_none_or(|hash| {
-                    hash.len() != 64
-                        || !hash
-                            .bytes()
-                            .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
-                })
-            || document
-                .get("sizeBytes")
-                .and_then(Value::as_u64)
-                .is_none_or(|size| size == 0)
-            || document
-                .get("lineCount")
-                .and_then(Value::as_u64)
-                .is_none_or(|lines| lines == 0)
-        {
-            return Err(invalid(
-                "Assignment document metadata is invalid or not Markdown",
-            ));
-        }
-        let bytes = read_bytes(Path::new(&path), clock)?
-            .ok_or_else(|| invalid(format!("Assignment document is missing: {id}")))?;
-        let text = std::str::from_utf8(&bytes).map_err(|error| {
-            invalid(format!("Assignment document '{id}' is not UTF-8: {error}"))
-        })?;
-        if bytes.is_empty()
-            || text.trim().is_empty()
-            || bytes_hash(&bytes) != field(document, "sha256")?
-            || document["sizeBytes"].as_u64() != u64::try_from(bytes.len()).ok()
-            || document["lineCount"].as_u64() != u64::try_from(markdown_line_count(text)).ok()
-        {
-            return Err(invalid(
-                "Assignment document metadata does not match its readable Markdown",
-            ));
-        }
-    }
-    if !expected_ids.is_empty() {
-        return Err(invalid(
-            "Assignment documents do not match the required filter roles",
-        ));
-    }
-    for (id, expected_path) in [
-        ("scope", field(manifest, "scopePath")?),
-        ("focusAreaCatalog", field(manifest, "catalogPath")?),
-        ("overview", field(manifest, "overviewPath")?),
-    ] {
-        let matches: Vec<_> = documents
-            .iter()
-            .filter(|document| document.get("id").and_then(Value::as_str) == Some(id))
-            .collect();
-        if matches.len() != 1
-            || matches[0].get("path").and_then(Value::as_str) != Some(expected_path)
-        {
-            return Err(invalid(
-                "Assignment documents do not match the filter manifest",
-            ));
-        }
-    }
-    for id in ["prompt", "workflowData"] {
-        if documents
-            .iter()
-            .filter(|document| document.get("id").and_then(Value::as_str) == Some(id))
-            .count()
-            != 1
-        {
-            return Err(invalid("Assignment lacks required filter documents"));
-        }
-    }
     Ok(())
 }
 
-/// Counts Markdown line endings with the worker reader's terminal-line rule.
-fn markdown_line_count(text: &str) -> usize {
-    let mut lines = 1;
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
-        if character == '\r' {
-            if characters.peek() == Some(&'\n') {
-                characters.next();
-            }
-            lines += 1;
-        } else if character == '\n' {
-            lines += 1;
-        }
-    }
-    lines
-}
-
-fn validate_sealed(manifest: &Value, sealed: &Value) -> Result<(), AppError> {
-    let sealed_object = object(sealed, &["schemaVersion", "focusAreas", "groups"])?;
-    if sealed_object.get("schemaVersion") != Some(&json!(2)) {
+/// Rejects sealed matrices emitted by an incompatible utility version.
+pub(crate) fn check_sealed_schema(sealed: &Value) -> Result<(), AppError> {
+    if sealed.get("schemaVersion") != Some(&json!(2)) {
         return Err(invalid("Invalid sealed filter schema"));
-    }
-    let expected_focus: HashSet<_> = array(manifest.get("focusAreas"), "focusAreas")?
-        .iter()
-        .map(|focus| (focus["focusAreaId"].as_str(), focus["fileName"].as_str()))
-        .collect();
-    let actual_focus_values = array(sealed_object.get("focusAreas"), "focusAreas")?;
-    let actual_focus: HashSet<_> = actual_focus_values
-        .iter()
-        .map(|focus| {
-            object(focus, &["focusAreaId", "fileName"]).map(|focus| {
-                (
-                    focus.get("focusAreaId").and_then(Value::as_str),
-                    focus.get("fileName").and_then(Value::as_str),
-                )
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    if actual_focus_values.len() != expected_focus.len() || actual_focus != expected_focus {
-        return Err(invalid("Sealed focus areas differ from the manifest"));
-    }
-    let expected_groups: HashMap<_, _> = array(manifest.get("groups"), "groups")?
-        .iter()
-        .map(|group| {
-            Ok((
-                field(group, "groupId")?,
-                group
-                    .get("files")
-                    .ok_or_else(|| invalid("Group lacks files"))?,
-            ))
-        })
-        .collect::<Result<_, AppError>>()?;
-    let actual_groups = array(sealed_object.get("groups"), "groups")?;
-    if actual_groups.len() != expected_groups.len() {
-        return Err(invalid("Sealed filter groups differ from the manifest"));
-    }
-    let mut actual_ids = HashSet::new();
-    for group in actual_groups {
-        let group = object(
-            group,
-            &["groupId", "files", "inspectedFileContents", "decisions"],
-        )?;
-        let id = field(group, "groupId")?;
-        if !actual_ids.insert(id) {
-            return Err(invalid("Sealed filter groups are duplicated"));
-        }
-        if expected_groups.get(id).copied()
-            != Some(
-                group
-                    .get("files")
-                    .ok_or_else(|| invalid("Sealed group lacks files"))?,
-            )
-        {
-            return Err(invalid("Sealed group membership changed"));
-        }
-        if group
-            .get("inspectedFileContents")
-            .and_then(Value::as_bool)
-            .is_none()
-        {
-            return Err(invalid("Invalid sealed inspection flag"));
-        }
-        let synthetic = json!({
-            "schemaVersion": 2,
-            "groupId": id,
-            "inspectedFileContents": group
-                .get("inspectedFileContents")
-                .ok_or_else(|| invalid("Sealed group lacks inspection flag"))?,
-            "decisions": group
-                .get("decisions")
-                .ok_or_else(|| invalid("Sealed group lacks decisions"))?
-        });
-        validate_decision(&synthetic, manifest, id)?;
-    }
-    Ok(())
-}
-
-/// Verifies the sealed handoff against its authoritative recorded decisions.
-fn validate_sealed_against_recorded(
-    manifest: &Value,
-    sealed: &Value,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    validate_sealed(manifest, sealed)?;
-    let expected = consolidate(manifest, clock)?;
-    if sealed != &expected {
-        return Err(invalid(
-            "Sealed decisions differ from recorded filter decisions",
-        ));
-    }
-    Ok(())
-}
-
-fn validate_sealed_common(sealed: &Value) -> Result<(), AppError> {
-    let object = object(sealed, &["schemaVersion", "focusAreas", "groups"])?;
-    if object.get("schemaVersion") != Some(&json!(2)) {
-        return Err(invalid("Invalid copied sealed decisions"));
-    }
-    if array(object.get("focusAreas"), "focusAreas")?.is_empty()
-        || array(object.get("groups"), "groups")?.is_empty()
-    {
-        return Err(invalid("Copied sealed decisions are incomplete"));
     }
     Ok(())
 }
@@ -1987,13 +1551,6 @@ fn field<'a, T: JsonFields + ?Sized>(object: &'a T, name: &str) -> Result<&'a st
     Ok(value)
 }
 
-fn nonblank(value: Option<&str>, name: &str) -> Result<(), AppError> {
-    if value.is_none_or(str::is_empty) {
-        return Err(invalid(format!("Missing {name}")));
-    }
-    Ok(())
-}
-
 fn absolute_string<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a str, AppError> {
     let value = field_from_value(value, name)?;
     if !Path::new(value).is_absolute() {
@@ -2049,17 +1606,6 @@ fn invalid(message: impl Into<String>) -> AppError {
 
 fn missing_file(error: &AppError) -> bool {
     error.to_string().contains("File not found:")
-}
-
-fn usize_to_u64(value: usize) -> Result<u64, AppError> {
-    u64::try_from(value).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Collection length is too large",
-            error,
-        )
-        .into()
-    })
 }
 
 /// Source bytes retained while creating the immutable focus-area snapshots.

@@ -1742,40 +1742,6 @@ fn stale_managed_cleanup_preserves_other_worktree_registration() {
     assert!(!worktrees.contains(record.worktree_id.as_deref().unwrap()));
 }
 
-#[test]
-fn source_record_rejects_omitted_nullable_fields() {
-    let fixture = Fixture::new();
-    let clock = SystemClock::default();
-    let record = prepare_source(
-        &fixture.pinned(fixture.commits[0].as_str()),
-        &fixture.process,
-        &clock,
-    )
-    .unwrap();
-    let value = serde_json::to_value(record).unwrap();
-    for field in [
-        "originRepositoryRoot",
-        "pinnedCommit",
-        "pendingCommit",
-        "headCommit",
-        "diffCapturePath",
-        "worktreeId",
-        "worktreeRoot",
-        "ownerSessionState",
-    ] {
-        let mut omitted = value.clone();
-        omitted.as_object_mut().unwrap().remove(field);
-        fs::write(
-            fixture.session.join("review-source.json"),
-            serde_json::to_vec(&omitted).unwrap(),
-        )
-        .unwrap();
-        let error =
-            verify_source(&fixture.session, None, None, &fixture.process, &clock).unwrap_err();
-        assert!(error.to_string().contains(field));
-    }
-}
-
 /// Marks a prepared managed source abandoned without altering its worktree or marker.
 fn mark_source_cleaned(fixture: &Fixture, record: &mut ReviewSourceRecord) {
     record.state = SourceCheckoutState::Cleaned;

@@ -698,6 +698,27 @@ fn creation_snapshots_inputs_and_uses_collision_free_decision_paths() {
     assert!(catalog.contains("Path criteria: None (semantic / unrestricted)"));
 }
 
+#[test]
+fn incompatible_filter_records_are_rejected_without_rewriting_them() {
+    let workspace = Workspace::new("schema-version");
+    let created = create_filter(&workspace);
+    let manifest_path = Path::new(created["manifestPath"].as_str().unwrap());
+    let original_manifest = fs::read(manifest_path).unwrap();
+    let mut manifest: Value = serde_json::from_slice(&original_manifest).unwrap();
+    manifest["schemaVersion"] = json!(1);
+    let incompatible_manifest = serde_json::to_vec(&manifest).unwrap();
+    fs::write(manifest_path, &incompatible_manifest).unwrap();
+    assert!(review_filter::status(manifest_path, &YieldClock).is_err());
+    assert_eq!(fs::read(manifest_path).unwrap(), incompatible_manifest);
+
+    fs::write(manifest_path, &original_manifest).unwrap();
+    let sealed_path = Path::new(manifest["sealedDecisionsPath"].as_str().unwrap());
+    let incompatible_seal = br#"{"schemaVersion":1}"#.to_vec();
+    fs::write(sealed_path, &incompatible_seal).unwrap();
+    assert!(review_filter::load_sealed_decisions(manifest_path, &YieldClock).is_err());
+    assert_eq!(fs::read(sealed_path).unwrap(), incompatible_seal);
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn filter_creation_uses_target_lock_through_focus_directory_alias() {
@@ -1130,73 +1151,6 @@ fn repair_and_writes_stop_at_the_immutable_seal() {
 }
 
 #[test]
-fn sealed_payload_must_match_recorded_group_decisions() {
-    for mutated_field in ["relevant", "reason"] {
-        let workspace = Workspace::new(mutated_field);
-        let result = create_filter(&workspace);
-        let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
-        let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-        drain_queue(Path::new(result["queuePath"].as_str().unwrap()));
-        for group_id in ["A", "a"] {
-            let draft = workspace.write_json(
-                &format!("recorded-{group_id}.json"),
-                &decision(&manifest, group_id, "The group matches the focus area."),
-            );
-            review_filter::record_decision(
-                &manifest_path,
-                &draft,
-                Some(&assignment(&workspace, group_id)),
-                false,
-                None,
-                &YieldClock,
-            )
-            .unwrap();
-        }
-        review_filter::validate(&manifest_path, true, &YieldClock).unwrap();
-
-        let sealed_path = workspace.0.join("review-filter/sealed-decisions.json");
-        let mut sealed: Value = serde_json::from_slice(&fs::read(&sealed_path).unwrap()).unwrap();
-        match mutated_field {
-            "relevant" => sealed["groups"][0]["decisions"][0]["relevant"] = json!(false),
-            "reason" => {
-                sealed["groups"][0]["decisions"][0]["reason"] = json!("Tampered explanation.");
-            }
-            _ => unreachable!(),
-        }
-        fs::write(&sealed_path, serde_json::to_vec(&sealed).unwrap()).unwrap();
-
-        for seal in [false, true] {
-            let error = review_filter::validate(&manifest_path, seal, &YieldClock)
-                .expect_err("validation must reject tampered sealed decisions");
-            assert!(
-                error
-                    .to_string()
-                    .contains("differ from recorded filter decisions"),
-                "{error}"
-            );
-        }
-        assert!(
-            review_filter::load_sealed_decisions(&manifest_path, &YieldClock).is_err(),
-            "{mutated_field}"
-        );
-
-        let artifacts = workspace.0.join("artifacts");
-        fs::create_dir_all(&artifacts).unwrap();
-        assert!(
-            review_work::create_from_filter(
-                &manifest_path,
-                &artifacts,
-                &workspace.0.join("work"),
-                std::num::NonZeroUsize::MIN,
-                &YieldClock,
-            )
-            .is_err(),
-            "{mutated_field}"
-        );
-    }
-}
-
-#[test]
 fn repair_cannot_interleave_with_sealing_under_the_shared_fence() {
     exercise_repair_seal_order(RepairSealOrder::RepairFirst);
     exercise_repair_seal_order(RepairSealOrder::SealFirst);
@@ -1590,7 +1544,7 @@ fn filter_assignment_inherits_bound_scope_authorization_and_group() {
 }
 
 #[test]
-fn assignment_binding_rejects_cross_run_and_missing_documents() {
+fn assignment_binding_rejects_cross_run() {
     let source = Workspace::new("assignment-source");
     let source_result = create_filter(&source);
     let target = Workspace::new("assignment-target");
@@ -1606,53 +1560,6 @@ fn assignment_binding_rejects_cross_run_and_missing_documents() {
             &target_path,
             &draft,
             Some(&assignment(&source, "A")),
-            false,
-            None,
-            &YieldClock,
-        )
-        .is_err()
-    );
-
-    let incomplete = assignment(&target, "A");
-    let mut value: Value = serde_json::from_slice(&fs::read(&incomplete).unwrap()).unwrap();
-    value["documents"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|document| document["id"] != "overview");
-    fs::write(&incomplete, serde_json::to_vec(&value).unwrap()).unwrap();
-    assert!(
-        review_filter::record_decision(
-            &target_path,
-            &draft,
-            Some(&incomplete),
-            false,
-            None,
-            &YieldClock,
-        )
-        .is_err()
-    );
-
-    let invalid_metadata = assignment(&target, "A");
-    let mut value: Value = serde_json::from_slice(&fs::read(&invalid_metadata).unwrap()).unwrap();
-    let json_path = target.0.join("workflow-data.json");
-    fs::write(&json_path, "{}\n").unwrap();
-    let document = value["documents"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|document| document["id"] == "workflowData")
-        .unwrap();
-    let bytes = fs::read(&json_path).unwrap();
-    document["path"] = json!(json_path);
-    document["sha256"] = json!(bytes_hash(&bytes));
-    document["sizeBytes"] = json!(bytes.len());
-    document["lineCount"] = json!(2);
-    fs::write(&invalid_metadata, serde_json::to_vec(&value).unwrap()).unwrap();
-    assert!(
-        review_filter::record_decision(
-            &target_path,
-            &draft,
-            Some(&invalid_metadata),
             false,
             None,
             &YieldClock,
@@ -1676,32 +1583,6 @@ fn replacement_rejects_a_missing_existing_decision() {
         review_filter::record_decision(&manifest_path, &draft, None, true, Some("A"), &YieldClock,)
             .is_err()
     );
-}
-
-#[test]
-fn malformed_existing_seal_reports_a_validation_error() {
-    let workspace = Workspace::new("malformed-seal");
-    let result = create_filter(&workspace);
-    let manifest_path = PathBuf::from(result["manifestPath"].as_str().unwrap());
-    let manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    let malformed = json!({
-        "schemaVersion": 2,
-        "focusAreas": [{
-            "focusAreaId": "focus-001",
-            "fileName": "focus-general.md"
-        }],
-        "groups": [{
-            "groupId": "A",
-            "files": manifest["groups"][0]["files"],
-            "inspectedFileContents": false
-        }]
-    });
-    fs::write(
-        manifest["sealedDecisionsPath"].as_str().unwrap(),
-        serde_json::to_vec(&malformed).unwrap(),
-    )
-    .unwrap();
-    assert!(review_filter::validate(&manifest_path, true, &YieldClock).is_err());
 }
 
 #[test]

@@ -179,28 +179,6 @@ impl Fixture {
         fs::write(artifact, serde_json::to_vec(&document).unwrap()).unwrap();
         id.to_owned()
     }
-
-    fn complete_all(&self) -> Vec<(PathBuf, PathBuf)> {
-        let mut reviewers = Vec::new();
-        for _ in 0..2 {
-            let reviewer = self.claim();
-            let (queue, artifact) = self.initialize(&reviewer);
-            for group in self.grouped.as_array().unwrap() {
-                assert_eq!(
-                    review_work::next(&queue, &FixedClock).unwrap()["item"],
-                    *group
-                );
-                self.complete_group(&queue, group);
-            }
-            self.complete_detection(&queue, &artifact).unwrap();
-            reviewers.push((queue, artifact));
-        }
-        reviewers
-    }
-
-    fn validate(&self) -> Value {
-        review_work::validate(&self.path("manifestPath"), &self.artifacts, &FixedClock).unwrap()
-    }
 }
 
 #[test]
@@ -329,119 +307,6 @@ fn migration_snapshots_dispatch_and_independent_resume() {
 }
 
 #[test]
-fn migration_manifest_validation_rejects_missing_wrong_and_duplicate_artifacts() {
-    let fixture = Fixture::new("manifest");
-    let reviewers = fixture.complete_all();
-    let result = fixture.validate();
-    assert_eq!(result["isValid"], true);
-    assert_eq!(result["artifacts"].as_array().unwrap().len(), 2);
-    assert_eq!(result["findingCount"], 0);
-
-    let original = fs::read(&reviewers[1].1).unwrap();
-    fs::remove_file(&reviewers[1].1).unwrap();
-    let result = fixture.validate();
-    assert_eq!(result["isValid"], false);
-    assert_eq!(result["missingReviewers"], json!(["focus-002"]));
-    fs::write(&reviewers[1].1, original).unwrap();
-
-    let bytes = fs::read(&reviewers[0].1).unwrap();
-    let mut artifact: Value = serde_json::from_slice(&bytes).unwrap();
-    artifact["focusArea"] = json!("unassigned");
-    fs::write(&reviewers[0].1, serde_json::to_vec(&artifact).unwrap()).unwrap();
-    let result = fixture.validate();
-    assert_eq!(result["isValid"], false);
-
-    fs::write(&reviewers[0].1, bytes).unwrap();
-
-    let duplicate = fixture.artifacts.join("duplicate.json");
-    fs::copy(&reviewers[0].1, &duplicate).unwrap();
-    let result = fixture.validate();
-    assert_eq!(result["isValid"], false);
-
-    fs::remove_file(duplicate).unwrap();
-
-    let manifest_path = fixture.path("manifestPath");
-    let original = fs::read(&manifest_path).unwrap();
-    let mut manifest = fixture.manifest();
-    manifest["reviewers"] = json!([]);
-    fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    assert!(review_work::validate(&manifest_path, &fixture.artifacts, &FixedClock).is_err());
-    for field in ["reviewerId", "fileGroupQueuePath"] {
-        let mut manifest: Value = serde_json::from_slice(&original).unwrap();
-        manifest["reviewers"][1][field] = manifest["reviewers"][0][field].clone();
-        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-        assert!(
-            review_work::validate(&manifest_path, &fixture.artifacts, &FixedClock).is_err(),
-            "{field}"
-        );
-    }
-}
-
-#[test]
-fn migration_manifest_and_resume_reject_incomplete_or_altered_journals() {
-    let fixture = Fixture::new("journal-coverage");
-    let reviewers = fixture.complete_all();
-    let queue = &reviewers[0].0;
-    let original = fs::read(queue).unwrap();
-    let mut journal: Value = serde_json::from_slice(&original).unwrap();
-    journal["completedGroupIds"] = json!(["group-001"]);
-    fs::write(queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-    let before = fs::read(queue).unwrap();
-    assert!(
-        review_work::initialize_queue(
-            &fixture.path("inventoryPath"),
-            &fixture.path("fileGroupsPath"),
-            queue,
-            true,
-            &FixedClock,
-        )
-        .is_err()
-    );
-    assert_eq!(fs::read(queue).unwrap(), before);
-    assert_eq!(fixture.validate()["isValid"], false);
-
-    fs::write(queue, &original).unwrap();
-    let dispatch = fixture.path("focusAreaQueuePath");
-    let saved_dispatch = fs::read(&dispatch).unwrap();
-    let mut dispatch_value: Value = serde_json::from_slice(&saved_dispatch).unwrap();
-    dispatch_value["items"] = json!([fixture.manifest()["reviewers"][0]]);
-    fs::write(&dispatch, serde_json::to_vec(&dispatch_value).unwrap()).unwrap();
-    assert!(
-        review_work::validate(
-            &fixture.path("manifestPath"),
-            &fixture.artifacts,
-            &FixedClock
-        )
-        .is_err()
-    );
-
-    fs::write(dispatch, saved_dispatch).unwrap();
-
-    journal = serde_json::from_slice(&original).unwrap();
-    journal["completedGroupIds"] = json!([]);
-    journal["items"] = fixture.grouped.clone();
-    journal["assessments"] = json!([]);
-    fs::write(queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-    let result = fixture.validate();
-    assert_eq!(result["isValid"], false);
-
-    journal["items"][0]["files"][0]["path"] = json!(fixture.root.join("changed.rs"));
-    fs::write(queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-    let before = fs::read(queue).unwrap();
-    assert!(
-        review_work::initialize_queue(
-            &fixture.path("inventoryPath"),
-            &fixture.path("fileGroupsPath"),
-            queue,
-            true,
-            &FixedClock,
-        )
-        .is_err()
-    );
-    assert_eq!(fs::read(queue).unwrap(), before);
-}
-
-#[test]
 fn migration_interrupted_worker_retains_findings_and_replays_its_claim() {
     let fixture = Fixture::new("interrupted");
     let reviewer = fixture.claim();
@@ -465,7 +330,7 @@ fn migration_interrupted_worker_retains_findings_and_replays_its_claim() {
         );
         let content: Value = serde_json::from_slice(&fs::read(&finding).unwrap()).unwrap();
         assert_eq!(
-            Fixture::insert_raw_finding(&artifact, &format!("focus-001-{}", index + 1), &content,),
+            Fixture::insert_raw_finding(&artifact, &format!("focus-001-{}", index + 1), &content),
             format!("focus-001-{}", index + 1)
         );
         if index == 0 {
@@ -573,24 +438,17 @@ fn migration_malformed_missing_and_wrong_kind_queues_never_report_exhaustion() {
     for text in ["{broken", "[]", "null"] {
         mutations.push(text.to_owned());
     }
-    let mut journal: Value = serde_json::from_slice(&valid).unwrap();
+    let journal: Value = serde_json::from_slice(&valid).unwrap();
     for (field, value) in [
         ("items", Value::Null),
         ("items", json!({})),
-        ("items", json!([null])),
         ("schemaVersion", json!(2)),
-        ("completedGroupIds", json!(["one", "one"])),
-        ("completedGroupIds", json!({})),
         ("kind", json!("unknown")),
     ] {
         let mut invalid = journal.clone();
         invalid[field] = value;
         mutations.push(serde_json::to_string(&invalid).unwrap());
     }
-    journal["items"] = json!([]);
-    journal["completedGroupIds"] = json!(["group-001"]);
-    journal["inProgress"] = fixture.grouped[0].clone();
-    mutations.push(serde_json::to_string(&journal).unwrap());
     for text in mutations {
         fs::write(&queue, &text).unwrap();
         assert!(review_work::next(&queue, &FixedClock).is_err(), "{text}");

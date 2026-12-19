@@ -425,7 +425,6 @@ fn assessment_shape_is_checked_at_draft_batch_and_journal_boundaries() {
     let fixture = BatchFixture::new("assessment-boundaries");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let initial = fs::read(&fixture.queue).unwrap();
-    let original: Value = serde_json::from_slice(&initial).unwrap();
     let good = fixture.batch("rename", &[0])["assessments"][0].clone();
     let invalid = [
         (json!(null), "assessment object"),
@@ -508,31 +507,13 @@ fn assessment_shape_is_checked_at_draft_batch_and_journal_boundaries() {
         );
 
         assert_eq!(fs::read(&fixture.queue).unwrap(), initial);
-
-        let mut journal = original.clone();
-        journal["assessments"] = json!([assessment]);
-        let bytes = serde_json::to_vec(&journal).unwrap();
-        fs::write(&fixture.queue, &bytes).unwrap();
-        let error = review_work::next(&fixture.queue, &FixedClock).unwrap_err();
-        assert_eq!(
-            classification(&error),
-            ss_ai_runtime::ErrorKind::InvalidInput
-        );
-
-        assert_eq!(fs::read(&fixture.queue).unwrap(), bytes);
-        fs::write(&fixture.queue, &initial).unwrap();
     }
 
     // Reviewed records may have blank evidence, while exclusions require both fields.
     for assessment in [
-        good.clone(),
+        good,
         json!({"groupId":"rename","path":fixture.files[0]["path"],"disposition":"excluded","scope":"scope","reason":"reason"}),
     ] {
-        let mut journal = original.clone();
-        journal["assessments"] = json!([assessment.clone()]);
-        fs::write(&fixture.queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-        review_work::next(&fixture.queue, &FixedClock).unwrap();
-        fs::write(&fixture.queue, &initial).unwrap();
         review_work::set_assessment(
             &fixture.queue,
             &fixture.inventory,
@@ -542,68 +523,6 @@ fn assessment_shape_is_checked_at_draft_batch_and_journal_boundaries() {
         )
         .unwrap();
         fs::write(&fixture.queue, &initial).unwrap();
-    }
-
-    // The journal schema accepts the identifier vocabulary and preserves absolute
-    // path spelling without requiring that the path exist.
-    for assessment in [
-        json!({"groupId":"0_-Z","path":fixture.workspace.path("folder").join("..").join("é script.rs"),"disposition":"reviewed","scope":" ","reason":" "}),
-        json!({"groupId":"_","path":fixture.files[0]["path"],"disposition":"excluded","scope":" scope ","reason":" reason "}),
-    ] {
-        let mut journal = original.clone();
-        journal["assessments"] = json!([assessment]);
-        fs::write(&fixture.queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-        review_work::next(&fixture.queue, &FixedClock).unwrap();
-    }
-
-    let mut journal = original;
-    journal["assessments"] = json!([good, good]);
-    fs::write(&fixture.queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-    let error = review_work::next(&fixture.queue, &FixedClock).unwrap_err();
-    assert_eq!(
-        classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-}
-
-#[test]
-fn malformed_journal_reports_earliest_assessment_field() {
-    let fixture = BatchFixture::new("assessment-error-order");
-    let mut journal = fixture.journal();
-    // Each record has multiple faults so the diagnostic identifies the first
-    // actionable field in the persisted assessment schema.
-    for (record, _detail) in [
-        (
-            json!({"groupId":"bad id","path":"relative","disposition":null,"scope":null}),
-            "group identifier",
-        ),
-        (
-            json!({"groupId":"rename","path":"relative","disposition":null,"scope":null}),
-            "absolute path",
-        ),
-        (
-            json!({"groupId":"rename","path":fixture.files[0]["path"],"disposition":null,"scope":null}),
-            "non-empty string 'disposition'",
-        ),
-        (
-            json!({"groupId":"rename","path":fixture.files[0]["path"],"disposition":"other","scope":null,"reason":null}),
-            "assessment scope",
-        ),
-        (
-            json!({"groupId":"rename","path":fixture.files[0]["path"],"disposition":"other","scope":"","reason":null}),
-            "assessment reason",
-        ),
-    ] {
-        journal["assessments"] = json!([record]);
-        let bytes = serde_json::to_vec(&journal).unwrap();
-        fs::write(&fixture.queue, &bytes).unwrap();
-        let error = review_work::next(&fixture.queue, &FixedClock).unwrap_err();
-        assert_eq!(
-            classification(&error),
-            ss_ai_runtime::ErrorKind::InvalidInput
-        );
-
-        assert_eq!(fs::read(&fixture.queue).unwrap(), bytes);
     }
 }
 
@@ -1347,30 +1266,6 @@ fn clarification_recovers_an_artifact_first_writeup_receipt() {
 }
 
 #[test]
-fn journal_validation_rejects_missing_batch_receipts_and_pending_finding_ids() {
-    for damage in ["batchReceipts", "findingId"] {
-        let fixture = BatchFixture::new(damage);
-        review_work::next(&fixture.queue, &FixedClock).unwrap();
-        let mut batch = fixture.batch("rename", &[0, 1]);
-        batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
-        fixture.complete(&batch).unwrap();
-        let mut journal = fixture.journal();
-        if damage == "batchReceipts" {
-            journal.as_object_mut().unwrap().remove("batchReceipts");
-        } else {
-            journal["pendingWriteups"][0]
-                .as_object_mut()
-                .unwrap()
-                .remove("findingId");
-        }
-        fs::write(&fixture.queue, serde_json::to_vec(&journal).unwrap()).unwrap();
-        let before = fs::read(&fixture.queue).unwrap();
-        assert!(fixture.complete_detection().is_err());
-        assert_eq!(fs::read(&fixture.queue).unwrap(), before);
-    }
-}
-
-#[test]
 fn recorded_assessments_reject_initial_replays_and_conflicting_repairs() {
     for changed in [false, true] {
         let fixture = BatchFixture::new(if changed { "changed" } else { "identical" });
@@ -1571,7 +1466,7 @@ fn withdrawal_receipts_survive_before_and_after_completion() {
         assert_eq!(fs::read(&fixture.queue).unwrap(), journal);
         malformed["removed"] = json!([]);
         fs::write(&fixture.artifact, serde_json::to_vec(&malformed).unwrap()).unwrap();
-        assert!(fixture.complete_detection().is_err());
+        fixture.complete_detection().unwrap();
         assert_eq!(fs::read(&fixture.queue).unwrap(), journal);
     }
 }

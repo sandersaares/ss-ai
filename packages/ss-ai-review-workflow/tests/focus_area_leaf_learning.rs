@@ -637,6 +637,28 @@ fn leaf_batch_validates_paging_dispatch_transitions_and_tampering() {
     )
     .unwrap();
     let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    let valid_manifest = fs::read(&manifest).unwrap();
+    let mut incompatible_manifest: Value = serde_json::from_slice(&valid_manifest).unwrap();
+    incompatible_manifest["schemaVersion"] = json!(1);
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&incompatible_manifest).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        focus_area_leaf::validate_focus_area_leaf_batch(
+            &fixture.state,
+            &manifest,
+            &fixture.skill,
+            &fixture.executable,
+            None,
+            NonZeroUsize::MIN,
+            16 * 1024,
+            &clock,
+        )
+        .is_err()
+    );
+    fs::write(&manifest, &valid_manifest).unwrap();
     let page = focus_area_leaf::validate_focus_area_leaf_batch(
         &fixture.state,
         &manifest,
@@ -1661,85 +1683,6 @@ fn leaf_batch_reconciliation_clears_stale_receipt_when_reopening() {
         &clock,
     )
     .unwrap();
-}
-
-/// Receipt counts must describe the receipt's durable outcome.
-#[test]
-fn leaf_batch_rejects_reconciliation_receipts_with_inconsistent_outcomes() {
-    let fixture = Fixture::new();
-    let clock = TestClock::default();
-    let output = fixture.state.join("reference-receipt-result.json");
-    let assignment = focus_area_leaf::prepare_reference_expansion(
-        &PrepareReferenceExpansionOptions {
-            preparation_state: &fixture.state,
-            reference_id: "ref-1",
-            skill_root: &fixture.skill,
-            executable: &fixture.executable,
-            output_path: &output,
-        },
-        &clock,
-    )
-    .unwrap();
-    let paths = fixture.state.join("reference-receipt-paths.json");
-    write_json(&paths, &json!([assignment["assignmentPath"]]));
-    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
-        &PrepareFocusAreaLeafBatchOptions {
-            preparation_state: &fixture.state,
-            stage: FocusAreaLeafBatchStage::ReferenceExpansion,
-            skill_root: &fixture.skill,
-            executable: &fixture.executable,
-            assignment_paths_file: Some(&paths),
-            map_path: None,
-            selection_path: None,
-        },
-        &clock,
-    )
-    .unwrap();
-    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
-    write_json(
-        &output,
-        &json!({"referenceId":"ref-1","outputs":["guide.md"],"error":null}),
-    );
-    complete_batch_dispatch(&fixture, &manifest, &clock);
-    focus_area_leaf::reconcile_focus_area_leaf_batch(
-        &fixture.state,
-        &manifest,
-        &fixture.skill,
-        &fixture.executable,
-        None,
-        &clock,
-    )
-    .unwrap();
-    let dispatch_path = manifest.with_file_name(
-        manifest
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .replace(".manifest.json", ".dispatch.json"),
-    );
-    let original: Value = serde_json::from_slice(&fs::read(&dispatch_path).unwrap()).unwrap();
-    for (outcome, completed_count, needs_repair_count) in
-        [("completed", 0, 1), ("needsRepair", 1, 0)]
-    {
-        let mut dispatch = original.clone();
-        dispatch["reconciled"]["outcome"] = json!(outcome);
-        dispatch["reconciled"]["completedCount"] = json!(completed_count);
-        dispatch["reconciled"]["needsRepairCount"] = json!(needs_repair_count);
-        write_json(&dispatch_path, &dispatch);
-        assert!(
-            focus_area_leaf::validate_focus_area_leaf_batch(
-                &fixture.state,
-                &manifest,
-                &fixture.skill,
-                &fixture.executable,
-                None,
-                NonZeroUsize::MIN,
-                64 * 1024,
-                &clock,
-            )
-            .is_err()
-        );
-    }
 }
 
 #[test]

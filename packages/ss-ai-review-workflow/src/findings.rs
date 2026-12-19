@@ -1,7 +1,6 @@
 //! Validated finding records and atomic artifact mutations.
 
 use std::any::type_name;
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
@@ -20,7 +19,7 @@ use ss_ai_runtime::{
     require_existing_directory,
 };
 
-use crate::review_work::{same_focus_area_identity, validate_assessment};
+use crate::review_work::same_focus_area_identity;
 use crate::worker_input;
 use crate::workflow_input::{
     MergeClusterOutcomeFile, validate_merge_cluster_outcome,
@@ -1089,7 +1088,7 @@ pub fn initialize_with_queue_result(
                 // Inspect journaled progress before creating a misspelled artifact directory.
                 if let Some(bytes) = read_bytes(queue_path, clock)? {
                     let queue = parse_json(&bytes)?;
-                    validate_queue(&queue, false, clock)?;
+                    validate_queue(&queue, false)?;
                     if queue.get("inProgress") != Some(&Value::Null)
                         || !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
                     {
@@ -1114,7 +1113,7 @@ pub fn initialize_with_queue_result(
         .map(|bytes| parse_json(&bytes))
         .transpose()?;
     if let Some(queue) = &queue {
-        validate_queue(queue, false, clock)?;
+        validate_queue(queue, false)?;
         if existing.is_none()
             && (queue.get("inProgress") != Some(&Value::Null)
                 || !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty())
@@ -1363,7 +1362,7 @@ fn add_writeup_inner(
         .read_bytes()?
         .ok_or_else(|| invalid("File-group journal is missing"))?;
     let mut queue = parse_json(&queue_bytes)?;
-    validate_queue_with_artifact(&queue, false, Some((path, &artifact.0)), clock)?;
+    validate_queue(&queue, false)?;
     validate_queue_artifact(&queue, &artifact.0, path)?;
     require_detection_complete(&queue)?;
 
@@ -1555,7 +1554,6 @@ pub fn build_index_result_with_manifest(
         records.push(record);
     }
     let document = json!({"schemaVersion": 1, "findings": records});
-    validate_index(&document)?;
     let transaction = FileTransaction::open(output, clock)?;
     transaction.write_bytes(powershell_json(&document)?.as_bytes())?;
     Ok(IndexResult {
@@ -1653,62 +1651,26 @@ fn validate_candidate_destinations(
     Ok(())
 }
 
-/// Checks the index envelope and entries before reading or publishing them.
+/// Extracts publication destinations from an `ss-ai`-written finding index.
 fn validate_index(index: &Value) -> Result<HashMap<String, Option<String>>, AppError> {
-    let fields = object(index, &["schemaVersion", "findings"])?;
-    if fields.get("schemaVersion") != Some(&json!(1)) {
+    if index.get("schemaVersion") != Some(&json!(1)) {
         return Err(invalid("Invalid index version"));
     }
-    let mut destinations = HashMap::new();
-    for entry in array(fields.get("findings"), "findings")? {
-        let fields = object(
-            entry,
-            &[
-                "id",
-                "reviewerId",
-                "focusArea",
-                "title",
-                "description",
-                "recommendedAction",
-                "anchorPath",
-                "impactedPaths",
-                "followUpThreadId",
-            ],
-        )?;
-        for field in [
-            "id",
-            "reviewerId",
-            "focusArea",
-            "title",
-            "description",
-            "recommendedAction",
-            "anchorPath",
-        ] {
-            text(fields.get(field), field)?;
-        }
-        let reviewer = text(fields.get("reviewerId"), "reviewerId")?;
-        if !reviewer
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        {
-            return Err(invalid("Invalid index reviewer identifier"));
-        }
-        if let Some(thread) = fields.get("followUpThreadId") {
-            text(Some(thread), "followUpThreadId")?;
-        }
-        for path in array(fields.get("impactedPaths"), "impactedPaths")? {
-            text(Some(path), "impactedPaths")?;
-        }
-        let id = text(fields.get("id"), "id")?.to_owned();
-        let thread_id = fields
-            .get("followUpThreadId")
-            .map(|thread| text(Some(thread), "followUpThreadId").map(str::to_owned))
-            .transpose()?;
-        if destinations.insert(id, thread_id).is_some() {
-            return Err(invalid("Duplicate finding identifier in index"));
-        }
-    }
-    Ok(destinations)
+    array(index.get("findings"), "findings")?
+        .iter()
+        .map(|entry| {
+            let id = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("Finding index entry lacks an identifier"))?
+                .to_owned();
+            let thread_id = entry
+                .get("followUpThreadId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            Ok((id, thread_id))
+        })
+        .collect()
 }
 
 /// Ignores known writer files using the directory entry observed during enumeration.
@@ -3319,76 +3281,10 @@ pub(crate) fn same_lock(path: &Path, queue_path: &Path) -> bool {
             .is_some_and(|(artifact, queue)| artifact == queue)
 }
 
-/// Reuses an operation's validated artifact and memoizes disk-loaded artifacts.
-struct ArtifactValidationCache<'a> {
-    /// Artifact already validated while the caller retains its transaction.
-    locked: Option<(&'a Path, &'a Value)>,
-    /// Distinct canonical paths loaded during one journal validation.
-    loaded: HashMap<PathBuf, Value>,
+/// Validates only schema and completion state on an `ss-ai`-written journal.
+pub(crate) fn validate_queue(queue: &Value, require_complete: bool) -> Result<(), AppError> {
+    validate_queue_schema_and_completion(queue, require_complete)
 }
-
-impl<'a> ArtifactValidationCache<'a> {
-    /// Creates a cache for the optional artifact owned by the current operation.
-    fn new(locked: Option<(&'a Path, &'a Value)>) -> Self {
-        Self {
-            locked,
-            loaded: HashMap::new(),
-        }
-    }
-
-    /// Returns the locked artifact or one validated disk snapshot per path.
-    fn artifact(&mut self, path: &Path, clock: &dyn Clock) -> Result<&Value, AppError> {
-        let canonical = fs::canonicalize(path).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                format!("Cannot resolve finding artifact '{}'", path.display()),
-                error,
-            )
-        })?;
-        if let Some((locked_path, artifact)) = self.locked {
-            let same_path = same_lock(path, locked_path)
-                || fs::canonicalize(locked_path).map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::Io,
-                        format!(
-                            "Cannot resolve locked finding artifact '{}'",
-                            locked_path.display()
-                        ),
-                        error,
-                    )
-                })? == canonical;
-            if same_path {
-                return Ok(artifact);
-            }
-        }
-
-        match self.loaded.entry(canonical) {
-            Entry::Occupied(entry) => Ok(entry.into_mut()),
-            Entry::Vacant(entry) => Ok(entry.insert(read_artifact(path, clock)?)),
-        }
-    }
-}
-
-/// Validates the journal schema and every persisted batch receipt.
-pub(crate) fn validate_queue(
-    queue: &Value,
-    require_complete: bool,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    validate_queue_with_artifact(queue, require_complete, None, clock)
-}
-
-/// Validates a journal while reusing an artifact held by the caller.
-pub(crate) fn validate_queue_with_artifact(
-    queue: &Value,
-    require_complete: bool,
-    locked_artifact: Option<(&Path, &Value)>,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    let mut artifacts = ArtifactValidationCache::new(locked_artifact);
-    validate_queue_cached(queue, require_complete, &mut artifacts, clock)
-}
-
 /// Enforces the per-shard Phase 2B signoff at Phase 2C entry.
 pub(crate) fn require_detection_complete(queue: &Value) -> Result<(), AppError> {
     if queue.get("detectionStatus") != Some(&json!("complete")) {
@@ -3397,366 +3293,37 @@ pub(crate) fn require_detection_complete(queue: &Value) -> Result<(), AppError> 
     Ok(())
 }
 
-/// Checks journal invariants using the per-call artifact cache.
-fn validate_queue_cached(
+/// Checks the schema and the active completion gate without revalidating artifacts.
+fn validate_queue_schema_and_completion(
     queue: &Value,
     require_complete: bool,
-    artifacts: &mut ArtifactValidationCache<'_>,
-    clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let fields = object(
-        queue,
-        &[
-            "schemaVersion",
-            "kind",
-            "items",
-            "inProgress",
-            "completedGroupIds",
-            "assignedGroupIds",
-            "assessments",
-            "failure",
-            "batchReceipts",
-            "pendingWriteups",
-            "repairWriteupIds",
-            "detectionStatus",
-        ],
-    )?;
-    let items = array(fields.get("items"), "items")?;
-    let in_progress = fields
-        .get("inProgress")
-        .ok_or_else(|| invalid("Missing in-progress group"))?;
-    if fields.get("schemaVersion") != Some(&json!(7))
-        || fields.get("kind") != Some(&json!("fileGroups"))
+    if queue.get("schemaVersion") != Some(&json!(7))
+        || queue.get("kind") != Some(&json!("fileGroups"))
     {
         return Err(invalid("Invalid file-group journal"));
     }
-    if let Some(failure) = fields.get("failure").filter(|value| !value.is_null()) {
-        text(Some(failure), "failure")?;
-    }
-    if !matches!(
-        fields.get("detectionStatus").and_then(Value::as_str),
-        Some("open" | "complete")
-    ) {
-        return Err(invalid("Invalid detection status"));
-    }
-    if require_complete
-        && (!items.is_empty()
-            || !in_progress.is_null()
-            || fields.get("failure").is_some_and(|value| !value.is_null()))
-    {
-        return Err(invalid("File-group journal is not complete"));
-    }
-    let mut completed = HashSet::new();
-    let mut assigned = HashSet::new();
-    for group in array(fields.get("assignedGroupIds"), "assignedGroupIds")? {
-        let id = text(Some(group), "groupId")?;
-        schema_id(id)?;
-        if !assigned.insert(id.to_owned()) {
-            return Err(invalid("Duplicate assigned group identifier"));
-        }
-    }
-    if assigned.is_empty() {
-        return Err(invalid("Journal requires assigned groups"));
-    }
-    for group in array(fields.get("completedGroupIds"), "completedGroupIds")? {
-        let id = text(Some(group), "groupId")?;
-        schema_id(id)?;
-        if !assigned.contains(id) || !completed.insert(id.to_owned()) {
-            return Err(invalid("Duplicate completed group identifier"));
-        }
-    }
-    let mut all_groups = completed.clone();
-    for group in items
-        .iter()
-        .chain((!in_progress.is_null()).then_some(in_progress))
-    {
-        let group = object(group, &["groupId", "files"])?;
-        let id = text(group.get("groupId"), "groupId")?;
-        schema_id(id)?;
-        if !assigned.contains(id) || !all_groups.insert(id.to_owned()) {
-            return Err(invalid("Duplicate journal group"));
-        }
-        let files = array(group.get("files"), "files")?;
-        if files.is_empty() {
-            return Err(invalid("Journal group has no files"));
-        }
-        for file in files {
-            let file = object(file, &["path", "sizeBytes", "change"])?;
-            text(file.get("path"), "path")?;
-            if file.get("sizeBytes").and_then(Value::as_u64).is_none()
-                || !matches!(
-                    file.get("change").and_then(Value::as_str),
-                    Some("new" | "modified" | "deleted")
-                )
-            {
-                return Err(invalid("Invalid journal file"));
-            }
-        }
-    }
-    if assigned != all_groups {
-        return Err(invalid("Journal groups differ from assigned groups"));
-    }
-    if fields.get("detectionStatus") == Some(&json!("complete"))
-        && (completed != assigned
-            || !items.is_empty()
-            || !in_progress.is_null()
-            || fields
-                .get("failure")
-                .is_some_and(|failure| !failure.is_null()))
+    if queue.get("detectionStatus") == Some(&json!("complete"))
+        && (!array(queue.get("items"), "items")?.is_empty()
+            || queue.get("inProgress") != Some(&Value::Null))
     {
         return Err(invalid("Completed detection has unfinished journal work"));
     }
-    let mut assessed = HashSet::new();
-    for assessment in array(fields.get("assessments"), "assessments")? {
-        let path = validate_assessment(assessment)?;
-        if !assessed.insert(path) {
-            return Err(invalid("Duplicate assessment path"));
-        }
+    if !require_complete {
+        return Ok(());
     }
-    let receipts = array(fields.get("batchReceipts"), "batchReceipts")?;
-    let receipt_writeups = validate_receipts(receipts, &completed, artifacts, clock)?;
-    let pending = array(fields.get("pendingWriteups"), "pendingWriteups")?;
-    if require_complete && fields.get("detectionStatus") != Some(&json!("complete")) {
-        return Err(invalid("File-group journal detection is not complete"));
-    }
-    if require_complete
-        && pending
+    if !array(queue.get("items"), "items")?.is_empty()
+        || queue.get("inProgress") != Some(&Value::Null)
+        || queue.get("failure") != Some(&Value::Null)
+        || queue.get("detectionStatus") != Some(&json!("complete"))
+        || array(queue.get("pendingWriteups"), "pendingWriteups")?
             .iter()
-            .any(|entry| entry.get("status").and_then(Value::as_str) == Some("pending"))
+            .any(|entry| entry.get("status") != Some(&json!("materialized")))
     {
-        return Err(invalid("Completed artifact retains pending writeups"));
-    }
-    let repairs = array(fields.get("repairWriteupIds"), "repairWriteupIds")?;
-    let mut repair_ids = HashSet::new();
-    for id in repairs {
-        let id = text(Some(id), "repair writeup ID")?;
-        schema_id(id)?;
-        if !repair_ids.insert(id.to_owned()) {
-            return Err(invalid("Duplicate repair writeup identifier"));
-        }
-    }
-    let mut pending_ids = HashSet::new();
-    let mut materialized_findings = HashSet::new();
-    let mut pending_by_id: HashMap<String, (&str, &str, Option<&str>)> = HashMap::new();
-    for entry in pending {
-        let entry = object(
-            entry,
-            &[
-                "writeupId",
-                "groupId",
-                "assessment",
-                "status",
-                "findingId",
-                "originalAssessmentSha256",
-            ],
-        )?;
-        let id = text(entry.get("writeupId"), "writeupId")?;
-        schema_id(id)?;
-        let group = text(entry.get("groupId"), "groupId")?;
-        schema_id(group)?;
-        text(entry.get("assessment"), "assessment")?;
-        if !completed.contains(group) || !pending_ids.insert(id.to_owned()) {
-            return Err(invalid("Invalid pending writeup reference"));
-        }
-        let status = text(entry.get("status"), "status")?;
-        let original_assessment_sha256 = entry.get("originalAssessmentSha256");
-        if repair_ids.contains(id) {
-            uppercase_hash(text(
-                original_assessment_sha256,
-                "originalAssessmentSha256",
-            )?)?;
-        } else if original_assessment_sha256.is_some() {
-            return Err(invalid(
-                "Batch writeups cannot name an original assessment hash",
-            ));
-        }
-        let finding_id = match status {
-            "pending" => {
-                if !entry.get("findingId").is_some_and(Value::is_null) {
-                    return Err(invalid("Pending writeup cannot name a finding"));
-                }
-                None
-            }
-            "materialized" => {
-                let finding_id = text(entry.get("findingId"), "findingId")?;
-                if !materialized_findings.insert(finding_id.to_owned()) {
-                    return Err(invalid("Multiple writeups name the same finding"));
-                }
-                Some(finding_id)
-            }
-            _ => return Err(invalid("Invalid pending writeup status")),
-        };
-        pending_by_id.insert(id.to_owned(), (group, status, finding_id));
-    }
-    let expected_ids: HashSet<_> = receipt_writeups
-        .iter()
-        .flat_map(|(_, (_, ids))| ids.iter().cloned())
-        .collect();
-    if expected_ids.iter().any(|id| repair_ids.contains(id)) {
-        return Err(invalid(
-            "A writeup cannot be both batch-owned and repair-owned",
-        ));
-    }
-    let expected_ids: HashSet<_> = expected_ids
-        .into_iter()
-        .chain(repair_ids.iter().cloned())
-        .collect();
-    if expected_ids != pending_ids {
-        return Err(invalid(
-            "Batch receipts and repairs must map one-to-one to pending writeups",
-        ));
-    }
-    let mut writeup_groups = HashMap::new();
-    for (receipt_group, (_, ids)) in &receipt_writeups {
-        for id in ids {
-            if writeup_groups
-                .insert(id.clone(), receipt_group.clone())
-                .is_some()
-            {
-                return Err(invalid("Writeup identifier has multiple batch receipts"));
-            }
-        }
-    }
-    if let Some((path, _)) = receipt_writeups.values().next() {
-        let artifact = artifacts.artifact(Path::new(path), clock)?;
-        if artifact.get("kind") != Some(&json!("reviewer")) {
-            return Err(invalid("Pending writeups require a reviewer artifact"));
-        }
-        let artifacts: HashSet<_> = array(artifact.get("findings"), "findings")?
-            .iter()
-            .chain(
-                artifact
-                    .get("removed")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| entry.get("finding")),
-            )
-            .filter_map(|finding| finding.get("id").and_then(Value::as_str))
-            .collect();
-        let receipts = array(artifact.get("writeupReceipts"), "writeupReceipts")?;
-        let mut receipt_findings = HashMap::new();
-        for receipt in receipts {
-            let writeup_id = text(receipt.get("writeupId"), "writeupId")?;
-            let (pending_group, pending_status, pending_finding) = pending_by_id
-                .get(writeup_id)
-                .ok_or_else(|| invalid("Artifact receipt names an unknown writeup"))?;
-            let receipt_finding = text(receipt.get("findingId"), "findingId")?;
-            if *pending_status == "materialized" && pending_finding != &Some(receipt_finding) {
-                return Err(invalid("Materialized writeup has a different receipt"));
-            }
-            if !artifacts.contains(receipt_finding) {
-                return Err(invalid("Writeup receipt names a missing finding"));
-            }
-            if let Some(receipt_group) = writeup_groups.get(writeup_id)
-                && receipt_group != pending_group
-            {
-                return Err(invalid("Writeup receipt has a different group"));
-            }
-            if !writeup_groups.contains_key(writeup_id)
-                && !(repair_ids.contains(writeup_id) && completed.contains(*pending_group))
-            {
-                return Err(invalid("Artifact receipt is not journal-owned"));
-            }
-            receipt_findings.insert(writeup_id.to_owned(), receipt_finding.to_owned());
-        }
-        for (id, (_, status, finding_id)) in &pending_by_id {
-            if *status == "materialized"
-                && receipt_findings.get(id).map(String::as_str) != *finding_id
-            {
-                return Err(invalid(
-                    "Materialized writeup is missing its artifact receipt",
-                ));
-            }
-        }
-    }
-    if require_complete
-        && pending_by_id
-            .values()
-            .any(|(_, status, _)| *status != "materialized")
-    {
-        return Err(invalid("File-group journal has pending writeups"));
+        return Err(invalid("File-group journal is not complete"));
     }
     Ok(())
 }
-
-/// Checks receipt references against completed groups and persisted findings.
-fn validate_receipts(
-    receipts: &[Value],
-    completed: &HashSet<String>,
-    artifacts: &mut ArtifactValidationCache<'_>,
-    clock: &dyn Clock,
-) -> Result<HashMap<String, (String, HashSet<String>)>, AppError> {
-    let mut receipt_groups = HashSet::new();
-    let mut writeups: HashMap<String, (String, HashSet<String>)> = HashMap::new();
-    let mut expected_artifact_path: Option<String> = None;
-    for receipt in receipts {
-        let receipt = object(
-            receipt,
-            &[
-                "groupId",
-                "sha256",
-                "artifactPath",
-                "findingIds",
-                "writeupIds",
-            ],
-        )?;
-        let group = text(receipt.get("groupId"), "groupId")?;
-        schema_id(group)?;
-        uppercase_hash(text(receipt.get("sha256"), "sha256")?)?;
-        if !completed.contains(group) || !receipt_groups.insert(group.to_owned()) {
-            return Err(invalid("Invalid batch receipt group"));
-        }
-        let artifact_path = text(receipt.get("artifactPath"), "artifactPath")?;
-        if !Path::new(artifact_path).is_absolute() {
-            return Err(invalid("Batch receipt artifact path must be absolute"));
-        }
-        if expected_artifact_path
-            .as_ref()
-            .is_some_and(|path| path != artifact_path)
-        {
-            return Err(invalid("Batch receipts name different reviewer artifacts"));
-        }
-        expected_artifact_path = Some(artifact_path.to_owned());
-        let artifact = artifacts.artifact(Path::new(artifact_path), clock)?;
-        if artifact.get("kind") != Some(&json!("reviewer")) {
-            return Err(invalid("Batch receipt requires a reviewer artifact"));
-        }
-        let mut persisted = HashSet::new();
-        for finding in array(artifact.get("findings"), "findings")? {
-            persisted.insert(text(finding.get("id"), "id")?.to_owned());
-        }
-        if let Some(removed) = artifact.get("removed") {
-            for entry in array(Some(removed), "removed")? {
-                persisted.insert(
-                    text(
-                        entry.get("finding").and_then(|finding| finding.get("id")),
-                        "id",
-                    )?
-                    .to_owned(),
-                );
-            }
-        }
-        let mut receipt_ids = HashSet::new();
-        for finding in array(receipt.get("findingIds"), "findingIds")? {
-            let id = text(Some(finding), "findingId")?;
-            if !receipt_ids.insert(id) || !persisted.contains(id) {
-                return Err(invalid("Batch receipt names missing or duplicate finding"));
-            }
-        }
-        let mut ids = HashSet::new();
-        for id in array(receipt.get("writeupIds"), "writeupIds")? {
-            let id = text(Some(id), "writeupId")?;
-            schema_id(id)?;
-            if !ids.insert(id.to_owned()) {
-                return Err(invalid("Batch receipt repeats a writeup identifier"));
-            }
-        }
-        writeups.insert(group.to_owned(), (artifact_path.to_owned(), ids));
-    }
-    Ok(writeups)
-}
-
 /// Validates a file-group schema identifier.
 fn schema_id(id: &str) -> Result<(), AppError> {
     if id.is_empty()

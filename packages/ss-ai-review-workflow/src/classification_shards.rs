@@ -645,7 +645,7 @@ fn verify_commit_bindings_inner(
     manifest_bytes: &[u8],
     manifest_path: &Path,
     decisions_path: &Path,
-    shard: &ClassificationShard,
+    _shard: &ClassificationShard,
     source: &ReviewSourceRecord,
     require_active: bool,
     clock: &dyn Clock,
@@ -679,13 +679,6 @@ fn verify_commit_bindings_inner(
     }
     for focus in &manifest.inputs.focus_areas {
         verify_digest(focus, clock)?;
-    }
-    let shard_bytes = read_required_bytes(Path::new(&shard.shard_input_path), clock)?;
-    if bytes_hash(&shard_bytes) != shard.sha256 {
-        return Err(invalid(format!(
-            "Classification shard input changed: {}",
-            shard.shard_id
-        )));
     }
     Ok(())
 }
@@ -1115,7 +1108,7 @@ fn validate_active_scope_capture(
     capture: &Value,
     source: &ReviewSourceRecord,
 ) -> Result<(), AppError> {
-    validate_capture_identity(&scope.content_boundary, capture)?;
+    validate_scope_pull_request_identity(&scope.content_boundary, capture)?;
     require_commit_match(
         &scope.source_revision,
         capture_commit(capture)?,
@@ -1141,6 +1134,56 @@ fn validate_active_scope_capture(
     Ok(())
 }
 
+/// Rejects a scope boundary that names a pull request other than the capture.
+fn validate_scope_pull_request_identity(boundary: &str, capture: &Value) -> Result<(), AppError> {
+    let capture_url = capture
+        .get("pullRequestUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("Capture lacks pull request URL"))?;
+    let expected = parse_pull_request_url(capture_url)
+        .ok_or_else(|| invalid("Capture pull request URL is malformed"))?;
+
+    let mut recognized_different_identity = boundary.split_whitespace().any(|word| {
+        let url_start = word.find("https://").or_else(|| word.find("http://"));
+        url_start.is_some_and(|start| {
+            word.get(start..).is_some_and(|candidate| {
+                parse_pull_request_url(trim_url_token(candidate)).is_some_and(|candidate| {
+                    candidate.pull_request_id != expected.pull_request_id
+                        || candidate.provider != expected.provider
+                        || !candidate.origin.eq_ignore_ascii_case(&expected.origin)
+                        || candidate.repository_segments.len() != expected.repository_segments.len()
+                        || !candidate
+                            .repository_segments
+                            .iter()
+                            .zip(&expected.repository_segments)
+                            .all(|(candidate, expected)| candidate.eq_ignore_ascii_case(expected))
+                })
+            })
+        })
+    });
+    if expected.provider == CaptureProvider::GitHub && !recognized_different_identity {
+        recognized_different_identity = boundary.split_whitespace().any(|word| {
+            parse_github_short_reference(word).is_some_and(|(repository, id)| {
+                id != expected.pull_request_id
+                    || repository.is_some_and(|repository| {
+                        let actual: Vec<&str> = repository.split('/').collect();
+                        actual.len() != expected.repository_segments.len()
+                            || !actual
+                                .iter()
+                                .zip(&expected.repository_segments)
+                                .all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
+                    })
+            })
+        });
+    }
+    if recognized_different_identity {
+        return Err(invalid(
+            "Classification content boundary identifies a different pull request",
+        ));
+    }
+    Ok(())
+}
+
 /// Provider selected by a persisted pull-request capture.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CaptureProvider {
@@ -1161,102 +1204,6 @@ struct PullRequestUrlIdentity {
     repository_segments: Vec<String>,
     /// Numeric pull-request identifier from the exact route segment.
     pull_request_id: u64,
-}
-
-/// Rejects recognizable repository or pull-request identities from another PR.
-fn validate_capture_identity(boundary: &str, capture: &Value) -> Result<(), AppError> {
-    let pr_url = capture
-        .get("pullRequestUrl")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Capture lacks pull request URL"))?;
-    let expected_url = parse_pull_request_url(pr_url)
-        .ok_or_else(|| invalid("Capture pull request URL is malformed"))?;
-    let provider = capture_provider(capture)?.unwrap_or(expected_url.provider);
-    if provider != expected_url.provider {
-        return Err(invalid("Capture provider and pull request URL conflict"));
-    }
-    let capture_id = capture
-        .get("pullRequest")
-        .and_then(|pull_request| pull_request.get("id"))
-        .and_then(Value::as_u64)
-        .ok_or_else(|| invalid("Capture lacks pull request identifier"))?;
-    let target_id = capture
-        .get("target")
-        .and_then(|target| target.get("pullRequestId"))
-        .and_then(Value::as_u64);
-    if capture_id != expected_url.pull_request_id
-        || target_id.is_some_and(|target_id| target_id != capture_id)
-    {
-        return Err(invalid("Capture pull request identities conflict"));
-    }
-    let repository_url = capture
-        .get("repositoryUrl")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Capture lacks repository URL"))?;
-    let expected_repository = parse_repository_url(repository_url, provider)
-        .ok_or_else(|| invalid("Capture repository URL is malformed"))?;
-    if !same_repository(&expected_url, &expected_repository) {
-        return Err(invalid("Capture repository and pull request URLs conflict"));
-    }
-
-    let mut recognized_different_identity = boundary.split_whitespace().any(|word| {
-        let url_start = word.find("https://").or_else(|| word.find("http://"));
-        url_start.is_some_and(|start| {
-            word.get(start..).is_some_and(|candidate| {
-                parse_pull_request_url(trim_url_token(candidate))
-                    .is_some_and(|candidate| !same_pull_request(&candidate, &expected_url))
-            })
-        })
-    });
-    if provider == CaptureProvider::GitHub && !recognized_different_identity {
-        recognized_different_identity = boundary.split_whitespace().any(|word| {
-            parse_github_short_reference(word).is_some_and(|(repository, id)| {
-                id != capture_id
-                    || repository.is_some_and(|repository| {
-                        let actual: Vec<&str> = repository.split('/').collect();
-                        actual.len() != expected_url.repository_segments.len()
-                            || !actual
-                                .iter()
-                                .zip(&expected_url.repository_segments)
-                                .all(|(actual, expected)| actual.eq_ignore_ascii_case(expected))
-                    })
-            })
-        });
-    }
-    if recognized_different_identity {
-        return Err(invalid(
-            "Classification content boundary identifies a different pull request",
-        ));
-    }
-    Ok(())
-}
-
-/// Reads the explicit capture provider or recognizes its wire spelling.
-fn capture_provider(capture: &Value) -> Result<Option<CaptureProvider>, AppError> {
-    let root = capture
-        .get("platform")
-        .and_then(Value::as_str)
-        .map(parse_capture_provider)
-        .transpose()?;
-    let target = capture
-        .get("target")
-        .and_then(|target| target.get("platform"))
-        .and_then(Value::as_str)
-        .map(parse_capture_provider)
-        .transpose()?;
-    if root.is_some() && target.is_some() && root != target {
-        return Err(invalid("Capture provider identities conflict"));
-    }
-    Ok(root.or(target))
-}
-
-/// Parses the provider vocabulary persisted by capture producers.
-fn parse_capture_provider(name: &str) -> Result<CaptureProvider, AppError> {
-    match name {
-        "gitHub" => Ok(CaptureProvider::GitHub),
-        "azureDevOps" => Ok(CaptureProvider::AzureDevOps),
-        _ => Err(invalid("Capture contains an unsupported provider")),
-    }
 }
 
 /// Parses provider repository and PR coordinates from a browser URL.
@@ -1297,52 +1244,6 @@ fn parse_pull_request_url(value: &str) -> Option<PullRequestUrlIdentity> {
             .collect(),
         pull_request_id: id,
     })
-}
-
-/// Parses a provider browser repository URL into the same path identity as a PR URL.
-fn parse_repository_url(value: &str, provider: CaptureProvider) -> Option<PullRequestUrlIdentity> {
-    let url = Url::parse(trim_url_token(value)).ok()?;
-    let segments: Vec<&str> = url.path_segments()?.collect();
-    Some(PullRequestUrlIdentity {
-        provider,
-        origin: url.origin().ascii_serialization(),
-        repository_segments: match provider {
-            CaptureProvider::GitHub if segments.len() == 2 => {
-                segments.into_iter().map(str::to_owned).collect()
-            }
-            CaptureProvider::GitHub => return None,
-            CaptureProvider::AzureDevOps => {
-                let operation = segments.iter().position(|segment| *segment == "_git")?;
-                let repository_end = operation.checked_add(2)?;
-                if repository_end != segments.len() {
-                    return None;
-                }
-                segments
-                    .get(..repository_end)?
-                    .iter()
-                    .map(|segment| (*segment).to_owned())
-                    .collect()
-            }
-        },
-        pull_request_id: 0,
-    })
-}
-
-/// Compares provider routing identities while ignoring URL decorations.
-fn same_pull_request(left: &PullRequestUrlIdentity, right: &PullRequestUrlIdentity) -> bool {
-    left.pull_request_id == right.pull_request_id && same_repository(left, right)
-}
-
-/// Compares provider repository routes without depending on URL case spelling.
-fn same_repository(left: &PullRequestUrlIdentity, right: &PullRequestUrlIdentity) -> bool {
-    left.provider == right.provider
-        && left.origin.eq_ignore_ascii_case(&right.origin)
-        && left.repository_segments.len() == right.repository_segments.len()
-        && left
-            .repository_segments
-            .iter()
-            .zip(&right.repository_segments)
-            .all(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
 /// Derives the original PR identity that survives later review-source refreshes.
@@ -1387,7 +1288,6 @@ fn validate_historical_pull_request(
 
 /// Extracts a validated provider, repository, and PR ID from a capture.
 fn pull_request_identity_from_capture(capture: &Value) -> Result<Value, AppError> {
-    validate_capture_identity("", capture)?;
     let url = capture
         .get("pullRequestUrl")
         .and_then(Value::as_str)
@@ -1471,34 +1371,6 @@ fn same_persisted_pull_request(left: &Value, right: &Value) -> bool {
         && left.get("pullRequestId") == right.get("pullRequestId")
         && repositories_match
         && origins_match
-}
-
-/// Validates the provider identity persisted in filter and review-work manifests.
-pub(crate) fn validate_persisted_pull_request(value: &Value) -> Result<(), AppError> {
-    let provider = value.get("provider").and_then(Value::as_str);
-    let repository = value.get("repository").and_then(Value::as_array);
-    let id = value.get("pullRequestId").and_then(Value::as_u64);
-    let object = value
-        .as_object()
-        .ok_or_else(|| invalid("Historical pull request must be an object"))?;
-    if object
-        .keys()
-        .any(|key| !["provider", "origin", "repository", "pullRequestId"].contains(&key.as_str()))
-        || !matches!(provider, Some("gitHub" | "azureDevOps"))
-        || repository.is_none_or(|repository| {
-            repository.len() < 2
-                || repository
-                    .iter()
-                    .any(|segment| segment.as_str().is_none_or(str::is_empty))
-        })
-        || id.is_none_or(|id| id == 0)
-        || value
-            .get("origin")
-            .is_some_and(|origin| origin.as_str().is_none_or(str::is_empty))
-    {
-        return Err(invalid("Historical pull request identity is invalid"));
-    }
-    Ok(())
 }
 
 /// Removes prose punctuation that cannot be part of the parsed browser URL.
@@ -1721,121 +1593,18 @@ fn verify_digest(input: &InputDigest, clock: &dyn Clock) -> Result<(), AppError>
 
 fn parse_manifest(bytes: &[u8]) -> Result<ClassificationShardManifest, AppError> {
     let manifest: ClassificationShardManifest = serde_json::from_slice(bytes)?;
-    if manifest.schema_version != 2
-        || !valid_pass_id(&manifest.pass_id)
-        || !valid_text(&manifest.active_pass_path)
-        || !valid_text(&manifest.decisions_path)
-        || !valid_text(&manifest.session_state)
-        || !valid_text(&manifest.source.source_root)
-        || manifest.source.source_generation == 0
-        || manifest
-            .source
-            .pinned_commit
-            .as_deref()
-            .is_some_and(|commit| !valid_commit(commit))
-        || (manifest.source.kind == SourceCheckoutKind::PinnedCommit)
-            != manifest.source.pinned_commit.is_some()
-        || manifest.max_items == 0
-        || manifest.max_bytes == 0
-    {
+    if manifest.schema_version != 2 {
         return Err(invalid("Unsupported classification shard manifest version"));
-    }
-    validate_input_digest(&manifest.inputs.artifact)?;
-    validate_input_digest(&manifest.inputs.review_work_manifest)?;
-    validate_input_digest(&manifest.inputs.historical_scope)?;
-    validate_input_digest(&manifest.inputs.scope)?;
-    if let Some(context) = &manifest.inputs.context {
-        validate_input_digest(context)?;
-    }
-    let mut focus_paths = HashSet::new();
-    for focus in &manifest.inputs.focus_areas {
-        validate_input_digest(focus)?;
-        if !focus_paths.insert(focus.path.clone()) {
-            return Err(invalid(
-                "Classification manifest repeats a focus-area input",
-            ));
-        }
-    }
-    let mut used_focus_paths = HashSet::new();
-    if manifest.used_focus_area_paths.len() != manifest.inputs.focus_areas.len()
-        || manifest
-            .used_focus_area_paths
-            .iter()
-            .any(|path| !valid_text(path) || !used_focus_paths.insert(path))
-        || manifest
-            .used_focus_area_paths
-            .iter()
-            .zip(&manifest.inputs.focus_areas)
-            .any(|(path, focus)| path != &focus.path)
-    {
-        return Err(invalid("Classification manifest focus-area lists disagree"));
-    }
-    let mut shard_ids = HashSet::new();
-    let mut finding_ids = HashSet::new();
-    for shard in &manifest.shards {
-        if !validate_shard_id(&shard.shard_id)
-            || !shard_ids.insert(&shard.shard_id)
-            || shard.finding_ids.is_empty()
-            || shard
-                .finding_ids
-                .iter()
-                .any(|finding_id| !valid_text(finding_id))
-            || shard.byte_size == 0
-            || shard.max_line_bytes == 0
-            || !valid_sha256(&shard.sha256)
-            || !valid_text(&shard.shard_input_path)
-            || !valid_text(&shard.staging_decision_path)
-        {
-            return Err(invalid("Invalid classification shard entry"));
-        }
-        if shard
-            .finding_ids
-            .iter()
-            .any(|finding_id| !finding_ids.insert(finding_id))
-        {
-            return Err(invalid(
-                "Classification manifest assigns a finding to multiple shards",
-            ));
-        }
-    }
-    if manifest
-        .audit_finding_ids
-        .iter()
-        .any(|finding_id| !valid_text(finding_id))
-        || manifest
-            .audit_finding_ids
-            .iter()
-            .collect::<HashSet<_>>()
-            .len()
-            != manifest.audit_finding_ids.len()
-    {
-        return Err(invalid(
-            "Classification manifest contains invalid audit finding identifiers",
-        ));
     }
     Ok(manifest)
 }
 
 fn parse_active_pass(bytes: &[u8]) -> Result<ClassificationActivePass, AppError> {
     let pass: ClassificationActivePass = serde_json::from_slice(bytes)?;
-    if pass.schema_version != 2
-        || pass.pass_number == 0
-        || !valid_pass_id(&pass.pass_id)
-        || !valid_text(&pass.manifest_path)
-        || !valid_text(&pass.decisions_path)
-        || !valid_sha256(&pass.manifest_sha256)
-    {
+    if pass.schema_version != 2 {
         return Err(invalid("Unsupported classification active-pass version"));
     }
     Ok(pass)
-}
-
-/// Validates a digest boundary used by commit-time freshness checks.
-fn validate_input_digest(input: &InputDigest) -> Result<(), AppError> {
-    if !valid_text(&input.path) || !valid_sha256(&input.sha256) {
-        return Err(invalid("Invalid classification input digest"));
-    }
-    Ok(())
 }
 
 /// Requires a schema-present optional digest without treating omission as `null`.
@@ -1846,43 +1615,6 @@ where
     D: serde::Deserializer<'de>,
 {
     Option::<InputDigest>::deserialize(deserializer)
-}
-
-/// Recognizes the schema's nonblank text vocabulary.
-fn valid_text(value: &str) -> bool {
-    value.chars().any(|character| !character.is_whitespace())
-}
-
-/// Recognizes canonical pass identifiers emitted by `format!("pass-{index:03}")`.
-fn valid_pass_id(value: &str) -> bool {
-    valid_indexed_id(value, "pass-")
-}
-
-/// Recognizes canonical shard identifiers emitted by `format!("shard-{index:03}")`.
-pub(crate) fn validate_shard_id(value: &str) -> bool {
-    valid_indexed_id(value, "shard-")
-}
-
-/// Enforces minimum three-digit padding without accepting leading zeroes after that width.
-fn valid_indexed_id(value: &str, prefix: &str) -> bool {
-    let Some(number) = value.strip_prefix(prefix) else {
-        return false;
-    };
-    if number.len() < 3 || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-        return false;
-    }
-    if number.len() == 3 {
-        return number.bytes().any(|byte| byte != b'0');
-    }
-    number.as_bytes().first() != Some(&b'0')
-}
-
-/// Recognizes the canonical uppercase SHA-256 spelling used by workflow records.
-fn valid_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
 }
 
 fn read_required_bytes(path: &Path, clock: &dyn Clock) -> Result<Vec<u8>, AppError> {
@@ -1915,29 +1647,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn indexed_identifiers_accept_canonical_extended_numbers_only() {
-        for value in ["shard-001", "shard-010", "shard-999", "shard-1000"] {
-            assert!(validate_shard_id(value), "{value}");
-        }
-        for value in [
-            "shard-000",
-            "shard-01",
-            "shard-0001",
-            "shard-01000",
-            "shard-١٠٠",
-        ] {
-            assert!(!validate_shard_id(value), "{value}");
-        }
-        for value in ["pass-001", "pass-999", "pass-1000"] {
-            assert!(valid_pass_id(value), "{value}");
-        }
-        for value in ["pass-000", "pass-01", "pass-01000", "pass-١٠٠"] {
-            assert!(!valid_pass_id(value), "{value}");
-        }
-    }
-
-    #[test]
-    fn manifest_parser_accepts_extended_shard_and_pass_identifiers() {
+    fn manifest_parser_accepts_ss_ai_written_manifest_fields() {
         let shard = ClassificationShard {
             shard_id: "shard-1000".into(),
             finding_ids: vec!["F-1".into()],
@@ -1999,11 +1709,10 @@ mod tests {
             "shard-1000"
         );
 
-        for invalid in ["shard-000", "shard-01000"] {
-            let mut invalid_manifest = manifest.clone();
-            invalid_manifest.shards.first_mut().unwrap().shard_id = invalid.into();
-            parse_manifest(&serde_json::to_vec(&invalid_manifest).unwrap()).unwrap_err();
-        }
+        let mut manifest = manifest;
+        manifest.pass_id = "pass-written-by-ss-ai".into();
+        manifest.shards.first_mut().unwrap().shard_id = "shard-written-by-ss-ai".into();
+        parse_manifest(&serde_json::to_vec(&manifest).unwrap()).unwrap();
     }
 
     #[test]
@@ -2043,6 +1752,29 @@ mod tests {
             assert_eq!(identity.repository_segments, expected_repository, "{url}");
             assert_eq!(identity.pull_request_id, expected_id, "{url}");
         }
+    }
+
+    #[test]
+    fn scope_identity_matching_rejects_bare_and_markdown_linked_pull_request_mismatches() {
+        let capture = json!({
+            "pullRequestUrl": "https://github.example/owner/repo/pull/7"
+        });
+
+        for boundary in [
+            "#70",
+            "owner/other#70",
+            "[other](https://github.example/owner/repo/pull/70)",
+        ] {
+            assert!(
+                validate_scope_pull_request_identity(boundary, &capture).is_err(),
+                "{boundary}"
+            );
+        }
+        validate_scope_pull_request_identity(
+            "[current](https://github.example/owner/repo/pull/7) and #7",
+            &capture,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2159,37 +1891,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("different pull request"));
-    }
-
-    #[test]
-    fn azure_devops_content_boundary_matches_exact_pull_request_urls() {
-        let capture = json!({
-            "target": {
-                "platform": "azureDevOps",
-                "pullRequestId": 7
-            },
-            "pullRequestUrl": "https://dev.azure.com/owner/project/_git/repo/pullrequest/7",
-            "repositoryUrl": "https://dev.azure.com/owner/project/_git/repo",
-            "pullRequest": { "id": 7 }
-        });
-        validate_capture_identity(
-            "https://dev.azure.com/owner/project/_git/repo/pullrequest/7",
-            &capture,
-        )
-        .unwrap();
-        validate_capture_identity(
-            "https://dev.azure.com/owner/project/_git/repo/pullrequest/7?tab=files",
-            &capture,
-        )
-        .unwrap();
-        assert!(
-            validate_capture_identity(
-                "https://dev.azure.com/owner/project/_git/repo/pullrequest/70",
-                &capture,
-            )
-            .is_err()
-        );
-        validate_capture_identity("Work item #70 is outside the review", &capture).unwrap();
     }
 
     #[test]

@@ -581,7 +581,7 @@ fn classification_invalidates_the_old_filtered_cursor_and_snapshot() {
 }
 
 #[test]
-fn malformed_sidecars_and_capture_replacement_are_rejected() {
+fn incompatible_sidecars_and_capture_replacement_are_rejected() {
     let files = Files::new();
     let clock = NoWait;
     let capture: Value = serde_json::from_slice(include_bytes!(
@@ -609,10 +609,6 @@ fn malformed_sidecars_and_capture_replacement_are_rejected() {
     let original = fs::read(&sidecar).unwrap();
     let mut record: Value = serde_json::from_slice(&original).unwrap();
     record["schemaVersion"] = json!(99);
-    fs::write(&sidecar, serde_json::to_vec(&record).unwrap()).unwrap();
-    read_capture(&files.baseline, &clock).unwrap_err();
-    record["schemaVersion"] = json!(1);
-    record["decisions"][0]["extra"] = json!("not permitted");
     fs::write(&sidecar, serde_json::to_vec(&record).unwrap()).unwrap();
     read_capture(&files.baseline, &clock).unwrap_err();
     fs::write(&sidecar, &original).unwrap();

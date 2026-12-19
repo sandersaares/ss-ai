@@ -15,7 +15,7 @@ use crate::authorship::CommentIndex;
 use crate::capture::{
     CAPTURE_VERSION, POLICY_VERSION, apply_decisions, array_property, comment_input_hash,
     parse_file, property, property_values, selected, string_id, validate_capture_keys,
-    validate_capture_structure, validate_decisions,
+    validate_capture_structure,
 };
 use crate::error::{
     AliasedCaptureOutput, ComparisonTargetMismatch, ExistingCaptureOutput, InvalidAuthorshipRecord,
@@ -72,7 +72,6 @@ impl CapturePreparation<'_> {
             .as_object_mut()
             .ok_or_else(InvalidAuthorshipRecord::classified)?
             .insert("decisions".to_owned(), json!(reused));
-        validate_decisions(&decisions)?;
         apply_decisions(&mut document, &decisions)?;
         let delta = self
             .previous
@@ -168,7 +167,6 @@ pub fn prepare_capture<'a>(
         let bytes =
             read_bytes(&compare, clock)?.ok_or_else(MissingComparisonCapture::classified)?;
         let raw = parse_file(&bytes)?;
-        validate_capture_keys(&raw)?;
         if property(&raw, "schemaVersion").as_i64() != Some(CAPTURE_VERSION) {
             return Err(UnsupportedCaptureVersion::classified(format!(
                 "Unsupported capture schema version {}. Capture the pull request again.",
@@ -176,7 +174,6 @@ pub fn prepare_capture<'a>(
             ))
             .into());
         }
-        validate_capture_structure(&raw)?;
         let decisions = match lock.read_bytes()? {
             Some(bytes) => Some(parse_file(&bytes)?),
             None => {

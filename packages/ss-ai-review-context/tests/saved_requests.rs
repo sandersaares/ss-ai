@@ -145,67 +145,46 @@ fn replay_advances_once_and_rejects_complete_or_unstarted_next() {
 }
 
 #[test]
-fn edited_cached_page_and_selectors_are_not_replayed() {
+fn incompatible_saved_request_schema_preserves_the_record() {
     let files = Files::new();
     files.prepare();
-    let clock = SystemClock::default();
-    read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap();
-    let original = files.request();
-    let mut altered = original.clone();
-    altered["lastPage"]["items"][0]["id"] = json!("forged");
-    files.write_request(&altered);
-    assert!(read_saved(&files.request, SavedRequestAction::Replay, &clock).is_err());
-    altered = original;
-    altered["options"]["pageSize"] = json!(2);
-    files.write_request(&altered);
-    let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
-    assert_eq!(
-        classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-}
-
-#[test]
-fn malformed_saved_options_report_workflow_schema_and_preserve_the_record() {
-    let files = Files::new();
-    files.prepare();
-    let original = files.request();
-    let clock = SystemClock::default();
-    for missing in [true, false] {
-        let mut request = original.clone();
-        let options = request["options"].as_object_mut().unwrap();
-        if missing {
-            options.shift_remove("files");
-        } else {
-            options.insert("unknown".to_owned(), json!("unexpected"));
-        }
-        files.write_request(&request);
-        let before = fs::read(&files.request).unwrap();
-        let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
-        assert_eq!(
-            classification(&error),
-            ss_ai_runtime::ErrorKind::InvalidInput
-        );
-        assert_eq!(fs::read(&files.request).unwrap(), before);
-    }
-}
-
-#[test]
-fn oversized_saved_page_reports_the_bound_and_preserves_the_record() {
-    let files = Files::new();
-    files.prepare();
-    let clock = SystemClock::default();
-    read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap();
     let mut request = files.request();
-    request["lastPage"]["items"][0]["oversized"] = json!("x".repeat(20_000));
+    request["schemaVersion"] = json!(2);
     files.write_request(&request);
     let before = fs::read(&files.request).unwrap();
+    let clock = SystemClock::default();
     let error = read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap_err();
     assert_eq!(
         classification(&error),
         ss_ai_runtime::ErrorKind::InvalidInput
     );
     assert_eq!(fs::read(&files.request).unwrap(), before);
+}
+
+#[test]
+fn incompatible_cached_page_schema_preserves_the_record() {
+    let files = Files::new();
+    files.prepare();
+    let clock = SystemClock::default();
+    read_saved(&files.request, SavedRequestAction::Replay, &clock).unwrap();
+    let mut request = files.request();
+    request["lastPage"]["schemaVersion"] = json!(2);
+    files.write_request(&request);
+    let before = fs::read(&files.request).unwrap();
+
+    for action in [
+        SavedRequestAction::Replay,
+        SavedRequestAction::Next,
+        SavedRequestAction::Restart,
+    ] {
+        let error = read_saved(&files.request, action, &clock).unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+        assert!(error.to_string().contains("page schema version"));
+        assert_eq!(fs::read(&files.request).unwrap(), before);
+    }
 }
 
 #[test]

@@ -10,7 +10,7 @@ use ss_ai_runtime::{Clock, FileTransaction, read_bytes};
 use crate::capture::{
     CAPTURE_VERSION, CLASSIFICATION_EVIDENCE, POLICY_VERSION, apply_decisions, array_property,
     comment_input_hash, last_matching, parse_file, property, property_values, selected,
-    selected_mut, string_id, validate_capture_keys, validate_capture_structure, validate_decisions,
+    selected_mut, string_id,
 };
 use crate::error::{
     ConflictingClassification, DuplicateClassification, InvalidCaptureComment,
@@ -88,7 +88,6 @@ fn write_comment_authorship_inner(
     let bytes = read_bytes(&path, clock)?
         .ok_or_else(|| MissingCapture::classified(format!("Could not find file: {path_text}")))?;
     let raw = parse_file(&bytes)?;
-    validate_capture_keys(&raw)?;
     if raw.get("schemaVersion").and_then(Value::as_i64) != Some(CAPTURE_VERSION) {
         return Err(UnsupportedCaptureVersion::classified(format!(
             "Unsupported capture schema version {}. Capture the pull request again.",
@@ -96,7 +95,6 @@ fn write_comment_authorship_inner(
         ))
         .into());
     }
-    validate_capture_structure(&raw)?;
     let capture_hash = document_hash(&raw)?;
     let existing = match transaction.read_bytes()? {
         Some(bytes) => parse_file(&bytes)?,
@@ -200,7 +198,6 @@ fn classify(
         "captureHash": document_hash(raw)?,
         "decisions": decisions
     });
-    validate_decisions(&sidecar)?;
     Ok((sidecar, applied, unchanged, indeterminate))
 }
 

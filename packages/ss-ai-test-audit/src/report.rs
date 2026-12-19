@@ -565,7 +565,7 @@ fn publish_report(
     Ok(destination)
 }
 
-/// Rejects incompatible or malformed committed pointers before new publication work begins.
+/// Rejects incompatible committed pointers before new publication work begins.
 fn validate_committed_report(directory: &Path) -> Result<(), AppError> {
     let latest_path = directory.join("latest.json");
     match fs::symlink_metadata(&latest_path) {
@@ -583,63 +583,6 @@ fn validate_committed_report(directory: &Path) -> Result<(), AppError> {
     let latest_bytes = fs::read(&latest_path)?;
     let latest: LatestReport = parse_json(&latest_bytes, "committed report pointer")?;
     require_publication_version(latest.schema_version, "committed report pointer")?;
-    let expected_directory = format!("generation-{}", latest.generation);
-    if latest.directory != expected_directory {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Committed report pointer does not name its generation directory",
-        ));
-    }
-
-    let generation = directory.join(&latest.directory);
-    match fs::symlink_metadata(&generation) {
-        Ok(metadata) if metadata.file_type().is_dir() => {}
-        Ok(_) => {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Committed report generation must be a directory",
-            ));
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Committed report generation is missing",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    }
-
-    let manifest_path = generation.join("manifest.json");
-    let manifest_bytes = match fs::read(&manifest_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Committed report manifest is missing",
-            ));
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let manifest: ReportManifest = parse_json(&manifest_bytes, "committed report manifest")?;
-    require_publication_version(manifest.schema_version, "committed report manifest")?;
-    if manifest.generation != latest.generation {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Committed report manifest generation does not match its pointer",
-        ));
-    }
-    if !manifest.complete {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Committed report manifest is incomplete",
-        ));
-    }
-    if latest.manifest_sha256 != digest(&manifest_bytes) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Committed report pointer does not match its manifest",
-        ));
-    }
     Ok(())
 }
 

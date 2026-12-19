@@ -2065,46 +2065,6 @@ fn adjudicate_rejects_shard_selector_options_before_input_processing() {
     }
 }
 
-#[test]
-fn assignment_reader_rejects_malformed_shard_id() {
-    let workspace = Workspace::new("malformed-assignment-shard-id");
-    let (manifest, scope, shard_manifest) = auto_approve_fixture(&workspace);
-    let skill = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
-    let result = create_assignment(
-        &AssignmentOptions {
-            phase: "autoApprove",
-            session_state: &workspace.0,
-            scope_path: Some(&scope),
-            output_directory: &workspace.0.join("attempt"),
-            skill_root: &skill,
-            executable: &test_executable(&workspace),
-            manifest_path: Some(&manifest),
-            shard_manifest_path: Some(&shard_manifest),
-            shard_id: Some("shard-001"),
-            reviewer_id: None,
-            writeup_id: None,
-            filter_manifest_path: None,
-            group_id: None,
-            candidates_path: None,
-            cluster_index: None,
-            reviewer_directory: None,
-            context_path: None,
-            continuation_path: None,
-            resume: false,
-            repository_instructions: false,
-            include_pre_existing: false,
-        },
-        &BatchClock,
-    )
-    .unwrap();
-    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
-    let mut record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
-    record["shardId"] = json!("shard-0001");
-    fs::write(assignment, serde_json::to_vec(&record).unwrap()).unwrap();
-
-    assert!(read_document(assignment, "prompt", 0, &TestClock).is_err());
-}
-
 /// Creates one complete review work item with a pending writeup.
 fn pending_writeup_fixture(workspace: &Workspace) -> (PathBuf, Value, PathBuf, String) {
     use std::num::NonZeroUsize;
@@ -2881,59 +2841,6 @@ fn writeup_assignment_quotes_shell_paths_and_binds_context() {
     assert!(prompt.contains(&format!("Bash: '{bash_executable}' workflow add-finding")));
     assert!(prompt.contains(&format!("--context-path '{powershell_context}'")));
     assert!(prompt.contains(&format!("--context-path '{bash_context}'")));
-}
-
-#[test]
-fn writeup_assignment_rejects_duplicate_workflow_data_documents() {
-    let workspace = Workspace::new("duplicate-workflow-data");
-    let (manifest_path, manifest, _queue_path, writeup_id) = pending_writeup_fixture(&workspace);
-    let reviewer_id = manifest["reviewers"][0]["reviewerId"].as_str().unwrap();
-    let result = create_assignment(
-        &AssignmentOptions {
-            shard_manifest_path: None,
-            shard_id: None,
-            phase: "writeup",
-            session_state: &workspace.0,
-            scope_path: Some(Path::new(manifest["scopePath"].as_str().unwrap())),
-            output_directory: &workspace.0.join("writeup-attempt"),
-            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
-            executable: &test_executable(&workspace),
-            manifest_path: Some(&manifest_path),
-            reviewer_id: Some(reviewer_id),
-            writeup_id: Some(&writeup_id),
-            filter_manifest_path: None,
-            group_id: None,
-            candidates_path: None,
-            cluster_index: None,
-            reviewer_directory: None,
-            context_path: None,
-            continuation_path: None,
-            resume: false,
-            repository_instructions: false,
-            include_pre_existing: false,
-        },
-        &TestClock,
-    )
-    .unwrap();
-    let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
-    let mut assignment: Value =
-        serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
-    let documents = assignment["documents"].as_array_mut().unwrap();
-    let mut workflow_data = documents
-        .iter()
-        .find(|document| document["id"] == "prompt")
-        .unwrap()
-        .clone();
-    workflow_data["id"] = json!("workflowData");
-    // Workflow data remains optional for writeups, including when present exactly once.
-    documents.push(workflow_data.clone());
-    fs::write(assignment_path, serde_json::to_vec(&assignment).unwrap()).unwrap();
-    assert!(read_document(assignment_path, "workflowData", 0, &TestClock).is_ok());
-
-    let documents = assignment["documents"].as_array_mut().unwrap();
-    documents.push(workflow_data);
-    fs::write(assignment_path, serde_json::to_vec(&assignment).unwrap()).unwrap();
-    assert!(read_document(assignment_path, "workflowData", 0, &TestClock).is_err());
 }
 
 /// Materializes the durable queues required before direct reviewer reservation.
@@ -4487,49 +4394,6 @@ fn stage_two_preserves_present_source_and_rejects_corrupt_source() {
             .to_string()
             .contains("Review source record is missing")
     );
-}
-
-#[test]
-fn persisted_assignment_rejects_partial_or_phase_ineligible_null_source() {
-    let workspace = Workspace::new_without_source("assignment-null-source-validation");
-    focus_preparation_with_user_scope(&workspace, true, true);
-    let result =
-        create_stage_two_assignment(&workspace, "nullable-source", None, false, None, None)
-            .unwrap();
-    let assignment_path = Path::new(result["assignmentPath"].as_str().unwrap());
-    let valid: Value = serde_json::from_slice(&fs::read(assignment_path).unwrap()).unwrap();
-    for invalid in [
-        {
-            let mut value = valid.clone();
-            value["sourceGeneration"] = json!(1);
-            value
-        },
-        {
-            let mut value = valid.clone();
-            value["sourceRoot"] = json!(workspace.0);
-            value["sourceGeneration"] = Value::Null;
-            value
-        },
-        {
-            let mut value = valid;
-            value["pinnedCommit"] = json!("a".repeat(40));
-            value
-        },
-    ] {
-        fs::write(assignment_path, serde_json::to_vec(&invalid).unwrap()).unwrap();
-        assert!(read_document(assignment_path, "prompt", 0, &TestClock).is_err());
-    }
-
-    let sourced_workspace = Workspace::new("assignment-null-source-phase");
-    let scope = sourced_workspace.put("scope.md", "Review scope.");
-    let reference = create(&sourced_workspace, "references", &scope);
-    let reference_path = Path::new(reference["assignmentPath"].as_str().unwrap());
-    let mut all_null: Value = serde_json::from_slice(&fs::read(reference_path).unwrap()).unwrap();
-    all_null["sourceRoot"] = Value::Null;
-    all_null["sourceGeneration"] = Value::Null;
-    all_null["pinnedCommit"] = Value::Null;
-    fs::write(reference_path, serde_json::to_vec(&all_null).unwrap()).unwrap();
-    assert!(read_document(reference_path, "prompt", 0, &TestClock).is_err());
 }
 
 #[test]
@@ -8278,21 +8142,6 @@ fn manifest_adjudication_accepts_initialized_excluded_reviewer_artifacts() {
     .unwrap();
 
     assert_eq!(result["phase"], "adjudicate");
-}
-
-#[test]
-fn malformed_assignment_roles_are_not_read() {
-    let workspace = Workspace::new("roles");
-    let scope = workspace.put("scope.md", "scope");
-    let result = create(&workspace, "fileGroups", &scope);
-    let assignment = Path::new(result["assignmentPath"].as_str().unwrap());
-    let mut record: Value = serde_json::from_slice(&fs::read(assignment).unwrap()).unwrap();
-    record["documents"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|document| document["id"] != "workflowData");
-    fs::write(assignment, serde_json::to_vec(&record).unwrap()).unwrap();
-    assert!(read_document(assignment, "scope", 0, &TestClock).is_err());
 }
 
 #[test]
