@@ -363,9 +363,12 @@ fn validate_learning_proposal_bytes(
             "Learning proposal snapshot path does not belong to sessionState",
         ));
     }
-    let (snapshot, _) =
-        focus_area_generation::validated_snapshot_record_locked(&operation, &snapshot_path, clock)?
-            .ok_or_else(|| invalid("Learning source snapshot is not active"))?;
+    let (snapshot, _) = focus_area_generation::read_active_snapshot_record_locked(
+        &operation,
+        &snapshot_path,
+        clock,
+    )?
+    .ok_or_else(|| invalid("Learning source snapshot is not active"))?;
     if snapshot.snapshot_identity != proposals.snapshot_identity {
         return Err(invalid(
             "Learning proposal snapshot identity does not match",

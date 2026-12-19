@@ -694,8 +694,7 @@ nested work.
    `record-filter-decision --replace --group-id` only for coordinator repair of
    an existing pre-seal decision.
 
-3. Before yielding, run `pwsh-calls/validate-dispatch-ledger.md` for the
-   filter pool and `pwsh-calls/reconcile-review-status.md --phase filter`.
+3. Before yielding, run `pwsh-calls/reconcile-review-status.md --phase filter`.
    The native ledger owns exact runtime identities and reservation capacity;
    it is the only dispatch-handle authority. When durable status reports
    `allComplete: true`, run `pwsh-calls/validate-review-filter.md` with
@@ -790,9 +789,9 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    **Yielding versus stopping**: yield for a worker-completion notification only when at least one known reviewer or writeup task is active and no independent dispatch or recovery work is ready. Emitting a progress message or partial summary is never a terminal outcome and must never end the review while focus areas remain queued, reviewers or writeups remain active, or downstream phases (manifest verification, deduplication, synthesis, classification, and delivery) remain incomplete.
 
    **Durable Reconciliation Gate**: before yielding with active or uncertain
-   reviewers, run `pwsh-calls/validate-dispatch-ledger.md`. Treat the native
-   ledger and `reconcile-review-status --phase detection` as the sole durable
-   dispatch authority. If `allComplete` is `true`, run
+   reviewers, run `reconcile-review-status --phase detection`. Treat the native
+   ledger and the reconciled status as the durable dispatch authority. If
+   `allComplete` is `true`, run
    `verify-finding-artifacts --phase detection` directly without yielding.
    Reconcile unbound or uncertain attempts before yielding or claiming again.
 
@@ -938,8 +937,7 @@ the returned source values verbatim in every worker prompt.
      another task. If the writeup remains `pending`, prepare and dispatch a
      fresh targeted v4 assignment with a new attempt identity.
 
-3. Before yielding, run `pwsh-calls/validate-dispatch-ledger.md` for
-   `writeups` and `pwsh-calls/reconcile-review-status.md --phase writeups`.
+3. Before yielding, run `pwsh-calls/reconcile-review-status.md --phase writeups`.
    The ledger owns exact runtime identities and reservation capacity. When
    durable status reports `allComplete: true`, run
    `pwsh-calls/verify-finding-artifacts.md` with `--phase writeups` directly.
@@ -1188,8 +1186,8 @@ After dispatch, execute `bind-dispatch --pool classification-shards` with the
 returned batch and exact attempt-to-agent bindings. Resolve every confirmed
 termination with `resolve-dispatch --pool classification-shards
 --outcome completed|failed`. Use `reconcile-dispatch` for an
-unbound or ambiguous launch and `validate-dispatch-ledger` before pass
-retirement. Native resolution checks only the declared
+unbound or ambiguous launch; use `validate-dispatch-ledger` only for explicit
+recovery diagnostics. Native resolution checks only the declared
 `<passId>/staged/<shardId>-decisions.json`; it never discovers outputs by
 scanning. File presence never proves completion. The utility does not ingest a
 staged plan while its attempt is `claimed`, `bound`, or `uncertain`.

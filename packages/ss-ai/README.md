@@ -996,8 +996,8 @@ clear it. Status reports the output digest plus whether the staged rendered
 outputs still match the map. After semantic verification,
 `publish-focus-area-generation` infers the active generation from
 `--session-state`, requires `scope-verification.json` with a matching clean
-verdict, canonical map path, `mapSha256`, `outputsSha256`, and current chapter
-observations, then validates and publishes it and records its receipt.
+verdict bound to the final map and rendered-output digests, then independently
+validates the staged preparation, publishes it, and records its receipt.
 Publication and cache-restore receipts carry `focusAreaDirectory`,
 `categoriesPath`, `rawDirectory`, `sourceDirectory`, and `revisionId`. These
 paths identify immutable `fa/p-<8-hex>/` or `fa/c-<8-hex>/` revisions.

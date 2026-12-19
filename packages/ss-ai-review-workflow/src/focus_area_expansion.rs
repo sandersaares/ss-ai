@@ -31,6 +31,14 @@ pub struct Expansion {
     references: Vec<Reference>,
 }
 
+/// Isolates the expansion manifest version for checks that precede publication.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExpansionSchema {
+    /// Schema version that selects the accepted expansion interpretation.
+    schema_version: u32,
+}
+
 impl Debug for Expansion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
@@ -1306,6 +1314,37 @@ pub(crate) fn read_locked_split(
         )
     })?;
     Expansion::parse(&bytes, &sources, require_final)
+}
+
+/// Validates an expansion manifest schema without loading its source graph.
+///
+/// The caller uses this pre-seal check to reject incompatible records before
+/// publication mutates generation state. Complete graph validation occurs after
+/// staging, where it can validate the copied expansion against its staged sources.
+pub(crate) fn validate_schema(output_root: &Path, clock: &dyn Clock) -> Result<(), AppError> {
+    let path = output_root.join("focus-area-expansion-status.json");
+    let bytes = read_bytes(&path, clock)?.ok_or_else(|| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Expansion manifest is missing",
+        )
+    })?;
+    let document = decode_text(&bytes)?;
+    let document = parse_json(document.as_bytes())?;
+    let document: ExpansionSchema = serde_json::from_value(document).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid expansion manifest",
+            error,
+        )
+    })?;
+    if document.schema_version != SCHEMA_VERSION {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid expansion schema version",
+        ));
+    }
+    Ok(())
 }
 
 /// Validates one reference outcome without publishing it.

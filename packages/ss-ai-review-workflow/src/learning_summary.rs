@@ -130,7 +130,7 @@ pub fn build_learning_summary(
         decisions_path.clone(),
         feedback_path.clone(),
         findings_path.clone(),
-        session.join(instruction_sources::PERSISTED_SNAPSHOT),
+        session.join(instruction_sources::SNAPSHOT_RECORD_FILE),
         session.join("focus-area-source-identity.json"),
     ];
     let protected_trees = [session.join("is"), session.join("fa")];

@@ -91,9 +91,11 @@ comparison also takes the shared artifact lock in publication order.
 Verification records append digest-bound chapter observations transactionally.
 The latest observation is effective, and opposite verdicts require explicit
 adjudication. Target chapter digests bind incremental shards while rendered
-comparison remains category-wide. Publication revalidates the generation,
-canonical map path, exact map
-digest, whole-map verdict, and complete current chapter observations.
+comparison remains category-wide.
+The publication verifier trusts the committed assembly digest and checks the
+schema version, active generation, clean verdict, and map digest without
+rehashing or re-rendering immutable assembly outputs. Publication rehashes the
+source and copied output trees to detect changes during staging and validation.
 The orchestrator-owned snapshot command writes copied sources into one fresh
 `is/<8-hex>/` revision, writes schema version 2
 `instruction-source-snapshot.json` at the session root, and then commits schema
@@ -203,7 +205,10 @@ otherwise the ledger records that correlation as unverified. Binding requests
 reject duplicate attempts or agents before mutation. Runtime-name reconciliation
 can bind only claimed attempts, so terminal and uncertain states cannot be
 resurrected. Failure records carry attempt-local evidence, and reconciliation
-compares that identity before applying a failure.
+compares that identity before applying a failure. Routine ledger reads and
+writes check schema compatibility and each operation's pool, authority, claim,
+pass, capacity, and transition invariants. Full-ledger integrity scanning is
+reserved for explicit `validate-dispatch-ledger` recovery diagnostics.
 
 Reconciliation snapshots authority and queue evidence, releases filesystem
 locks before inspecting runtime or journal state, and reacquires the ledger
@@ -416,7 +421,10 @@ It atomically writes the version 2 `instruction-source-snapshot.json` and
 commits the version 4 `focus-area-source-identity.json` last. Failed or
 uncommitted revisions remain inert on disk.
 Focus-area generation keeps an exact copy in its private generation and
-validates it under the operation lock before using source roots. The
+reads `ss-ai`-written snapshot and identity records directly under the
+operation lock. Readers check schema compatibility, active identity, and
+source-tree freshness without recounting live-tree files or rehashing
+`instruction-source-snapshot.json`. The
 `FocusAreasContinuation` version 2 reader accepts only tagged typed outcomes and
 has no version 1 recovery path. Reference expansion, chapter categorization,
 category-verification shards, and whole-map finalization use dedicated strict

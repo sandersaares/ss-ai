@@ -525,29 +525,16 @@ fn restore_preserves_all_session_records_when_one_schema_is_incompatible() {
 }
 
 #[test]
-fn explicit_restore_rejects_altered_or_incomplete_snapshot_metadata() {
-    for (name, alter) in [
-        ("altered-snapshot", "snapshot"),
-        ("missing-snapshot-digest", "identity"),
-    ] {
-        let fixture = Fixture::new(name);
-        let clock = TestClock(1_800_000_000);
-        let identity = snapshot(&fixture.session, &clock);
-        if alter == "snapshot" {
-            let path = fixture.session.join("instruction-source-snapshot.json");
-            let mut bytes = fs::read(&path).unwrap();
-            bytes.extend_from_slice(b"\n");
-            fs::write(path, bytes).unwrap();
-        } else {
-            let path = fixture.session.join("focus-area-source-identity.json");
-            let mut record: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            record.as_object_mut().unwrap().remove("snapshotDigest");
-            fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
-        }
+fn explicit_restore_rejects_inactive_snapshot_identity() {
+    let fixture = Fixture::new("missing-snapshot-digest");
+    let clock = TestClock(1_800_000_000);
+    let identity = snapshot(&fixture.session, &clock);
+    let path = fixture.session.join("focus-area-source-identity.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record.as_object_mut().unwrap().remove("snapshotDigest");
+    fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
 
-        assert!(restore_with_snapshot(&fixture.options(), false, &identity, &clock).is_err());
-    }
+    assert!(restore_with_snapshot(&fixture.options(), false, &identity, &clock).is_err());
 }
 
 /// Preserves the caller's restore identity when requesting cache storage.

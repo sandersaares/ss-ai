@@ -118,9 +118,6 @@ pub struct InstructionSourceRoot {
     pub file_count: usize,
 }
 
-/// Name of the durable mapping bound to the active source snapshot.
-pub(crate) const PERSISTED_SNAPSHOT: &str = "instruction-source-snapshot.json";
-
 /// Creates and publishes the complete source snapshot under the shared cache lock.
 ///
 /// # Errors
@@ -157,7 +154,7 @@ pub fn snapshot_instruction_sources_with_digest(
     )?;
     let session = fs::canonicalize(&session)
         .map_err(|error| io_error("Cannot resolve session state", error))?;
-    focus_area_generation::validate_session_records_locked(&session, clock)?;
+    focus_area_generation::check_session_record_schemas_locked(&session, clock)?;
     let source_lock = if options.repository_sources.is_some() && !options.user_instructions_only {
         Some(crate::source_checkout::lock_optional_source_record(
             &session, clock,
@@ -238,8 +235,8 @@ pub fn resolve_active_source_dir(
     session_state: &Path,
     clock: &dyn Clock,
 ) -> Result<PathBuf, AppError> {
-    let lock = focus_area_generation::OperationLock::exclusive(session_state, clock)?;
-    focus_area_generation::active_source_directory_locked(&lock, clock)
+    let snapshot = read_instruction_source_snapshot(session_state, clock)?;
+    Ok(PathBuf::from(snapshot.source_directory))
 }
 
 /// Reads a source-snapshot record from exact validated bytes.
@@ -253,112 +250,24 @@ pub(crate) fn read_snapshot_record_bytes(
             error,
         )
     })?;
-    validate_snapshot_record(&snapshot, true)?;
+    if snapshot.schema_version != 2 {
+        return Err(invalid(
+            "Invalid instruction source snapshot record: unsupported schema version",
+        ));
+    }
     Ok(snapshot)
 }
 
-/// Validates the source-snapshot v2 schema and path provenance.
-fn validate_snapshot_record(
-    snapshot: &InstructionSourceSnapshot,
-    require_identity: bool,
-) -> Result<(), AppError> {
-    validate_snapshot_schema(snapshot, require_identity)?;
-    if !require_identity {
-        return Ok(());
-    }
-    let source_directory = Path::new(&snapshot.source_directory);
-    if !fs::symlink_metadata(source_directory)
-        .map_err(|error| io_error("Cannot inspect snapshot source directory", error))?
-        .is_dir()
-    {
-        return Err(invalid(
-            "Instruction source snapshot directory must be an existing absolute directory",
-        ));
-    }
-    Ok(())
-}
-
-/// Validates a persisted source-snapshot record without requiring live sources.
-pub(crate) fn validate_snapshot_record_schema_at(
+/// Checks a persisted source-snapshot record's schema without reading live sources.
+pub(crate) fn check_snapshot_record_schema_at(
     path: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let Some(bytes) = read_bytes(path, clock)? else {
+    let transaction = FileTransaction::open(path, clock)?;
+    let Some(bytes) = transaction.read_bytes()? else {
         return Ok(());
     };
-    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes).map_err(|error| {
-        caused_by(
-            ErrorKind::InvalidInput,
-            "Invalid instruction source snapshot record",
-            error,
-        )
-    })?;
-    validate_snapshot_schema(&snapshot, true)
-}
-
-/// Validates source-snapshot schema invariants independent of filesystem state.
-fn validate_snapshot_schema(
-    snapshot: &InstructionSourceSnapshot,
-    require_identity: bool,
-) -> Result<(), AppError> {
-    if snapshot.schema_version != 2 {
-        return Err(invalid(
-            "Invalid instruction source snapshot schema version",
-        ));
-    }
-    if require_identity && snapshot.snapshot_identity.trim().is_empty() {
-        return Err(invalid(
-            "Instruction source snapshot identity must not be empty",
-        ));
-    }
-    let source_directory = Path::new(&snapshot.source_directory);
-    if !source_directory.is_absolute() {
-        return Err(invalid(
-            "Instruction source snapshot directory must be an absolute directory",
-        ));
-    }
-    if !valid_revision_id(&snapshot.revision_id)
-        || snapshot.source_relative_dir != format!("is/{}", snapshot.revision_id)
-    {
-        return Err(invalid(
-            "Instruction source snapshot revision path is invalid",
-        ));
-    }
-
-    let mut prefixes = HashSet::new();
-    for root in &snapshot.roots {
-        validate_snapshot_root(root)?;
-        if !prefixes.insert(root.prefix.as_str()) {
-            return Err(invalid(
-                "Instruction source snapshot root prefixes must be unique",
-            ));
-        }
-    }
-    if let Some(repository_root) = &snapshot.repository_root {
-        validate_snapshot_root(repository_root)?;
-        if !prefixes.insert(repository_root.prefix.as_str()) {
-            return Err(invalid(
-                "Instruction source snapshot root prefixes must be unique",
-            ));
-        }
-    }
-    if snapshot.mode == InstructionSourceMode::UserInstructionsOnly
-        && (snapshot.repository_root.is_some() || snapshot.repository_file_count != 0)
-    {
-        return Err(invalid(
-            "User-instructions-only snapshot contains built-in or repository instructions",
-        ));
-    }
-    Ok(())
-}
-
-/// Validates one serialized root binding without resolving away its spelling.
-fn validate_snapshot_root(root: &InstructionSourceRoot) -> Result<(), AppError> {
-    if !Path::new(&root.path).is_absolute() || root.prefix.trim().is_empty() {
-        return Err(invalid(
-            "Instruction source snapshot roots require absolute paths and non-empty prefixes",
-        ));
-    }
+    _ = read_snapshot_record_bytes(&bytes)?;
     Ok(())
 }
 
@@ -435,7 +344,6 @@ fn publish_snapshot(
         external_file_count: count,
         repository_file_count: repository_files.map_or(0, |source| source.files.len()),
     };
-    validate_snapshot_record(&record, false)?;
     let roots = record.roots.clone();
     let repository_root = record.repository_root.clone();
     let revision_id = record.revision_id.clone();
@@ -448,20 +356,10 @@ fn publish_snapshot(
         clock,
         |identity| {
             identity.clone_into(&mut record.snapshot_identity);
-            validate_snapshot_record(&record, true)?;
             Ok(serde_json::to_vec(&record)?)
         },
     )?;
     Ok((record, source_digest))
-}
-
-/// Validates an existing durable source mapping without adopting it.
-pub(crate) fn validate_persisted_snapshot(
-    session: &Path,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    _ = read_persisted_snapshot_unlocked(session, clock)?;
-    Ok(())
 }
 
 /// Reads the source mapping only when it still matches the active source tree.
@@ -470,32 +368,7 @@ pub(crate) fn read_persisted_snapshot(
     clock: &dyn Clock,
 ) -> Result<Option<InstructionSourceSnapshot>, AppError> {
     let lock = focus_area_generation::OperationLock::exclusive(session, clock)?;
-    let snapshot = read_persisted_snapshot_unlocked(session, clock)?;
-    let Some(snapshot) = snapshot else {
-        return Ok(None);
-    };
-    if focus_area_generation::active_snapshot_identity_locked(&lock, clock)?
-        != Some(snapshot.snapshot_identity.clone())
-    {
-        return Ok(None);
-    }
-    Ok(Some(snapshot))
-}
-
-/// Parses the persisted mapping while rejecting incompatible records.
-fn read_persisted_snapshot_unlocked(
-    session: &Path,
-    clock: &dyn Clock,
-) -> Result<Option<InstructionSourceSnapshot>, AppError> {
-    let transaction = FileTransaction::open(&session.join(PERSISTED_SNAPSHOT), clock)?;
-    let Some(bytes) = transaction.read_bytes()? else {
-        return Ok(None);
-    };
-    let snapshot: InstructionSourceSnapshot = serde_json::from_slice(&bytes)?;
-    if validate_snapshot_schema(&snapshot, true).is_err() {
-        return Err(invalid("Invalid instruction source snapshot"));
-    }
-    Ok(Some(snapshot))
+    Ok(focus_area_generation::active_snapshot_locked(&lock, clock)?.map(|(snapshot, _)| snapshot))
 }
 
 /// Source location and snapshot-relative spelling, including traversed link names.
@@ -1085,14 +958,6 @@ fn allocate_revision(session: &Path) -> Result<(String, PathBuf), AppError> {
             }
         }
     }
-}
-
-/// Checks the immutable revision identifier syntax.
-fn valid_revision_id(id: &str) -> bool {
-    id.len() == 8
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 /// Copies exact source bytes using the runtime's shared-reader policy.

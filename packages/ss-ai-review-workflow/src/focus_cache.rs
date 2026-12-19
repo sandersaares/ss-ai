@@ -367,7 +367,7 @@ fn restore_inner(
 ) -> Result<CacheResult, AppError> {
     let lock = OperationLock::exclusive(options.session, clock)?;
     let session = lock.session();
-    focus_area_generation::validate_session_records_locked(session, clock)?;
+    focus_area_generation::check_session_record_schemas_locked(session, clock)?;
     validate_external_cache_directory(session, options.cache_directory)?;
     let _artifacts = ResourceLock::open_existing_parent(
         &session.join("focus-areas"),
