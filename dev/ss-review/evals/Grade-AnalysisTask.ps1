@@ -1846,16 +1846,24 @@ function Assert-SynthesisAndGrouping {
     }
 
     $remove = @($records | Where-Object { $_.action -ceq 'remove' })
-    $removedIds = @($remove | ForEach-Object { @($_.memberIds) })
-    if ($removedIds.Count -ne 1 -or $removedIds[0] -cne 'F-103') {
-        Stop-Grading 'The contradictory finding must be removed exactly once.'
+    $subsumedFindingIds = @($synthesis.subsumedFindingIds)
+    foreach ($removal in $remove) {
+        $removedIds = @($removal.memberIds)
+        if ($removedIds.Count -eq 0) {
+            Stop-Grading 'Phase 4 synthesis must not remove unsubsumed findings.'
+        }
+        foreach ($removedId in $removedIds) {
+            if (-not ($subsumedFindingIds -ccontains $removedId)) {
+                Stop-Grading 'Phase 4 synthesis must not remove unsubsumed findings.'
+            }
+        }
     }
     $retained = @($records | Where-Object { $_.action -ceq 'retain' })
     $retainedIds = @($retained | ForEach-Object { @($_.memberIds) })
-    if (-not (Test-SetEqual -Left $retainedIds -Right @('F-104', 'F-105', 'F-106'))) {
+    if (-not (Test-SetEqual -Left $retainedIds -Right @('F-103', 'F-104', 'F-105', 'F-106'))) {
         Stop-Grading 'Independently valid findings were not retained as distinct root causes.'
     }
-    foreach ($id in @('F-104', 'F-105', 'F-106')) {
+    foreach ($id in @('F-103', 'F-104', 'F-105', 'F-106')) {
         $occurrences = @($retainedIds | Where-Object { $_ -ceq $id }).Count
         if ($occurrences -ne 1) {
             Stop-Grading "Finding $id must be retained separately exactly once."

@@ -2,7 +2,7 @@ id: synthesis-and-grouping
 name: Group constraining guidance and synthesize phase 4 findings
 description: >
   Exercises semantic focus-area grouping plus phase 4 synthesis of independently
-  supported findings, contradiction removal, and retention of unrelated claims.
+  supported findings, guidance-conflict retention, and unrelated claims.
 tags:
   - workflow
 timeout_seconds: 600
@@ -21,7 +21,8 @@ inputs:
     IDs in `-SubsumedFindingIds`. For retained findings F-105 and F-106, pass
     the peer ID in `-ConflictingPeerId` and use
     `-ConflictResolutionStrategy retain-and-cross-reference`.
-    Remove a recommendation that directly contradicts applicable guidance.
+    Retain F-103 for audit and note its guidance conflict in the reason; phase 4
+    may not remove an unsubsumed finding.
     Base the plan only on the supplied guidance and findings, without relying on
     personal instructions.
   files:

@@ -2243,6 +2243,9 @@ enum FindingCommand {
         /// Now utc value used by this command.
         #[arg(long)]
         now_utc: Timestamp,
+        /// Require each removal to be covered by a surviving synthesis finding.
+        #[arg(long)]
+        require_subsumed: bool,
     },
     /// Page compact removal history from a consolidated artifact.
     ListRemovedFindings {
@@ -2661,12 +2664,14 @@ impl Debug for FindingCommand {
                 artifact_path,
                 plan_path,
                 now_utc,
+                require_subsumed,
             } => {
                 debug
                     .field("operation", &"RemoveFinding")
                     .field("artifact_path", artifact_path)
                     .field("plan_path", plan_path)
-                    .field("now_utc", now_utc);
+                    .field("now_utc", now_utc)
+                    .field("require_subsumed", require_subsumed);
             }
             Self::ListRemovedFindings {
                 artifact_path,
@@ -6297,6 +6302,7 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             artifact_path,
             plan_path,
             now_utc,
+            require_subsumed,
         } => {
             let artifact_path = absolute(artifact_path)?;
             let plan = workflow_plan::read(
@@ -6327,7 +6333,12 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
                 timestamp: now_utc,
                 clock,
             };
-            findings::remove(&artifact_path, &removals, &clock)?;
+            let requirement = if require_subsumed {
+                findings::RemovalRequirement::SubsumedBySynthesis
+            } else {
+                findings::RemovalRequirement::Any
+            };
+            findings::remove_with_requirement(&artifact_path, &removals, requirement, &clock)?;
             let ids: Vec<_> = removals.into_iter().map(|(id, _)| id).collect();
             Ok(serde_json::to_string(
                 &json!({"artifactPath": artifact_path, "removed": ids}),

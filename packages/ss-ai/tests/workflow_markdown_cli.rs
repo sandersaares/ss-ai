@@ -131,12 +131,12 @@ fn prepare_markdown_uses_policy_classification_for_low_confidence_findings() {
         read_to_string(output.join("F2.md"))
             .unwrap()
             .contains(&format!(
-                "Title: Finding F2\n\n[Copilot speaking]\n\n{WARNING}"
+                "Title: F2: Finding F2\n\n[Copilot speaking]\n\n{WARNING}"
             ))
     );
     let combined = read_to_string(&combined).unwrap();
-    let approved = rendered_section(&combined, "Title: Finding F1");
-    let unaudited = rendered_section(&combined, "Title: Finding F2");
+    let approved = rendered_section(&combined, "Title: F1: Finding F1");
+    let unaudited = rendered_section(&combined, "Title: F2: Finding F2");
     assert!(!approved.contains(WARNING));
     assert!(unaudited.contains(&format!("[Copilot speaking]\n\n{WARNING}")));
 }
@@ -274,8 +274,8 @@ fn prepares_rendered_files_with_free_form_overview() {
     );
     let audit_text = read_to_string(&audit).unwrap();
     assert!(audit_text.contains("Résumé\n"));
-    assert!(audit_text.contains("**Finding `F2`**"));
-    assert!(!audit_text.contains("**Finding `F1`**"));
+    assert!(audit_text.contains("# F2: Problème"));
+    assert!(!audit_text.contains("# F1: Problème"));
     assert_eq!(
         read_to_string(&combined)
             .unwrap()

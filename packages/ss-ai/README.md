@@ -715,9 +715,14 @@ reviewer artifacts. Omitting it preserves standalone local operation.
 
 `workflow read-cluster-findings` reads one validated candidate cluster or an
 explicit set of persisted finding IDs without assuming that filenames identify
-findings. `workflow list-removed-findings` pages consolidated removal history.
-With `--index-path`, each result resolves original reviewer provenance and
-names unresolved source IDs; without it, source fields are omitted.
+findings. `workflow remove-finding --require-subsumed` accepts a removals plan
+only when every requested source is named by a surviving `synthesis` finding;
+it rejects the full batch without changing `findings.json` when any source
+lacks that replacement. Omit the flag for pre-audit freshness retirement of
+fixed or invalidated findings. `workflow list-removed-findings` pages
+consolidated removal history. With `--index-path`, each result resolves original
+reviewer provenance and names unresolved source IDs; without it, source fields
+are omitted.
 
 ```powershell
 ss-ai workflow consolidate-findings `
@@ -813,6 +818,9 @@ existing low-confidence warning. The
 [self-review rendering recipe](../../skills/ss-review/self-review.md) shows the
 complete workflow.
 The result includes `auditDocumentUri` when an audit document is requested.
+Rendered finding headings and tracker titles use the canonical `<id>: <title>`
+prefix. Writeup inputs contain only the title text; audit documents quote the
+destination-specific rendering without adding a second identifier label.
 
 ## Proactor workflow envelopes
 

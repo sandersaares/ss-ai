@@ -46,6 +46,20 @@ impl fmt::Debug for InitializationResult {
     }
 }
 
+/// Controls which existing evidence must authorize finding removal.
+///
+/// Phase 4 synthesis uses the subsumption requirement to prevent review
+/// findings from disappearing without a surviving synthesized replacement.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum RemovalRequirement {
+    /// Permits removal for explicit operational reasons such as freshness.
+    #[default]
+    Any,
+    /// Requires each removal to be named by a surviving synthesis finding.
+    SubsumedBySynthesis,
+}
+
 /// Describes an index using the reviewer artifacts read for its creation.
 #[non_exhaustive]
 pub struct IndexResult {
@@ -210,6 +224,21 @@ struct ReconciledComponentReceipt {
     outcomes_sha256: String,
 }
 
+/// Selects the title and field contract for a finding's lifecycle stage.
+///
+/// Reviewer records remain internal, so their generated identifiers do not
+/// contribute to the authored-title limit. Consolidated records validate the
+/// externally rendered title.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FindingContentStage {
+    /// Content before the tooling assigns identity or provenance.
+    Authored,
+    /// A reviewer-stage record with its generated internal identifier.
+    Reviewer,
+    /// A consolidated record with its externally rendered identifier.
+    Consolidated,
+}
+
 /// Projects the authoritative reviewer artifact around its finding collection.
 ///
 /// The artifact schema has a separate whole-document validator. The flattened
@@ -267,6 +296,15 @@ impl ValidatedArtifact {
         self.0.get("kind") == Some(&json!("reviewer"))
     }
 
+    /// Resolves the record validation contract from the validated artifact kind.
+    fn content_stage(&self) -> Result<FindingContentStage, AppError> {
+        match text(self.0.get("kind"), "kind")? {
+            "reviewer" => Ok(FindingContentStage::Reviewer),
+            CONSOLIDATED_ARTIFACT_KIND => Ok(FindingContentStage::Consolidated),
+            _ => Err(invalid("Invalid artifact kind")),
+        }
+    }
+
     /// Reads validated active records without exposing mutable artifact data.
     fn findings(&self) -> Result<&Vec<Value>, AppError> {
         array(self.0.get("findings"), "findings")
@@ -321,7 +359,8 @@ impl ValidatedArtifact {
         source_ids: &[String],
     ) -> Result<String, AppError> {
         let id = self.next_id()?;
-        let record = make_record(content, &id, origin, source_ids)?;
+        let stage = self.content_stage()?;
+        let record = make_record(content, &id, origin, source_ids, stage)?;
         self.0
             .get_mut("findings")
             .and_then(Value::as_array_mut)
@@ -358,6 +397,7 @@ impl ValidatedArtifact {
 
     /// Replaces content while preserving the original identity and provenance.
     fn update(&mut self, id: &str, content: ValidatedContent) -> Result<(), AppError> {
+        let stage = self.content_stage()?;
         let findings = self
             .0
             .get_mut("findings")
@@ -376,7 +416,7 @@ impl ValidatedArtifact {
             .iter()
             .map(|value| text(Some(value), "sourceFindingIds").map(str::to_owned))
             .collect::<Result<Vec<_>, _>>()?;
-        *finding = make_record(content, id, origin, &sources)?;
+        *finding = make_record(content, id, origin, &sources, stage)?;
         Ok(())
     }
 
@@ -809,6 +849,11 @@ pub fn validate_artifacts(
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let content_stage = match kind {
+            "reviewer" => Some(FindingContentStage::Reviewer),
+            CONSOLIDATED_ARTIFACT_KIND => Some(FindingContentStage::Consolidated),
+            _ => None,
+        };
         let findings = artifact
             .get("findings")
             .and_then(Value::as_array)
@@ -830,20 +875,25 @@ pub fn validate_artifacts(
                 unexpected.push(reviewer.to_owned());
             }
         }
-        for finding in findings {
-            if let Err(error) = validate_stored_record(finding) {
-                errors.push(format!("{}: {error}", file.display()));
+        if let Some(content_stage) = content_stage {
+            for finding in findings {
+                if let Err(error) = validate_stored_record(finding, content_stage) {
+                    errors.push(format!("{}: {error}", file.display()));
+                }
             }
         }
         if let Some(removed) = artifact.get("removed").and_then(Value::as_array) {
             for entry in removed {
                 let result =
                     object(entry, &["finding", "reason", "removedUtc"]).and_then(|entry| {
-                        validate_stored_record(
-                            entry
-                                .get("finding")
-                                .ok_or_else(|| invalid("Missing removed finding"))?,
-                        )?;
+                        if let Some(content_stage) = content_stage {
+                            validate_stored_record(
+                                entry
+                                    .get("finding")
+                                    .ok_or_else(|| invalid("Missing removed finding"))?,
+                                content_stage,
+                            )?;
+                        }
                         text(entry.get("reason"), "reason")?;
                         text(entry.get("removedUtc"), "removedUtc")?;
                         Ok(())
@@ -891,7 +941,7 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
         ],
     )?;
     let kind = text(fields.get("kind"), "kind")?;
-    match kind {
+    let content_stage = match kind {
         "reviewer" => {
             if fields.get("schemaVersion") != Some(&json!(3)) {
                 return Err(invalid("Invalid reviewer artifact version"));
@@ -913,6 +963,7 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
                     return Err(invalid("Duplicate writeup receipt"));
                 }
             }
+            FindingContentStage::Reviewer
         }
         CONSOLIDATED_ARTIFACT_KIND => {
             if fields.get("schemaVersion") != Some(&json!(1)) {
@@ -926,13 +977,14 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
                     "Consolidated artifact cannot carry reviewer fields",
                 ));
             }
+            FindingContentStage::Consolidated
         }
         _ => return Err(invalid("Invalid artifact kind")),
-    }
+    };
     let findings = array(fields.get("findings"), "findings")?;
     let mut ids = HashSet::new();
     for finding in findings {
-        validate_stored_record(finding)?;
+        validate_stored_record(finding, content_stage)?;
         let id = text(finding.get("id"), "id")?;
         if !ids.insert(id.to_owned()) {
             return Err(fail(
@@ -947,7 +999,7 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
             let finding = entry
                 .get("finding")
                 .ok_or_else(|| invalid("Missing removed finding"))?;
-            validate_stored_record(finding).map_err(|error| -> AppError {
+            validate_stored_record(finding, content_stage).map_err(|error| -> AppError {
                 caused_by(
                     ss_ai_runtime::ErrorKind::InvalidInput,
                     format!("Finding in removal record at position {index} has missing or invalid fields: {error}"),
@@ -3199,6 +3251,24 @@ pub fn remove(
     removals: &[(String, String)],
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
+    remove_with_requirement(path, removals, RemovalRequirement::Any, clock)
+}
+
+/// Moves findings into removal history after enforcing a removal requirement.
+///
+/// The subsumption requirement validates the complete batch against surviving
+/// synthesis findings before the transaction publishes any mutation.
+///
+/// # Errors
+///
+/// Returns an error if any request is invalid, a finding is missing, or a
+/// required surviving synthesis replacement does not name a requested source.
+pub fn remove_with_requirement(
+    path: &Path,
+    removals: &[(String, String)],
+    requirement: RemovalRequirement,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
     let mut seen = HashSet::new();
     if removals
         .iter()
@@ -3210,7 +3280,7 @@ pub fn remove(
     let bytes = transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
-    let text = remove_from_bytes(&bytes, path, removals, clock)?;
+    let text = remove_from_bytes(&bytes, path, removals, requirement, clock)?;
     transaction.write_bytes(text.as_bytes())
 }
 
@@ -3220,15 +3290,69 @@ fn remove_from_bytes(
     bytes: &[u8],
     path: &Path,
     removals: &[(String, String)],
+    requirement: RemovalRequirement,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     // Match .NET's round-trip UTC timestamp representation in removal history.
     let removed_utc = format!("{:.7}", clock.now());
     let mut artifact = parse_artifact(bytes, path)?;
+    if requirement == RemovalRequirement::SubsumedBySynthesis {
+        validate_synthesis_subsumption(&artifact, removals)?;
+    }
     for (id, reason) in removals {
         artifact.remove(id, reason, &removed_utc)?;
     }
     serialize_artifact(&artifact.0)
+}
+
+/// Verifies every removal remains covered by a surviving synthesized replacement.
+fn validate_synthesis_subsumption(
+    artifact: &ValidatedArtifact,
+    removals: &[(String, String)],
+) -> Result<(), AppError> {
+    let removal_ids = removals
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect::<HashSet<_>>();
+    let findings = artifact.findings()?;
+    let existing_ids = findings
+        .iter()
+        .filter_map(|finding| finding.get("id").and_then(Value::as_str))
+        .collect::<HashSet<_>>();
+    let subsumed_ids = findings
+        .iter()
+        .filter(|finding| {
+            finding.get("origin").and_then(Value::as_str) == Some("synthesis")
+                && finding
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !removal_ids.contains(id))
+        })
+        .flat_map(|finding| {
+            finding
+                .get("sourceFindingIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+        })
+        .collect::<HashSet<_>>();
+
+    for (id, _) in removals {
+        if !existing_ids.contains(id.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Finding to remove '{id}' does not exist"),
+            ));
+        }
+        if !subsumed_ids.contains(id.as_str()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Finding '{id}' is not subsumed by a surviving synthesis finding"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Binds journal writeups to one already-validated reviewer artifact.
@@ -3440,7 +3564,7 @@ fn validated_content(mut value: Value) -> Result<ValidatedContent, AppError> {
     {
         anchor.remove("kind");
     }
-    validate_content(&value, false)?;
+    validate_content(&value, FindingContentStage::Authored)?;
     let mut value = ValidatedContent(value);
     normalize_content(&mut value.0)?;
     Ok(value)
@@ -3452,6 +3576,7 @@ fn make_record(
     id: &str,
     origin: &str,
     source_ids: &[String],
+    stage: FindingContentStage,
 ) -> Result<Value, AppError> {
     let Value::Object(mut record) = content.0 else {
         return Err(invalid("Invalid finding content"));
@@ -3461,13 +3586,13 @@ fn make_record(
     record.insert("sourceFindingIds".into(), json!(source_ids));
     record.insert("origin".into(), json!(origin));
     let record = Value::Object(record);
-    validate_record(&record)?;
+    validate_record(&record, stage)?;
     Ok(record)
 }
 
 /// Adds a finding identifier to validation errors from persisted evidence.
-fn validate_stored_record(value: &Value) -> Result<(), AppError> {
-    validate_record(value).map_err(|error| {
+fn validate_stored_record(value: &Value, stage: FindingContentStage) -> Result<(), AppError> {
+    validate_record(value, stage).map_err(|error| {
         let subject = value
             .get("id")
             .and_then(Value::as_str)
@@ -3484,8 +3609,8 @@ fn validate_stored_record(value: &Value) -> Result<(), AppError> {
 }
 
 /// Validates the tool-owned fields and authored content of a stored finding.
-fn validate_record(value: &Value) -> Result<(), AppError> {
-    validate_content(value, true)?;
+fn validate_record(value: &Value, stage: FindingContentStage) -> Result<(), AppError> {
+    validate_content(value, stage)?;
     if value.get("schemaVersion") != Some(&json!(1)) {
         return Err(invalid("Invalid finding version"));
     }
@@ -3503,10 +3628,17 @@ fn validate_record(value: &Value) -> Result<(), AppError> {
 }
 
 /// Checks known fields, prose, locations and follow-up identifiers.
-fn validate_content(value: &Value, record: bool) -> Result<(), AppError> {
-    // Tracker title limits motivate the bound; UTF-16 units match the
-    // provider's string-length convention.
-    const TITLE_LIMIT: usize = 255;
+fn validate_content(value: &Value, stage: FindingContentStage) -> Result<(), AppError> {
+    /// Bounds rendered titles by the supported tracker providers' constraints.
+    ///
+    /// UTF-16 code units match the providers' string-length convention.
+    const RENDERED_TITLE_LIMIT: usize = 255;
+    /// Reserves room for a canonical finding ID and separator during ingestion.
+    ///
+    /// This headroom accommodates the identifier width the review ID allocator
+    /// can produce without letting an accepted authored title overflow after
+    /// consolidation.
+    const AUTHORED_TITLE_LIMIT: usize = 240;
     let allowed = [
         "schemaVersion",
         "id",
@@ -3523,6 +3655,7 @@ fn validate_content(value: &Value, record: bool) -> Result<(), AppError> {
         "followUp",
     ];
     let fields = object(value, &allowed)?;
+    let record = stage != FindingContentStage::Authored;
     if !record {
         // Provenance is assigned by the operation, not by authored finding data.
         if let Some(name) = ["schemaVersion", "id", "sourceFindingIds", "origin"]
@@ -3551,11 +3684,24 @@ fn validate_content(value: &Value, record: bool) -> Result<(), AppError> {
                 control as u32
             )));
         }
-        let length = prose.encode_utf16().count();
-        if name == "title" && length > TITLE_LIMIT {
-            return Err(invalid(&format!(
-                "The finding reports a title of {length} UTF-16 code units; a title holds at most {TITLE_LIMIT} UTF-16 code units"
-            )));
+        if name == "title" {
+            if stage == FindingContentStage::Consolidated {
+                let id = text(fields.get("id"), "id")?;
+                let rendered_title = format!("{id}: {prose}");
+                let length = rendered_title.encode_utf16().count();
+                if length > RENDERED_TITLE_LIMIT {
+                    return Err(invalid(&format!(
+                        "The finding renders a title of {length} UTF-16 code units; a rendered title holds at most {RENDERED_TITLE_LIMIT} UTF-16 code units"
+                    )));
+                }
+            } else {
+                let length = prose.encode_utf16().count();
+                if length > AUTHORED_TITLE_LIMIT {
+                    return Err(invalid(&format!(
+                        "The finding reports an authored title of {length} UTF-16 code units; an authored title holds at most {AUTHORED_TITLE_LIMIT} UTF-16 code units"
+                    )));
+                }
+            }
         }
     }
     location(
@@ -3811,8 +3957,8 @@ mod artifact_tests {
     use ss_ai_runtime::classification;
 
     use super::{
-        ValidatedArtifact, make_record, parse_artifact, resolve_merge_source, validate_artifact,
-        validated_content,
+        FindingContentStage, ValidatedArtifact, make_record, parse_artifact, resolve_merge_source,
+        validate_artifact, validated_content,
     };
 
     /// Supplies authored content without adding defaults to the persisted input.
@@ -3948,7 +4094,14 @@ mod artifact_tests {
             "schemaVersion":1, "kind":"consolidated", "findings":[], "removed":[]
         }))
         .unwrap();
-        let historical = make_record(content, "F2147483647", "reviewer", &[]).unwrap();
+        let historical = make_record(
+            content,
+            "F2147483647",
+            "reviewer",
+            &[],
+            FindingContentStage::Consolidated,
+        )
+        .unwrap();
         artifact.0["removed"] = json!([{
             "finding":historical, "reason":"historical", "removedUtc":"timestamp"
         }]);
@@ -3995,6 +4148,7 @@ mod artifact_tests {
             initial.as_bytes(),
             Path::new("reviewer.json"),
             &[(id.clone(), "Not applicable".into())],
+            super::RemovalRequirement::Any,
             &clock,
         )
         .unwrap();

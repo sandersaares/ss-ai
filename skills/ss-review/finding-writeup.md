@@ -83,7 +83,7 @@ Use this field contract:
 
 | Field | Requirement |
 | --- | --- |
-| `title` | One-line recommendation. |
+| `title` | One-line recommendation of at most 240 UTF-16 code units. This reserves room for the `F<n>: ` prefix within the 255-unit tracker title limit. Do not include an identifier. |
 | `description` | Essential context and issue. |
 | `reasoning` | Reproducible steps from evidence to conclusion. |
 | `consequence` | Credible negative outcome; do not invent or amplify harm. |

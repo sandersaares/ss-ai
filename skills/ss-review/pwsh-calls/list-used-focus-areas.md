@@ -13,7 +13,7 @@ ss-ai workflow list-used-focus-areas --manifest-path "{{MANIFEST_PATH}}" --offse
 | `MANIFEST_SHA256` | Digest returned in the first page. Omit only on the first call. |
 
 The response supplies `manifestSha256`, `items`, `nextOffset`, and `complete`.
-Open every returned `focusAreaPath` before auto-approval begins. Preserve the
+Open every returned `focusAreaPath` before evaluating findings. Preserve the
 digest and pass it as `--expected-manifest-sha256` on every later call. Advance
 with `nextOffset` until `complete: true`. Stop on any digest, manifest, or
 missing-snapshot error; do not substitute the live focus-area directory.

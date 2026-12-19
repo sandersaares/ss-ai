@@ -1434,7 +1434,7 @@ fn github_cli_publishes_and_reads_back_a_draft_finding_and_summary() {
             .borrow()
             .as_ref()
             .unwrap()
-            .contains("Finding 雪")
+            .contains("# F: Finding 雪")
     );
     assert!(!provider.summary.borrow().as_ref().unwrap().is_empty());
 }
@@ -1455,7 +1455,7 @@ fn ado_cli_publishes_and_reads_back_a_finding_and_summary() {
             .borrow()
             .as_ref()
             .unwrap()
-            .contains("Finding 雪")
+            .contains("# F: Finding 雪")
     );
     assert!(!provider.summary.borrow().as_ref().unwrap().is_empty());
 }
@@ -1474,8 +1474,8 @@ fn ado_multiple_findings_verify_in_per_thread_order() {
     );
     assert_eq!(*provider.readbacks.borrow(), ["finding", "completed"]);
     let replies = provider.ado_replies.borrow();
-    assert!(replies[0].contains("Follow-up R1"));
-    assert!(replies[1].contains("Follow-up R2"));
+    assert!(replies[0].contains("# R1: Follow-up R1"));
+    assert!(replies[1].contains("# R2: Follow-up R2"));
     let bytes = fs::read(fixture.path("output 雪/publication-result.json")).unwrap();
     assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
     let journal: Value = from_slice(&bytes).unwrap();
