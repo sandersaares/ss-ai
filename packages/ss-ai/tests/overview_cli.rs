@@ -682,7 +682,7 @@ fn unpublished_private_paths_never_post() {
 }
 
 #[test]
-fn malformed_sections_never_post() {
+fn short_freeform_overview_posts_without_rigid_sections() {
     let fixture = fixture();
     let arguments = arguments(fixture.path(), false);
     fs::write(
@@ -692,12 +692,15 @@ fn malformed_sections_never_post() {
     .unwrap();
     let provider = GitHub::default();
     let result = publish(&arguments, &provider, &provider, &SystemClock::default());
-    assert_eq!(result["status"], "failed");
-    assert_eq!(result["stage"], "freeze");
-    assert_eq!(provider.comments.borrow().len(), 0);
+    assert_eq!(result["status"], "succeeded");
+    assert_eq!(provider.comments.borrow().len(), 1);
     assert_eq!(
         provider.requests.borrow().as_slice(),
-        ["GET repos/owner/repo/pulls/42"]
+        [
+            "GET repos/owner/repo/pulls/42",
+            "POST repos/owner/repo/issues/42/comments",
+            "GET repos/owner/repo/issues/comments/99",
+        ]
     );
 }
 

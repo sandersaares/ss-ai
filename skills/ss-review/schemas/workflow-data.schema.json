@@ -385,18 +385,29 @@
         { "$ref": "#/$defs/keepSeparate" }
       ]
     },
-    "mergeClusterOutcomeFile": {
+    "keepSeparateDraft": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "mergeCandidatesPath", "mergeCandidatesSha256", "clusterIndices", "outcomes"],
+      "required": ["decision", "clusterIndices", "reason"],
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "mergeCandidatesPath": { "$ref": "#/$defs/text" },
-        "mergeCandidatesSha256": { "$ref": "#/$defs/inputHash" },
+        "decision": { "const": "keep-separate" },
         "clusterIndices": {
-          "type": "array", "minItems": 1, "uniqueItems": true,
+          "type": "array", "minItems": 1, "maxItems": 1, "uniqueItems": true,
           "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
         },
-        "outcomes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/mergeOutcome" } }
+        "reason": { "$ref": "#/$defs/text" }
+      }
+    },
+    "mergeOutcomeDraft": {
+      "oneOf": [
+        { "$ref": "#/$defs/merge" },
+        { "$ref": "#/$defs/keepSeparateDraft" }
+      ]
+    },
+    "mergeClusterOutcomeFile": {
+      "type": "object", "additionalProperties": false,
+      "required": ["outcomes"],
+      "properties": {
+        "outcomes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/mergeOutcomeDraft" } }
       }
     },
     "update": {
@@ -437,6 +448,23 @@
     "decisions": {
       "type": "object", "additionalProperties": false, "required": ["schemaVersion", "decisions"],
       "properties": { "schemaVersion": { "const": 1 }, "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } } }
+    },
+    "shardDecisionsInput": {
+      "type": "object", "additionalProperties": false, "required": ["decisions"],
+      "properties": {
+        "decisions": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["findingId", "decision", "reason"],
+            "properties": {
+              "findingId": { "$ref": "#/$defs/text" },
+              "decision": { "enum": ["auto-approved", "needs-audit"] },
+              "reason": { "$ref": "#/$defs/text" }
+            }
+          }
+        }
+      }
     },
     "classificationFileInput": {
       "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
@@ -730,18 +758,14 @@
     },
     "assessmentBatch": {
       "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "groupId", "assessments", "findingIds", "pendingFindings"],
+      "required": ["groupId", "assessments", "findingIds", "pendingFindings"],
       "properties": {
-        "schemaVersion": { "const": 3 },
         "groupId": { "$ref": "#/$defs/id" },
         "assessments": { "type": "array", "items": { "$ref": "#/$defs/assessment" } },
         "findingIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
         "pendingFindings": {
           "type": "array",
-          "items": {
-            "type": "object", "additionalProperties": false, "required": ["assessment"],
-            "properties": { "assessment": { "$ref": "#/$defs/text" } }
-          }
+          "items": { "$ref": "#/$defs/text" }
         }
       }
     },

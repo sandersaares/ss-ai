@@ -1663,15 +1663,12 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     fs::write(
         &correction,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
-            "repositoryRevision": "0123456789abcdef0123456789abcdef01234567",
             "corrections": [{
                 "path": "tests/correction.rs",
                 "line": 4,
                 "endLine": 4,
                 "expression": "value.expect(\"fixture placeholder\")",
                 "candidateRole": "fixtureSetup",
-                "candidateDisposition": "excluded",
                 "reason": "The value is inserted by a test callback and its presence does not check the audited API."
             }]
         }))
@@ -1714,15 +1711,12 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     fs::write(
         &invalid,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
-            "repositoryRevision": "0123456789abcdef0123456789abcdef01234567",
             "corrections": [{
                 "path": "tests/correction.rs",
                 "line": 4,
                 "endLine": 4,
                 "expression": "value.expect(\"different expression\")",
                 "candidateRole": "fixtureSetup",
-                "candidateDisposition": "excluded",
                 "reason": "This must not match another source predicate."
             }]
         }))
@@ -1765,15 +1759,12 @@ fn rejects_unexpected_branch() {
     fs::write(
         &correction,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
-            "repositoryRevision": "0123456789abcdef0123456789abcdef01234567",
             "corrections": [{
                 "path": "tests/fault.rs",
                 "line": 3,
                 "endLine": 3,
                 "expression": "panic!(\"injected fault\")",
                 "candidateRole": "faultInjection",
-                "candidateDisposition": "excluded",
                 "reason": "This panic supplies a fault consumed by the later catch_unwind observation."
             }]
         }))

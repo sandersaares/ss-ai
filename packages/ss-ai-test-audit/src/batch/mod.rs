@@ -165,18 +165,6 @@ pub fn submit(
         &read_bounded_json(submission_path, "compact submission")?,
         "compact submission",
     )?;
-    require_classification_version(submission.schema_version, "compact submission")?;
-    let expected_fingerprint = digest(&batch_bytes);
-    if submission.batch_fingerprint != expected_fingerprint {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleState,
-            format!(
-                "Compact submission batchFingerprint does not match exported batch '{}'; expected '{}'. Use the batchFingerprint from this exact batch, not another batch or a null placeholder",
-                batch_path.display(),
-                expected_fingerprint
-            ),
-        ));
-    }
     let classification = resolve_submission(&loaded, batch, submission)?;
     advance_classification(
         state_directory,

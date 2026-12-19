@@ -17,12 +17,9 @@ fn map(path_scope: Option<&Value>, declarations: &Value, uncertainties: &Value) 
     if let Some(path_scope) = path_scope {
         let object = context.as_object_mut().unwrap();
         object.insert("necessaryPathScope".to_owned(), path_scope.clone());
-        if uncertainties.as_array().is_some_and(Vec::is_empty) {
-            object.insert("pathScope".to_owned(), path_scope.clone());
-        }
     }
     json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "categories": [{"id": "rust", "title": "Rust"}],
         "chapters": [{
             "id": "safety",
@@ -93,11 +90,7 @@ fn non_ascii_changed_paths_are_retained_conservatively() {
 
 #[test]
 fn necessary_path_scope_filters_before_semantic_assessment() {
-    let mut map = map(Some(&scope()), &declaration(), &json!([]));
-    map["chapters"][0]["applicability"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("pathScope");
+    let map = map(Some(&scope()), &declaration(), &json!([]));
     assert!(!focus_area_applies_to_paths(Some(&map), &["skills/ss-review/SKILL.md"]).unwrap());
     assert!(focus_area_applies_to_paths(Some(&map), &["src/lib.rs"]).unwrap());
 }

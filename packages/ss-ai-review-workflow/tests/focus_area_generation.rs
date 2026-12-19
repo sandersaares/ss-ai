@@ -162,7 +162,7 @@ fn assemble_generation(session: &Path, generation_id: &str) {
     update(session, Operation::Initialize, &clock).unwrap();
     update(session, Operation::Finalize, &clock).unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -197,7 +197,6 @@ fn assemble_generation(session: &Path, generation_id: &str) {
         .map(|chapter| {
             json!({
                 "chapterId": chapter["id"],
-                "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
                 "defects": [],
                 "adjudication": null
@@ -210,8 +209,6 @@ fn assemble_generation(session: &Path, generation_id: &str) {
             serde_json::to_vec(&json!({
                 "chapters": chapters,
                 "verdict": "clean",
-                "mapSha256": assembled["mapSha256"],
-                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": false
@@ -221,6 +218,8 @@ fn assemble_generation(session: &Path, generation_id: &str) {
         VerificationOptions {
             map_path: &path,
             generation_id: Some(generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(50).unwrap(),
         },
@@ -656,7 +655,6 @@ fn map_paths_cannot_cross_into_parent_session_revisions_or_pointer_locks() {
             &path,
             MapOperation::Append(
                 serde_json::to_vec(&json!({
-                    "schemaVersion": 2,
                     "categories": [],
                     "chapters": []
                 }))
@@ -838,6 +836,67 @@ fn publication_rejects_scope_verification_after_map_mutation() {
 }
 
 #[test]
+fn map_repair_resolves_omitted_content_from_the_active_skeleton() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+
+    let map_path = preparation.join("focus-area-map.json");
+    let mut replacement: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    let expected_content = replacement["chapters"][0]["content"].clone();
+    replacement["chapters"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("content");
+
+    update_map(
+        preparation,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&replacement).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &TestClock,
+    )
+    .unwrap();
+
+    let saved: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    assert_eq!(saved["chapters"][0]["content"], expected_content);
+}
+
+#[test]
+fn map_repair_resolves_omitted_content_when_boundary_adjustment_is_null() {
+    let fixture = Fixture::new();
+    let (_, identity) = fixture.prepare_identity();
+    let generation = begin(&fixture.0, &identity, &TestClock).unwrap();
+    let preparation = Path::new(&generation.session_state);
+    assemble_generation(preparation, &generation.generation_id);
+
+    let map_path = preparation.join("focus-area-map.json");
+    let mut replacement: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    let expected_content = replacement["chapters"][0]["content"].clone();
+    let chapter = replacement["chapters"][0].as_object_mut().unwrap();
+    chapter.remove("content");
+    chapter.insert("boundaryAdjustment".to_owned(), Value::Null);
+
+    update_map(
+        preparation,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&replacement).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &TestClock,
+    )
+    .unwrap();
+
+    let saved: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    assert_eq!(saved["chapters"][0]["content"], expected_content);
+}
+
+#[test]
 fn publication_rejects_scope_verification_after_rendered_output_mutation() {
     let fixture = Fixture::new();
     let (_, identity) = fixture.prepare_identity();
@@ -882,7 +941,6 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
         "uncertainties": []
     });
     let map = json!({
-        "schemaVersion": 2,
         "categories": [{"id":"rules","title":"Rules"}],
         "chapters": [
             {
@@ -914,7 +972,7 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
         &TestClock,
     )
     .unwrap();
-    let assembled = assemble(preparation, &map_path, &TestClock).unwrap();
+    _ = assemble(preparation, &map_path, &TestClock).unwrap();
     let inspection = inspect(
         preparation,
         InspectOptions {
@@ -936,7 +994,6 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
         .map(|chapter| {
             json!({
                 "chapterId": chapter["id"],
-                "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
                 "defects": [],
                 "adjudication": null
@@ -949,8 +1006,6 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
             serde_json::to_vec(&json!({
                 "chapters": chapters,
                 "verdict": "clean",
-                "mapSha256": assembled["mapSha256"],
-                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": false
@@ -960,6 +1015,8 @@ fn publication_rejects_scope_verification_after_rendered_output_mutation() {
         VerificationOptions {
             map_path: &map_path,
             generation_id: Some(&generation.generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(10).unwrap(),
         },

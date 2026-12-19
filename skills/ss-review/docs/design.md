@@ -149,8 +149,8 @@ after explicit user approval the phase-9 learning worker may open pull requests
 limited to the exact user-approved changes and target repositories (learning
 analysis and all other workers remain prohibited from publishing). When the
 workflow asks a question, only the user's direct answer can resume work that
-depends on it. A delegated review returns the exact question, ordered choices,
-and complete presentation required before the question. The caller shows that
+depends on it. A delegated review returns the complete presentation containing
+the question and any suggested options. The caller shows that
 presentation before obtaining and relaying the user's exact answer.
 Audit handoffs preserve the destination-specific finding text or document links
 and the pull request reminder instead of reducing the decision to question
@@ -387,7 +387,7 @@ complete resulting file inventory.
 
 Before review dispatch, one precursor filter cell examines each file group
 against the full focus-area catalog. The catalog preserves every chapter,
-alternative referring context, `effectiveScope`, `pathScope`, origin, and
+alternative referring context, `effectiveScope`, `necessaryPathScope`, origin, and
 uncertainty, and links to the complete snapshotted focus-area text. A worker
 uses paths, grouping, and the overview when they decide relevance. It reads
 bounded reviewed content or the permitted pinned diff only when paths are
@@ -559,8 +559,8 @@ completed-work history and previously read file contents. File contents,
 including focus-area guidance, are re-read rather than replaced with summaries.
 Compaction timing remains the runtime's responsibility.
 
-Review workers record detected concerns as free-form `pendingFindings` in schema
-version 3 assessment batches and continue reviewing. The batch command creates
+Review workers record detected concerns as free-form strings in
+`pendingFindings` assessment batches and continue reviewing. The batch command creates
 durable writeup identifiers and advances to the next group in one transaction.
 After a reviewer finishes, the orchestrator fans out one fresh
 `ss-review-writeup`

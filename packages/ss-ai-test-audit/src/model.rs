@@ -14,7 +14,9 @@ use serde_json::Value;
 pub(crate) const AUDIT_STATE_SCHEMA_VERSION: u32 = 16;
 /// Identifies the semantic judgment rubric used by this utility build.
 pub(crate) const RUBRIC_VERSION: &str = "5";
-/// Identifies the native classification input and compact submission grammar.
+/// Identifies the persisted contract profile record grammar.
+pub(crate) const CONTRACT_PROFILE_SCHEMA_VERSION: u32 = 3;
+/// Identifies persisted classification journals and canonical classification batches.
 pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 4;
 /// Identifies the machine-readable final-report format.
 ///
@@ -320,8 +322,6 @@ pub(crate) struct ScanDiagnostic {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InventoryCorrectionRequest {
-    pub(crate) schema_version: u32,
-    pub(crate) repository_revision: String,
     pub(crate) corrections: Vec<InventoryCorrectionDraft>,
 }
 
@@ -335,8 +335,6 @@ pub(crate) struct InventoryCorrectionDraft {
     pub(crate) expression: String,
     /// Explains whether the excluded source site arranges, injects, or cleans up.
     pub(crate) candidate_role: CandidateRole,
-    /// Requires the reviewer to state that the source candidate leaves the denominator.
-    pub(crate) candidate_disposition: CandidateDisposition,
     pub(crate) reason: String,
 }
 
@@ -809,8 +807,6 @@ mod tests {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CompactSubmission {
-    pub(crate) schema_version: u32,
-    pub(crate) batch_fingerprint: String,
     pub(crate) rows: Vec<CompactSubmissionRow>,
 }
 
@@ -840,11 +836,7 @@ pub(crate) struct CompactSubmissionRow {
     pub(crate) candidate_role: Option<CandidateRole>,
     #[serde(default)]
     /// Records the eligibility decision separately from the semantic category.
-    pub(crate) candidate_disposition: Option<CandidateDisposition>,
-    #[serde(default)]
     pub(crate) reuse_from: Option<String>,
-    #[serde(default)]
-    pub(crate) equivalence_confirmed: Option<bool>,
 }
 
 /// Supplies one label's semantic fields or exact replacement evidence handles.
@@ -852,8 +844,6 @@ pub(crate) struct CompactSubmissionRow {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CompactClassificationLabel {
     pub(crate) classification: ClassificationKind,
-    #[serde(default)]
-    pub(crate) evidence_status: Option<EvidenceStatus>,
     #[serde(default)]
     pub(crate) observed_fact: Option<String>,
     #[serde(default)]
@@ -885,6 +875,13 @@ pub(crate) struct ClarificationGroupOverlay {
     pub(crate) schema_version: u32,
     pub(crate) audit_id: String,
     pub(crate) snapshot_sha256: String,
+    pub(crate) groups: Vec<ClarificationGroupOverlayRow>,
+}
+
+/// Supplies agent-authored grouping decisions before audit identity is stamped.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClarificationGroupOverlayInput {
     pub(crate) groups: Vec<ClarificationGroupOverlayRow>,
 }
 
@@ -1017,6 +1014,21 @@ pub(crate) struct SemanticReview {
     pub(crate) journal_sha256: String,
     /// Records one concrete counterexample decision for every sampled assertion.
     pub(crate) reviews: Vec<SemanticReviewEntry>,
+}
+
+/// Supplies counterexample prose before native audit bindings are stamped.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SemanticReviewInput {
+    pub(crate) reviews: Vec<SemanticReviewEntryInput>,
+}
+
+/// Records one agent-authored counterexample before its disposition is stamped.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SemanticReviewEntryInput {
+    pub(crate) assertion_id: String,
+    pub(crate) counterexample: String,
 }
 
 /// Records the concrete alternative considered for one selected assertion.

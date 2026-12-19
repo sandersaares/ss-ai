@@ -1145,8 +1145,9 @@ fn render_catalog(records: &[Value], focus_areas: &[FocusAreaSource]) -> Result<
                             "- Effective scope: {}\n",
                             field(context, "effectiveScope")?
                         ));
-                        if let Some(scope) =
-                            context.get("pathScope").filter(|value| !value.is_null())
+                        if let Some(scope) = context
+                            .get("necessaryPathScope")
+                            .filter(|value| !value.is_null())
                         {
                             let patterns = array(scope.get("include"), "include")?
                                 .iter()

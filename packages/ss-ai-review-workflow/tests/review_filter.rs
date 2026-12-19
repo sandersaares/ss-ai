@@ -791,7 +791,7 @@ fn catalog_preserves_every_embedded_applicability_alternative() {
         "endLine":1
     });
     let alternative = |scope, origin: &str, uncertainty: Option<&str>| {
-        let mut value = json!({
+        let value = json!({
             "effectiveScope":scope,
             "necessaryPathScope":{"base":"scripts","include":["**/*.ps1"]},
             "declarations":[span],
@@ -801,16 +801,13 @@ fn catalog_preserves_every_embedded_applicability_alternative() {
                 |reason| json!([{"reason":reason,"evidence":[span]}])
             )
         });
-        if uncertainty.is_none() {
-            value["pathScope"] = json!({"base":"scripts","include":["**/*.ps1"]});
-        }
         value
     };
     let metadata = json!({
         "schemaVersion":2,
         "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
         "map":{
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"scripts","title":"Scripts"}],
             "chapters":[{
                 "id":"script-contracts",
@@ -1679,7 +1676,7 @@ fn catalog_keeps_mixed_heading_and_headingless_chapters_aligned() {
         "schemaVersion":2,
         "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
         "map":{
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"rules","title":"Focus category"}],
             "chapters":chapters
         }
@@ -1760,7 +1757,7 @@ fn catalog_does_not_reuse_trailing_subheading_for_headingless_chapter() {
         "schemaVersion":2,
         "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
         "map":{
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"rules","title":"Focus category"}],
             "chapters":chapters
         }
@@ -1839,7 +1836,7 @@ fn catalog_does_not_reuse_subheading_between_headingless_chapters() {
         "schemaVersion":2,
         "contentSha256":format!("{:X}", Sha256::digest(content.as_bytes())),
         "map":{
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"rules","title":"Focus category"}],
             "chapters":chapters
         }

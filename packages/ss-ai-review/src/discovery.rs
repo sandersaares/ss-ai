@@ -30,7 +30,7 @@ use crate::target::{Platform, Target};
 use crate::{Clock, Process};
 use ss_ai_assessment::{
     AssessmentEvidence, AssessmentState, BatchJudgmentRequest, BatchReadRequest, ContextRequest,
-    Disposition, FinalSynthesis, FocusAreaBatchVerdict, GroupedConclusions, Note, SourceSide,
+    Disposition, FinalSynthesis, FocusAreaBatchVerdictInput, GroupedConclusions, Note, SourceSide,
 };
 use ss_ai_runtime::FileTransaction;
 
@@ -1911,7 +1911,7 @@ pub(crate) enum WorkAction {
         batch_id: String,
         attempt_id: String,
         assignment_digest: String,
-        verdict: FocusAreaBatchVerdict,
+        verdict: FocusAreaBatchVerdictInput,
     },
     View {
         after: usize,

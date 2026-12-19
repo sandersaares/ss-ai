@@ -20,7 +20,7 @@ do not execute arbitrary suites or install a missing tool.
 | Rust parser-backed attributes and predicates | Include `#[test]`, recognized test attributes, assertions, panic expectations, test-owned `static_assertions` checks including `assert_eq_size!`, and direct failure branches. |
 | Compile-only generic helper | Count the call site that instantiates an empty helper with trait bounds, not the helper declaration. |
 | Fallible value access | Export `fallibleValueCheck` and judge individually. A standalone `.expect(...)` on an extracted API value can observe presence; lock, pointer, join, ownership, and fixture extraction remain setup. |
-| Candidate callback or control flow | Use `candidateRole: "observation"` and `candidateDisposition: "included"` for a genuine observation. Exclude `fixtureSetup`, `faultInjection`, or `cleanup` through correction. Do not count a consumed injected fault twice. |
+| Candidate callback or control flow | Use `candidateRole: "observation"` for a genuine observation; native code derives its included disposition. Exclude `fixtureSetup`, `faultInjection`, or `cleanup` through correction. Do not count a consumed injected fault twice. |
 | Discarded `unwrap_err()` or `expect_err(...)` | Count once at extraction, including a named binding followed immediately by `drop` or `std::mem::drop`. Do not add another site when later code consumes the error. |
 | Test-local trait or callback implementation | Review deliberately. A failure stimulus for the subject requires correction; callback argument or behavior checks remain observations. |
 | Public trait method example | Treat public trait structure as provenance, then independently judge whether source wording is normative and applicable. |
@@ -55,12 +55,12 @@ Review every candidate page before semantic batching:
 
 | `candidateRole` | `candidateDisposition` | Action |
 | --- | --- | --- |
-| `observation` | `included` | Keep in the denominator and classify semantically. |
-| `fixtureSetup` | `excluded` | Write a revision-bound correction and reinitialize. |
-| `faultInjection` | `excluded` | Write a revision-bound correction and reinitialize; preserve downstream recovery observations. |
-| `cleanup` | `excluded` | Write a revision-bound correction and reinitialize. |
+| `observation` | `included` (derived) | Keep in the denominator and classify semantically. |
+| `fixtureSetup` | `excluded` (derived) | Write a correction for the active revision and reinitialize. |
+| `faultInjection` | `excluded` (derived) | Write a correction for the active revision and reinitialize; preserve downstream recovery observations. |
+| `cleanup` | `excluded` (derived) | Write a correction for the active revision and reinitialize. |
 
-Bind each strict [inventory-corrections.schema.json](schemas/inventory-corrections.schema.json) entry to the audited repository revision, exact path, line range, and scanner expression. State why the source is not an audited predicate. Corrections remove exact ambiguous assertion candidates only; they cannot add missing tests or reinterpret an existing inventory.
+Bind each strict [inventory-corrections.schema.json](schemas/inventory-corrections.schema.json) entry to the exact path, line range, and scanner expression. Native code derives the active repository revision and excluded disposition. State why the source is not an audited predicate. Corrections remove exact ambiguous assertion candidates only; they cannot add missing tests or reinterpret an existing inventory.
 
 Native `reinitialize` reuses the source profile, repository, scopes, and pinned
 selection. It replays only classifications and caller IDs with source-identical
@@ -81,7 +81,13 @@ Confirm an ordinary runner-only test without a native row before treating it as 
 | Proven fixture false positive | Preserve state, create an exclusion correction, run `reinitialize` into a new empty state directory, and replay only source-identical semantic work with fresh evidence handles. |
 | Ambiguous or unsupported form that does not prove an omission | Record the diagnostic or limitation and continue. |
 
-For each discrepancy, keep a source-keyed list using `path:start-end:expression`, old test or assertion ID, and one disposition: `missing test`, `phantom test`, `phantom assertion`, `fixture correction`, or `mock predicate`. Re-run semantic judgment for every listed key after a corrected initialization; do not submit old IDs, handles, citations, or batch files.
+For each discrepancy, keep an immutable free-form Markdown or text note in
+session state. Describe the affected file, line range, expression or source
+construct, old test or assertion identity when available, and why the item is
+discrepant. The note is an LLM-to-LLM handoff and has no rigid schema or
+pre-validation step. Re-run semantic judgment for every affected source after a
+corrected initialization; do not submit old IDs, handles, citations, or batch
+files.
 
 If a persisted snapshot has the wrong count, preserve the directory as
 evidence. Build a new state at the same immutable revision with the corrected

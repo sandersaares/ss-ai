@@ -113,7 +113,6 @@ fn group_id(index: usize) -> String {
 /// Constructs the exact completion payload for an assigned singleton.
 fn batch(files: &Files, _model: &Model, group: usize) -> Value {
     json!({
-        "schemaVersion": 3,
         "groupId": group_id(group),
         "assessments": [{
             "groupId": group_id(group),

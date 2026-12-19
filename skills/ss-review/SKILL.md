@@ -182,15 +182,14 @@ When the review has a validated `ss-review-proactor` handoff, allocate a fresh
 `decisionId`, write the complete ordinary-session presentation to
 `{{REVIEW_STATE}}/proactor-decisions/<decisionId>.presentation.md`, and invoke
 the Stage 1 command in `pwsh-calls/proactor-decision.md`. The command binds
-and atomically registers the presentation, question, ordered choices, and
-free-form policy. Return only its verified `promptPath` and the presentation
-path to the caller.
+and atomically registers the presentation and correlation envelope. The
+presentation contains the complete question and any suggested options. Return
+only its verified `promptPath` and the presentation path to the caller.
 
 The caller displays the presentation verbatim, obtains the user's direct
 answer, invokes the Stage 2 command in `pwsh-calls/proactor-decision.md`, and
 relays the resulting `responsePath`. Parse that native response file directly
-before resuming dependent work; never reconstruct the answer from relay prose
-and never invoke `validate-workflow-input` for these deterministic envelopes.
+before resuming dependent work; never reconstruct the answer from relay prose.
 
 An ordinary delegated review has no proactor handoff and must not use the
 proactor decision paths or validators. When that review cannot prompt the user
@@ -481,10 +480,8 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
 
    If multiple readers partition the work, obtain IDs with the recipe's
    body-free `--index-only` query, persist each nonoverlapping selection as a
-   `comment-authorship-batch` v1 JSON file, and run
-   `pwsh-calls/validate-workflow-input.md` with
-   `--kind comment-authorship-batch` before dispatch. Pass only the validated
-   batch path, skill root, executable, and fixed worker instructions; never
+   an immutable ID-list JSON file. Pass only the batch path, skill root,
+   executable, and fixed worker instructions; never
    place comment IDs inline. One writer combines and applies decisions after
    every reader finishes.
 
@@ -582,7 +579,7 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    The overview is derived from the content itself. Do not treat a pull request title or description as a source of truth for it.
    It separates documented design changes, with design-document references, from significant behavioral changes to existing logic whose previous behavior was undocumented. The latter section does not repeat design changes; when it lists entries, it notes that the previous behavior may have been incorrect, so an entry may be a fix rather than a design change.
    The overview includes a preliminary completeness assessment that identifies possible gaps and concrete questions for the review phase without deciding whether the change is complete.
-   After the subagent completes, run `pwsh-calls/validate-content-overview.md` for title, ordered nonempty sections, and the captured PR link. Assess the applicable design references and the caveat when Significant changes lists entries semantically. Change sections with no applicable entries must say so. Re-execute if validation fails; do not write an ad hoc structural validator.
+   After the subagent completes, assess the narrative, applicable design references, and caveat when Significant changes lists entries semantically. Change sections with no applicable entries must say so. Publication rejects empty text, private-path leakage, and unresolved workflow placeholders; correct any failed hygiene check before retrying publication. Do not require a rigid section layout or create an ad hoc structural validator.
 
    During initial phase-1 preparation, before leaving phase 1, await every
    required references, focus-area, and overview assignment and require the
@@ -590,8 +587,9 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    preparation is satisfied by either the orchestrator's validated Stage 1
    cache hit or a completed and validated `ss-review-prep-nested` generation.
    Require successful worker completion and each expected artifact to be
-   present. Apply the existing grouping, focus-area, and overview validators;
-   references are a prose output with no separate structural validator. Recover
+   present. Apply the existing grouping and focus-area validators, and apply the
+   publication-time overview hygiene checks; overview and references are
+   otherwise free-form narrative outputs. Recover
    each failure independently under `error-recovery.md`, preserving unrelated
    workers and retained generation or attempt identities. Neither external
    overview publication nor phase-2 reviewer dispatch may start while any
@@ -1001,10 +999,8 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    outcome drafts and do not write the shared `merge-plan.json`; the
    orchestrator owns overlap reconciliation.
 
-   Each worker writes one `MergeClusterOutcomeFile` v1 to its bound private
-   output. Its required envelope fields are `schemaVersion`,
-   `mergeCandidatesPath`, `mergeCandidatesSha256`, `clusterIndices`, and
-   `outcomes`. Pass the completed draft paths to
+   Each worker writes one outcomes-only adjudication draft to its bound private
+   output. Pass the completed draft paths to
    `pwsh-calls/ingest-adjudicator-drafts.md`. Native ingestion validates the
    sibling assignment, candidate digest, authorized cluster indices, and
    component bounds. It atomically appends independent bounded-component
@@ -1342,9 +1338,8 @@ retains the existing approval because the revised claim is fully contained
 within what the user approved.
 
 When partitioning delegated revalidation work, persist each nonoverlapping
-selection as a `revalidation-selection` v1 JSON file and validate it with
-`pwsh-calls/validate-workflow-input.md` using `--kind revalidation-selection`.
-Pass the validated path, skill root, and executable to the worker together with
+selection as a simple immutable finding-ID-list file.
+Pass the file path, skill root, and executable to the worker together with
 the verified `SOURCE_ROOT`, `PINNED_COMMIT`, and `SOURCE_GENERATION`; never pass
 an inline finding-ID list.
 

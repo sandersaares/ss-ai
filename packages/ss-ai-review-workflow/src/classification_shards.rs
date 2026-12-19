@@ -410,7 +410,15 @@ pub(crate) fn validate_plan(
             "Plan destination does not match shard staging path",
         ));
     }
-    validate_plan_items(plan, &shard, binding.allow_partial_subset)?;
+    let decisions = plan
+        .items()
+        .iter()
+        .map(|item| match item {
+            PlanItem::Decision(decision) => Ok(decision.clone()),
+            _ => Err(invalid("Expected a decision plan")),
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    validate_plan_items(&decisions, &shard, binding.allow_partial_subset)?;
     Ok(manifest)
 }
 
@@ -703,15 +711,12 @@ pub(crate) fn expected_active_pass_path(
 
 /// Applies closed shard coverage and policy-classification rules to a plan.
 pub(crate) fn validate_plan_items(
-    plan: &Plan,
+    decisions: &[crate::workflow_plan::Decision],
     shard: &ClassificationShard,
     allow_partial_subset: bool,
 ) -> Result<(), AppError> {
     let mut plan_ids = HashSet::new();
-    for item in plan.items() {
-        let PlanItem::Decision(decision) = item else {
-            return Err(invalid("Expected a decision plan"));
-        };
+    for decision in decisions {
         if !plan_ids.insert(decision.finding_id.as_str()) {
             return Err(invalid(format!(
                 "Decision plan repeats finding '{}'",
@@ -724,12 +729,6 @@ pub(crate) fn validate_plan_items(
         ) {
             return Err(invalid(format!(
                 "Shard decision for '{}' is not a policy verdict",
-                decision.finding_id
-            )));
-        }
-        if decision.feedback.is_some() {
-            return Err(invalid(format!(
-                "Shard decision for '{}' contains feedback",
                 decision.finding_id
             )));
         }

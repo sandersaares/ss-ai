@@ -102,7 +102,7 @@ fn assembly_directory(session: &Path) -> PathBuf {
 fn map() -> Vec<u8> {
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
     serde_json::to_vec(
-        &json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+        &json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -115,7 +115,7 @@ fn map() -> Vec<u8> {
 fn adjacent_map() -> Value {
     let span =
         |root, start, end| json!({"root":root,"path":"guide.md","startLine":start,"endLine":end});
-    json!({"schemaVersion":2,"categories":[
+    json!({"schemaVersion":3,"categories":[
         {"id":"rules","title":"Rules"},
         {"id":"other","title":"Other"}
     ],"chapters":[
@@ -198,7 +198,7 @@ fn map_remove_and_replace_removal_are_atomic_and_preserve_authored_json() {
     )
     .unwrap();
     let repaired_result: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
-    assert_eq!(repaired_result["schemaVersion"], 2);
+    assert_eq!(repaired_result["schemaVersion"], 3);
     assert_eq!(
         repaired_result["chapters"],
         json!([repaired["chapters"][0], initial["chapters"][2]])
@@ -300,7 +300,7 @@ fn map_removal_rejections_leave_map_unchanged() {
     .unwrap();
     let before = fs::read(&map_path).unwrap();
     let conflict = json!({
-        "schemaVersion":2,
+        "schemaVersion":3,
         "categories":[initial["categories"][0]],
         "chapters":[initial["chapters"][0]]
     });
@@ -321,7 +321,7 @@ fn map_removal_rejections_leave_map_unchanged() {
         &no_chapters,
         MapOperation::Append(
             serde_json::to_vec(&json!({
-                "schemaVersion":2,
+                "schemaVersion":3,
                 "categories":[initial["categories"][0]],
                 "chapters":[initial["chapters"][0]]
             }))
@@ -684,7 +684,7 @@ fn prepare_script_rules(session: &Path, include_caller_rule: bool) -> Value {
     scoped["chapters"][0]["sources"][0]["startLine"] = json!(2);
     scoped["chapters"][0]["sources"][0]["endLine"] = json!(3);
     scoped["chapters"][0]["applicability"][0]["effectiveScope"] = json!("PowerShell files");
-    scoped["chapters"][0]["applicability"][0]["pathScope"] =
+    scoped["chapters"][0]["applicability"][0]["necessaryPathScope"] =
         json!({"base":".","include":["**/*.ps1"]});
     scoped["chapters"][0]["applicability"][0]["necessaryPathScope"] =
         json!({"base":".","include":["**/*.ps1"]});
@@ -695,7 +695,7 @@ fn prepare_script_rules(session: &Path, include_caller_rule: bool) -> Value {
             "id":"callers","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"Commands called by scripts","declarations":[span("instruction-set-source")],
-                "origins":[],"pathScope":null,"uncertainties":[{
+                "origins":[],"necessaryPathScope":null,"uncertainties":[{
                     "reason":"The caller must be inspected to establish applicability.",
                     "evidence":[span("instruction-set-source")]
                 }]
@@ -785,7 +785,7 @@ fn assembly_rejects_late_referrer_loss_in_descendants() {
     let alternative = |line, origins| {
         json!({"effectiveScope":"Agent-authored scope",
         "origins":origins,"declarations":[span("instruction-set-source","guide.md",line,line)],
-        "uncertainties":[],"pathScope":null})
+        "uncertainties":[],"necessaryPathScope":null})
     };
     let parent_origins = json!(["https://example.invalid/parent"]);
     let child_origins = json!([
@@ -817,12 +817,12 @@ fn assembly_rejects_late_referrer_loss_in_descendants() {
         "guide.md",
         2,
         json!([{
-            "effectiveScope":"Unrestricted","declarations":[],"origins":[],"uncertainties":[],"pathScope":null
+            "effectiveScope":"Unrestricted","declarations":[],"origins":[],"uncertainties":[],"necessaryPathScope":null
         }]),
     );
     direct_chapter["sources"] = json!([span("instruction-set-source", "guide.md", 1, 2)]);
     let map_path = session.join("map.json");
-    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[direct_chapter,parent,child]});
     update_map(
         session,
@@ -848,7 +848,7 @@ fn assembly_rejects_late_referrer_loss_in_descendants() {
         .unwrap()
         .push(alternative(2, child_origins));
     let correction =
-        json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],"chapters":[child]});
+        json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],"chapters":[child]});
     update_map(
         session,
         &map_path,

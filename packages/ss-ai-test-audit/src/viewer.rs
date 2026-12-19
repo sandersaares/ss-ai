@@ -10,7 +10,8 @@ use serde_json::{Value, from_str, json, to_string, to_value};
 use ss_ai_runtime::{Clock, caused_by, fail};
 
 use crate::model::{
-    AuditSummary, ClarificationGroupOverlay, REPORT_SCHEMA_VERSION, valid_clarification_group_id,
+    AuditSummary, ClarificationGroupOverlay, ClarificationGroupOverlayInput, REPORT_SCHEMA_VERSION,
+    valid_clarification_group_id,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -171,7 +172,7 @@ pub fn rerender_viewer(
         )
     })?;
     if let Some(path) = grouping_path {
-        let overlay = load_clarification_group_overlay(path, &audit_id, &snapshot_sha256, details)?;
+        let overlay = read_clarification_group_overlay(path, &audit_id, &snapshot_sha256, details)?;
         if let Some(object) = data.as_object_mut() {
             object.insert("clarificationGroupOverlay".to_owned(), to_value(overlay)?);
         }
@@ -190,7 +191,7 @@ pub fn rerender_viewer(
 }
 
 /// Reads, bounds, and validates one explicit overlay for eligible viewer rows.
-fn load_clarification_group_overlay(
+fn read_clarification_group_overlay(
     path: &Path,
     audit_id: &str,
     snapshot_sha256: &str,
@@ -209,13 +210,20 @@ fn load_clarification_group_overlay(
             "Clarification grouping must be a regular file within the bounded 1 MiB input size",
         ));
     }
-    let overlay = from_str(&fs::read_to_string(path)?).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            format!("Cannot parse clarification grouping '{}'", path.display()),
-            error,
-        )
-    })?;
+    let input: ClarificationGroupOverlayInput =
+        from_str(&fs::read_to_string(path)?).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!("Cannot parse clarification grouping '{}'", path.display()),
+                error,
+            )
+        })?;
+    let overlay = ClarificationGroupOverlay {
+        schema_version: 1,
+        audit_id: audit_id.to_owned(),
+        snapshot_sha256: snapshot_sha256.to_owned(),
+        groups: input.groups,
+    };
     validate_clarification_group_overlay(overlay, audit_id, snapshot_sha256, details)
 }
 
@@ -457,8 +465,8 @@ fn include_viewer_file(path: &str, scopes: &[String], retained: &BTreeSet<&str>)
 #[cfg(test)]
 mod tests {
     use super::{
-        embedded_data, include_viewer_file, path_is_in_scope, render_data, rerender_viewer,
-        validate_clarification_group_overlay, viewer_file,
+        embedded_data, include_viewer_file, path_is_in_scope, read_clarification_group_overlay,
+        render_data, rerender_viewer, validate_clarification_group_overlay, viewer_file,
     };
     use crate::model::{ClarificationGroupOverlay, ClarificationGroupOverlayRow};
     use serde_json::json;
@@ -616,5 +624,47 @@ mod tests {
         };
         let _error = validate_clarification_group_overlay(overlay, "audit", "snapshot", &details)
             .unwrap_err();
+    }
+
+    #[test]
+    fn group_overlay_reader_stamps_audit_identity_on_slim_input() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("grouping.json");
+        fs::write(
+            &path,
+            json!({
+                "groups": [{
+                    "id": "shared-policy",
+                    "question": "Which policy applies?",
+                    "rationale": "One answer governs both requests.",
+                    "assertionIds": ["A000001", "A000002"]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let details = json!({
+            "assertionTrace": [
+                {
+                    "assertion": {"id": "A000001"},
+                    "classification": {
+                        "reviewReason": "Documentation clarification: First?"
+                    }
+                },
+                {
+                    "assertion": {"id": "A000002"},
+                    "classification": {
+                        "reviewReason": "Documentation clarification: Second?"
+                    }
+                }
+            ]
+        });
+
+        let overlay =
+            read_clarification_group_overlay(&path, "audit", "snapshot", &details).unwrap();
+
+        assert_eq!(overlay.schema_version, 1);
+        assert_eq!(overlay.audit_id, "audit");
+        assert_eq!(overlay.snapshot_sha256, "snapshot");
     }
 }

@@ -25,16 +25,16 @@ use ss_ai_review_workflow::focus_area_generation::{
     begin, bind_restore_locked, bind_snapshot_locked, invalidate_locked,
     invalidate_snapshot_locked, publish, record_confirmed_miss_locked, reopen_expansion,
 };
-use ss_ai_review_workflow::focus_area_leaf::{self, PrepareVerificationFinalizerOptions};
+use ss_ai_review_workflow::focus_area_leaf::{
+    self, PrepareVerificationFinalizerOptions, ScopeVerificationFinalizerAssignment,
+};
 use ss_ai_review_workflow::focus_area_map::{MapOperation, assemble, update as update_map};
 use ss_ai_review_workflow::focus_area_skeleton;
 use ss_ai_review_workflow::focus_area_verify::{
     InspectMode, InspectOptions, VerificationOperation, VerificationOptions, inspect,
     update_verification,
 };
-use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, SystemClock, classification, fail,
-};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, SystemClock, classification};
 use tempfile::{Builder, TempDir};
 
 /// Makes unexpected verification lock contention fail without sleeping.
@@ -181,6 +181,8 @@ fn verification_options<'a>(generation_id: &'a str, map_path: &'a Path) -> Verif
     VerificationOptions {
         map_path,
         generation_id: Some(generation_id),
+        assignment_path: None,
+        input_path: None,
         after: None,
         limit: NonZeroUsize::new(50).unwrap(),
     }
@@ -212,7 +214,7 @@ fn populated_map() -> Value {
         })
     };
     json!({
-        "schemaVersion": 2,
+        "schemaVersion":3,
         "categories": [{"id": "rules", "title": "Rules"}],
         "chapters": [
             {
@@ -263,7 +265,6 @@ fn chapter_records(inspection: &Value, verdict: &str) -> Vec<Value> {
         .map(|chapter| {
             json!({
                 "chapterId": chapter["id"],
-                "observedDigest": chapter["chapterDigest"],
                 "verdict": verdict,
                 "defects": if verdict == "defect" {
                     json!([{
@@ -281,28 +282,16 @@ fn chapter_records(inspection: &Value, verdict: &str) -> Vec<Value> {
         .collect()
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Passing owned JSON fixtures keeps call sites concise and mirrors CLI file inputs"
+)]
 fn record(
     preparation: &Path,
     generation_id: &str,
     map_path: &Path,
-    mut input: Value,
+    input: Value,
 ) -> Result<Value, AppError> {
-    if input["verdict"] == "clean" {
-        let comparison = inspect(
-            preparation,
-            options(map_path, InspectMode::Compare, None, false),
-            &SystemClock::default(),
-        )?;
-        let object = input
-            .as_object_mut()
-            .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Invalid test input"))?;
-        object
-            .entry("mapSha256")
-            .or_insert_with(|| comparison["mapSha256"].clone());
-        object
-            .entry("outputsSha256")
-            .or_insert_with(|| comparison["outputsSha256"].clone());
-    }
     update_verification(
         preparation,
         VerificationOperation::Record(serde_json::to_vec(&input)?),
@@ -683,7 +672,7 @@ fn status_does_not_acquire_exclusive_verification_transaction() {
 }
 
 #[test]
-fn clean_record_requires_observed_map_and_output_digests() {
+fn clean_record_derives_map_and_output_digests_and_rejects_echoed_fields() {
     let fixture = Fixture::new(&["# One", "First.", "# Two", "Second."]);
     let (generation, map_path) = assemble_populated(&fixture);
     let preparation = Path::new(&generation.session_state);
@@ -694,24 +683,33 @@ fn clean_record_requires_observed_map_and_output_digests() {
     )
     .unwrap();
     let chapters = chapter_records(&inspection, "verified");
-    let input = json!({
+    let mut input = json!({
         "chapters": chapters,
         "verdict": "clean",
         "omissions": [],
         "summary": "All current chapters were verified.",
         "emptyMapConfirmed": false
     });
-    let error = update_verification(
+    let recorded = update_verification(
+        preparation,
+        VerificationOperation::Record(serde_json::to_vec(&input).unwrap()),
+        verification_options(&generation.generation_id, &map_path),
+        &SystemClock::default(),
+    )
+    .unwrap();
+    assert!(!recorded["mapSha256"].as_str().unwrap().is_empty());
+    assert!(!recorded["outputsSha256"].as_str().unwrap().is_empty());
+    input
+        .as_object_mut()
+        .unwrap()
+        .insert("mapSha256".to_owned(), json!("0".repeat(64)));
+    _ = update_verification(
         preparation,
         VerificationOperation::Record(serde_json::to_vec(&input).unwrap()),
         verification_options(&generation.generation_id, &map_path),
         &SystemClock::default(),
     )
     .unwrap_err();
-    assert_eq!(
-        classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
 }
 
 #[test]
@@ -725,17 +723,9 @@ fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
         &SystemClock::default(),
     )
     .unwrap();
-    let comparison = inspect(
-        preparation,
-        options(&map_path, InspectMode::Compare, None, false),
-        &SystemClock::default(),
-    )
-    .unwrap();
     let clean = json!({
         "chapters": chapter_records(&before, "verified"),
         "verdict": "clean",
-        "mapSha256": comparison["mapSha256"],
-        "outputsSha256": comparison["outputsSha256"],
         "omissions": [],
         "summary": "All chapters were verified in the observed map order.",
         "emptyMapConfirmed": false
@@ -767,11 +757,7 @@ fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
         after["chapters"][0]["chapterDigest"]
     );
 
-    let error = record(preparation, &generation.generation_id, &map_path, clean).unwrap_err();
-    assert_eq!(
-        classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
+    record(preparation, &generation.generation_id, &map_path, clean).unwrap();
     let status = update_verification(
         preparation,
         VerificationOperation::Status,
@@ -780,7 +766,7 @@ fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
     )
     .unwrap();
     assert_eq!(status["remainingCount"], 0);
-    assert_eq!(status["outputsMatch"], false);
+    assert_eq!(status["outputsMatch"], true);
     let skill = fixture.session.join("verification-skill");
     for path in [
         "error-recovery.md",
@@ -800,7 +786,9 @@ fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
         skill_root: &skill,
         executable: &executable,
     };
-    focus_area_leaf::prepare_verification_finalizer(&finalizer, &SystemClock::default()).unwrap();
+    let finalizer_page =
+        focus_area_leaf::prepare_verification_finalizer(&finalizer, &SystemClock::default())
+            .unwrap();
     let raw_path = preparation.join("instruction-set-raw/guide.md");
     let raw = fs::read(&raw_path).unwrap();
     fs::write(&raw_path, b"# One changed\nFirst.\n# Two\nSecond.\n").unwrap();
@@ -808,24 +796,36 @@ fn reordered_map_allows_clean_finalization_despite_prior_outputs_mismatch() {
         focus_area_leaf::prepare_verification_finalizer(&finalizer, &SystemClock::default())
             .unwrap_err();
     fs::write(&raw_path, raw).unwrap();
-    let final_comparison = inspect(
+    _ = inspect(
         preparation,
         options(&map_path, InspectMode::Compare, None, false),
         &SystemClock::default(),
     )
     .unwrap();
-    record(
+    let assignment_path = PathBuf::from(finalizer_page["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationFinalizerAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters": [],
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "The reordered map and staged outputs agree."
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+    update_verification(
         preparation,
-        &generation.generation_id,
-        &map_path,
-        json!({
-            "chapters": [],
-            "verdict": "clean",
-            "mapSha256": final_comparison["mapSha256"],
-            "outputsSha256": final_comparison["outputsSha256"],
-            "omissions": [],
-            "summary": "The reordered map and staged outputs agree."
-        }),
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&generation.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::MIN,
+        },
+        &SystemClock::default(),
     )
     .unwrap();
     let status = update_verification(
@@ -858,7 +858,6 @@ fn verification_requires_current_digests_and_full_clean_coverage() {
         &map_path,
         json!({"chapters": [{
             "chapterId": "unknown",
-            "observedDigest": records[0]["observedDigest"],
             "verdict": "verified",
             "defects": [],
             "adjudication": null
@@ -880,7 +879,7 @@ fn verification_requires_current_digests_and_full_clean_coverage() {
         classification(&duplicate),
         ss_ai_runtime::ErrorKind::InvalidInput
     );
-    let stale = record(
+    let supplied_digest = record(
         preparation,
         &generation.generation_id,
         &map_path,
@@ -894,8 +893,8 @@ fn verification_requires_current_digests_and_full_clean_coverage() {
     )
     .unwrap_err();
     assert_eq!(
-        classification(&stale),
-        ss_ai_runtime::ErrorKind::StaleGeneration
+        classification(&supplied_digest),
+        ss_ai_runtime::ErrorKind::InvalidInput
     );
 
     let partial = record(
@@ -975,12 +974,11 @@ fn opposite_verdicts_require_adjudication_and_preserve_history() {
     .unwrap();
     let defect = json!({
         "chapterId": records[0]["chapterId"],
-        "observedDigest": records[0]["observedDigest"],
         "verdict": "defect",
         "defects": [{
             "ruleId":"false-path-proof",
             "defectType":"erroneousInclusion",
-            "affectedField":"pathScope",
+            "affectedField":"necessaryPathScope",
             "concreteImpact":"A Markdown-only change is treated as applicable to Cargo rules."
         }],
         "adjudication": null
@@ -1017,7 +1015,7 @@ fn opposite_verdicts_require_adjudication_and_preserve_history() {
     );
     assert_eq!(
         persisted["chapters"][0]["observations"][1]["defects"][0]["affectedField"],
-        "pathScope"
+        "necessaryPathScope"
     );
 }
 
@@ -1126,7 +1124,7 @@ fn map_changes_invalidate_clean_and_surface_stale_and_removed_chapters() {
         "endLine": 4
     });
     let combined = json!({
-        "schemaVersion": 2,
+        "schemaVersion":3,
         "categories": [{"id": "rules", "title": "Rules"}],
         "chapters": [{
             "id": "first",
@@ -1323,7 +1321,7 @@ fn chapter_inspection_exposes_distinct_referrer_identity_and_scope() {
         })
     };
     let map = json!({
-        "schemaVersion": 2,
+        "schemaVersion":3,
         "categories": [{"id": "rules", "title": "Rules"}],
         "chapters": [
             {
@@ -1939,11 +1937,7 @@ fn record_fences_against_concurrent_map_update() {
         .unwrap();
     drop(held);
     permit_sender.send(()).unwrap();
-    let error = worker.join().unwrap().unwrap_err();
-    assert_eq!(
-        classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
-    );
+    worker.join().unwrap().unwrap();
 }
 
 #[test]

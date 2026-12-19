@@ -338,8 +338,6 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     fs::write(
         &submission_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 4,
-            "batchFingerprint": next["batchFingerprint"],
             "rows": [{
                 "assertionId": batch["assertions"][0]["id"],
                 "actualOutcome": "The test observes the documented function value.",
@@ -347,7 +345,6 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
                 "judgmentBasis": "predicateEvidence",
                 "labels": [{
                     "classification": "Documented",
-                    "evidenceStatus": "Confirmed",
                     "observedFact": "The function returns the documented value",
                     "rationale": "The declaration and documentation establish the checked outcome.",
                     "citationHandles": [evidence_handle],
@@ -701,15 +698,12 @@ fn executable_accepts_exact_initialization_corrections() {
     fs::write(
         &correction_path,
         to_vec_pretty(&json!({
-            "schemaVersion": 1,
-            "repositoryRevision": "unversioned",
             "corrections": [{
                 "path": "tests/check.rs",
                 "line": 4,
                 "endLine": 4,
                 "expression": "holder.expect(\"fixture still present\")",
                 "candidateRole": "fixtureSetup",
-                "candidateDisposition": "excluded",
                 "reason": "This option is populated only by callback-local test state."
             }]
         }))
@@ -758,7 +752,6 @@ fn write_contract_profile(root: &Path, path_prefix: &str, source_role: &str) -> 
     fs::write(
         &path,
         to_vec_pretty(&json!({
-            "schemaVersion": 3,
             "name": "library API",
             "interface": "Rust library",
             "audience": "crate users",

@@ -372,7 +372,6 @@ $started = Invoke-NativeJson -Executable $native -Arguments @(
 )
 
 $assessment = @{
-    schemaVersion = 3
     groupId = $started.item.groupId
     assessments = @(@{
         groupId = $started.item.groupId
@@ -382,8 +381,7 @@ $assessment = @{
         reason = ''
     })
     findingIds = @()
-    pendingFindings = @(@{
-        assessment = @'
+    pendingFindings = @(@'
 In `src/pass.rs`, the inclusive range `1..=values.len()` reaches
 `values.len()`, but valid Rust slice indices stop at `values.len() - 1`.
 Calling `copy_tail` with a nonempty slice therefore attempts
@@ -391,7 +389,7 @@ Calling `copy_tail` with a nonempty slice therefore attempts
 slice, `1..=0` is empty, so the function performs no indexing. Anchor
 the finding on the range.
 '@
-    })
+    )
 }
 $preparationBatchPath = Join-Path $sessionState 'preparation-assessment-batch.json'
 Write-Json -Path $preparationBatchPath -Value $assessment

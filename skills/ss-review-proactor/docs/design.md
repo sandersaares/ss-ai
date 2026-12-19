@@ -45,10 +45,12 @@ these deterministic scheduling, handoff, and correlation envelopes directly
 without re-validation. A delegated review receives the `proactor-handoff` path,
 not copied repository, checkout, journal, tenant, or loop state. Human
 decisions cross the same boundary through the prompt and response envelopes plus
-the exact presentation path. Runtime prompts carry only bounded identifiers and
-paths. Any unavoidable LLM-authored structured input, such as merge-cluster
-outcomes, comment-authorship batches, revalidation selections, or structured
-user-decision choices, is validated once at its first deterministic consumer.
+the exact presentation path. The presentation contains all user-facing context,
+the question, and any suggested options; the deterministic prompt contains only
+the correlation envelope. The response preserves the real user's nonblank
+UTF-8 answer verbatim. Runtime prompts carry only bounded identifiers and paths.
+Any unavoidable LLM-authored structured input is validated once at its first
+deterministic consumer.
 
 The next cycle begins only after the current review completes all phases
 (including publication and learning) or is cleanly abandoned.
@@ -209,10 +211,10 @@ the full review, including learning. Clean reviews and reviews that publish
 only ADO comments therefore also produce completion evidence without inventing
 an approval vote.
 
-When a delegated review reaches a user gate, it returns the exact question,
-ordered choices, and complete presentation required before the question. The
-proactor displays that material before asking the user and relays only the
-user's exact answer. Audit handoffs retain the full finding text or document
+When a delegated review reaches a user gate, it returns the exact complete
+Markdown presentation. The proactor displays that material before asking the
+user and relays only the user's exact answer. Audit handoffs retain the full
+finding text or document
 links and the pull request reminder so delegation does not reduce the user's
 decision context.
 

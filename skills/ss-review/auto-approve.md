@@ -61,7 +61,6 @@ Create one sibling draft envelope with `create` or `apply_patch`:
 
 ```json
 {
-  "schemaVersion": 1,
   "decisions": [
     {
       "findingId": "{{FINDING_ID}}",

@@ -17,8 +17,9 @@ file) to write the complete JSON draft at `BATCH_PATH`, then pass only that
 path. Do not build it with shell file I/O or inline JSON escaping. Copy the
 claim's exact `groupId` into the draft. Supply assessments
 for every file not already assessed in the journal. Put every newly detected
-finding's complete free-form assessment in `pendingFindings`; use `[]` when
-there are none. `findingIds` contains only findings already durably persisted
+finding's complete free-form assessment as a string in `pendingFindings`; use
+`[]` when there are none. Omit `schemaVersion`; native ingestion stamps
+persisted journal metadata. `findingIds` contains only findings already durably persisted
 before the batch, normally `[]` after this decoupled writeup flow. Do not repeat automatically
 prepared exclusions or change their evidence.
 Initial completion rejects every already-recorded path, even if the supplied

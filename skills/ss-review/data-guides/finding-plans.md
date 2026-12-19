@@ -32,8 +32,8 @@ integers, at least two distinct `sourceFindingIds`, and a nonempty
 `findingPath`. The indices identify zero-based clusters in
 `merge-candidates.json`. A `keep-separate` outcome has
 `decision: "keep-separate"`, `clusterIndices` with exactly one index,
-`findingIds`, and a nonempty `reason`. It binds to that one candidate cluster,
-and its `findingIds` must exactly match that cluster's finding IDs.
+and a nonempty `reason` in persisted merge plans. Adjudicator drafts omit
+`findingIds`; native ingestion derives them from the assigned candidate cluster.
 
 Every candidate cluster requires an outcome in `merge-plan.json`. An explicitly
 empty merge plan is valid only when the candidate plan has an empty `clusters`
@@ -41,14 +41,11 @@ array. A missing named plan or missing array is never valid. Consolidation
 verifies candidate cluster coverage, index bounds, finding membership, and
 decision conflicts before it carries any unmerged finding forward.
 
-An adjudicator submits a `MergeClusterOutcomeFile` envelope with
-`schemaVersion: 1`, the absolute `mergeCandidatesPath`, the candidate plan's
-exact `mergeCandidatesSha256`, the selected `clusterIndices`, and an `outcomes`
-array. The selected indices must be unique, and every outcome must claim only
-selected clusters. Validation binds the envelope to the exact candidate-plan
-bytes and to the immutable adjudication assignment beside the draft. The
-selected `clusterIndices` must exactly equal that assignment's authorization.
-Validation rejects bare outcome records or outcomes-only wrappers.
+An adjudicator submits an `outcomes`-only draft. Native ingestion derives the
+candidate plan, digest, and assigned `clusterIndices` from the immutable
+assignment and loaded candidate plan, then validates the outcomes in one pass.
+Every outcome must claim only assigned clusters, and the outcomes together must
+cover every assigned cluster at least once.
 
 Overlapping candidate clusters remain permitted hypotheses. One reconciled
 merge outcome can list all covered `clusterIndices` when one decision resolves
@@ -60,8 +57,8 @@ findings to `sourceFindingIds`. This prevents one merge outcome from combining
 disjoint candidate clusters. Every `sourceFindingId` belongs to the clusters
 named by that outcome, and merge outcomes do not share source finding IDs. A
 `keep-separate` outcome cannot share a cluster index with another outcome. A
-`merge` outcome cannot merge two or more findings from a cluster marked
-`keep-separate`. When an overlapping cluster belongs in the same merge,
+`merge` outcome cannot consume any finding from a cluster marked `keep-separate`.
+When an overlapping cluster belongs in the same merge,
 reconcile the clusters into one `merge` outcome that covers every relevant
 `clusterIndices` value instead of keeping one cluster separate. Resolve these
 relationships during adjudication; consolidation rejects conflicting or

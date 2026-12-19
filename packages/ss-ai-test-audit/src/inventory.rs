@@ -15,17 +15,17 @@ use crate::batch::{
     MAX_BATCH_SIZE, validate_classification, validate_contract_profile_batch_budget,
 };
 use crate::model::{
-    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CandidateDisposition, CandidateKind,
-    CandidateRole, Classification, ClassificationJournal, CliHelpEvidence, ContractAuthority,
-    ContractProfile, ContractSubjectScope, DiffEndpoints, DocumentationScope, IndexEntry,
-    Inventory, InventoryCorrection, InventoryCorrectionRequest, JudgmentBasis, RUBRIC_VERSION,
-    RevisionKind, ScanDiagnostic, TestCase,
+    AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CONTRACT_PROFILE_SCHEMA_VERSION,
+    CandidateDisposition, CandidateKind, CandidateRole, Classification, ClassificationJournal,
+    CliHelpEvidence, ContractAuthority, ContractProfile, ContractSubjectScope, DiffEndpoints,
+    DocumentationScope, IndexEntry, Inventory, InventoryCorrection, InventoryCorrectionRequest,
+    JudgmentBasis, RUBRIC_VERSION, RevisionKind, ScanDiagnostic, TestCase,
 };
 use crate::scan::{SOURCE_ROLES, digest, inventory, inventory_from_commits};
 use crate::state::{
     citation_authority, load, load_fresh, output_path, output_path_text, parse_json,
-    profile_path_matches, reject_source_alias, reject_state_destination, require_version,
-    state_paths, validate_inventory, write_bytes, write_json,
+    profile_path_matches, reject_source_alias, reject_state_destination, state_paths,
+    validate_inventory, write_bytes, write_json,
 };
 
 /// Keeps session references concise while retaining ample digest entropy.
@@ -48,7 +48,6 @@ struct InitializationReplay<'a> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawContractProfile {
-    schema_version: u32,
     name: String,
     interface: String,
     audience: String,
@@ -806,7 +805,7 @@ fn initialize_with_persisted_profile(
         }
     };
     if let Some(correction_path) = correction_path {
-        apply_corrections(&mut inventory, correction_path, &repository_revision)?;
+        apply_corrections(&mut inventory, correction_path)?;
     }
     inventory.contract_profile = inputs.contract_profile;
     if let Some(profile) = inventory.contract_profile.as_ref() {
@@ -1301,15 +1300,6 @@ pub(crate) fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppE
         ));
     }
     let mut profile: RawContractProfile = parse_json(&fs::read(path)?, "contract profile")?;
-    if profile.schema_version != 3 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            format!(
-                "Unsupported contract profile schema version {}",
-                profile.schema_version
-            ),
-        ));
-    }
     if profile.name.trim().is_empty()
         || profile.interface.trim().is_empty()
         || profile.audience.trim().is_empty()
@@ -1523,7 +1513,7 @@ pub(crate) fn read_contract_profile(path: &Path) -> Result<ContractProfile, AppE
     }
     validate_cli_help_evidence(&profile)?;
     Ok(ContractProfile {
-        schema_version: profile.schema_version,
+        schema_version: CONTRACT_PROFILE_SCHEMA_VERSION,
         name: profile.name,
         interface: profile.interface,
         audience: profile.audience,
@@ -1734,11 +1724,7 @@ fn content_digest(inventory: &Inventory, index_bytes: &[u8]) -> Result<String, A
 }
 
 /// Binds exact source predicates to the corrected inventory before publication.
-fn apply_corrections(
-    inventory: &mut Inventory,
-    path: &Path,
-    repository_revision: &str,
-) -> Result<(), AppError> {
+fn apply_corrections(inventory: &mut Inventory, path: &Path) -> Result<(), AppError> {
     let metadata = fs::metadata(path).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1765,16 +1751,6 @@ fn apply_corrections(
         ));
     }
     let request: InventoryCorrectionRequest = parse_json(&fs::read(path)?, "inventory correction")?;
-    require_version(request.schema_version, "inventory correction")?;
-    if request.repository_revision != repository_revision {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleState,
-            format!(
-                "Inventory correction targets revision '{}', not audited revision '{}'",
-                request.repository_revision, repository_revision
-            ),
-        ));
-    }
     let mut corrected = BTreeSet::new();
     for draft in request.corrections {
         let path = draft.path.replace('\\', "/");
@@ -1787,8 +1763,7 @@ fn apply_corrections(
         if matches!(
             draft.candidate_role,
             CandidateRole::Observation | CandidateRole::Unresolved
-        ) || draft.candidate_disposition != CandidateDisposition::Excluded
-        {
+        ) {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Inventory corrections must identify fixtureSetup, faultInjection, or cleanup and exclude the candidate",
@@ -1828,7 +1803,7 @@ fn apply_corrections(
             expression: assertion.expression.clone(),
             file_sha256: assertion.file_sha256.clone(),
             candidate_role: draft.candidate_role,
-            candidate_disposition: draft.candidate_disposition,
+            candidate_disposition: CandidateDisposition::Excluded,
             reason: draft.reason,
         });
         inventory.diagnostics.push(ScanDiagnostic {

@@ -642,17 +642,6 @@ pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8], role: &str) -> Resul
     })
 }
 
-/// Rejects records from a utility version this implementation cannot interpret.
-pub(crate) fn require_version(version: u32, role: &str) -> Result<(), AppError> {
-    if version != 1 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            format!("Unsupported {role} schema version {version}"),
-        ));
-    }
-    Ok(())
-}
-
 /// Rejects semantic records from another classification grammar.
 pub(crate) fn require_classification_version(version: u32, role: &str) -> Result<(), AppError> {
     if version != CLASSIFICATION_SCHEMA_VERSION {

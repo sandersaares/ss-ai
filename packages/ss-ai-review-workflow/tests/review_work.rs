@@ -36,7 +36,7 @@ use ss_ai_runtime::{
 use tempfile::{Builder, TempDir};
 
 /// Keeps path-scope fixtures aligned with the applicability envelope accepted by review work.
-const RUST_ONLY_APPLICABILITY: &str = "eyJjb250ZW50U2hhMjU2IjoiREE5QUE2RkVEOUZEMjgwQzEzNDdCQ0MwMzU1MTExQzg5NjkxODgwNEQ5RTczODYyRDk5NzI3QjI2OTVGRDBENiIsInNjaGVtYVZlcnNpb24iOjIsIm1hcCI6eyJjYXRlZ29yaWVzIjpbeyJ0aXRsZSI6IkFsbCIsImlkIjoiYWxsIn1dLCJzY2hlbWFWZXJzaW9uIjoyLCJjaGFwdGVycyI6W3sic291cmNlcyI6W3sicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9XSwiY2F0ZWdvcnlJZCI6ImFsbCIsImNvbnRlbnQiOnsicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9LCJpZCI6InJ1c3QiLCJhcHBsaWNhYmlsaXR5IjpbeyJkZWNsYXJhdGlvbnMiOlt7InJvb3QiOiJpbnN0cnVjdGlvbi1zZXQtcmF3Iiwic3RhcnRMaW5lIjoxLCJlbmRMaW5lIjoxLCJwYXRoIjoicnVsZXMubWQifV0sImVmZmVjdGl2ZVNjb3BlIjoiUnVzdGZpbGVzIiwidW5jZXJ0YWludGllcyI6W10sIm5lY2Vzc2FyeVBhdGhTY29wZSI6eyJpbmNsdWRlIjpbIioqLyoucnMiXSwiYmFzZSI6Ii4ifSwicGF0aFNjb3BlIjp7ImluY2x1ZGUiOlsiKiovKi5ycyJdLCJiYXNlIjoiLiJ9LCJvcmlnaW5zIjpbXX1dfV19fQ==";
+const RUST_ONLY_APPLICABILITY: &str = "eyJjb250ZW50U2hhMjU2IjoiREE5QUE2RkVEOUZEMjgwQzEzNDdCQ0MwMzU1MTExQzg5NjkxODgwNEQ5RTczODYyRDk5NzI3QjI2OTVGRDBENiIsInNjaGVtYVZlcnNpb24iOjIsIm1hcCI6eyJjYXRlZ29yaWVzIjpbeyJ0aXRsZSI6IkFsbCIsImlkIjoiYWxsIn1dLCJzY2hlbWFWZXJzaW9uIjozLCJjaGFwdGVycyI6W3sic291cmNlcyI6W3sicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9XSwiY2F0ZWdvcnlJZCI6ImFsbCIsImNvbnRlbnQiOnsicm9vdCI6Imluc3RydWN0aW9uLXNldC1yYXciLCJzdGFydExpbmUiOjEsImVuZExpbmUiOjEsInBhdGgiOiJydWxlcy5tZCJ9LCJpZCI6InJ1c3QiLCJhcHBsaWNhYmlsaXR5IjpbeyJkZWNsYXJhdGlvbnMiOlt7InJvb3QiOiJpbnN0cnVjdGlvbi1zZXQtcmF3Iiwic3RhcnRMaW5lIjoxLCJlbmRMaW5lIjoxLCJwYXRoIjoicnVsZXMubWQifV0sImVmZmVjdGl2ZVNjb3BlIjoiUnVzdGZpbGVzIiwidW5jZXJ0YWludGllcyI6W10sIm5lY2Vzc2FyeVBhdGhTY29wZSI6eyJpbmNsdWRlIjpbIioqLyoucnMiXSwiYmFzZSI6Ii4ifSwib3JpZ2lucyI6W119XX1dfX0=";
 
 /// Excludes process creation while a test requires releasing the only lock handle.
 ///
@@ -361,7 +361,7 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
     )
     .unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -374,7 +374,7 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
         clock,
     )
     .unwrap();
-    let assembled = focus_area_map::assemble(preparation, &map_path, clock).unwrap();
+    _ = focus_area_map::assemble(preparation, &map_path, clock).unwrap();
     let inspection = focus_area_verify::inspect(
         preparation,
         focus_area_verify::InspectOptions {
@@ -396,7 +396,6 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
         .map(|chapter| {
             json!({
                 "chapterId": chapter["id"],
-                "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
                 "defects": [],
                 "adjudication": null
@@ -409,8 +408,6 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
             serde_json::to_vec(&json!({
                 "chapters": chapters,
                 "verdict": "clean",
-                "mapSha256": assembled["mapSha256"],
-                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": false
@@ -420,6 +417,8 @@ fn publish_identity(session: &Path, identity: &str, clock: &dyn Clock) {
         focus_area_verify::VerificationOptions {
             map_path: &map_path,
             generation_id: Some(&generation.generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::new(50).unwrap(),
         },
@@ -2410,7 +2409,7 @@ fn batch_retry_failure_and_resume_preserve_claims() {
         review_work::next(&queue, &clock).unwrap()["item"],
         claim["item"]
     );
-    let batch = json!({"schemaVersion":3,"groupId":"group-1","assessments":assessments(&files),"findingIds":[],"pendingFindings":[]});
+    let batch = json!({"groupId":"group-1","assessments":assessments(&files),"findingIds":[],"pendingFindings":[]});
     let mut partial = batch.clone();
     partial["assessments"].as_array_mut().unwrap().pop();
     assert!(
@@ -2514,7 +2513,6 @@ fn delayed_failure_from_a_superseded_attempt_does_not_block_replacement() {
         claim["item"]
     );
     let batch = json!({
-        "schemaVersion":3,
         "groupId":"group-1",
         "assessments":assessments(&files),
         "findingIds":[],
@@ -2573,14 +2571,13 @@ fn batched_start_signs_off_detection_even_when_writeups_remain() {
         assert_eq!(resumed_claim["item"], started["item"]);
         assert_eq!(resumed_claim["resumedExisting"], true);
         let mut batch = json!({
-            "schemaVersion":3,
             "groupId":"group-1",
             "assessments":assessments(&files),
             "findingIds":[],
             "pendingFindings":[]
         });
         if pending {
-            batch["pendingFindings"] = json!([{"assessment":"A finding needs a durable writeup"}]);
+            batch["pendingFindings"] = json!(["A finding needs a durable writeup"]);
         }
         let completed = review_work::complete_batch_with_options(
             &queue, &inventory, &groups, &artifact, &batch, true, true, &clock,
@@ -2633,7 +2630,6 @@ fn resume_clears_worker_failure_from_a_sealed_review() {
     .unwrap();
     let artifact = output.join("focus-001.json");
     let batch = json!({
-        "schemaVersion":3,
         "groupId":"group-1",
         "assessments":assessments(&files),
         "findingIds":[],
@@ -2701,14 +2697,13 @@ fn resume_rejects_missing_journal_when_artifact_has_persisted_work() {
         .unwrap();
         let artifact = output.join("focus-001.json");
         let mut batch = json!({
-            "schemaVersion":3,
             "groupId":"group-1",
             "assessments":assessments(&files),
             "findingIds":[],
             "pendingFindings":[]
         });
         if state == "prior-writeups" {
-            batch["pendingFindings"] = json!([{"assessment":"A durable writeup"}]);
+            batch["pendingFindings"] = json!(["A durable writeup"]);
         }
         review_work::complete_batch_with_options(
             &queue, &inventory, &groups, &artifact, &batch, true, true, &clock,
@@ -2724,7 +2719,7 @@ fn resume_rejects_missing_journal_when_artifact_has_persisted_work() {
                     "reasoning":"Evidence",
                     "consequence":"Impact",
                     "recommendedAction":"Fix",
-                    "anchor":{"kind":"file","path":"old"}
+                    "anchor":{"path":"old"}
                 }))
                 .unwrap(),
             )
@@ -2823,7 +2818,7 @@ fn file_drafts_reject_duplicate_properties_and_accept_relative_paths() {
     let assessment_path = workspace.path("assessment.json");
     let batch_path = workspace.path("batch.json");
     let assessment = serde_json::to_string(&records[0]).unwrap();
-    let batch = json!({"schemaVersion":3,"groupId":"group-1","assessments":[records[1]],"findingIds":[],"pendingFindings":[]});
+    let batch = json!({"groupId":"group-1","assessments":[records[1]],"findingIds":[],"pendingFindings":[]});
     let batch = serde_json::to_string(&batch).unwrap();
     let before = fs::read(&queue).unwrap();
     for duplicate in ["groupId", "GroupId"] {
@@ -3018,7 +3013,7 @@ fn manifest_gate_rejects_missing_or_incomplete_coverage() {
     );
     review_work::initialize_queue(inventory, groups, queue, true, &clock).unwrap();
     review_work::next(queue, &clock).unwrap();
-    let batch = json!({"schemaVersion":3,"groupId":"group-1","assessments":assessments(&files),"findingIds":[],"pendingFindings":[]});
+    let batch = json!({"groupId":"group-1","assessments":assessments(&files),"findingIds":[],"pendingFindings":[]});
     review_work::complete_batch(queue, inventory, groups, &artifact, &batch, &clock).unwrap();
     review_work::complete_detection(queue, inventory, groups, &artifact, &clock).unwrap();
     let complete = review_work::validate(manifest, &artifacts, &clock).unwrap();
@@ -3082,7 +3077,7 @@ fn receipt_checks_active_and_removed_findings() {
     workspace.put("artifact.json", &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"focus-001","focusArea":"/focus","findings":[finding("active")],"removed":[{"finding":finding("removed"),"reason":"withdrawn","removedUtc":"2026-01-01T00:00:00Z"}],"writeupReceipts":[]}));
     review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
-    let mut batch = json!({"schemaVersion":3,"groupId":"group-1","assessments":assessments(&files),"findingIds":["active","missing"],"pendingFindings":[]});
+    let mut batch = json!({"groupId":"group-1","assessments":assessments(&files),"findingIds":["active","missing"],"pendingFindings":[]});
     assert!(
         review_work::complete_batch(&queue, &inventory, &groups, &artifact, &batch, &clock)
             .is_err()

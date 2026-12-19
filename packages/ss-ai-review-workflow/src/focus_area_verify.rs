@@ -19,6 +19,10 @@ use crate::focus_area_expansion::Expansion;
 use crate::focus_area_generation::{
     self, OPERATION_LOCK, OperationLock, assembled_outputs_digest_from_map_sha256,
 };
+use crate::focus_area_leaf::{
+    SCHEMA_VERSION, ScopeVerificationFinalizerAssignment, ScopeVerificationShardAssignment,
+    VerificationShardMode,
+};
 use crate::focus_area_map::{Chapter, CompleteMap, read_applicability};
 use crate::focus_area_skeleton::governing_spans;
 use crate::focus_area_source::{SourceSnapshot, Span};
@@ -84,6 +88,10 @@ pub struct VerificationOptions<'a> {
     pub map_path: &'a Path,
     /// Optional generation fence supplied by a worker.
     pub generation_id: Option<&'a str>,
+    /// Immutable verification assignment that owns a worker result.
+    pub assignment_path: Option<&'a Path>,
+    /// Authored verification input bound to a worker assignment.
+    pub input_path: Option<&'a Path>,
     /// Exclusive remaining-chapter cursor.
     pub after: Option<&'a str>,
     /// Maximum remaining chapter count in the response.
@@ -194,7 +202,6 @@ pub(crate) enum SemanticDefectType {
 pub(crate) enum AffectedApplicabilityField {
     EffectiveScope,
     NecessaryPathScope,
-    PathScope,
     Declarations,
     Origins,
     Uncertainties,
@@ -216,10 +223,6 @@ struct VerificationInput {
     /// Chapter observations in the worker's current inspection batch.
     #[serde(default)]
     chapters: Vec<ChapterVerificationInput>,
-    /// Whole-map digest observed by the verifier before clean finalization.
-    map_sha256: Option<String>,
-    /// Rendered-output digest observed by the verifier before clean finalization.
-    outputs_sha256: Option<String>,
     /// Optional whole-map finalization request.
     verdict: Option<VerificationVerdict>,
     /// Optional complete list of known semantic omissions.
@@ -237,7 +240,6 @@ struct VerificationInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChapterVerificationInput {
     chapter_id: String,
-    observed_digest: String,
     verdict: ChapterVerdict,
     defects: Vec<SemanticDefect>,
     adjudication: Option<VerdictAdjudication>,
@@ -259,6 +261,37 @@ struct LoadedPreparation {
     map: CompleteMap,
     /// Semantic digests populated when the caller requests eager loading.
     chapter_digests: BTreeMap<String, String>,
+}
+
+/// Digest and scope authority frozen by one verification leaf assignment.
+enum VerificationAssignmentBinding {
+    /// Binds a shard to one map digest and category-scoped chapter digests.
+    Shard {
+        map_sha256: String,
+        mode: VerificationShardMode,
+        category_ids: BTreeSet<String>,
+        target_digests: BTreeMap<String, String>,
+    },
+    /// Binds a finalizer to one whole-map digest.
+    Finalizer { map_sha256: String },
+}
+
+/// Identity fields shared by persisted shard and finalizer assignments.
+struct VerificationAssignmentIdentity<'a> {
+    schema_version: u32,
+    preparation_state: &'a str,
+    generation_id: &'a str,
+    map_path: &'a str,
+    draft_input_path: &'a str,
+}
+
+impl VerificationAssignmentBinding {
+    /// Returns the whole-map digest frozen by either assignment kind.
+    fn map_sha256(&self) -> &str {
+        match self {
+            Self::Shard { map_sha256, .. } | Self::Finalizer { map_sha256 } => map_sha256,
+        }
+    }
 }
 
 /// Reuses the file-level comparison for every chapter from one focus file.
@@ -372,6 +405,14 @@ fn update_verification_inner(
     held_operation: Option<&OperationLock>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    if !matches!(&operation, VerificationOperation::Record(_))
+        && (options.assignment_path.is_some() || options.input_path.is_some())
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Only record verification accepts an assignment or input path",
+        ));
+    }
     // `Record` retains levels one through three while it computes and opens the
     // verification transaction last, allowing parallel precomputation while the
     // fourth lock serializes durable merges. `Reset` deliberately takes level
@@ -427,6 +468,13 @@ fn update_verification_inner(
     })?;
     let _map = ResourceLock::open(&canonical_map, LockMode::Shared, clock)?;
     let loaded = load_preparation(&session, &canonical_map, clock, ChapterDigestLoading::Eager)?;
+    let assignment = match &operation {
+        VerificationOperation::Record(_) => {
+            resolve_verification_assignment(&session, &generation_id, &loaded, &options)?
+        }
+        VerificationOperation::Status => None,
+        VerificationOperation::Reset => unreachable!("reset returns before loading the map"),
+    };
     let expected_map = canonical_required_path(&session.join("focus-area-map.json"))?;
     if loaded.map_path != expected_map {
         return Err(fail(
@@ -467,6 +515,7 @@ fn update_verification_inner(
                 outputs_sha256.as_deref(),
                 rendered_outputs_match,
                 &input,
+                assignment.as_ref(),
             )?;
             let response = status_value(
                 &generation_id,
@@ -528,6 +577,8 @@ fn finalizer_status_inner(
         VerificationOptions {
             map_path,
             generation_id: Some(generation_id),
+            assignment_path: None,
+            input_path: None,
             after: None,
             limit: NonZeroUsize::MIN,
         },
@@ -1370,7 +1421,18 @@ fn record_verification(
     outputs_sha256: Option<&str>,
     outputs_match: bool,
     input: &[u8],
+    assignment: Option<&VerificationAssignmentBinding>,
 ) -> Result<ScopeVerification, AppError> {
+    if let Some(assignment) = assignment
+        && !assignment
+            .map_sha256()
+            .eq_ignore_ascii_case(&loaded.map_sha256)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification assignment belongs to another map digest",
+        ));
+    }
     let input: VerificationInput = serde_json::from_slice(input).map_err(|error| {
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
@@ -1378,7 +1440,31 @@ fn record_verification(
             error,
         )
     })?;
+    if let Some(VerificationAssignmentBinding::Shard {
+        mode: VerificationShardMode::CategoryShard,
+        ..
+    }) = assignment
+    {
+        if input.omissions.is_some() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Shard verification cannot replace scope verification omissions",
+            ));
+        }
+        if input.verdict == Some(VerificationVerdict::Clean) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Shard verification cannot finalize a clean verdict",
+            ));
+        }
+    }
     let mut input_ids = BTreeSet::new();
+    let chapter_categories: BTreeMap<_, _> = loaded
+        .map
+        .inspection_chapters()
+        .iter()
+        .map(|chapter| (chapter.id.as_str(), chapter.category_id.as_str()))
+        .collect();
     for chapter in &input.chapters {
         if !loaded.chapter_digests.contains_key(&chapter.chapter_id) {
             return Err(fail(
@@ -1392,23 +1478,44 @@ fn record_verification(
                 format!("Duplicate chapterId '{}'", chapter.chapter_id),
             ));
         }
-        let current_digest = loaded
-            .chapter_digests
-            .get(&chapter.chapter_id)
-            .ok_or_else(|| {
-                fail(
+        match assignment {
+            Some(VerificationAssignmentBinding::Shard {
+                mode,
+                category_ids,
+                target_digests,
+                ..
+            }) => {
+                let category_id = chapter_categories
+                    .get(chapter.chapter_id.as_str())
+                    .expect("chapter identifiers were checked above");
+                if !category_ids.contains(*category_id) {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        format!(
+                            "Chapter '{}' is outside the verification assignment categories",
+                            chapter.chapter_id
+                        ),
+                    ));
+                }
+                if *mode == VerificationShardMode::CategoryShard
+                    && !target_digests.contains_key(&chapter.chapter_id)
+                {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        format!(
+                            "Chapter '{}' is outside the verification assignment target chapters",
+                            chapter.chapter_id
+                        ),
+                    ));
+                }
+            }
+            Some(VerificationAssignmentBinding::Finalizer { .. }) => {
+                return Err(fail(
                     ss_ai_runtime::ErrorKind::InvalidInput,
-                    format!("Unknown chapterId '{}'", chapter.chapter_id),
-                )
-            })?;
-        if chapter.observed_digest != *current_digest {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::StaleGeneration,
-                format!(
-                    "Observed digest is stale for chapter '{}'",
-                    chapter.chapter_id
-                ),
-            ));
+                    "Finalizer verification cannot record chapter observations",
+                ));
+            }
+            None => {}
         }
     }
     let mut records: BTreeMap<_, _> = if let Some(existing) = existing {
@@ -1446,12 +1553,34 @@ fn record_verification(
     }
     for chapter in input.chapters {
         validate_verification_input(&chapter)?;
-        let key = (chapter.chapter_id.clone(), chapter.observed_digest.clone());
+        let current_digest = loaded
+            .chapter_digests
+            .get(&chapter.chapter_id)
+            .expect("chapter identifiers were checked above")
+            .clone();
+        if let Some(VerificationAssignmentBinding::Shard { target_digests, .. }) = assignment
+            && let Some(expected_digest) = target_digests.get(&chapter.chapter_id)
+            && !expected_digest.eq_ignore_ascii_case(&current_digest)
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::StaleGeneration,
+                "Verification assignment chapter digest is stale",
+            ));
+        }
+        let observed_digest = assignment
+            .and_then(|assignment| match assignment {
+                VerificationAssignmentBinding::Shard { target_digests, .. } => {
+                    target_digests.get(&chapter.chapter_id)
+                }
+                VerificationAssignmentBinding::Finalizer { .. } => None,
+            })
+            .map_or_else(|| current_digest.clone(), Clone::clone);
+        let key = (chapter.chapter_id.clone(), observed_digest.clone());
         let record = records
             .entry(key)
             .or_insert_with(|| ChapterVerificationRecord {
                 chapter_id: chapter.chapter_id.clone(),
-                observed_digest: chapter.observed_digest.clone(),
+                observed_digest,
                 observations: Vec::new(),
             });
         append_observation(record, chapter)?;
@@ -1544,33 +1673,11 @@ fn record_verification(
             "Explicit final verdict must be clean or needsRepair",
         ));
     }
-    if input
-        .outputs_sha256
-        .as_deref()
-        .is_some_and(|observed| outputs_sha256 != Some(observed))
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification outputsSha256 must match the inspected rendered outputs",
-        ));
-    }
     if input.verdict == Some(VerificationVerdict::Clean) {
-        if input.map_sha256.as_deref() != Some(loaded.map_sha256.as_str()) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Clean scope verification mapSha256 must match the inspected map",
-            ));
-        }
         if outputs_sha256.is_none() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Rendered focus-area outputs are missing",
-            ));
-        }
-        if input.outputs_sha256.as_deref() != outputs_sha256 {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Clean scope verification outputsSha256 must match the inspected rendered outputs",
             ));
         }
         if !outputs_match {
@@ -2110,6 +2217,315 @@ fn resolve_generation_id(session: &Path, expected: Option<&str>) -> Result<Strin
     Ok(actual)
 }
 
+/// Resolves the immutable assignment that owns an authored verification result.
+fn resolve_verification_assignment(
+    session: &Path,
+    generation_id: &str,
+    loaded: &LoadedPreparation,
+    options: &VerificationOptions<'_>,
+) -> Result<Option<VerificationAssignmentBinding>, AppError> {
+    if let Some(assignment_path) = options.assignment_path {
+        return load_verification_assignment(
+            session,
+            generation_id,
+            loaded,
+            options.input_path,
+            assignment_path,
+        )
+        .map(Some);
+    }
+
+    let Some(input_path) = options.input_path else {
+        return if has_verification_assignments(session)? {
+            Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Scope verification record requires a matching verification assignment",
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    let input_path = canonical_required_path(input_path)?;
+    let leaf_assignments = session.join("leaf-assignments");
+    if let Some(file_stem) = input_path.file_stem() {
+        let candidate =
+            leaf_assignments.join(format!("{}.assignment.json", file_stem.to_string_lossy()));
+        if candidate.try_exists().map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot inspect verification assignment",
+                error,
+            )
+        })? {
+            let bytes = fs::read(&candidate).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot read verification assignment",
+                    error,
+                )
+            })?;
+            let draft_input_path = verification_assignment_draft_input(&bytes)?;
+            if canonicalize_existing_path(Path::new(&draft_input_path))?.as_ref()
+                == Some(&input_path)
+            {
+                return load_verification_assignment(
+                    session,
+                    generation_id,
+                    loaded,
+                    Some(&input_path),
+                    &candidate,
+                )
+                .map(Some);
+            }
+        }
+    }
+
+    if leaf_assignments.try_exists().map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot inspect verification assignments",
+            error,
+        )
+    })? {
+        let mut paths = fs::read_dir(&leaf_assignments)
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot enumerate verification assignments",
+                    error,
+                )
+            })?
+            .filter_map(|entry| match entry {
+                Ok(entry) => {
+                    let path = entry.path();
+                    let is_assignment = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with("scope-verification-")
+                                && name.ends_with(".assignment.json")
+                        });
+                    is_assignment.then_some(Ok(path))
+                }
+                Err(error) => Some(Err(error)),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot enumerate verification assignments",
+                    error,
+                )
+            })?;
+        paths.sort();
+        for assignment_path in paths {
+            let bytes = fs::read(&assignment_path).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Cannot read verification assignment",
+                    error,
+                )
+            })?;
+            let draft_input_path = verification_assignment_draft_input(&bytes)?;
+            if canonicalize_existing_path(Path::new(&draft_input_path))?.as_ref()
+                == Some(&input_path)
+            {
+                return load_verification_assignment(
+                    session,
+                    generation_id,
+                    loaded,
+                    Some(&input_path),
+                    &assignment_path,
+                )
+                .map(Some);
+            }
+        }
+    }
+
+    if has_verification_assignments(session)? {
+        Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification record requires a matching verification assignment",
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Parses, contains, and identity-binds one verification assignment.
+fn load_verification_assignment(
+    session: &Path,
+    generation_id: &str,
+    loaded: &LoadedPreparation,
+    input_path: Option<&Path>,
+    assignment_path: &Path,
+) -> Result<VerificationAssignmentBinding, AppError> {
+    let assignment_path = canonical_required_path(assignment_path)?;
+    let leaf_assignments = canonical_required_path(&session.join("leaf-assignments"))?;
+    if !assignment_path.starts_with(leaf_assignments) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Verification assignment must reside in preparation leaf assignments",
+        ));
+    }
+    let bytes = fs::read(&assignment_path).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot read verification assignment",
+            error,
+        )
+    })?;
+    let input_path = input_path.map(canonical_required_path).transpose()?;
+
+    match serde_json::from_slice::<ScopeVerificationShardAssignment>(&bytes) {
+        Ok(assignment) => {
+            validate_verification_assignment_identity(
+                session,
+                generation_id,
+                loaded,
+                input_path.as_deref(),
+                &VerificationAssignmentIdentity {
+                    schema_version: assignment.schema_version,
+                    preparation_state: &assignment.preparation_state,
+                    generation_id: &assignment.generation_id,
+                    map_path: &assignment.map_path,
+                    draft_input_path: &assignment.draft_input_path,
+                },
+            )?;
+            let mut target_digests = BTreeMap::new();
+            for target in assignment.target_chapters {
+                if target_digests
+                    .insert(target.chapter_id, target.expected_digest)
+                    .is_some()
+                {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Verification assignment contains duplicate target chapter IDs",
+                    ));
+                }
+            }
+            Ok(VerificationAssignmentBinding::Shard {
+                map_sha256: assignment.map_sha256,
+                mode: assignment.mode,
+                category_ids: assignment.category_ids.into_iter().collect(),
+                target_digests,
+            })
+        }
+        Err(_) => {
+            let assignment = serde_json::from_slice::<ScopeVerificationFinalizerAssignment>(&bytes)
+                .map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid scope verification assignment",
+                        error,
+                    )
+                })?;
+            validate_verification_assignment_identity(
+                session,
+                generation_id,
+                loaded,
+                input_path.as_deref(),
+                &VerificationAssignmentIdentity {
+                    schema_version: assignment.schema_version,
+                    preparation_state: &assignment.preparation_state,
+                    generation_id: &assignment.generation_id,
+                    map_path: &assignment.map_path,
+                    draft_input_path: &assignment.draft_input_path,
+                },
+            )?;
+            Ok(VerificationAssignmentBinding::Finalizer {
+                map_sha256: assignment.map_sha256,
+            })
+        }
+    }
+}
+
+/// Validates immutable identity fields shared by both verification assignments.
+fn validate_verification_assignment_identity(
+    session: &Path,
+    generation_id: &str,
+    loaded: &LoadedPreparation,
+    input_path: Option<&Path>,
+    identity: &VerificationAssignmentIdentity<'_>,
+) -> Result<(), AppError> {
+    // Verification assignment producers and consumers share one leaf schema version.
+    if identity.schema_version != SCHEMA_VERSION {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Unsupported scope verification assignment schema version",
+        ));
+    }
+    if canonical_required_path(Path::new(identity.preparation_state))? != session
+        || canonical_required_path(Path::new(identity.map_path))? != loaded.map_path
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification assignment identity does not match preparation state",
+        ));
+    }
+    if identity.generation_id != generation_id {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleGeneration,
+            "Scope verification assignment belongs to another generation",
+        ));
+    }
+    if let Some(input_path) = input_path
+        && canonical_required_path(Path::new(identity.draft_input_path))? != input_path
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Scope verification input does not match the assignment draft path",
+        ));
+    }
+    Ok(())
+}
+
+/// Extracts a draft path without accepting an assignment outside either schema.
+fn verification_assignment_draft_input(bytes: &[u8]) -> Result<String, AppError> {
+    if let Ok(assignment) = serde_json::from_slice::<ScopeVerificationShardAssignment>(bytes) {
+        return Ok(assignment.draft_input_path);
+    }
+    if let Ok(assignment) = serde_json::from_slice::<ScopeVerificationFinalizerAssignment>(bytes) {
+        return Ok(assignment.draft_input_path);
+    }
+    Err(fail(
+        ss_ai_runtime::ErrorKind::InvalidInput,
+        "Invalid scope verification assignment",
+    ))
+}
+
+/// Reports whether this generation has entered assignment-backed verification.
+fn has_verification_assignments(session: &Path) -> Result<bool, AppError> {
+    if session.join("scope-verification-attempts.json").exists() {
+        return Ok(true);
+    }
+    let leaf_assignments = session.join("leaf-assignments");
+    if !leaf_assignments.exists() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(&leaf_assignments).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Cannot enumerate verification assignments",
+            error,
+        )
+    })? {
+        let entry = entry.map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Cannot enumerate verification assignments",
+                error,
+            )
+        })?;
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with("scope-verification-") && name.ends_with(".assignment.json")
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn canonical_required_path(path: &Path) -> Result<PathBuf, AppError> {
     fs::canonicalize(path).map_err(|error| {
         caused_by(
@@ -2119,6 +2535,20 @@ fn canonical_required_path(path: &Path) -> Result<PathBuf, AppError> {
         )
         .into()
     })
+}
+
+/// Canonicalizes an existing assignment draft while allowing absent drafts.
+fn canonicalize_existing_path(path: &Path) -> Result<Option<PathBuf>, AppError> {
+    match fs::canonicalize(path) {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Cannot resolve {}", path.display()),
+            error,
+        )
+        .into()),
+    }
 }
 
 fn path_text(path: &Path) -> Result<String, AppError> {

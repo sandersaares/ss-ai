@@ -28,8 +28,8 @@ use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
-    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, FocusAreaBatchVerdict,
-    GroupedConclusions, Note, SourceSide,
+    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis,
+    FocusAreaBatchVerdictInput, GroupedConclusions, Note, SourceSide,
 };
 
 /// Named-input command hierarchy used by the installed skills.
@@ -1503,7 +1503,7 @@ fn work(
                 batch_id,
                 attempt_id,
                 assignment_digest,
-                verdict: parse_json_path::<FocusAreaBatchVerdict>(&verdict_path).map_err(
+                verdict: parse_json_path::<FocusAreaBatchVerdictInput>(&verdict_path).map_err(
                     |error| {
                         crate::error::caused_by(
                             ss_ai_runtime::ErrorKind::InvalidInput,

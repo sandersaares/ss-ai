@@ -91,7 +91,10 @@ comparison also takes the shared artifact lock in publication order.
 Verification records append digest-bound chapter observations transactionally.
 The latest observation is effective, and opposite verdicts require explicit
 adjudication. Target chapter digests bind incremental shards while rendered
-comparison remains category-wide.
+comparison remains category-wide. Record resolves assignment authority after
+loading the coherent map and before opening the verification transaction, so
+assignment bytes use the existing shared lock hierarchy and cannot weaken the
+verification file's append transaction.
 The publication verifier trusts the committed assembly digest and checks the
 schema version, active generation, clean verdict, and map digest without
 rehashing or re-rendering immutable assembly outputs. Publication rehashes the
@@ -514,13 +517,11 @@ edit to those exact digests, source-root authority, target repository, and
 target file. A worker that applies learning receives the plan path and cannot
 derive authority from conversation-local edits.
 
-`workflow_input` implements `validate-workflow-input` for merge
-adjudication, comment authorship, freshness selection, proactor handoff and
-user gates, and repository scheduling. Each kind loads a separate
-`deny_unknown_fields` type and verifies references, hashes, snapshot or cycle
-identity, uniqueness, and role-specific bounds before returning a compact
-validation receipt. Command docs remain the user-facing argument surface;
-skills do not reproduce these validators with ad hoc JSON projection.
+Each deterministic consumer validates the LLM-authored input it actually
+accepts. Typed records use `deny_unknown_fields`, derive trusted identities and
+digests from immutable inputs, and verify references, uniqueness, and role
+boundaries before mutation. Command docs remain the user-facing argument
+surface; skills do not reproduce these checks with ad hoc JSON projection.
 
 ## Implementation topics
 

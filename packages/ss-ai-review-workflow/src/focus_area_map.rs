@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::focus_area_expansion::{Expansion, ReferenceContextLink, same_reference_uri};
 use crate::focus_area_generation;
 use crate::focus_area_leaf;
-use crate::focus_area_skeleton::{FocusAreaSkeleton, governing_spans};
+use crate::focus_area_skeleton::{FocusAreaSkeleton, SkeletonChapter, governing_spans};
 use crate::focus_area_source::{SourceSnapshot, Span, decode_text, source_path};
 use crate::workflow_plan::parse_json;
 
@@ -78,8 +78,6 @@ pub(crate) struct BoundaryAdjustment {
     pub(crate) reason: String,
     /// Skeleton chapter identities replaced by this adjusted content.
     pub(crate) assigned_chapter_ids: Vec<String>,
-    /// Exact adjusted range emitted by the worker.
-    pub(crate) content_span: Span,
 }
 
 /// One agent-authored alternative rather than an inferred intersection.
@@ -89,8 +87,6 @@ pub(crate) struct Applicability {
     pub(crate) effective_scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) necessary_path_scope: Option<PathScope>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) path_scope: Option<PathScope>,
     pub(crate) declarations: Vec<Span>,
     pub(crate) origins: Vec<String>,
     pub(crate) uncertainties: Vec<Uncertainty>,
@@ -99,11 +95,95 @@ pub(crate) struct Applicability {
 impl Applicability {
     /// Returns the conservative path restriction used before semantic assessment.
     pub(crate) fn effective_necessary_path_scope(&self) -> Option<&PathScope> {
-        self.necessary_path_scope
-            .as_ref()
-            .or(self.path_scope.as_ref())
+        self.necessary_path_scope.as_ref()
     }
+}
 
+/// Agent-authored map input before deterministic schema stamping and derivation.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MapDraft {
+    pub(crate) categories: Vec<Category>,
+    pub(crate) chapters: Vec<ChapterDraft>,
+}
+
+/// Agent-authored chapter whose unchanged span can be omitted.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ChapterDraft {
+    pub(crate) id: String,
+    pub(crate) category_id: String,
+    #[serde(default)]
+    pub(crate) content: Option<Span>,
+    #[serde(default, deserialize_with = "deserialize_optional_sources")]
+    pub(crate) sources: Vec<Span>,
+    pub(crate) applicability: Vec<Applicability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) boundary_adjustment: Option<BoundaryAdjustment>,
+}
+
+/// Deserializes one strict categorization draft.
+pub(crate) fn parse_map_draft(bytes: &[u8]) -> Result<MapDraft, AppError> {
+    serde_json::from_slice(bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid focus-area map draft",
+            error,
+        )
+        .into()
+    })
+}
+
+/// Stamps persisted metadata and derives unchanged chapter spans.
+fn map_from_draft(draft: MapDraft, skeleton: Option<&FocusAreaSkeleton>) -> Result<Map, AppError> {
+    let chapters = draft
+        .chapters
+        .into_iter()
+        .map(|chapter| {
+                let content = match (chapter.content, &chapter.boundary_adjustment) {
+                    (Some(content), Some(_) | None) => content,
+                    (None, Some(_)) => {
+                        return Err(invalid(format!(
+                            "chapters[{}].content: adjusted chapters must provide content",
+                            chapter.id
+                        )));
+                    }
+                    (None, None) => skeleton
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "chapters[{}].content: unchanged chapter content requires skeleton authority",
+                                chapter.id
+                            ))
+                        })?
+                        .chapters
+                        .iter()
+                        .find(|candidate| candidate.chapter_id == chapter.id)
+                        .map(|candidate| candidate.content_span.clone())
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "chapters[{}].content: chapter is not present in the authoritative skeleton",
+                                chapter.id
+                            ))
+                        })?,
+                };
+                Ok(Chapter {
+                    id: chapter.id,
+                    category_id: chapter.category_id,
+                    content,
+                    sources: chapter.sources,
+                    applicability: chapter.applicability,
+                    boundary_adjustment: chapter.boundary_adjustment,
+                })
+            })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok(Map {
+        schema_version: 3,
+        categories: draft.categories,
+        chapters,
+    })
+}
+
+impl Applicability {
     /// Reports whether uncertainty invalidates the path pre-filter itself.
     pub(crate) fn path_filter_is_uncertain(&self) -> bool {
         // Applicability uncertainty has no machine-readable category. Treating
@@ -314,14 +394,25 @@ impl ValidatedMap {
         complete: bool,
         skeleton: Option<&FocusAreaSkeleton>,
     ) -> Result<Self, AppError> {
-        let mut map: Map = serde_json::from_value(value).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Invalid focus-area map",
-                error,
-            )
-        })?;
-        if map.schema_version != 2
+        let mut map = if value.get("schemaVersion").is_none() {
+            let draft: MapDraft = serde_json::from_value(value).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid focus-area map draft",
+                    error,
+                )
+            })?;
+            map_from_draft(draft, skeleton)?
+        } else {
+            serde_json::from_value::<Map>(value).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid focus-area map",
+                    error,
+                )
+            })?
+        };
+        if map.schema_version != 3
             || map.categories.is_empty() != map.chapters.is_empty()
             || map.categories.is_empty() && (!complete || raw_has_nonblank_lines(sources))
         {
@@ -371,7 +462,6 @@ impl ValidatedMap {
             if let Some(adjustment) = &chapter.boundary_adjustment
                 && (adjustment.reason.trim().is_empty()
                     || adjustment.assigned_chapter_ids.is_empty()
-                    || adjustment.content_span != chapter.content
                     || adjustment
                         .assigned_chapter_ids
                         .iter()
@@ -413,21 +503,6 @@ impl ValidatedMap {
                         ss_ai_runtime::ErrorKind::InvalidInput,
                         "Invalid applicability prose",
                     ));
-                }
-                if let Some(scope) = context.path_scope.clone() {
-                    validate_path_scope(&scope)?;
-                    if context
-                        .necessary_path_scope
-                        .as_ref()
-                        .is_some_and(|necessary| necessary != &scope)
-                        || !context.uncertainties.is_empty()
-                    {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Path-only scope requires an identical necessary scope and no uncertainty",
-                        ));
-                    }
-                    context.necessary_path_scope = Some(scope);
                 }
                 if let Some(scope) = &context.necessary_path_scope {
                     validate_path_scope(scope)?;
@@ -862,7 +937,7 @@ impl CompleteMap {
             }
             let content = normalize_newlines(&format!("{}\n", sections.join("\n\n")));
             let metadata = json!({"schemaVersion": 2, "contentSha256": bytes_hash(content.as_bytes()),
-                "map": {"schemaVersion": 2, "categories": [self.0.value["categories"][index].clone()], "chapters": chapter_values}});
+                "map": {"schemaVersion": 3, "categories": [self.0.value["categories"][index].clone()], "chapters": chapter_values}});
             let encoded = base64(powershell_json(&metadata)?.as_bytes());
             let path = format!("focus-areas/focus-{}.md", category.id);
             documents.insert(
@@ -1160,7 +1235,7 @@ pub(crate) fn validate_applicability_map(value: &Value) -> Result<(), AppError> 
             error,
         )
     })?;
-    if map.schema_version != 2 || map.categories.len() != 1 || map.chapters.is_empty() {
+    if map.schema_version != 3 || map.categories.len() != 1 || map.chapters.is_empty() {
         return Err(invalid("Invalid embedded applicability map"));
     }
     let category = &map.categories[0];
@@ -1211,19 +1286,6 @@ pub(crate) fn validate_applicability_map(value: &Value) -> Result<(), AppError> 
     }
     for chapter in &map.chapters {
         for context in &chapter.applicability {
-            if let Some(scope) = &context.path_scope {
-                validate_path_scope(scope)?;
-                if context
-                    .necessary_path_scope
-                    .as_ref()
-                    .is_some_and(|necessary| necessary != scope)
-                    || !context.uncertainties.is_empty()
-                {
-                    return Err(invalid(
-                        "Path-only scope requires an identical necessary scope and no uncertainty",
-                    ));
-                }
-            }
             if let Some(scope) = &context.necessary_path_scope {
                 validate_path_scope(scope)?;
             }
@@ -1491,16 +1553,35 @@ pub fn validate(
     result
 }
 
-/// Validates a map while its caller retains the active generation operation lock.
-pub(crate) fn validate_locked(
-    operation: &focus_area_generation::OperationLock,
+/// Validates a categorization draft against one exact assignment's chapter spans.
+pub(crate) fn validate_categorization_draft(
     session: &Path,
     map_path: &Path,
+    chapters: &[(String, Span)],
     clock: &dyn Clock,
     complete: bool,
 ) -> Result<Value, AppError> {
-    let skeleton = active_skeleton_for_operation(operation, session, clock)?;
-    validate_inner(session, map_path, clock, complete, skeleton.as_ref())
+    let skeleton = FocusAreaSkeleton {
+        schema_version: 1,
+        generation_id: String::new(),
+        preparation_state: session.to_string_lossy().into_owned(),
+        chapters: chapters
+            .iter()
+            .map(|(chapter_id, content_span)| SkeletonChapter {
+                chapter_id: chapter_id.clone(),
+                content_span: content_span.clone(),
+                canonical_sources: None,
+                requires_explicit_source_mapping: false,
+                frontmatter_span: None,
+                structural_preamble_span: None,
+                extracted_apply_to_globs: Vec::new(),
+                necessary_path_scope_candidate: None,
+                known_reference_alternatives: Vec::new(),
+                expanded_only: false,
+            })
+            .collect(),
+    };
+    validate_inner(session, map_path, clock, complete, Some(&skeleton))
 }
 
 fn validate_inner(
@@ -1568,7 +1649,7 @@ pub fn update(
     let mut document = if let Some(bytes) = transaction.read_bytes()? {
         ValidatedMap::parse_with_skeleton(&bytes, &sources, empty, existing_skeleton)?.value
     } else {
-        json!({"schemaVersion": 2, "categories": [], "chapters": []})
+        json!({"schemaVersion": 3, "categories": [], "chapters": []})
     };
     match operation {
         MapOperation::Empty => {
@@ -1600,7 +1681,7 @@ pub fn update(
                     "Cannot record an empty focus-area map while raw guidance remains",
                 ));
             }
-            document = json!({"schemaVersion": 2, "categories": [], "chapters": []});
+            document = json!({"schemaVersion": 3, "categories": [], "chapters": []});
         }
         MapOperation::Append(bytes) => {
             let incoming =
@@ -1615,7 +1696,10 @@ pub fn update(
             // A replacement contribution may contain only one member of an
             // existing split range. Validate the combined repair atomically
             // below, where every assigned skeleton range is available.
-            let incoming = ValidatedMap::parse_with_skeleton(&bytes, &sources, false, None)?.value;
+            let mut incoming: Value = parse_json(decode_text(&bytes)?.as_bytes())?;
+            resolve_repair_content(&mut incoming, &document, skeleton.as_ref())?;
+            let incoming =
+                ValidatedMap::from_value_with_skeleton(incoming, &sources, false, None)?.value;
             validate_removable_chapter_ids(
                 &incoming,
                 &remove_chapter_ids,
@@ -1655,6 +1739,68 @@ pub fn update(
     transaction.write_bytes(powershell_json(&validated.value)?.as_bytes())?;
     drop(active_operation);
     Ok(result)
+}
+
+/// Supplies authoritative spans for unchanged chapters in a repair draft.
+fn resolve_repair_content(
+    incoming: &mut Value,
+    existing: &Value,
+    skeleton: Option<&FocusAreaSkeleton>,
+) -> Result<(), AppError> {
+    let Some(chapters) = incoming
+        .as_object_mut()
+        .and_then(|object| object.get_mut("chapters"))
+        .and_then(Value::as_array_mut)
+    else {
+        return Ok(());
+    };
+    for chapter in chapters {
+        let Some(object) = chapter.as_object_mut() else {
+            continue;
+        };
+        if object.contains_key("content")
+            || object
+                .get("boundaryAdjustment")
+                .is_some_and(|value| !value.is_null())
+        {
+            continue;
+        }
+        let Some(chapter_id) = object.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let authoritative = skeleton
+            .and_then(|value| {
+                value
+                    .chapters
+                    .iter()
+                    .find(|chapter| chapter.chapter_id == chapter_id)
+            })
+            .map(|chapter| serde_json::to_value(&chapter.content_span))
+            .transpose()
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Cannot resolve unchanged repair chapter",
+                    error,
+                )
+            })?
+            .or_else(|| {
+                existing
+                    .get("chapters")
+                    .and_then(Value::as_array)
+                    .and_then(|chapters| {
+                        chapters.iter().find(|existing| {
+                            existing.get("id").and_then(Value::as_str) == Some(chapter_id)
+                        })
+                    })
+                    .and_then(|chapter| chapter.get("content"))
+                    .cloned()
+            });
+        if let Some(content) = authoritative {
+            object.insert("content".to_owned(), content);
+        }
+    }
+    Ok(())
 }
 
 /// Retains the active generation lock and optional skeleton for map authoring.
@@ -2311,11 +2457,10 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
         let raw_span = |start, end| json!({"root":"instruction-set-raw","path":"guide.md","startLine":start,"endLine":end});
         let source_span = |start, end| json!({"root":"instruction-set-source","path":"guide.md","startLine":start,"endLine":end});
-        let map = json!({"schemaVersion":2,"categories":[{"id":"scripts","title":"Scripts"}],
+        let map = json!({"schemaVersion":3,"categories":[{"id":"scripts","title":"Scripts"}],
                 "chapters":[{"id":"rule","categoryId":"scripts","content":raw_span(3,4),
                     "sources":[source_span(3,4)],"applicability":[{"effectiveScope":"Scripts",
                         "necessaryPathScope":{"base":".","include":["**/*.ps1"]},
-                        "pathScope":{"base":".","include":["**/*.ps1"]},
                         "declarations":[],"origins":[],"uncertainties":[]}]}]});
         (SourceSnapshot::from_files(files), map)
     }
@@ -2380,13 +2525,12 @@ mod tests {
                 }],
                 "boundaryAdjustment": {
                     "reason": "Split the semantic scopes.",
-                    "assignedChapterIds": ["guide-rule"],
-                    "contentSpan": raw_span(start, end)
+                    "assignedChapterIds": ["guide-rule"]
                 }
             })
         };
         let original = json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "categories": [{"id":"rules","title":"Rules"}],
             "chapters": [{
                 "id":"guide-rule",
@@ -2421,7 +2565,7 @@ mod tests {
         let mut repaired = original;
         remove_chapters(&mut repaired, &["guide-rule".to_owned()]).unwrap();
         let incoming = json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "categories": [{"id":"rules","title":"Rules"}],
             "chapters": [
                 chapter("guide-rule-heading", 1, 1, "Heading"),
@@ -2435,7 +2579,7 @@ mod tests {
             .unwrap();
 
         let partial = json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "categories": [{"id":"rules","title":"Rules"}],
             "chapters": [chapter("guide-rule-body", 2, 4, "Repaired body")]
         });
@@ -2448,7 +2592,7 @@ mod tests {
         assert_eq!(validated.map.chapters.len(), 2);
 
         let invalid = json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "categories": [{"id":"rules","title":"Rules"}],
             "chapters": [chapter("guide-rule-body", 2, 3, "Still incomplete")]
         });
@@ -2475,17 +2619,19 @@ mod tests {
     }
 
     #[test]
-    fn omitted_necessary_path_scope_defaults_from_path_scope() {
+    fn omitted_necessary_path_scope_is_allowed_but_legacy_path_scope_is_rejected() {
         let (sources, mut value) = fixture();
         value["chapters"][0]["applicability"][0]
             .as_object_mut()
             .unwrap()
             .remove("necessaryPathScope");
-        let validated = ValidatedMap::from_value(value, &sources, true).unwrap();
-        assert_eq!(
-            validated.value["chapters"][0]["applicability"][0]["necessaryPathScope"],
-            validated.value["chapters"][0]["applicability"][0]["pathScope"]
-        );
+        let validated = ValidatedMap::from_value(value.clone(), &sources, true).unwrap();
+        assert!(validated.value["chapters"][0]["applicability"][0]["necessaryPathScope"].is_null());
+        value["chapters"][0]["applicability"][0]["pathScope"] = json!({
+            "base": ".",
+            "include": ["**/*.rs"]
+        });
+        assert!(ValidatedMap::from_value(value, &sources, true).is_err());
     }
 
     #[test]
@@ -2519,7 +2665,7 @@ mod tests {
         }
         let sources = SourceSnapshot::from_files(files);
         let span = |root, path, end| json!({"root":root,"path":path,"startLine":1,"endLine":end});
-        let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+        let map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
             "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw","guide.md",2),
                 "sources":[span("instruction-set-source","guide.md",2)],"applicability":[{
                     "effectiveScope":"Agent judgment","declarations":[span("instruction-set-raw","scope.md",4)],
@@ -2533,11 +2679,11 @@ mod tests {
     fn rejects_missing_coverage_overlap_and_uncertain_path_exclusions() {
         let (sources, mut value) = fixture();
         value["chapters"][0]["applicability"][0]["declarations"] = json!([]);
-        value["chapters"][0]["applicability"][0]["pathScope"] = Value::Null;
+        value["chapters"][0]["applicability"][0]["necessaryPathScope"] = Value::Null;
         assert!(ValidatedMap::from_value(value.clone(), &sources, false).is_ok());
         assert!(ValidatedMap::from_value(value.clone(), &sources, true).is_ok());
         assert!(CompleteMap::parse_without_expansion(&to_vec(&value).unwrap(), &sources).is_ok());
-        value["chapters"][0]["applicability"][0]["pathScope"] =
+        value["chapters"][0]["applicability"][0]["necessaryPathScope"] =
             json!({"base":".","include":["**/*.ps1"]});
         value["chapters"][0]["applicability"][0]["uncertainties"] = json!([{"reason":"Uncertain","evidence":[{
             "root":"instruction-set-raw","path":"guide.md","startLine":2,"endLine":2
@@ -2555,7 +2701,7 @@ mod tests {
         let (sources, mut value) = fixture();
         let context = &mut value["chapters"][0]["applicability"][0];
         context["declarations"] = json!([]);
-        context["pathScope"] = Value::Null;
+        context["necessaryPathScope"] = Value::Null;
         context["uncertainties"] = json!([{"reason":"Uncertain","evidence":[{
             "root":"instruction-set-raw","path":"guide.md","startLine":1,"endLine":1
         }]}]);
@@ -2608,7 +2754,7 @@ mod tests {
         ]);
         let sources = SourceSnapshot::from_files(files);
         let map = json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"rules","title":"Rules"}],
             "chapters":[{
                 "id":"rule","categoryId":"rules",
@@ -2731,7 +2877,7 @@ mod tests {
                     "content":span("instruction-set-raw"),"sources":[span("instruction-set-source")],
                     "applicability":[{"effectiveScope":"All","declarations":[],"origins":[],"uncertainties":[]}]}));
             }
-            let value = json!({"schemaVersion":2,"categories":categories,"chapters":chapters});
+            let value = json!({"schemaVersion":3,"categories":categories,"chapters":chapters});
             assert!(ValidatedMap::from_value(value.clone(), &sources, false).is_ok());
             assert_eq!(
                 ValidatedMap::from_value(value, &sources, true).is_ok(),
@@ -2800,7 +2946,7 @@ mod tests {
         let alternative = |origins, declaration| {
             json!({
                 "effectiveScope":"Agent-authored judgment","declarations":[declaration],
-                "origins":origins,"uncertainties":[],"pathScope":null
+                "origins":origins,"uncertainties":[],"necessaryPathScope":null
             })
         };
         let parent_origins = json!(["https://example.invalid/parent"]);
@@ -2812,7 +2958,7 @@ mod tests {
             alternative(parent_origins.clone(), first.clone()),
             alternative(parent_origins, second.clone()),
         ];
-        let mut map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+        let mut map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[
             {"id":"parent","categoryId":"rules","content":span("instruction-set-raw","parent.md",1,2),
                 "sources":[span("instruction-set-raw","parent.md",1,2)],"applicability":parent_contexts},
@@ -2878,10 +3024,10 @@ mod tests {
         let applicability = |declarations, uncertainty| {
             json!({
                 "effectiveScope":"Agent judgment","origins":["same/target.md"],
-                "declarations":declarations,"uncertainties":uncertainty,"pathScope":null
+                "declarations":declarations,"uncertainties":uncertainty,"necessaryPathScope":null
             })
         };
-        let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+        let map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"target","categoryId":"rules",
             "content":span("instruction-set-raw","target.md",1,1),
             "sources":[span("instruction-set-raw","target.md",1,1)],
@@ -2925,8 +3071,8 @@ mod tests {
         ]}]});
         let expansion = Expansion::parse(&to_vec(&manifest).unwrap(), &sources, true).unwrap();
         let alternative = json!({"effectiveScope":"Agent judgment","declarations":[],
-            "origins":["https://example.invalid/target"],"uncertainties":[],"pathScope":null});
-        let mut map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+            "origins":["https://example.invalid/target"],"uncertainties":[],"necessaryPathScope":null});
+        let mut map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
             "chapters":[{"id":"target","categoryId":"rules",
                 "content":span("instruction-set-raw","target.md",1),
                 "sources":[span("instruction-set-raw","target.md",1)],
@@ -3002,17 +3148,17 @@ mod tests {
             "declarations":[],
             "origins":[],
             "uncertainties":[],
-            "pathScope":null
+            "necessaryPathScope":null
         });
         let referred = json!({
             "effectiveScope":"Agent workflows.",
             "declarations":[span("instruction-set-source","agent.md",1,1)],
             "origins":[uri],
             "uncertainties":[],
-            "pathScope":null
+            "necessaryPathScope":null
         });
         let mut map = json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"ps","title":"PowerShell"}],
             "chapters":[
                 {
@@ -3044,7 +3190,7 @@ mod tests {
 
         // A chapter partially overlapping the fragment boundary is rejected.
         let partial_overlap_map = json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"ps","title":"PowerShell"}],
             "chapters":[
                 {
@@ -3072,7 +3218,7 @@ mod tests {
         // verify it passes with its genuine direct citation, then replace only that
         // citation with the referring link span on a raw-only copy and assert rejection.
         let mut isolated_map = json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"ps","title":"PowerShell"}],
             "chapters":[
                 {
@@ -3192,7 +3338,7 @@ mod tests {
         .unwrap();
         // Leading boundary blank line in the source citation is permitted.
         let multi_span_map = json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"rules","title":"Rules"}],
             "chapters":[{
                 "id":"split-rule","categoryId":"rules",
@@ -3233,7 +3379,7 @@ mod tests {
         )
         .unwrap();
         let inserted_map = json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"rules","title":"Rules"}],
             "chapters":[
                 {
@@ -3301,14 +3447,14 @@ mod tests {
         let expansion = Expansion::parse(&to_vec(&manifest).unwrap(), &sources, true).unwrap();
         let whole_alt = json!({
             "effectiveScope":"Whole","declarations":[],
-            "origins":["https://example.invalid/guide"],"uncertainties":[],"pathScope":null
+            "origins":["https://example.invalid/guide"],"uncertainties":[],"necessaryPathScope":null
         });
         let section_alt = json!({
             "effectiveScope":"Section","declarations":[],
-            "origins":["https://example.invalid/guide#sec"],"uncertainties":[],"pathScope":null
+            "origins":["https://example.invalid/guide#sec"],"uncertainties":[],"necessaryPathScope":null
         });
         let mut map = json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"rules","title":"Rules"}],
             "chapters":[
                 {

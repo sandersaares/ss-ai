@@ -11,8 +11,8 @@ Use the two shard arguments only when writing a Phase 5 staged decisions plan.
 Omit `--allow-partial-subset` unless the stopped assigned worker intentionally
 published a nonempty valid subset. For non-shard plans, omit all three shard
 arguments. The draft must contain the complete selected plan envelope. A Phase 5
-worker's draft contains `schemaVersion: 1` and `decisions`; every item has a
-trimmed, non-empty `reason` and omits `recordedUtc`.
+worker's shard decision draft contains `decisions`; every item has a trimmed,
+non-empty `reason` and omits `recordedUtc`.
 
 Create or update `DRAFT_PATH` with `create` or `apply_patch`. Never use shell
 file I/O for the draft. If `plan-write` reports validation errors, it leaves

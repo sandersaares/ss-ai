@@ -24,11 +24,14 @@ A delegated review returns a complete file-backed user-gate handoff rather
 than question text alone. The delegate calls
 `ss-ai workflow prepare-proactor-prompt`, which binds the cycle, decision,
 active handoff, and presentation digests while registering one pending
-decision. The primary agent checks active reservation ownership, presents the
-exact finding or document material, links, pull request reminder, question, and
-ordered choices, and calls `ss-ai workflow record-proactor-response`. It relays
-only the returned path and resumes the same review. Consumers deserialize
-these `ss-ai`-written envelopes directly instead of re-validating them.
+decision. The prompt schema binds only the cycle, decision, stage, handoff,
+and presentation identities. The primary agent checks active reservation
+ownership, presents the immutable Markdown file containing the finding or
+document material, links, pull request reminder, question, and any suggested
+options, and calls `ss-ai workflow record-proactor-response`. The command stores
+the nonblank UTF-8 answer verbatim. It relays only the returned path and resumes
+the same review. Consumers deserialize these `ss-ai`-written envelopes directly
+instead of re-validating them.
 
 Loop control belongs to the primary agent, not the selection executable.
 The agent repeats stages 1 through 5 by default and runs only one review under

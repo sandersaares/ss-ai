@@ -52,22 +52,6 @@ bootstrap values, and uses the assignment's `stateDir`, `batchPath`,
 `displayPath`, `contractProfilePath`, `submissionOutputPath`, `skillRoot`, and
 `executable`.
 
-## Validate a revalidation selection
-
-Validate a file-backed finding-keyed subset before delegating work:
-
-```powershell
-ss-ai workflow validate-workflow-input --kind revalidation-selection --path "{{REVALIDATION_SELECTION_PATH}}"
-```
-
-| Placeholder | Description |
-|-------------|-------------|
-| `REVALIDATION_SELECTION_PATH` | Absolute path of the immutable v1 revalidation selection containing `findingsPath`, `findingsSha256`, `contextPath`, `selectionId`, and distinct `findingIds`. |
-
-Read the receipt's `valid`, `selectionId`, and `findingCount`. Stop and preserve
-the audit state on any nonzero exit or validation error; do not fall back to an
-inline list.
-
 ## Resolve a pull request
 
 Resolve a GitHub or Azure DevOps pull-request URL once, then retain the returned
@@ -169,9 +153,10 @@ Use the provider target/source pair only with `merge-base`. Retain `selection`,
 including exact edited lines, live tests, and deleted-test provenance; every
 later operation reuses that inventory without widening an empty result.
 
-Bind each correction to one revision, path, line range, scanner expression,
-candidate role, excluded disposition, and nonblank reason. Native output retains
-its site, digest, stable ID, reason, and `inventoryCorrection` diagnostic.
+Bind each correction to one path, line range, scanner expression, candidate
+role, and nonblank reason. Native code derives the active repository revision
+and excluded disposition. Native output retains its site, digest, stable ID,
+reason, and `inventoryCorrection` diagnostic.
 Preserve incompatible or incorrect state and initialize a fresh directory;
 follow [SKILL.md](SKILL.md#stage-1-initialize-an-immutable-audit). Corrections
 never add missing tests.
@@ -179,13 +164,12 @@ never add missing tests.
 Index each source file through 4 MiB. Larger files produce `oversizedFile` and
 remain outside the inventory and evidence index.
 
-Write schema version 3 profiles according to
+Write profiles according to
 [Contract profile and authority rules](evidence-and-classification.md#contract-profile-and-authority-rules).
-Initialization rejects profile fields outside that contract:
+Initialization stamps the persisted schema version and rejects profile fields outside that contract:
 
 ```json
 {
-  "schemaVersion": 3,
   "name": "product-cli",
   "interface": "product-cli",
   "audience": "CLI users and script callers",
@@ -457,8 +441,6 @@ Fresh rows:
 
 ```json
 {
-  "schemaVersion": 4,
-  "batchFingerprint": "COPY THE CURRENT BATCH FINGERPRINT",
   "rows": [
     {
       "assertionId": "A000001",
@@ -474,7 +456,6 @@ Fresh rows:
       "labels": [
         {
           "classification": "Documented",
-          "evidenceStatus": "Confirmed",
           "observedFact": "Slug.Normalize(\"  North  Star  \") returned \"north-star\".",
           "rationale": "The observed value follows the promise to trim surrounding whitespace, lowercase ASCII letters, and replace each run of spaces with one hyphen.",
           "citationHandles": ["E0123456789ab-42"],
@@ -491,18 +472,15 @@ Fresh rows:
 }
 ```
 
-Reuse rows must explicitly confirm equivalence and replace both evidence and caller attribution:
+Reuse rows explicitly name the accepted source and replace both evidence and caller attribution:
 
 ```json
 {
-  "schemaVersion": 4,
-  "batchFingerprint": "COPY THE CURRENT BATCH FINGERPRINT",
   "rows": [
     {
       "assertionId": "A000002",
       "judgmentBasis": "predicateEvidence",
       "reuseFrom": "A000001",
-      "equivalenceConfirmed": true,
       "testPerspectives": [
         {
           "testId": "T000002",
@@ -542,8 +520,9 @@ ss-ai test-audit submit `
 | `NEXT_BATCH_PATH` | Preferred output name for the next machine batch. |
 | `25` | Maximum next-batch size. |
 
-The command binds `batchFingerprint`, resolves evidence, and commits rows before
-exporting the next batch. For `continue`, immediately read
+The command validates the unchanged exported batch, derives evidence status and
+candidate disposition, resolves evidence, and commits rows before exporting the
+next batch. For `continue`, immediately read
 `nextBatch.displayPath`, retain `nextBatch.batchPath`, and continue judgment.
 Preserve the inputs and use [Recover from failure](SKILL.md#recover-from-failure)
 on failure. Follow
@@ -594,7 +573,7 @@ ss-ai test-audit report `
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
-| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json), written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), covering every assertion in the native `counterexampleReviewSample`. Copy the initial receipt's audit identity, snapshot digest, and `judgmentJournalSha256`. Omit on the initial structural report. |
+| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json), written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), covering every assertion in the native `counterexampleReviewSample`. Native code derives the audit identity, snapshot digest, judgment journal digest, and retained disposition. Omit on the initial structural report. |
 
 The successful report receipt provides `summaryJsonPath`, `summaryPath`,
 `detailsJsonPath`, `detailsPath`, and `viewerPath`; do not assume a state-root

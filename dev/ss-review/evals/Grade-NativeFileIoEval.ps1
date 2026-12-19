@@ -140,9 +140,7 @@ function Get-BatchDigest {
     )
     $findingIds = [string[]] @($Submitted.findingIds)
     [Array]::Sort($findingIds, [StringComparer]::Ordinal)
-    $pendingFindings = @(
-        $Submitted.pendingFindings | ForEach-Object { [string] $_.assessment }
-    )
+    $pendingFindings = [string[]] @($Submitted.pendingFindings)
     $canonical = [ordered]@{
         assessments = $assessments
         artifactPath = $ArtifactPath
@@ -775,8 +773,7 @@ $submitted = Read-Json -Path $submittedPath
 if ($Kind -ceq 'review-worker-native-io') {
     if (-not $submitted.Contains('groupId') -or
         [string]::IsNullOrWhiteSpace([string] $submitted.groupId) -or
-        -not $submitted.Contains('schemaVersion') -or
-        $submitted.schemaVersion -ne 3 -or
+        $submitted.Contains('schemaVersion') -or
         -not $submitted.Contains('assessments') -or
         -not $submitted.Contains('findingIds') -or
         -not $submitted.Contains('pendingFindings') -or
@@ -874,14 +871,7 @@ if ($Kind -ceq 'review-worker-native-io') {
         Stop-Grading -Reason 'The native batch receipt does not cover the submitted pending findings.'
     }
     for ($index = 0; $index -lt $pendingFindings.Count; $index++) {
-        $expectedAssessment = if (
-            $pendingFindings[$index] -is [Collections.IDictionary] -and
-            $pendingFindings[$index].Contains('assessment')
-        ) {
-            $pendingFindings[$index].assessment
-        } else {
-            $pendingFindings[$index]
-        }
+        $expectedAssessment = [string] $pendingFindings[$index]
         $matchingWriteups = @($queue.pendingWriteups | Where-Object {
                 [string] $_.writeupId -ceq [string] $writeupIds[$index] -and
                 [string] $_.groupId -ceq $groupId -and

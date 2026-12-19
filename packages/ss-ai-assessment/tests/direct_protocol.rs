@@ -18,10 +18,10 @@ use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, AssessmentEvidence, AssessmentState, BatchJudgmentItem, BatchJudgmentRequest,
     BatchReadItem, BatchReadRequest, Change, ConclusionGroup, Content, ContextRequest, Disposition,
-    FinalSynthesis, FocusAreaBatchVerdict, FocusAreaBinding, FocusAreaRef, FocusAreaVerdict,
-    FocusAreaViolation, GroupedConclusions, Inventory, Judgment, Note, SelfAuthoredExemption,
-    SelfAuthoredRequest, SelfAuthoredRequestDocument, SelfAuthoredRequestKind, Side, SourceSide,
-    change_id,
+    FinalSynthesis, FocusAreaBatchVerdict, FocusAreaBatchVerdictInput, FocusAreaBinding,
+    FocusAreaRef, FocusAreaVerdict, FocusAreaVerdictInput, FocusAreaViolation, GroupedConclusions,
+    Inventory, Judgment, Note, SelfAuthoredExemption, SelfAuthoredRequest,
+    SelfAuthoredRequestDocument, SelfAuthoredRequestKind, Side, SourceSide, change_id,
 };
 use static_assertions::assert_impl_all;
 
@@ -958,19 +958,10 @@ fn pause_for_focus_checks(change_count: usize, focus_count: usize) -> Assessment
 }
 
 #[test]
-fn focus_areas_progress_in_order_and_reject_stale_snapshot_verdicts() {
+fn focus_areas_progress_in_order_and_derive_authoritative_digests() {
     let mut assessment = pause_for_focus_checks(1, 2);
     assert_eq!(assessment.status(false), "awaitingFocusAreaChecks");
     assert_eq!(assessment.next_focus_area().unwrap().focus_area_id, "f1");
-    assert!(
-        assessment
-            .record_focus_area(
-                focus_verdict("f1", "wrong", Disposition::Insignificant),
-                "policy",
-                "discussion",
-            )
-            .is_err()
-    );
     assert!(
         assessment
             .record_focus_area(
@@ -980,26 +971,25 @@ fn focus_areas_progress_in_order_and_reject_stale_snapshot_verdicts() {
             )
             .is_err()
     );
-    let mut stale = focus_verdict("f1", "d1", Disposition::Insignificant);
-    stale.snapshot_digest = "older-snapshot".into();
-    assert!(
-        assessment
-            .record_focus_area(stale, "policy", "discussion")
-            .is_err()
-    );
     let page = assessment.focus_areas_page(0, 1, true).unwrap();
     assert_eq!(page["items"][0]["focusAreaId"], "f1");
     assert_eq!(page["nextOffset"], 1);
 
     let response = assessment
         .record_focus_area(
-            focus_verdict("f1", "d1", Disposition::Insignificant),
+            focus_verdict("f1", "untrusted", Disposition::Insignificant),
             "policy",
             "discussion",
         )
         .unwrap();
     assert_eq!(response["status"], "awaitingFocusAreaChecks");
     assert_eq!(response["nextFocusAreaId"], "f2");
+    let serialized = serde_json::to_value(&assessment).unwrap();
+    assert_eq!(
+        serialized["focusAreaVerdicts"][0]["snapshotDigest"],
+        "snapshot"
+    );
+    assert_eq!(serialized["focusAreaVerdicts"][0]["focusAreaDigest"], "d1");
 }
 
 #[test]
@@ -1200,10 +1190,10 @@ fn ineligible_focus_area_citation_is_rejected_without_poisoning() {
 #[test]
 fn focus_area_batches_preserve_order_and_short_circuit_immediately() {
     let mut assessment = pause_for_focus_checks(1, 5);
-    let later = FocusAreaBatchVerdict {
+    let later = FocusAreaBatchVerdictInput {
         verdicts: vec![
-            focus_verdict("f5", "d5", Disposition::Significant),
-            focus_verdict("f4", "d4", Disposition::Insignificant),
+            FocusAreaVerdictInput::from(&focus_verdict("f5", "d5", Disposition::Significant)),
+            FocusAreaVerdictInput::from(&focus_verdict("f4", "d4", Disposition::Insignificant)),
         ],
     };
     assert!(
@@ -1212,10 +1202,10 @@ fn focus_area_batches_preserve_order_and_short_circuit_immediately() {
             .is_err()
     );
 
-    let later = FocusAreaBatchVerdict {
+    let later = FocusAreaBatchVerdictInput {
         verdicts: vec![
-            focus_verdict("f4", "d4", Disposition::Insignificant),
-            focus_verdict("f5", "d5", Disposition::Insignificant),
+            FocusAreaVerdictInput::from(&focus_verdict("f4", "d4", Disposition::Insignificant)),
+            FocusAreaVerdictInput::from(&focus_verdict("f5", "d5", Disposition::Insignificant)),
         ],
     };
     assessment

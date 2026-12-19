@@ -788,9 +788,9 @@ in `isValid`; repeat `--reviewer-id` for the expected reviewers. Add
 `--fail-on-invalid` to make an invalid result exit nonzero. The report is
 emitted on standard output; without that switch, an invalid report leaves the
 exit status successful.
-`ss-ai workflow validate-overview --path "{{OVERVIEW_PATH}}"` checks the
-overview structure; `--context-path` also checks its pull request link against
-the capture.
+The publication path validates overview text when it freezes the publication
+snapshot, rejecting empty, placeholder-bearing, or private-path content without
+requiring a fixed heading layout.
 
 `ss-ai workflow prepare-markdown` validates and renders an artifact or approved
 finding set supplied with `--path`, writing to `--output-directory`. Repeat
@@ -823,17 +823,16 @@ absolute and bound values.
 
 `workflow prepare-proactor-handoff` derives identity from a confirmed selection
 journal instead of accepting independently supplied repository, target, tenant,
-or session values. `workflow prepare-proactor-prompt` registers one pending
-decision in `proactor-decisions/state.json`; `workflow record-proactor-response`
+or session values. `workflow prepare-proactor-prompt` registers one pending decision in
+`proactor-decisions/state.json`; `workflow record-proactor-response`
 validates and consumes the exact pending prompt and presentation. State schema
 version 2 retains every consumed prompt identifier and rejects older prompts
 after later decisions have consumed them. A retained sibling lock serializes
-each state transition. Commands return schema-version-1 schedule, handoff,
-prompt, and response envelopes and digests for direct typed consumption.
-Consumers do not send repository schedules, handoffs, prompts, or responses through
-`validate-workflow-input`; that command remains for unavoidable
-LLM-authored `merge-cluster-outcome`, `comment-authorship-batch`, and
-`revalidation-selection` inputs.
+each state transition. Commands return schema-version-1 schedule, handoff, and
+response envelopes plus a schema-version-2 prompt envelope and digests for
+direct typed consumption. The prompt's immutable Markdown presentation carries
+the complete user-facing request; the response preserves a nonblank UTF-8
+answer verbatim. Consumers parse these deterministic envelopes directly.
 
 ## Final pull request review
 
@@ -1046,17 +1045,19 @@ and rendered-output identity `outputsSha256`.
 `inspect-focus-area-map` provides bounded `summary`, `chapters`, and `compare`
 inspection, with category, chapter, paging, limit, and optional resolved-text
 selection. `update-focus-area-verification` supports `status`, `record`, and
-`reset`; record merges chapter observations bound by `chapterId` and
-`observedDigest` and can set the whole-map verdict, omissions, summary, and
-empty-map confirmation. Parallel shards use `appendOmissions` to retain and
+`reset`; record merges chapter observations for the active chapter digest and
+can set the whole-map verdict, omissions, summary, and empty-map confirmation.
+In assignment-backed verification generations, record accepts
+`--assignment-path` or resolves the immutable assignment from the canonical
+`--input-path`; stale, unrelated, and out-of-scope results are rejected.
+Parallel shards use `appendOmissions` to retain and
 order-deduplicate additions; `omissions` replaces or clears the complete list.
 Record rejects a bare `needsRepair` submission without a current defect or
 omission, preserves the existing summary on partial records, and requires a
 fresh nonblank summary for a clean verdict. Status exposes `omissions` and
 `summary`; its defect counts include only current chapters with matching current
-digests. Removed chapter records are pruned when recording. Clean submissions include the `mapSha256` and
-`outputsSha256` returned by `compare`; the command compares both with the map
-bytes and rendered outputs before storing them. Omitting `omissions` in a later
+digests. Removed chapter records are pruned when recording. The command derives and compares the active map and rendered-output digests
+before storing the verdict. Omitting `omissions` in a later
 batch preserves the prior list, so callers submit an explicit empty list to
 clear it. Status reports the output digest plus whether the staged rendered
 outputs still match the map. After semantic verification,

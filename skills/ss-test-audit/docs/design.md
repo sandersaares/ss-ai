@@ -24,6 +24,9 @@ utility materializes the immutable assignment from active audit state with
 explicit `authority`, and the worker parses it directly. Unavoidable
 LLM-authored inputs, such as contract profiles, inventory corrections, and
 classification submissions, are validated once at deterministic ingestion.
+Native code derives audit identity, source revision, schema versions, evidence
+certainty, candidate disposition, and other immutable correlation fields
+instead of requiring the agent to echo them.
 The dispatch prompt carries only bounded identifiers and paths. An
 `evidenceOnly` assignment cannot classify assertions or write semantic
 judgments. Only a `semanticClassification` assignment may submit
@@ -70,9 +73,9 @@ waive them. Ordinary legitimate undocumented judgments remain unchanged while
 their missing premise and inspected authorities stay explicit.
 
 Persisted audit state and inventory use schema version 16 with judgment rubric
-version 5. Semantic inputs use schema version 4; candidate review pages use
-schema version 2; reports and comparisons use
-schema versions 10 and 7. Contract profiles use schema version 3. Initialization requires an explicit contract-authority profile that
+version 5. Persisted classification records use schema version 4; candidate
+review pages use schema version 2; reports and comparisons use schema versions
+10 and 7. Persisted contract profiles use schema version 3. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
 subject scopes, accepted and rejected source authority, and unresolved policy. The profile has
 an identity separate from the repository content and evidence digests, so

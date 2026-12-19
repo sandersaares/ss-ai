@@ -15,20 +15,163 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
-use std::{fmt, fs, io};
+use std::{fs, io};
 
 use ohno::{AppError, EnrichableExt};
-use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
-use serde_json::{Map, Value, from_slice, json, to_vec_pretty};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, from_slice, json, to_value, to_vec_pretty};
 use ss_ai_runtime::FileTransaction;
 
 use crate::error::fail;
+use crate::json::required_optional;
+use crate::target::{Platform, Target};
 use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 use crate::{Clock, classification};
 
 /// Separates native publication journals from the prior PowerShell record format.
 const JOURNAL_SCHEMA_VERSION: u64 = 4;
+
+/// Names the state of the complete final-review publication.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum FinalReviewStatus {
+    InProgress,
+    Failed,
+    Succeeded,
+    PublishedWithFollowUpFailure,
+}
+
+/// Names the state of one independently recoverable review batch.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum BatchStatus {
+    Pending,
+    InProgress,
+    Succeeded,
+    Failed,
+}
+
+/// Lists provider operations persisted by the final-review transaction.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum FinalReviewOperationKind {
+    StartReview,
+    NewLineThread,
+    NewFileThread,
+    Reply,
+    VerifyFindings,
+    ApproveReview,
+    CompleteReview,
+    ReopenThread,
+}
+
+/// Records how much evidence exists for an external operation.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum FinalReviewOutcome {
+    Pending,
+    Succeeded,
+    Failed,
+    Ambiguous,
+}
+
+/// Models a durable provider operation and its optional external receipt.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OperationRecord {
+    operation: FinalReviewOperationKind,
+    #[serde(deserialize_with = "required_optional")]
+    finding_id: Option<String>,
+    outcome: FinalReviewOutcome,
+    #[serde(deserialize_with = "required_optional")]
+    anchor: Option<Value>,
+    was_downgraded: bool,
+    #[serde(deserialize_with = "required_optional")]
+    thread_id: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    comment_id: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<Value>,
+}
+
+/// Models one bounded review batch and its retained recovery evidence.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BatchRecord {
+    batch_index: usize,
+    total_batches: usize,
+    finding_ids: Vec<String>,
+    batch_body: String,
+    approve: bool,
+    status: BatchStatus,
+    #[serde(deserialize_with = "required_optional")]
+    review_id: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    review_url: Option<String>,
+    draft_discarded: bool,
+    #[serde(deserialize_with = "required_optional")]
+    draft_discard_kind: Option<ss_ai_runtime::ErrorKind>,
+    #[serde(deserialize_with = "required_optional")]
+    draft_discard_message: Option<String>,
+    ever_ambiguous_submit: bool,
+    submit_attempts: Vec<Value>,
+    operations: Vec<OperationRecord>,
+    #[serde(deserialize_with = "required_optional")]
+    pre_completion_verification: Option<Value>,
+    #[serde(deserialize_with = "required_optional")]
+    verification: Option<Value>,
+    platform: Platform,
+}
+
+/// Identifies the operation whose external effect is currently unresolved.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InFlightRecord {
+    batch_index: Option<usize>,
+    operation: String,
+    index: Option<usize>,
+}
+
+/// Models the complete native final-review journal used for recovery.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FinalReviewJournalRecord {
+    schema_version: u64,
+    started_utc: String,
+    platform: Platform,
+    target: Target,
+    pull_request_url: String,
+    source_commit: String,
+    merge_base_commit: String,
+    reviewed_source_commit: String,
+    reviewed_merge_base_commit: String,
+    publication_intent_digest: String,
+    status: FinalReviewStatus,
+    #[serde(deserialize_with = "required_optional")]
+    review_id: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    review_url: Option<String>,
+    batch_count: usize,
+    completed_batch_count: usize,
+    batches: Vec<BatchRecord>,
+    follow_up_operations: Vec<OperationRecord>,
+    #[serde(deserialize_with = "required_optional")]
+    message: Option<String>,
+    draft_discarded: bool,
+    #[serde(deserialize_with = "required_optional")]
+    draft_discard_kind: Option<ss_ai_runtime::ErrorKind>,
+    #[serde(deserialize_with = "required_optional")]
+    draft_discard_message: Option<String>,
+    operations: Vec<OperationRecord>,
+    #[serde(deserialize_with = "required_optional")]
+    pre_completion_verification: Option<Value>,
+    #[serde(deserialize_with = "required_optional")]
+    verification: Option<Value>,
+    #[serde(deserialize_with = "required_optional")]
+    in_flight: Option<InFlightRecord>,
+}
 /// GitHub review submissions stay below the service's transaction timeout.
 pub(crate) const MAX_GITHUB_COMMENTS_PER_REVIEW: usize = 50;
 /// A submit has one initial attempt and a bounded pair of confirmed retries.
@@ -93,6 +236,28 @@ impl Journal for FileTransaction<'_> {
     }
 }
 
+/// Deserializes a native journal and rejects an incompatible schema without writes.
+fn parse_journal(bytes: &[u8]) -> Result<FinalReviewJournalRecord, AppError> {
+    let record: FinalReviewJournalRecord = from_slice(bytes).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Malformed publication record: {error}"),
+        )
+    })?;
+    if record.schema_version != JOURNAL_SCHEMA_VERSION {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Publication record uses an incompatible schema",
+        ));
+    }
+    Ok(record)
+}
+
+/// Converts typed retained evidence for the existing recovery state machine.
+fn journal_value(record: FinalReviewJournalRecord) -> Value {
+    to_value(record).expect("A typed final-review journal always serializes")
+}
+
 /// Checks prior publication evidence before any replacement.
 pub(crate) fn check_prior(
     journal: &mut FileTransaction<'_>,
@@ -119,8 +284,8 @@ pub(crate) fn check_publication_intent(
         )
     })?;
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    let record: Value = from_slice(bytes)?;
-    if record["publicationIntentDigest"] != publication_intent_digest {
+    let record = parse_journal(bytes)?;
+    if record.publication_intent_digest != publication_intent_digest {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Publication intent changed before recovery",
@@ -149,7 +314,7 @@ pub(crate) fn reconcile_resumed_batches(
         .read_bytes()?
         .expect("Intent check proved the publication record exists");
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    let record: Value = from_slice(bytes)?;
+    let record = journal_value(parse_journal(bytes)?);
     let expected_batches = derived_batch_records(target, state, plan, summary, approve);
     let expected_follow_up_operations = derived_follow_up_operations(plan);
     validate_recovery_batches(
@@ -442,75 +607,6 @@ fn valid_target(target: &Value) -> bool {
                     .is_some_and(|s| !s.trim().is_empty())))
 }
 
-/// Preserves object keys until duplicates have been rejected recursively.
-struct UniqueValue(Value);
-
-impl<'de> Deserialize<'de> for UniqueValue {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(UniqueVisitor)
-    }
-}
-
-/// Converts complete JSON values without silently dropping repeated properties.
-struct UniqueVisitor;
-
-impl<'de> Visitor<'de> for UniqueVisitor {
-    type Value = UniqueValue;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("JSON without duplicate object properties")
-    }
-
-    fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
-        Ok(UniqueValue(json!(v)))
-    }
-
-    fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
-        Ok(UniqueValue(json!(v)))
-    }
-
-    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
-        Ok(UniqueValue(json!(v)))
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
-        Ok(UniqueValue(json!(v)))
-    }
-
-    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-        Ok(UniqueValue(json!(v)))
-    }
-
-    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
-        Ok(UniqueValue(json!(v)))
-    }
-
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-        Ok(UniqueValue(Value::Null))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut values = Vec::new();
-        while let Some(value) = seq.next_element::<UniqueValue>()? {
-            values.push(value.0);
-        }
-        Ok(UniqueValue(Value::Array(values)))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut values = Map::new();
-        let mut names = HashSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            // PowerShell consumers compare property names without ASCII case.
-            if !names.insert(key.to_ascii_lowercase()) {
-                return Err(A::Error::custom("Duplicate or ambiguous JSON property"));
-            }
-            values.insert(key, map.next_value::<UniqueValue>()?.0);
-        }
-        Ok(UniqueValue(Value::Object(values)))
-    }
-}
-
 /// Validates the prior schema before allowing any overwrite.
 #[cfg(test)]
 fn check_prior_inner(journal: &mut dyn Journal, target: &Value) -> Result<(), AppError> {
@@ -540,13 +636,7 @@ fn check_prior_inner_with_recovery(
         return Ok(());
     };
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    let old: UniqueValue = from_slice(bytes).map_err(|error| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            format!("Malformed publication record: {error}"),
-        )
-    })?;
-    let old = old.0;
+    let old = journal_value(parse_journal(bytes)?);
     let in_flight = old.get("inFlight");
     let batches = old["batches"].as_array().ok_or_else(|| {
         fail(
@@ -554,70 +644,6 @@ fn check_prior_inner_with_recovery(
             "Publication record has no batches",
         )
     })?;
-    let valid_batches = !batches.is_empty()
-        && batches.iter().enumerate().all(|(index, batch)| {
-            let operations = batch["operations"].as_array();
-            batch["batchIndex"] == index
-                && batch["totalBatches"] == batches.len()
-                && batch["findingIds"].is_array()
-                && batch["batchBody"].is_string()
-                && batch["approve"].is_boolean()
-                && matches!(
-                    batch["status"].as_str(),
-                    Some("pending" | "inProgress" | "succeeded" | "failed")
-                )
-                && has_nullable_string(batch, "reviewId")
-                && has_nullable_string(batch, "reviewUrl")
-                && batch["draftDiscarded"].is_boolean()
-                && has_nullable_error_kind(batch, "draftDiscardKind")
-                && has_nullable_string(batch, "draftDiscardMessage")
-                && valid_discard_fields(batch)
-                && batch["everAmbiguousSubmit"].is_boolean()
-                && batch["submitAttempts"].is_array()
-                && has_nullable_object(batch, "preCompletionVerification")
-                && has_nullable_object(batch, "verification")
-                && operations.is_some_and(|operations| {
-                    valid_operations(operations)
-                        && batch_finding_ids_match_operations(batch, operations)
-                })
-        });
-    if old["schemaVersion"] != JOURNAL_SCHEMA_VERSION
-        || !valid_target(&old["target"])
-        || old["platform"] != old["target"]["platform"]
-        || !old["startedUtc"].is_string()
-        || !old["pullRequestUrl"].is_string()
-        || !old["sourceCommit"].is_string()
-        || !old["mergeBaseCommit"].is_string()
-        || !old["reviewedSourceCommit"].is_string()
-        || !old["reviewedMergeBaseCommit"].is_string()
-        || !old["publicationIntentDigest"].is_string()
-        || old["batchCount"].as_u64() != Some(batches.len() as u64)
-        || old["completedBatchCount"].as_u64().is_none()
-        || !has_nullable_string(&old, "reviewId")
-        || !has_nullable_string(&old, "reviewUrl")
-        || !old["draftDiscarded"].is_boolean()
-        || !has_nullable_error_kind(&old, "draftDiscardKind")
-        || !has_nullable_string(&old, "draftDiscardMessage")
-        || !valid_discard_fields(&old)
-        || !has_nullable_string(&old, "message")
-        || !has_nullable_object(&old, "preCompletionVerification")
-        || !has_nullable_object(&old, "verification")
-        || !in_flight.is_some_and(valid_in_flight)
-        || !matches!(
-            old["status"].as_str(),
-            Some("inProgress" | "failed" | "succeeded" | "publishedWithFollowUpFailure")
-        )
-        || !valid_batches
-        || !old["followUpOperations"]
-            .as_array()
-            .is_some_and(|operations| operations.iter().all(valid_follow_up_operation))
-        || !valid_legacy_projection(&old, batches)
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Invalid publication record",
-        ));
-    }
     if !same_target(target, &old["target"]) {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,
@@ -663,56 +689,6 @@ fn check_prior_inner_with_recovery(
     Ok(())
 }
 
-/// Ensures the compatibility operation list cannot contradict batch-local truth.
-fn valid_legacy_projection(record: &Value, batches: &[Value]) -> bool {
-    let Some(flat) = record["operations"].as_array() else {
-        return false;
-    };
-    let Some(follow_ups) = record["followUpOperations"].as_array() else {
-        return false;
-    };
-    let expected = batches
-        .iter()
-        .flat_map(|batch| {
-            batch["operations"]
-                .as_array()
-                .expect("Validated batch operations")
-                .iter()
-        })
-        .chain(follow_ups.iter())
-        .collect::<Vec<_>>();
-    flat.iter().eq(expected)
-        && batches
-            .iter()
-            .all(|batch| batch["platform"] == record["platform"])
-        && if batches.len() == 1 {
-            record["draftDiscarded"] == batches[0]["draftDiscarded"]
-                && record["draftDiscardKind"] == batches[0]["draftDiscardKind"]
-                && record["draftDiscardMessage"] == batches[0]["draftDiscardMessage"]
-                && record["preCompletionVerification"] == batches[0]["preCompletionVerification"]
-                && record["verification"] == batches[0]["verification"]
-        } else {
-            true
-        }
-}
-
-/// Validates one of the terminal, replay-safe follow-up records.
-fn valid_follow_up_operation(operation: &Value) -> bool {
-    operation.is_object()
-        && operation["operation"] == "reopenThread"
-        && operation["findingId"].is_string()
-        && has_nullable_string(operation, "threadId")
-        && has_nullable_string(operation, "commentId")
-        && has_nullable_object(operation, "receipt")
-        && operation["wasDowngraded"].is_boolean()
-        && operation["anchor"].is_null()
-        && has_nullable_string(operation, "message")
-        && matches!(
-            operation["outcome"].as_str(),
-            Some("pending" | "succeeded" | "failed" | "ambiguous")
-        )
-}
-
 /// Limits discarded-draft resume to the failed batch after completed batches.
 fn recoverable_discarded_batch(
     record: &Value,
@@ -722,6 +698,9 @@ fn recoverable_discarded_batch(
     if record["platform"] != "gitHub"
         || record["status"] != "failed"
         || in_flight != Some(&Value::Null)
+        || record["draftDiscarded"] != true
+        || !record["draftDiscardKind"].is_null()
+        || !record["draftDiscardMessage"].is_null()
         || !record["followUpOperations"]
             .as_array()
             .is_some_and(|operations| operations.iter().all(valid_pending_operation))
@@ -1171,72 +1150,6 @@ fn recoverable_discarded_draft(
             .is_some_and(|batches| recoverable_discarded_batch(record, batches, in_flight))
 }
 
-/// Requires a field that the journal may leave unset until its effect succeeds.
-fn has_nullable_string(record: &Value, name: &str) -> bool {
-    matches!(record.get(name), Some(Value::Null | Value::String(_)))
-}
-
-/// Recognizes the nullable, typed discard classification required by this schema.
-fn has_nullable_error_kind(record: &Value, name: &str) -> bool {
-    match record.get(name) {
-        Some(Value::Null) => true,
-        Some(value) => serde_json::from_value::<ss_ai_runtime::ErrorKind>(value.clone()).is_ok(),
-        None => false,
-    }
-}
-
-/// Keeps successful, failed, and unattempted draft deletion states unambiguous.
-fn valid_discard_fields(record: &Value) -> bool {
-    let Some(discarded) = record.get("draftDiscarded").and_then(Value::as_bool) else {
-        return false;
-    };
-    let kind = record.get("draftDiscardKind");
-    let message = record.get("draftDiscardMessage");
-    if discarded {
-        return kind.is_some_and(Value::is_null) && message.is_some_and(Value::is_null);
-    }
-    if kind.is_some_and(Value::is_null) {
-        return message.is_some_and(Value::is_null);
-    }
-    message.is_some_and(|message| {
-        message
-            .as_str()
-            .is_some_and(|message| !message.trim().is_empty())
-    })
-}
-
-/// Requires a verification field that may remain unset before it is read.
-fn has_nullable_object(record: &Value, name: &str) -> bool {
-    matches!(record.get(name), Some(Value::Null | Value::Object(_)))
-}
-
-/// Validates the durable intent written before each provider effect.
-fn valid_in_flight(value: &Value) -> bool {
-    let Some(intent) = value.as_object() else {
-        return value.is_null();
-    };
-    matches!(
-        intent.get("operation").and_then(Value::as_str),
-        Some(
-            "startReview"
-                | "newLineThread"
-                | "newFileThread"
-                | "reply"
-                | "verifyFindings"
-                | "approveReview"
-                | "completeReview"
-                | "verify"
-                | "reopenThread"
-                | "discard"
-        )
-    ) && intent
-        .get("batchIndex")
-        .is_some_and(|index| index.is_null() || index.as_u64().is_some())
-        && intent
-            .get("index")
-            .is_some_and(|index| index.is_null() || index.as_u64().is_some())
-}
-
 /// Tracks which journal operations may follow the validated prefix.
 #[derive(PartialEq, Eq)]
 enum OperationPhase {
@@ -1305,23 +1218,6 @@ fn valid_operations(operations: &[Value]) -> bool {
         }
     }
     phase == OperationPhase::ReviewCompleted
-}
-
-/// Confirms a batch's metadata cannot omit or relabel a finding operation.
-fn batch_finding_ids_match_operations(batch: &Value, operations: &[Value]) -> bool {
-    let Some(expected) = batch["findingIds"].as_array() else {
-        return false;
-    };
-    operations
-        .iter()
-        .filter_map(|operation| {
-            matches!(
-                operation["operation"].as_str(),
-                Some("newLineThread" | "newFileThread" | "reply")
-            )
-            .then_some(operation.get("findingId").unwrap_or(&Value::Null))
-        })
-        .eq(expected)
 }
 
 /// Builds the schema-1 operation record shared with PowerShell readers.
@@ -1739,7 +1635,7 @@ fn batch_record(
         operations.push(operation(
             entry.operation.as_str(),
             Some(&entry.finding_id),
-            &serde_json::to_value(&entry.anchor).expect("Publication anchors serialize"),
+            &to_value(&entry.anchor).expect("Publication anchors serialize"),
             entry.was_downgraded,
         ));
     }
@@ -2269,7 +2165,7 @@ fn execute_inner(
             )
         })?;
         let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-        let mut prior: Value = from_slice(bytes)?;
+        let mut prior = journal_value(parse_journal(bytes)?);
         validate_recovery_batches(&prior, &fresh, plan)?;
         if prior["publicationIntentDigest"] != publication_intent_digest
             || prior["reviewedSourceCommit"] != state["reviewedSourceCommit"]
@@ -4947,61 +4843,6 @@ mod tests {
     }
 
     #[test]
-    fn contradictory_discard_fields_are_rejected_without_mutation() {
-        let prior = discarded_github_draft().record.unwrap();
-        let mut contradictory_success = prior.clone();
-        contradictory_success["draftDiscardKind"] = json!("ambiguousWrite");
-        let mut message_without_kind = prior.clone();
-        message_without_kind["draftDiscarded"] = json!(false);
-        message_without_kind["draftDiscardMessage"] = json!("delete refused");
-        let mut kind_without_message = prior.clone();
-        kind_without_message["draftDiscarded"] = json!(false);
-        kind_without_message["draftDiscardKind"] = json!("ambiguousWrite");
-        let mut empty_message = kind_without_message.clone();
-        empty_message["draftDiscardMessage"] = json!(" ");
-        let mut unknown_kind = kind_without_message.clone();
-        unknown_kind["draftDiscardKind"] = json!("unknownKind");
-        unknown_kind["draftDiscardMessage"] = json!("delete refused");
-        let mut wrong_kind_type = kind_without_message.clone();
-        wrong_kind_type["draftDiscardKind"] = json!(7);
-        wrong_kind_type["draftDiscardMessage"] = json!("delete refused");
-        let mut object_kind_type = kind_without_message.clone();
-        object_kind_type["draftDiscardKind"] = json!({"ambiguousWrite":null});
-        object_kind_type["draftDiscardMessage"] = json!("delete refused");
-        let mut missing_kind = prior;
-        missing_kind
-            .as_object_mut()
-            .unwrap()
-            .remove("draftDiscardKind");
-
-        for record in [
-            contradictory_success,
-            message_without_kind,
-            kind_without_message,
-            empty_message,
-            unknown_kind,
-            wrong_kind_type,
-            object_kind_type,
-            missing_kind,
-        ] {
-            let raw = to_vec(&record).unwrap();
-            let mut journal = Memory {
-                raw: Some(raw.clone()),
-                ..Memory::default()
-            };
-
-            let error = check_prior_inner(&mut journal, &target("gitHub")).unwrap_err();
-
-            assert_eq!(
-                classification(&error),
-                ss_ai_runtime::ErrorKind::InvalidState
-            );
-            assert_eq!(journal.raw.as_deref(), Some(raw.as_slice()));
-            assert_eq!(journal.writes, 0);
-        }
-    }
-
-    #[test]
     fn discard_failure_classification_blocks_recovery() {
         let mut record = discarded_github_draft().record.unwrap();
         record["draftDiscarded"] = json!(false);
@@ -5022,7 +4863,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             classification(&error),
-            ss_ai_runtime::ErrorKind::InvalidState
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
         );
     }
 

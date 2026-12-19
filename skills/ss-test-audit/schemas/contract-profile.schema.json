@@ -3,7 +3,6 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "schemaVersion",
     "name",
     "interface",
     "audience",
@@ -14,7 +13,6 @@
     "unresolved"
   ],
   "properties": {
-    "schemaVersion": { "const": 3 },
     "name": { "type": "string", "minLength": 1 },
     "interface": { "type": "string", "minLength": 1 },
     "audience": { "type": "string", "minLength": 1 },

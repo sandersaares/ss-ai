@@ -212,7 +212,7 @@ fn prepare_markdown_preserves_decisions_when_output_path_collides() {
     clippy::cognitive_complexity,
     reason = "The test follows one artifact through validation and rendering"
 )]
-fn validates_overview_and_prepares_rendered_files() {
+fn prepares_rendered_files_with_free_form_overview() {
     let workspace = Workspace::new();
     let capture = workspace.write_json("capture.json", &json!({
         "schemaVersion": 4, "platform":"gitHub", "repositoryUrl":"https://example.test/repo",
@@ -222,83 +222,8 @@ fn validates_overview_and_prepares_rendered_files() {
         "reviewers":[], "revisions":[], "threads":[]
     }));
     let overview = workspace.path("overview.md");
-    let headings = [
-        "Mission",
-        "Substance",
-        "Design changes",
-        "Significant changes",
-        "Structure",
-        "Mechanism",
-        "Completeness assessment",
-        "Related history",
-        "Related work",
-    ];
-    let content = format!(
-        "# Content overview\r\n\r\n**Pull request:** https://example.test/pr/é\r\n{}",
-        headings
-            .iter()
-            .map(|name| format!("## {name}\r\nRésumé\r\n"))
-            .collect::<String>()
-    );
-    fs::write(&overview, &content).unwrap();
-    let result = run(&[
-        "validate-overview",
-        "--path",
-        text(&overview),
-        "--context-path",
-        text(&capture),
-    ]);
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&result.stdout).unwrap()["isValid"],
-        true
-    );
-    assert!(
-        !run(&["validate-overview", "--path", text(&overview)])
-            .status
-            .success()
-    );
-    for invalid in [
-        content.replace("## Mission", "## Other"),
-        content.replace("## Mission\r\nRésumé", "## Mission\r\n"),
-        content.replace("## Mission", "## Mission\r\nText\r\n## Mission"),
-        content.replace("## Mission", "```\r\n## Mission\r\n```"),
-    ] {
-        fs::write(&overview, invalid).unwrap();
-        assert!(
-            !run(&[
-                "validate-overview",
-                "--path",
-                text(&overview),
-                "--context-path",
-                text(&capture)
-            ])
-            .status
-            .success()
-        );
-    }
-    // Publication-only placeholder and private-path rules do not limit the
-    // locally prepared overview.
-    fs::write(
-        &overview,
-        format!("{content}\n{{{{TODO}}}}\n{}", workspace.0.path().display()),
-    )
-    .unwrap();
-    assert!(
-        run(&[
-            "validate-overview",
-            "--path",
-            text(&overview),
-            "--context-path",
-            text(&capture)
-        ])
-        .status
-        .success()
-    );
+    let content =
+        "# Résumé\r\n\r\nA free-form narrative explains the reviewed work.\r\n".to_owned();
     fs::write(&overview, &content).unwrap();
 
     let finding = |id: &str| {
@@ -363,18 +288,6 @@ fn validates_overview_and_prepares_rendered_files() {
     let encoded_content = content.replace("Résumé", "Résumé 🦀");
     for bytes in marked_encodings(&encoded_content) {
         fs::write(&overview, bytes).unwrap();
-        let validation = run(&[
-            "validate-overview",
-            "--path",
-            text(&overview),
-            "--context-path",
-            text(&capture),
-        ]);
-        assert!(
-            validation.status.success(),
-            "{}",
-            String::from_utf8_lossy(&validation.stderr)
-        );
         let rendering = run(&args);
         assert!(
             rendering.status.success(),
@@ -447,11 +360,13 @@ fn validates_overview_and_prepares_rendered_files() {
     fs::write(&bad_overview, &invalid_text).unwrap();
     assert!(
         !run(&[
-            "validate-overview",
+            "prepare-markdown",
             "--path",
-            text(&bad_overview),
-            "--context-path",
-            text(&capture)
+            text(&artifact),
+            "--output-directory",
+            text(&invalid_output),
+            "--overview-path",
+            text(&bad_overview)
         ])
         .status
         .success()

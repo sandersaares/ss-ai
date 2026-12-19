@@ -57,6 +57,27 @@ pub struct FocusAreaViolation {
     pub change_id: String,
 }
 
+/// Captures one worker's semantic focus-area verdict before native binding.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FocusAreaVerdictInput {
+    /// Focus area whose examination produced this verdict.
+    pub focus_area_id: String,
+    /// Focus-area outcome with the same fail-closed precedence as core judgments.
+    pub disposition: Disposition,
+    /// Explanation of the guideline result or uncertainty.
+    pub rationale: String,
+    /// Strong violations found by this examination.
+    #[serde(default)]
+    pub violations: Vec<FocusAreaViolation>,
+    /// Exact evidence references supporting the verdict.
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// Auditable explicit exceptions supported by qualifying self-authored requests.
+    #[serde(default)]
+    pub self_authored_exemptions: Vec<SelfAuthoredExemption>,
+}
+
 /// Records one focus area's complete examination of the captured comparison.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -82,12 +103,41 @@ pub struct FocusAreaVerdict {
     pub self_authored_exemptions: Vec<SelfAuthoredExemption>,
 }
 
+/// Captures worker verdicts for one bounded focus-area assignment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FocusAreaBatchVerdictInput {
+    /// Verdicts in the same stable order as the immutable batch assignment.
+    pub verdicts: Vec<FocusAreaVerdictInput>,
+}
+
 /// Preserves worker output for one bounded focus-area batch until queue-order acceptance.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaBatchVerdict {
     /// Verdicts in the same stable order as the immutable batch assignment.
     pub verdicts: Vec<FocusAreaVerdict>,
+}
+
+impl From<&FocusAreaVerdict> for FocusAreaVerdictInput {
+    /// Adapts a persisted verdict for native revalidation without trusting its digests.
+    fn from(verdict: &FocusAreaVerdict) -> Self {
+        Self {
+            focus_area_id: verdict.focus_area_id.clone(),
+            disposition: verdict.disposition,
+            rationale: verdict.rationale.clone(),
+            violations: verdict.violations.clone(),
+            evidence: verdict.evidence.clone(),
+            self_authored_exemptions: verdict.self_authored_exemptions.clone(),
+        }
+    }
+}
+
+impl From<FocusAreaVerdict> for FocusAreaVerdictInput {
+    /// Adapts an owned persisted verdict for native revalidation.
+    fn from(verdict: FocusAreaVerdict) -> Self {
+        Self::from(&verdict)
+    }
 }
 
 /// Preserves core synthesis while sequential focus-area workers examine the diff.
@@ -135,7 +185,7 @@ impl Assessment {
     /// Records one verdict in queue order and completes the assessment when possible.
     pub fn record_focus_area(
         &mut self,
-        verdict: FocusAreaVerdict,
+        verdict: impl Into<FocusAreaVerdictInput>,
         policy: &str,
         discussion: &str,
     ) -> Result<Value, AssessmentError> {
@@ -145,7 +195,7 @@ impl Assessment {
         if self.pending_synthesis.is_none() {
             return Err(error::FocusAreaCheckNotPending::classified());
         }
-        let verdict = self.validated_focus_area_verdict(verdict, policy, discussion)?;
+        let verdict = self.validated_focus_area_verdict(verdict.into(), policy, discussion)?;
         let rollback = self.snapshot_mutable();
         let total = self.bound_focus_areas().len();
         self.focus_area_verdicts.push(verdict);
@@ -205,7 +255,7 @@ impl Assessment {
     /// coordinator retains the result until every earlier batch has completed.
     pub fn validate_focus_area_batch(
         &self,
-        batch: &FocusAreaBatchVerdict,
+        batch: &FocusAreaBatchVerdictInput,
         policy: &str,
         discussion: &str,
     ) -> Result<FocusAreaBatchVerdict, AssessmentError> {
@@ -255,10 +305,21 @@ impl Assessment {
         if batch.verdicts.is_empty() || batch.verdicts.len() > FOCUS_AREA_BATCH_SIZE {
             return Err(error::InvalidFocusAreaVerdict::classified());
         }
-        let validated = self.validate_focus_area_batch(batch, policy, discussion)?;
+        let input = FocusAreaBatchVerdictInput {
+            verdicts: batch
+                .verdicts
+                .iter()
+                .map(FocusAreaVerdictInput::from)
+                .collect(),
+        };
+        let validated = self.validate_focus_area_batch(&input, policy, discussion)?;
         let mut result = None;
         for verdict in validated.verdicts {
-            result = Some(self.record_focus_area(verdict, policy, discussion)?);
+            result = Some(self.record_focus_area(
+                FocusAreaVerdictInput::from(&verdict),
+                policy,
+                discussion,
+            )?);
             if self.complete {
                 break;
             }
@@ -311,7 +372,7 @@ impl Assessment {
 
     fn validated_focus_area_verdict(
         &self,
-        verdict: FocusAreaVerdict,
+        verdict: FocusAreaVerdictInput,
         policy: &str,
         discussion: &str,
     ) -> Result<FocusAreaVerdict, AssessmentError> {
@@ -333,20 +394,24 @@ impl Assessment {
 
     fn validated_focus_area_verdict_for(
         &self,
-        mut verdict: FocusAreaVerdict,
+        input: FocusAreaVerdictInput,
         expected: &FocusAreaRef,
         policy: &str,
         discussion: &str,
     ) -> Result<FocusAreaVerdict, AssessmentError> {
-        if verdict.snapshot_digest != self.snapshot_digest {
-            return Err(error::StaleSnapshotDigest::classified());
-        }
-        if verdict.focus_area_id != expected.focus_area_id {
+        if input.focus_area_id != expected.focus_area_id {
             return Err(error::OutOfOrderFocusArea::classified());
         }
-        if verdict.focus_area_digest != expected.file_sha256 {
-            return Err(error::StaleFocusAreaDigest::classified());
-        }
+        let mut verdict = FocusAreaVerdict {
+            snapshot_digest: self.snapshot_digest.clone(),
+            focus_area_id: input.focus_area_id,
+            focus_area_digest: expected.file_sha256.clone(),
+            disposition: input.disposition,
+            rationale: input.rationale,
+            violations: input.violations,
+            evidence: input.evidence,
+            self_authored_exemptions: input.self_authored_exemptions,
+        };
         validate_focus_area_verdict_fields(&verdict)?;
         self.normalize_self_authored_exemptions(
             &mut verdict.self_authored_exemptions,
@@ -357,6 +422,10 @@ impl Assessment {
         for violation in verdict.violations {
             if violation.chapter_id.trim().is_empty()
                 || violation.guideline_summary.trim().is_empty()
+                || !expected
+                    .chapter_ids
+                    .iter()
+                    .any(|chapter_id| chapter_id == &violation.chapter_id)
             {
                 return Err(error::InvalidFocusAreaVerdict::classified());
             }
@@ -378,6 +447,7 @@ impl Assessment {
                 self.require_read(reference, &self.content(reference, policy, discussion)?)?;
             }
         }
+
         Ok(verdict)
     }
 

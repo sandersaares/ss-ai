@@ -9,6 +9,7 @@
     reason = "Contract rejection tests explicitly distinguish accepted and rejected inputs"
 )]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -26,7 +27,7 @@ use ss_ai_review_workflow::focus_area_leaf::{
     FocusAreaLeafBatchStage, PrepareCategorizationShardsOptions, PrepareFocusAreaLeafBatchOptions,
     PrepareReferenceExpansionOptions, PrepareVerificationFinalizerOptions,
     PrepareVerificationShardsOptions, ReferenceExpansionAssignment,
-    ScopeVerificationShardAssignment, VerificationShardMode,
+    ScopeVerificationFinalizerAssignment, ScopeVerificationShardAssignment, VerificationShardMode,
 };
 use ss_ai_review_workflow::focus_area_map::{self, MapOperation};
 use ss_ai_review_workflow::focus_area_skeleton;
@@ -188,6 +189,12 @@ impl Fixture {
             + "\n";
         fs::write(self.state.join("instruction-set-source/guide.md"), &source).unwrap();
         fs::write(self.state.join("instruction-set-raw/guide.md"), &source).unwrap();
+        if category_count == 0 {
+            write_json(
+                &self.state.join("focus-area-expansion-status.json"),
+                &json!({"schemaVersion":2,"state":"Complete","references":[]}),
+            );
+        }
         for root in ["instruction-set-source", "instruction-set-raw"] {
             if self.state.join(root).join("skill/focus-areas.md").exists() {
                 fs::write(self.state.join(root).join("skill/focus-areas.md"), "").unwrap();
@@ -221,7 +228,7 @@ impl Fixture {
         fs::write(
             self.state.join("focus-area-map.json"),
             serde_json::to_vec(&json!({
-                "schemaVersion": 2,
+                "schemaVersion":3,
                 "categories": categories,
                 "chapters": chapters
             }))
@@ -312,7 +319,7 @@ fn write_repairable_map(fixture: &Fixture) -> PathBuf {
     write_json(
         &map_path,
         &json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"category-0","title":"Category 0"},{"id":"category-1","title":"Category 1"},{"id":"category-2","title":"Category 2"}],
             "chapters":[
                 {"id":"chapter-0","categoryId":"category-0","content":span(1),
@@ -350,7 +357,7 @@ fn noncanonical_absolute_path(path: &Path) -> PathBuf {
 
 /// Records one current-map observation for every chapter.
 fn record_map_observations(fixture: &Fixture, map_path: &Path, verdict: &str, clock: &dyn Clock) {
-    let assembled = focus_area_map::assemble(&fixture.state, map_path, clock).unwrap();
+    _ = focus_area_map::assemble(&fixture.state, map_path, clock).unwrap();
     let digests = focus_area_verify::test_chapter_digests(&fixture.state, map_path, clock).unwrap();
     let map: Value = serde_json::from_slice(&fs::read(map_path).unwrap()).unwrap();
     let previous: Option<Value> = fs::read(fixture.state.join("scope-verification.json"))
@@ -399,7 +406,6 @@ fn record_map_observations(fixture: &Fixture, map_path: &Path, verdict: &str, cl
             };
             json!({
                 "chapterId":chapter_id,
-                "observedDigest":digests[chapter_id],
                 "verdict":if verdict == "clean" {"verified"} else {"defect"},
                 "defects":if verdict == "clean" {json!([])} else {json!([{
                     "ruleId":"needs-repair",
@@ -411,29 +417,79 @@ fn record_map_observations(fixture: &Fixture, map_path: &Path, verdict: &str, cl
             })
         })
         .collect();
-    focus_area_verify::update_verification(
-        &fixture.state,
-        VerificationOperation::Record(
-            serde_json::to_vec(&json!({
-                "chapters":observations,
-                "mapSha256":assembled["mapSha256"],
-                "outputsSha256":assembled["outputsSha256"],
-                "verdict":verdict,
-                "omissions":[],
-                "summary":"Controlled verification outcome.",
-                "emptyMapConfirmed":false
-            }))
-            .unwrap(),
-        ),
-        VerificationOptions {
-            map_path,
-            generation_id: Some(&fixture.generation_id),
-            after: None,
-            limit: NonZeroUsize::new(50).unwrap(),
-        },
-        clock,
-    )
-    .unwrap();
+    let attempts_path = fixture.state.join("scope-verification-attempts.json");
+    let assignments: Vec<_> = if attempts_path.exists() {
+        let attempts: Value = serde_json::from_slice(&fs::read(attempts_path).unwrap()).unwrap();
+        attempts["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|attempt| attempt["roundId"] == attempts["activeRoundId"])
+            .map(|attempt| {
+                let assignment_path = PathBuf::from(attempt["assignmentPath"].as_str().unwrap());
+                let draft_input_path = PathBuf::from(attempt["draftInputPath"].as_str().unwrap());
+                let assignment: ScopeVerificationShardAssignment =
+                    serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+                (
+                    Some(assignment_path),
+                    Some(draft_input_path),
+                    assignment.category_ids,
+                    assignment
+                        .target_chapters
+                        .into_iter()
+                        .map(|target| target.chapter_id)
+                        .collect::<BTreeSet<_>>(),
+                )
+            })
+            .collect()
+    } else {
+        vec![(None, None, Vec::new(), BTreeSet::new())]
+    };
+    for (assignment_path, input_path, category_ids, target_chapter_ids) in assignments {
+        let assigned_observations = map["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(observations.iter().cloned())
+            .filter(|(chapter, _)| {
+                assignment_path.is_none()
+                    || (category_ids
+                        .iter()
+                        .any(|category_id| category_id == chapter["categoryId"].as_str().unwrap())
+                        && target_chapter_ids.contains(chapter["id"].as_str().unwrap()))
+            })
+            .map(|(_, observation)| observation)
+            .collect::<Vec<_>>();
+        let mut payload = json!({
+            "chapters":assigned_observations,
+            "summary":"Controlled verification outcome.",
+            "emptyMapConfirmed":false
+        });
+        if assignment_path.is_none() {
+            payload["omissions"] = json!([]);
+        }
+        if assignment_path.is_none() || verdict != "clean" {
+            payload["verdict"] = json!(verdict);
+        }
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        if let Some(input_path) = &input_path {
+            fs::write(input_path, &bytes).unwrap();
+        }
+        focus_area_verify::update_verification(
+            &fixture.state,
+            VerificationOperation::Record(bytes),
+            VerificationOptions {
+                map_path,
+                generation_id: Some(&fixture.generation_id),
+                assignment_path: assignment_path.as_deref(),
+                input_path: input_path.as_deref(),
+                after: None,
+                limit: NonZeroUsize::new(50).unwrap(),
+            },
+            clock,
+        )
+        .unwrap();
+    }
 }
 
 /// Advances a controlled instant without using wall-clock time in batch tests.
@@ -1859,31 +1915,74 @@ fn complete_empty_verification(
     let options = VerificationOptions {
         map_path,
         generation_id: Some(generation_id),
+        assignment_path: None,
+        input_path: None,
         after: None,
         limit: NonZeroUsize::MIN,
     };
-    let status = focus_area_verify::update_verification(
+    _ = focus_area_verify::update_verification(
         state,
         VerificationOperation::Status,
         options,
         clock,
     )
     .unwrap();
+    let input = serde_json::to_vec(&json!({
+        "chapters": [],
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "The intentionally empty map has been verified.",
+        "emptyMapConfirmed": true
+    }))
+    .unwrap();
+    let attempts_path = state.join("scope-verification-attempts.json");
+    let (assignment_path, input_path) = if attempts_path.exists() {
+        let attempts: Value = serde_json::from_slice(&fs::read(attempts_path).unwrap()).unwrap();
+        let attempt = attempts["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|attempt| attempt["roundId"] == attempts["activeRoundId"])
+            .unwrap();
+        let shard_path = PathBuf::from(attempt["assignmentPath"].as_str().unwrap());
+        let shard: ScopeVerificationShardAssignment =
+            serde_json::from_slice(&fs::read(&shard_path).unwrap()).unwrap();
+        let assignment_path = state
+            .join("leaf-assignments")
+            .join("test-scope-verification-finalizer.assignment.json");
+        let input_path = state
+            .join("leaf-assignments")
+            .join("test-scope-verification-finalizer.input.json");
+        let assignment = ScopeVerificationFinalizerAssignment {
+            schema_version: shard.schema_version,
+            skill_root: shard.skill_root,
+            executable: shard.executable,
+            error_recovery_path: shard.error_recovery_path,
+            format_guide_path: shard.format_guide_path,
+            focus_areas_guide_path: shard.focus_areas_guide_path,
+            inspect_map_recipe_path: shard.inspect_map_recipe_path,
+            update_verification_recipe_path: shard.update_verification_recipe_path,
+            generation_id: shard.generation_id,
+            preparation_state: shard.preparation_state,
+            map_path: shard.map_path,
+            map_sha256: shard.map_sha256,
+            attempt_name: "test-scope-verification-finalizer".to_owned(),
+            draft_input_path: input_path.to_string_lossy().into_owned(),
+        };
+        fs::write(&assignment_path, serde_json::to_vec(&assignment).unwrap()).unwrap();
+        fs::write(&input_path, &input).unwrap();
+        (Some(assignment_path), Some(input_path))
+    } else {
+        (None, None)
+    };
     let recorded = focus_area_verify::update_verification(
         state,
-        VerificationOperation::Record(
-            serde_json::to_vec(&json!({
-                "chapters": [],
-                "mapSha256": status["mapSha256"],
-                "outputsSha256": status["outputsSha256"],
-                "verdict": "clean",
-                "omissions": [],
-                "summary": "The intentionally empty map has been verified.",
-                "emptyMapConfirmed": true
-            }))
-            .unwrap(),
-        ),
-        options,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            assignment_path: assignment_path.as_deref(),
+            input_path: input_path.as_deref(),
+            ..options
+        },
         clock,
     )
     .unwrap();
@@ -2088,7 +2187,7 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
     write_json(
         &map_path,
         &json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": categories,
             "chapters": chapters
         }),
@@ -2123,36 +2222,7 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
         incomplete["incompleteItemIds"].as_array().unwrap().len(),
         usize::try_from(prepared["itemCount"].as_u64().unwrap()).unwrap()
     );
-    let digests =
-        focus_area_verify::test_chapter_digests(&fixture.state, &map_path, &clock).unwrap();
-    let observations: Vec<_> = (0..line_count)
-        .map(|index| {
-            json!({
-                "chapterId": format!("chapter-{index}"),
-                "observedDigest": digests[format!("chapter-{index}").as_str()],
-                "verdict": "verified",
-                "defects": [],
-                "adjudication": null
-            })
-        })
-        .collect();
-    focus_area_verify::update_verification(
-        &fixture.state,
-        VerificationOperation::Record(
-            serde_json::to_vec(&json!({
-                "chapters": observations
-            }))
-            .unwrap(),
-        ),
-        VerificationOptions {
-            map_path: &map_path,
-            generation_id: Some(&fixture.generation_id),
-            after: None,
-            limit: NonZeroUsize::new(50).unwrap(),
-        },
-        &clock,
-    )
-    .unwrap();
+    record_map_observations(&fixture, &map_path, "clean", &clock);
     complete_batch_dispatch(&fixture, manifest, &clock);
 
     let reconciled = focus_area_leaf::reconcile_focus_area_leaf_batch(
@@ -2606,23 +2676,25 @@ fn partially_verified_round_reuses_assignments_but_rejects_stale_expected_digest
         serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
     let target = &assignment.target_chapters[0];
     focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters":[{
+            "chapterId":target.chapter_id,
+            "verdict":"verified",
+            "defects":[],
+            "adjudication":null
+        }]
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
     focus_area_verify::update_verification(
         &fixture.state,
-        VerificationOperation::Record(
-            serde_json::to_vec(&json!({
-                "chapters":[{
-                    "chapterId":target.chapter_id,
-                    "observedDigest":target.expected_digest,
-                    "verdict":"verified",
-                    "defects":[],
-                    "adjudication":null
-                }]
-            }))
-            .unwrap(),
-        ),
+        VerificationOperation::Record(input),
         VerificationOptions {
             map_path: &map_path,
             generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
             after: None,
             limit: NonZeroUsize::new(50).unwrap(),
         },
@@ -2687,6 +2759,617 @@ fn partially_verified_round_reuses_assignments_but_rejects_stale_expected_digest
         )
         .is_err()
     );
+}
+
+#[test]
+fn stale_shard_cannot_record_after_chapter_repair() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let prepared = focus_area_leaf::prepare_focus_area_leaf_batch(
+        &PrepareFocusAreaLeafBatchOptions {
+            preparation_state: &fixture.state,
+            stage: FocusAreaLeafBatchStage::ScopeVerificationShard,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            assignment_paths_file: None,
+            map_path: Some(&map_path),
+            selection_path: None,
+        },
+        &clock,
+    )
+    .unwrap();
+    let manifest = PathBuf::from(prepared["batchManifestPath"].as_str().unwrap());
+    complete_batch_dispatch(&fixture, &manifest, &clock);
+    record_map_observations(&fixture, &map_path, "clean", &clock);
+    focus_area_leaf::reconcile_focus_area_leaf_batch(
+        &fixture.state,
+        &manifest,
+        &fixture.skill,
+        &fixture.executable,
+        None,
+        &clock,
+    )
+    .unwrap();
+    let attempts: Value = serde_json::from_slice(
+        &fs::read(fixture.state.join("scope-verification-attempts.json")).unwrap(),
+    )
+    .unwrap();
+    let old_assignment_path =
+        PathBuf::from(attempts["attempts"][0]["assignmentPath"].as_str().unwrap());
+    let old_assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&old_assignment_path).unwrap()).unwrap();
+    let stale_target = old_assignment.target_chapters[0].clone();
+
+    let mut repaired: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    let chapter = repaired["chapters"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|chapter| chapter["id"] == stale_target.chapter_id)
+        .unwrap();
+    chapter["applicability"][0]["effectiveScope"] = json!("Repaired after assignment");
+    focus_area_map::update(
+        &fixture.state,
+        &map_path,
+        MapOperation::Replace {
+            bytes: serde_json::to_vec(&repaired).unwrap(),
+            remove_chapter_ids: Vec::new(),
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let current_digests =
+        focus_area_verify::test_chapter_digests(&fixture.state, &map_path, &clock).unwrap();
+    assert_ne!(
+        current_digests[&stale_target.chapter_id],
+        stale_target.expected_digest
+    );
+
+    let selection_path = fixture.state.join("stale-shard-selection.json");
+    write_json(
+        &selection_path,
+        &json!({
+            "schemaVersion": 2,
+            "mapSha256": bytes_hash(&fs::read(&map_path).unwrap()),
+            "categoryIds": [stale_target.category_id]
+        }),
+    );
+    let replacement = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: Some(&selection_path),
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    let replacement_assignment: ScopeVerificationShardAssignment = serde_json::from_slice(
+        &fs::read(replacement["items"][0]["assignmentPath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        replacement_assignment.target_chapters[0].chapter_id,
+        stale_target.chapter_id
+    );
+    assert_eq!(
+        replacement_assignment.target_chapters[0].expected_digest,
+        current_digests[&stale_target.chapter_id]
+    );
+
+    let input_path = PathBuf::from(&old_assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters":[{
+            "chapterId": stale_target.chapter_id,
+            "verdict": "defect",
+            "defects": [{
+                "ruleId":"stale-shard",
+                "defectType":"erroneousInclusion",
+                "affectedField":"effectiveScope",
+                "concreteImpact":"The stale observation must not be recorded."
+            }],
+            "adjudication":null
+        }]
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+    let error = focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&old_assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+    let verification: Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_ne!(
+        verification["chapters"][0]["observedDigest"],
+        current_digests[&stale_target.chapter_id]
+    );
+}
+
+#[test]
+fn stale_shard_auto_resolves_from_draft_input_path() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    let assignment: ScopeVerificationShardAssignment = serde_json::from_slice(
+        &fs::read(page["items"][0]["assignmentPath"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters":[{
+            "chapterId":assignment.target_chapters[0].chapter_id,
+            "verdict":"verified",
+            "defects":[],
+            "adjudication":null
+        }]
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+
+    let mut repaired: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    repaired["chapters"][0]["applicability"][0]["effectiveScope"] = json!("Changed");
+    fs::write(&map_path, serde_json::to_vec(&repaired).unwrap()).unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let error = focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: None,
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+}
+
+#[test]
+fn stale_finalizer_cannot_replace_map_wide_verdict() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(0);
+    let map_path = fixture.state.join("focus-area-map.json");
+    complete_empty_verification(&fixture.state, &fixture.generation_id, &map_path, &clock);
+    let finalizer = focus_area_leaf::prepare_verification_finalizer(
+        &PrepareVerificationFinalizerOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+        },
+        &clock,
+    )
+    .unwrap();
+    let assignment_path = PathBuf::from(finalizer["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationFinalizerAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters":[],
+        "verdict":"clean",
+        "omissions":[],
+        "summary":"Stale clean verdict.",
+        "emptyMapConfirmed":true
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+    let previous = fs::read(fixture.state.join("scope-verification.json")).unwrap();
+
+    let mut changed: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    changed["categories"] = json!([]);
+    fs::write(&map_path, serde_json::to_vec_pretty(&changed).unwrap()).unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let error = focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::MIN,
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::StaleGeneration
+    );
+    assert_eq!(
+        fs::read(fixture.state.join("scope-verification.json")).unwrap(),
+        previous
+    );
+}
+
+#[test]
+fn assignment_backed_record_rejects_bypass_inputs() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let first_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let second_path = PathBuf::from(page["items"][1]["assignmentPath"].as_str().unwrap());
+    let first: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&first_path).unwrap()).unwrap();
+    let second: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&second_path).unwrap()).unwrap();
+    let first_input = PathBuf::from(&first.draft_input_path);
+    let unrelated_input = fixture.state.join("unrelated.json");
+    let valid = serde_json::to_vec(&json!({
+        "chapters":[{
+            "chapterId": first.target_chapters[0].chapter_id,
+            "verdict":"verified",
+            "defects":[],
+            "adjudication":null
+        }]
+    }))
+    .unwrap();
+    fs::write(&first_input, &valid).unwrap();
+    fs::write(&unrelated_input, &valid).unwrap();
+
+    let record = |assignment_path: Option<&Path>, input_path: Option<&Path>, bytes: &[u8]| {
+        focus_area_verify::update_verification(
+            &fixture.state,
+            VerificationOperation::Record(bytes.to_vec()),
+            VerificationOptions {
+                map_path: &map_path,
+                generation_id: Some(&fixture.generation_id),
+                assignment_path,
+                input_path,
+                after: None,
+                limit: NonZeroUsize::new(50).unwrap(),
+            },
+            &clock,
+        )
+    };
+    for error in [
+        record(None, Some(&unrelated_input), &valid).unwrap_err(),
+        record(None, None, &valid).unwrap_err(),
+        record(
+            Some(&first_path),
+            Some(&PathBuf::from(&second.draft_input_path)),
+            &valid,
+        )
+        .unwrap_err(),
+    ] {
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+    }
+
+    let outside = serde_json::to_vec(&json!({
+        "chapters":[{
+            "chapterId": second.target_chapters[0].chapter_id,
+            "verdict":"verified",
+            "defects":[],
+            "adjudication":null
+        }]
+    }))
+    .unwrap();
+    fs::write(&first_input, &outside).unwrap();
+    let error = record(Some(&first_path), Some(&first_input), &outside).unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn category_shard_rejects_chapters_outside_its_targets() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let mut map: Value = serde_json::from_slice(&fs::read(&map_path).unwrap()).unwrap();
+    let mut extra = map["chapters"][0].clone();
+    extra["id"] = json!("chapter-extra");
+    extra["content"]["path"] = json!("skill/focus-areas.md");
+    extra["sources"][0]["path"] = json!("skill/focus-areas.md");
+    map["chapters"].as_array_mut().unwrap().pop();
+    map["chapters"].as_array_mut().unwrap().push(extra);
+    map["categories"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|category| category["id"] != "category-2");
+    write_json(&map_path, &map);
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let mut assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assert_eq!(assignment.mode, VerificationShardMode::CategoryShard);
+    let category = assignment.category_ids[0].clone();
+    assignment
+        .target_chapters
+        .retain(|target| target.category_id != category || target.chapter_id == "chapter-0");
+    fs::write(&assignment_path, serde_json::to_vec(&assignment).unwrap()).unwrap();
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters":[{
+            "chapterId":"chapter-extra",
+            "verdict":"verified",
+            "defects":[],
+            "adjudication":null
+        }]
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+
+    let error = focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
+fn category_shard_rejects_replacement_omissions_and_clean_finalization() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let map_path = write_repairable_map(&fixture);
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assert_eq!(assignment.mode, VerificationShardMode::CategoryShard);
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+
+    for input in [
+        json!({"omissions": []}),
+        json!({"verdict": "clean", "summary": "Complete verification."}),
+    ] {
+        let input = serde_json::to_vec(&input).unwrap();
+        fs::write(&input_path, &input).unwrap();
+        let error = focus_area_verify::update_verification(
+            &fixture.state,
+            VerificationOperation::Record(input),
+            VerificationOptions {
+                map_path: &map_path,
+                generation_id: Some(&fixture.generation_id),
+                assignment_path: Some(&assignment_path),
+                input_path: Some(&input_path),
+                after: None,
+                limit: NonZeroUsize::new(50).unwrap(),
+            },
+            &clock,
+        )
+        .unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn single_category_shard_records_clean_verification_and_omissions() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(1);
+    let map_path = fixture.state.join("focus-area-map.json");
+    write_json(
+        &fixture.state.join("focus-area-expansion-status.json"),
+        &json!({"schemaVersion":2,"state":"Complete","references":[]}),
+    );
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assert_eq!(
+        assignment.mode,
+        VerificationShardMode::SingleCategoryVerifyAndFinalize
+    );
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters": [{
+            "chapterId": assignment.target_chapters[0].chapter_id,
+            "verdict": "verified",
+            "defects": [],
+            "adjudication": null
+        }],
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "The only category is fully verified.",
+        "emptyMapConfirmed": false
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+
+    let status = focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(status["verdict"], "clean");
+    assert_eq!(status["remainingCount"], 0);
+    let verification: Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(verification["verdict"], "clean");
+    assert_eq!(verification["omissions"], json!([]));
+}
+
+#[test]
+fn empty_map_shard_records_clean_confirmation_and_omissions() {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    fixture.write_map(0);
+    let map_path = fixture.state.join("focus-area-map.json");
+    let page = focus_area_leaf::prepare_verification_shards(
+        &PrepareVerificationShardsOptions {
+            preparation_state: &fixture.state,
+            map_path: &map_path,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            selection_path: None,
+            after: None,
+            limit: NonZeroUsize::new(16).unwrap(),
+            max_bytes: 64 * 1024,
+        },
+        &clock,
+    )
+    .unwrap();
+    focus_area_map::assemble(&fixture.state, &map_path, &clock).unwrap();
+    let assignment_path = PathBuf::from(page["items"][0]["assignmentPath"].as_str().unwrap());
+    let assignment: ScopeVerificationShardAssignment =
+        serde_json::from_slice(&fs::read(&assignment_path).unwrap()).unwrap();
+    assert_eq!(assignment.mode, VerificationShardMode::EmptyMapConfirm);
+    let input_path = PathBuf::from(&assignment.draft_input_path);
+    let input = serde_json::to_vec(&json!({
+        "chapters": [],
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "The empty map is intentional.",
+        "emptyMapConfirmed": true
+    }))
+    .unwrap();
+    fs::write(&input_path, &input).unwrap();
+
+    let status = focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&assignment_path),
+            input_path: Some(&input_path),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
+
+    assert_eq!(status["verdict"], "clean");
+    assert_eq!(status["emptyMapConfirmed"], true);
+    let verification: Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("scope-verification.json")).unwrap())
+            .unwrap();
+    assert_eq!(verification["verdict"], "clean");
+    assert_eq!(verification["chapters"], json!([]));
+    assert_eq!(verification["emptyMapConfirmed"], true);
 }
 
 #[test]
@@ -3256,7 +3939,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
 
     let first_digest = bytes_hash(&fs::read(&map_path).unwrap());
     let replacement = json!({
-        "schemaVersion":2,
+        "schemaVersion":3,
         "categories":[{"id":"category-0","title":"Category 0"}],
         "chapters":[{
             "id":"chapter-0","categoryId":"category-0",
@@ -3284,7 +3967,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
         &json!({
             "schemaVersion":2,
             "mapSha256":second_digest,
-            "categoryIds":["category-0"]
+            "categoryIds":["category-0","category-2"]
         }),
     );
     let second = focus_area_leaf::prepare_focus_area_leaf_batch(
@@ -3319,7 +4002,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
     .unwrap();
     assert_eq!(attempts["schemaVersion"], 5);
     assert_eq!(attempts["rounds"].as_array().unwrap().len(), 2);
-    assert_eq!(attempts["attempts"].as_array().unwrap().len(), 4);
+    assert_eq!(attempts["attempts"].as_array().unwrap().len(), 5);
     assert!(
         focus_area_leaf::validate_focus_area_leaf_batch(
             &fixture.state,
@@ -3380,7 +4063,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
         &json!({
             "schemaVersion":2,
             "mapSha256":third_digest,
-            "categoryIds":["category-0"]
+            "categoryIds":["category-0","category-2"]
         }),
     );
     let third = focus_area_leaf::prepare_focus_area_leaf_batch(
@@ -3414,7 +4097,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
     )
     .unwrap();
     assert_eq!(attempts["rounds"].as_array().unwrap().len(), 3);
-    assert_eq!(attempts["attempts"].as_array().unwrap().len(), 5);
+    assert_eq!(attempts["attempts"].as_array().unwrap().len(), 7);
 
     let finalizer = focus_area_leaf::prepare_focus_area_leaf_batch(
         &PrepareFocusAreaLeafBatchOptions {
@@ -3431,6 +4114,39 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
     .unwrap();
     let finalizer_manifest = PathBuf::from(finalizer["batchManifestPath"].as_str().unwrap());
     complete_batch_dispatch(&fixture, &finalizer_manifest, &clock);
+    let finalizer_manifest_value: Value =
+        serde_json::from_slice(&fs::read(&finalizer_manifest).unwrap()).unwrap();
+    let finalizer_assignment_path = PathBuf::from(
+        finalizer_manifest_value["items"][0]["assignmentPath"]
+            .as_str()
+            .unwrap(),
+    );
+    let finalizer_assignment: ScopeVerificationFinalizerAssignment =
+        serde_json::from_slice(&fs::read(&finalizer_assignment_path).unwrap()).unwrap();
+    let finalizer_input_path = PathBuf::from(&finalizer_assignment.draft_input_path);
+    let finalizer_input = serde_json::to_vec(&json!({
+        "chapters": [],
+        "verdict": "clean",
+        "omissions": [],
+        "summary": "The repaired map has been verified.",
+        "emptyMapConfirmed": false
+    }))
+    .unwrap();
+    fs::write(&finalizer_input_path, &finalizer_input).unwrap();
+    focus_area_verify::update_verification(
+        &fixture.state,
+        VerificationOperation::Record(finalizer_input),
+        VerificationOptions {
+            map_path: &map_path,
+            generation_id: Some(&fixture.generation_id),
+            assignment_path: Some(&finalizer_assignment_path),
+            input_path: Some(&finalizer_input_path),
+            after: None,
+            limit: NonZeroUsize::new(50).unwrap(),
+        },
+        &clock,
+    )
+    .unwrap();
     let finalized = focus_area_leaf::reconcile_focus_area_leaf_batch(
         &fixture.state,
         &finalizer_manifest,
@@ -4501,7 +5217,7 @@ fn finalizer_rejects_unresolved_chapters() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": [{"id": "category", "title": "Category"}],
             "chapters": [{
                 "id": "chapter",
@@ -4725,10 +5441,22 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
     )
     .unwrap();
 
+    for root in ["instruction-set-source", "instruction-set-raw"] {
+        for relative in ["guide.md", "skill/focus-areas.md"] {
+            let path = state.join(root).join(relative);
+            if path.exists() {
+                fs::write(path, "").unwrap();
+            }
+        }
+    }
+    write_json(
+        &state.join("focus-area-expansion-status.json"),
+        &json!({"schemaVersion":2,"state":"Complete","references":[]}),
+    );
     fs::write(
         state.join("focus-area-map.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": [],
             "chapters": []
         }))

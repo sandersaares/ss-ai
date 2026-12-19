@@ -37,9 +37,7 @@ BeforeAll {
             assessments = $assessments
             artifactPath = $ArtifactPath
             findingIds = $findingIds
-            pendingFindings = @(
-                $Payload.pendingFindings | ForEach-Object { [string] $_.assessment }
-            )
+            pendingFindings = [string[]] @($Payload.pendingFindings)
         }
         $compact = ConvertTo-Json -InputObject $canonical -Depth 100 -Compress
         $output = [Text.StringBuilder]::new()
@@ -185,7 +183,6 @@ BeforeAll {
         if ($Kind -ceq 'review-worker-native-io') {
             $assessmentText = 'The final inclusive range index can equal the slice length.'
             $payload = @{
-                schemaVersion = 3
                 groupId = 'group-001'
                 assessments = @(@{
                     groupId = 'group-001'
@@ -195,7 +192,7 @@ BeforeAll {
                     reason = ''
                 })
                 findingIds = @()
-                pendingFindings = @(@{ assessment = $assessmentText })
+                pendingFindings = @($assessmentText)
             }
             $queue = @{
                 completedGroupIds = @('group-001')
@@ -692,6 +689,26 @@ Describe 'ss-review native file I/O grader' {
         $payload = [IO.File]::ReadAllText($fixture.PayloadPath) |
             ConvertFrom-Json -AsHashtable
         $payload.assessments = @()
+        [IO.File]::WriteAllText(
+            $fixture.PayloadPath,
+            (ConvertTo-Json -InputObject $payload -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
+
+        $result = Invoke-NativeIoGrader `
+            -Kind $fixture.Kind `
+            -Fixture $fixture `
+            -Events (New-SuccessEvents -Fixture $fixture)
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'malformed or has empty assessments'
+    }
+
+    It 'rejects schema version on transient assessment batches' {
+        $fixture = New-NativeIoFixture -Kind 'review-worker-native-io'
+        $payload = [IO.File]::ReadAllText($fixture.PayloadPath) |
+            ConvertFrom-Json -AsHashtable
+        $payload.schemaVersion = 3
         [IO.File]::WriteAllText(
             $fixture.PayloadPath,
             (ConvertTo-Json -InputObject $payload -Depth 20),

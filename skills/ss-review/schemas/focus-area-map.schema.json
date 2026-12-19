@@ -4,7 +4,7 @@
   "$comment": "The handoff requires explicit fields and rejects aliases so independent workers share one representation. See focus-area-format.md.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "categories", "chapters"],
+  "required": ["categories", "chapters"],
   "oneOf": [
     {
       "properties": {
@@ -20,7 +20,6 @@
     }
   ],
   "properties": {
-    "schemaVersion": { "const": 2 },
     "categories": {
       "type": "array",
       "items": {
@@ -38,7 +37,18 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "categoryId", "content", "applicability"],
+        "required": ["id", "categoryId", "applicability"],
+        "allOf": [
+          {
+            "if": {
+              "required": ["boundaryAdjustment"],
+              "properties": {
+                "boundaryAdjustment": { "type": "object" }
+              }
+            },
+            "then": { "required": ["content"] }
+          }
+        ],
         "properties": {
           "id": { "$ref": "#/$defs/id" },
           "categoryId": { "$ref": "#/$defs/id" },
@@ -46,15 +56,14 @@
           "boundaryAdjustment": {
             "type": ["object", "null"],
             "additionalProperties": false,
-            "required": ["reason", "assignedChapterIds", "contentSpan"],
+            "required": ["reason", "assignedChapterIds"],
             "properties": {
               "reason": { "$ref": "#/$defs/prose" },
               "assignedChapterIds": {
                 "type": "array",
                 "minItems": 1,
                 "items": { "$ref": "#/$defs/id" }
-              },
-              "contentSpan": { "$ref": "#/$defs/span" }
+              }
             }
           },
           "sources": {
@@ -77,13 +86,6 @@
                 "effectiveScope": { "$ref": "#/$defs/prose" },
                 "necessaryPathScope": {
                   "$comment": "A conservative necessary path constraint. It may be present even when semantic conditions prevent a path-only proof.",
-                  "oneOf": [
-                    { "type": "null" },
-                    { "$ref": "#/$defs/pathScope" }
-                  ]
-                },
-                "pathScope": {
-                  "$comment": "An optional conservative proof: absent or null requires review. Only complete path-only effective scopes may use this form.",
                   "oneOf": [
                     { "type": "null" },
                     { "$ref": "#/$defs/pathScope" }

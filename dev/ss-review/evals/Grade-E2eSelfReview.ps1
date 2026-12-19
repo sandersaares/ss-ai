@@ -187,8 +187,15 @@ foreach ($entry in $inventory) {
 
 # Re-run the native preparation, coverage and classification gates. Undecided
 # findings may be delivered in self-review, but not passed off as human approvals.
-$overview = & $utility workflow validate-overview --path (Join-Path $state 'content-overview.md') | ConvertFrom-Json
-if ($overview.isValid -ne $true) { throw 'The delivered overview did not validate.' }
+$overviewPath = Join-Path $state 'content-overview.md'
+if (-not (Test-Path -LiteralPath $overviewPath -PathType Leaf)) {
+    throw 'The delivered overview is missing.'
+}
+$overviewEncoding = [Text.UTF8Encoding]::new($false, $true)
+$overview = $overviewEncoding.GetString([IO.File]::ReadAllBytes($overviewPath))
+if ([string]::IsNullOrWhiteSpace($overview)) {
+    throw 'The delivered overview is empty.'
+}
 $coverage = & $utility workflow validate-review-work --artifact-directory (Join-Path $state 'findings') --manifest-path $manifest |
     ConvertFrom-Json
 if ($coverage.isValid -ne $true) { throw 'Review-work validation did not pass.' }

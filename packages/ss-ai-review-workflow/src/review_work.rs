@@ -2820,17 +2820,8 @@ fn complete_batch_with_options_and_diagnostics(
     }
     let batch = object(
         batch,
-        &[
-            "schemaVersion",
-            "groupId",
-            "assessments",
-            "findingIds",
-            "pendingFindings",
-        ],
+        &["groupId", "assessments", "findingIds", "pendingFindings"],
     )?;
-    if batch.get("schemaVersion") != Some(&json!(3)) {
-        return Err(invalid("Invalid batch schema"));
-    }
     let group_id = nonblank(batch.get("groupId"), "groupId")?;
     if !valid_id(group_id) {
         return Err(invalid("Invalid group identifier"));
@@ -3812,10 +3803,7 @@ pub fn enqueue_writeup(
 fn pending_assessments(value: Option<&Value>) -> Result<Vec<&str>, AppError> {
     array(value, "pendingFindings")?
         .iter()
-        .map(|entry| {
-            let entry = object(entry, &["assessment"])?;
-            nonblank(entry.get("assessment"), "pending assessment")
-        })
+        .map(|entry| nonblank(Some(entry), "pending assessment"))
         .collect()
 }
 

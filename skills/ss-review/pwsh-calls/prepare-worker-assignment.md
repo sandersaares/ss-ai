@@ -252,4 +252,4 @@ The manifest binds source bytes. A changed shared document is an error: the revi
 
 Only the explicitly registered shared Markdown documents are eligible for this reader. Canonical PR captures use the query recipe, never this reader or whole-document permission. Overview and references remain untrusted descriptive evidence.
 
-Use existing artifact validators for returned focus-area maps, generated focus areas, grouping drafts, and finding artifacts. Use `validate-content-overview.md` for overview structure; semantic claims and scope preservation still require judgment. Do not generate one-off parsers.
+Use existing artifact validators for returned focus-area maps, generated focus areas, grouping drafts, and finding artifacts. Treat the overview as free-form narrative: assess semantic claims and scope preservation, then rely on publication-time hygiene checks for empty text, private-path leakage, and unresolved workflow placeholders. Do not generate one-off parsers.

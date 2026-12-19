@@ -10,11 +10,82 @@
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_runtime::FileTransaction;
 
 use crate::Clock;
+use crate::json::required_optional;
 use crate::overview_snapshot::FrozenSnapshot;
+
+/// Separates the native durable overview journal from other workflow records.
+const OVERVIEW_JOURNAL_SCHEMA_VERSION: u32 = 2;
+
+/// Represents the persisted phase of one overview publication attempt.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum OverviewStatus {
+    Preparing,
+    Succeeded,
+    Failed,
+    Incomplete,
+    Skipped,
+    NeedsReconciliation,
+    JournalFailure,
+}
+
+/// Identifies the provider or preparation step currently owned by the journal.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum OverviewStage {
+    Preflight,
+    Freeze,
+    PrepareComments,
+    Comment,
+    VerifyComment,
+}
+
+/// Describes whether an individual provider comment may have taken effect.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum OverviewOperationStatus {
+    Pending,
+    Completed,
+    Failed,
+    Ambiguous,
+}
+
+/// Captures the durable receipt and numbering of one overview comment part.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OverviewOperationRecord {
+    name: String,
+    part: usize,
+    part_count: usize,
+    status: OverviewOperationStatus,
+    #[serde(deserialize_with = "required_optional")]
+    response: Option<Value>,
+}
+
+/// Models the complete overview journal written by this crate.
+///
+/// Provider receipts remain opaque values because their shape belongs to the
+/// selected adapter, while transaction ownership and progress use typed fields.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OverviewRecord {
+    schema_version: u32,
+    pull_request_url: String,
+    status: OverviewStatus,
+    stage: OverviewStage,
+    result_path: String,
+    #[serde(deserialize_with = "required_optional")]
+    snapshot: Option<Value>,
+    comments: Vec<Value>,
+    operations: Vec<OverviewOperationRecord>,
+    #[serde(deserialize_with = "required_optional")]
+    error: Option<String>,
+}
 
 /// Provider and local preparation operations supplied by the composition root.
 ///
@@ -91,122 +162,25 @@ pub(crate) fn publish(
 /// Creates the bounded result envelope for the native publication command.
 fn new_result(url: &str, path: &str) -> Value {
     json!({
-        "schemaVersion": 2, "pullRequestUrl": url, "status": "preparing",
+        "schemaVersion": OVERVIEW_JOURNAL_SCHEMA_VERSION, "pullRequestUrl": url, "status": "preparing",
         "stage": "preflight", "resultPath": path, "snapshot": null,
         "comments": [], "operations": [], "error": null
     })
 }
 
-/// Rejects malformed or unrelated records before allowing a replacement.
-fn validate_record(record: &Value, url: &str) -> Result<(), &'static str> {
-    let object = record
-        .as_object()
-        .ok_or("Overview record is not an object")?;
-    if object.get("schemaVersion") != Some(&json!(2))
-        || object.get("pullRequestUrl").and_then(Value::as_str) != Some(url)
-    {
-        return Err("An overview publication record for a different PR or format already exists");
+/// Rejects an incompatible or unrelated typed record before replacement.
+fn parse_record(bytes: &[u8], url: &str) -> Result<OverviewRecord, String> {
+    let record: OverviewRecord =
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    if record.schema_version != OVERVIEW_JOURNAL_SCHEMA_VERSION {
+        return Err("Overview publication record uses an incompatible schema".into());
     }
-    let status = object
-        .get("status")
-        .and_then(Value::as_str)
-        .ok_or("Overview record has no status")?;
-    if !matches!(
-        status,
-        "preparing"
-            | "succeeded"
-            | "failed"
-            | "incomplete"
-            | "skipped"
-            | "needsReconciliation"
-            | "journalFailure"
-    ) || !matches!(
-        object.get("stage").and_then(Value::as_str),
-        Some("preflight" | "freeze" | "prepareComments" | "comment" | "verifyComment")
-    ) || object.get("resultPath").and_then(Value::as_str).is_none()
-        || !object
-            .get("error")
-            .is_some_and(|error| error.is_null() || error.is_string())
-        || !object
-            .get("snapshot")
-            .is_some_and(|value| value.is_null() || value.is_object())
-        || !object.get("comments").is_some_and(|comments| {
-            comments
-                .as_array()
-                .is_some_and(|items| items.iter().all(Value::is_object))
-        })
-    {
-        return Err("Malformed overview publication record");
+    if record.pull_request_url != url {
+        return Err(
+            "An overview publication record for a different PR or format already exists".into(),
+        );
     }
-    let operations = object
-        .get("operations")
-        .and_then(Value::as_array)
-        .ok_or("Malformed overview operations")?;
-    let mut expected_part = 1_u64;
-    let mut expected_count = None;
-    for (index, operation) in operations.iter().enumerate() {
-        let part = operation
-            .get("part")
-            .and_then(Value::as_u64)
-            .ok_or("Malformed overview comment part")?;
-        let part_count = operation
-            .get("partCount")
-            .and_then(Value::as_u64)
-            .ok_or("Malformed overview comment count")?;
-        if part != expected_part
-            || part > part_count
-            || expected_count.is_some_and(|count| count != part_count)
-        {
-            return Err("Malformed overview operations");
-        }
-        expected_part = expected_part
-            .checked_add(1)
-            .ok_or("Malformed overview operations")?;
-        expected_count = Some(part_count);
-        let state = operation.get("status").and_then(Value::as_str);
-        if operation.get("name").and_then(Value::as_str) != Some("comment")
-            || !matches!(
-                state,
-                Some("pending" | "completed" | "failed" | "ambiguous")
-            )
-            || !operation
-                .get("response")
-                .is_some_and(|response| state == Some("completed") || response.is_null())
-        {
-            return Err("Malformed overview operation");
-        }
-        if index > 0
-            && index
-                .checked_sub(1)
-                .and_then(|previous| operations.get(previous))
-                .and_then(|operation| operation.get("status"))
-                .and_then(Value::as_str)
-                != Some("completed")
-        {
-            return Err("Overview comment part has no completed predecessor");
-        }
-    }
-    if expected_count.is_some_and(|count| usize::try_from(count).ok() != Some(operations.len()))
-        && status == "succeeded"
-    {
-        return Err("Incomplete overview record claims success");
-    }
-    if status == "succeeded"
-        && (operations.is_empty()
-            || operations.iter().any(|operation| {
-                operation["status"] != "completed" || !has_id(&operation["response"])
-            })
-            || !record["snapshot"].is_object()
-            || !record["comments"].is_array()
-            || record["comments"].as_array().is_none_or(|comments| {
-                comments.len() != operations.len()
-                    || comments.iter().any(|comment| !has_id(comment))
-            })
-            || !record["error"].is_null())
-    {
-        return Err("Incomplete overview record claims success");
-    }
-    Ok(())
+    Ok(record)
 }
 
 /// Runs the state machine while the caller retains exclusive journal ownership.
@@ -225,7 +199,7 @@ fn run(
         }
         Ok(Some(bytes)) => {
             let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-            let previous: Value = match serde_json::from_slice(bytes) {
+            let previous = match parse_record(bytes, url) {
                 Ok(previous) => previous,
                 Err(error) => {
                     result["status"] = json!("failed");
@@ -234,25 +208,23 @@ fn run(
                     return result;
                 }
             };
-            if let Err(error) = validate_record(&previous, url) {
-                result["status"] = json!("failed");
-                result["error"] = json!(error);
-                return result;
+            if previous.status == OverviewStatus::Succeeded {
+                return serde_json::to_value(previous)
+                    .expect("A validated overview journal always serializes");
             }
-            if previous["status"] == "succeeded" {
-                return previous;
-            }
-            if previous["operations"].as_array().is_some_and(|operations| {
-                operations
-                    .iter()
-                    .any(|operation| operation["status"] != "failed")
-            }) {
+            if previous
+                .operations
+                .iter()
+                .any(|operation| operation.status != OverviewOperationStatus::Failed)
+            {
                 let mut previous = previous;
-                previous["status"] = json!("needsReconciliation");
-                previous["error"] = json!(
+                previous.status = OverviewStatus::NeedsReconciliation;
+                previous.error = Some(
                     "A previous overview attempt wrote or may have written remote state. Investigate its recorded IDs before retrying; the review can continue."
+                        .into(),
                 );
-                return previous;
+                return serde_json::to_value(previous)
+                    .expect("A validated overview journal always serializes");
             }
         }
         Ok(None) => {}
