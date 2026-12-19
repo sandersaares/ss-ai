@@ -1572,7 +1572,7 @@ fn coverage_batch_rejects_each_inconsistent_draft_without_mutation() {
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
     review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
-    let batch = json!({"schemaVersion":3,"groupId":"group-1",
+    let batch = json!({"groupId":"group-1",
         "assessments":[
             {"groupId":"group-1","path":files[0]["path"],"disposition":"reviewed","scope":"","reason":""},
             {"groupId":"group-1","path":files[1]["path"],"disposition":"reviewed","scope":"","reason":""}

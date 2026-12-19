@@ -92,7 +92,7 @@ fn failed_staging_preserves_claim_and_allows_resume_and_retry() {
     review_work::initialize_queue(&inventory, &groups, &queue, false, &clock).unwrap();
     review_work::next(&queue, &clock).unwrap();
     let batch = json!({
-        "schemaVersion":3,"groupId":"rename",
+        "groupId":"rename",
         "assessments":[
             {"groupId":"rename","path":files[0]["path"],"disposition":"reviewed","scope":"","reason":""},
             {"groupId":"rename","path":files[1]["path"],"disposition":"reviewed","scope":"","reason":""}

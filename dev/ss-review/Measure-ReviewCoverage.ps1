@@ -102,7 +102,6 @@ $measurements = @(foreach ($mode in @('PerFile', 'Batch')) {
             ) -Measure -Persistence
         } else {
             $batch = @{
-                schemaVersion = 3
                 groupId = $claim.item.groupId
                 assessments = $assessments
                 findingIds = @()

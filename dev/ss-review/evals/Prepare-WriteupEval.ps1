@@ -372,7 +372,6 @@ $started = Invoke-NativeJson -Executable $native -Arguments @(
 )
 
 $assessment = @{
-    schemaVersion = 3
     groupId = $started.item.groupId
     assessments = @(@{
         groupId = $started.item.groupId

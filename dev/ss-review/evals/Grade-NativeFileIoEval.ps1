@@ -775,8 +775,7 @@ $submitted = Read-Json -Path $submittedPath
 if ($Kind -ceq 'review-worker-native-io') {
     if (-not $submitted.Contains('groupId') -or
         [string]::IsNullOrWhiteSpace([string] $submitted.groupId) -or
-        -not $submitted.Contains('schemaVersion') -or
-        $submitted.schemaVersion -ne 3 -or
+        $submitted.Contains('schemaVersion') -or
         -not $submitted.Contains('assessments') -or
         -not $submitted.Contains('findingIds') -or
         -not $submitted.Contains('pendingFindings') -or
