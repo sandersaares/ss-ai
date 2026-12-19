@@ -5480,6 +5480,119 @@ fn empty_mutation_plans_fail_without_changing_the_artifact() {
     }
 }
 
+/// The CLI exposes subsumption enforcement without changing ordinary removals.
+#[test]
+#[cfg_attr(miri, ignore = "requires a native subprocess")]
+fn remove_finding_cli_require_subsumed_enforces_synthesis_replacement() {
+    let directory = Builder::new()
+        .prefix("workflow-cli-subsumed-removal-")
+        .tempdir()
+        .unwrap();
+    let artifact = directory.path().join("findings.json");
+    let finding = directory.path().join("synthesis.json");
+    let plan = directory.path().join("removals.json");
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [{
+                "schemaVersion": 1,
+                "id": "F1",
+                "sourceFindingIds": [],
+                "origin": "reviewer",
+                "title": "Problem",
+                "description": "Description",
+                "reasoning": "Reasoning",
+                "consequence": "Consequence",
+                "recommendedAction": "Fix",
+                "anchor": {"kind": "file", "path": "src/lib.rs"}
+            }],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &finding,
+        serde_json::to_vec(&json!({
+            "title": "Synthesis",
+            "description": "The source concern is generalized.",
+            "reasoning": "One systemic condition explains the source.",
+            "consequence": "The recommendation requires one coordinated fix.",
+            "recommendedAction": "Fix the shared condition.",
+            "anchor": {"path": "src/lib.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &plan,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "removals": [{
+                "findingId": "F1",
+                "reason": "Fully subsumed"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let before = fs::read(&artifact).unwrap();
+
+    let rejected = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "remove-finding", "--artifact-path"])
+        .arg(&artifact)
+        .arg("--plan-path")
+        .arg(&plan)
+        .args(["--now-utc", "2024-05-06T07:08:09Z", "--require-subsumed"])
+        .output()
+        .unwrap();
+    assert!(
+        !rejected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("F1"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
+    assert_eq!(fs::read(&artifact).unwrap(), before);
+
+    let added = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "add-finding", "--artifact-path"])
+        .arg(&artifact)
+        .arg("--finding-path")
+        .arg(&finding)
+        .args(["--origin", "synthesis", "--source-id", "F1"])
+        .output()
+        .unwrap();
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+
+    let removed = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(["workflow", "remove-finding", "--artifact-path"])
+        .arg(&artifact)
+        .arg("--plan-path")
+        .arg(&plan)
+        .args(["--now-utc", "2024-05-06T07:08:09Z", "--require-subsumed"])
+        .output()
+        .unwrap();
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+    let persisted: Value = serde_json::from_slice(&fs::read(&artifact).unwrap()).unwrap();
+    assert_eq!(persisted["removed"][0]["finding"]["id"], "F1");
+    assert_eq!(persisted["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(persisted["findings"][0]["origin"], "synthesis");
+}
+
 /// Runs all native proactor commands through the public CLI boundary.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]

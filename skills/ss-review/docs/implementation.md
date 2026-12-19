@@ -1086,6 +1086,16 @@ keeping Markdown out of shell parsing and command-length limits. Additions,
 synthesis, and rewrites use the same content schema; the file's serialized lines
 do not constrain the structure of the rendered prose.
 
+The central artifact allocator assigns consolidated `F<n>` identifiers in
+monotonic, non-reused order by considering active and removed records.
+Writeup-stage reviewer identifiers remain internal to detection and never appear
+in consolidated output. Authored titles contain only the recommendation text.
+Ingestion limits authored titles to 240 UTF-16 code units so canonical identifier
+rendering can add `<id>: ` without exceeding tracker limits. Stored and rendered
+consolidated records validate that the complete `<id>: <title>` fits within 255
+UTF-16 code units; stored reviewer records retain the authored-title limit
+because their internal identifiers are never rendered externally.
+
 Transitions that replace an artifact use write-then-rename semantics. Readers
 therefore observe either the previous complete document or the next complete
 document, not an interrupted serialization.
@@ -1108,14 +1118,18 @@ returns flattened typed records and optional index-backed source resolution;
 the learning worker never reconstructs removals by querying `findings.json`
 with ad-hoc scripts.
 
-Synthesis follows the same rule. A broader finding is added before fully
-subsumed sources are removed, so a failed synthesis cannot erase the evidence it
-was meant to summarize. Remedy incompatibility is not a removal signal by
-itself: independently valid sources remain until one is demonstrably subsumed,
-or a separately supportable coordination finding resolves their relationship.
-When incompatible recommendations remain, synthesis adds explicit
-cross-referencing context to the affected findings before presentation so the
-recipient can recognize the trade-off.
+Synthesis follows the same rule. Before evaluating findings, the Phase 4
+worker pages `list-used-focus-areas` from the immutable
+`review-work/manifest.json` and opens every returned snapshot. A broader finding
+is added before fully subsumed sources are removed, so a failed synthesis cannot
+erase the evidence it was meant to summarize. The
+`remove-subsumed-findings.md` recipe runs
+`workflow remove-finding --require-subsumed`; native validation verifies that a
+surviving `synthesis` finding names every removed source in its
+`sourceFindingIds`. Remedy incompatibility or an apparent guidance conflict is
+not a removal signal: independently valid sources remain for audit, with
+explicit cross-referencing context when recommendations conflict. Pre-audit
+freshness retirement retains the unconstrained `remove-finding` command.
 
 Audit decisions form an append-only log. The latest decision for a finding is
 authoritative, which supports resumption and freshness-driven retirement without
@@ -1726,6 +1740,14 @@ required wrappers. This makes "approved prose equals published prose" an
 architectural property rather than a convention between separate formatters.
 The native workflow renderer supplies this shared prose to final review
 publication and tracker publication.
+
+One `rendered_title` helper builds `<id>: <title>` for pull request headings,
+tracker titles, combined documents, self-review reports, and audit documents.
+Partial compatibility operations retain an unprefixed title when `id` is
+absent. Audit documents concatenate the exact destination rendering, so they
+do not add a separate finding-label wrapper around text that already contains
+the canonical identifier. Pandoc consequently includes pull request finding
+identifiers in both HTML headings and its table of contents.
 
 Each prose section label is separated from its unchanged content by a blank line.
 This lets lists, code fences, and other Markdown blocks begin at the start of a

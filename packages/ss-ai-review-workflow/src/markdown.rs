@@ -21,6 +21,11 @@ const LOW_CONFIDENCE_WARNING: &str = "Note: this is a low-confidence finding. Co
 /// Tells pull request participants where not to direct a reply.
 const PR_COMMENT_SUFFIX: &str =
     "ℹ️ Replies are not monitored. To discuss the comment, reach out via Teams.";
+/// Bounds rendered headings and tracker titles to the provider title contract.
+///
+/// The limit matches the smaller title constraint used by supported tracker
+/// providers, while preserving the same UTF-16 length convention as PowerShell.
+const RENDERED_TITLE_LIMIT: usize = 255;
 const SEPARATOR: &str = "\n\n---\n\n";
 
 /// Preserves malformed low-confidence identifier request details.
@@ -187,7 +192,7 @@ pub fn render(request: &Value) -> Result<Value, String> {
                 pull_request_comment(&body)
             };
             Ok(json!({
-                "title": optional_text(finding, "title")?.unwrap_or(""),
+                "title": rendered_title(finding)?.unwrap_or_default(),
                 "body": body,
                 "published": published,
                 "blocks": blocks,
@@ -202,7 +207,7 @@ pub fn render(request: &Value) -> Result<Value, String> {
         "trackerFields" => {
             let finding = required(request, "finding")?;
             object(finding, "finding")?;
-            let title = optional_text(finding, "title")?.unwrap_or("");
+            let title = rendered_title(finding)?.unwrap_or_default();
             let (follow_url, pr_url) = direct_urls(request)?.unwrap_or(("", ""));
             let mut blocks = vec![AUTHOR.to_owned()];
             blocks.extend(finding_blocks(finding, true, follow_url, pr_url, false)?);
@@ -592,10 +597,7 @@ fn validate_finding(finding: &Value) -> Result<(), String> {
             return Err(format!("{field} contains a disallowed control character"));
         }
     }
-    // The finding model limits UTF-16 code units, as PowerShell strings do.
-    if required_text(finding, "title")?.encode_utf16().count() > 255 {
-        return Err("title exceeds the finding model's length limit".into());
-    }
+    _ = rendered_title(finding)?.ok_or("title must not be empty")?;
     let origin = required_text(finding, "origin")?;
     if !matches!(origin, "reviewer" | "synthesis") {
         return Err("origin must be reviewer or synthesis".into());
@@ -680,8 +682,7 @@ fn finding_blocks(
 ) -> Result<Vec<String>, String> {
     object(finding, "finding")?;
     let mut blocks = Vec::new();
-    let title = optional_text(finding, "title")?;
-    if !tracker && let Some(title) = title.filter(|text| !text.trim().is_empty()) {
+    if !tracker && let Some(title) = rendered_title(finding)? {
         blocks.push(format!("# {title}"));
     }
     if low_confidence {
@@ -729,6 +730,30 @@ fn finding_blocks(
         }
     }
     Ok(blocks)
+}
+
+/// Builds the canonical finding identity prefix defined by the review design.
+///
+/// Partial-render compatibility callers may omit either field, so the helper
+/// preserves the nonblank field and returns `None` only when both are absent.
+/// Every nonempty result obeys the provider's rendered-title UTF-16 limit.
+/// See `skills/ss-review/docs/design.md`, "Findings".
+fn rendered_title(finding: &Value) -> Result<Option<String>, String> {
+    let id = optional_text(finding, "id")?.filter(|text| !text.trim().is_empty());
+    let title = optional_text(finding, "title")?.filter(|text| !text.trim().is_empty());
+    let rendered = match (id, title) {
+        (Some(id), Some(title)) => Some(format!("{id}: {title}")),
+        (Some(id), None) => Some(id.to_owned()),
+        (None, Some(title)) => Some(title.to_owned()),
+        (None, None) => None,
+    };
+    if rendered
+        .as_deref()
+        .is_some_and(|title| title.encode_utf16().count() > RENDERED_TITLE_LIMIT)
+    {
+        return Err("rendered title exceeds the finding model's length limit".into());
+    }
+    Ok(rendered)
 }
 
 /// Formats a reference as a link only when it has a target.
@@ -816,7 +841,7 @@ pub(crate) fn render_tracker_item(
     let (follow_url, pr_url) = provenance(finding, context)?;
     Ok(TrackerPublicationItem::new(
         required_text(finding, "id")?,
-        required_text(finding, "title")?,
+        rendered_title(finding)?.unwrap_or_default(),
         format!(
             "{AUTHOR}\n\n{}",
             body(finding, true, follow_url, pr_url, false)?
@@ -837,7 +862,7 @@ fn tracker_item_with_urls(
     };
     Ok(json!({
         "findingId": required_text(finding, "id")?,
-        "title": required_text(finding, "title")?,
+        "title": rendered_title(finding)?.unwrap_or_default(),
         "body": format!(
             "{AUTHOR}\n\n{}",
             body(finding, true, follow_url, pr_url, low_confidence)?
@@ -909,7 +934,7 @@ fn ordered<'a>(findings: &'a [&'a Value]) -> impl Iterator<Item = &'a Value> + '
         )
 }
 
-/// Assembles a complete document, or an identifier-labelled audit document.
+/// Assembles a complete document from destination-specific finding text.
 fn document(
     findings: &[&Value],
     destination: &str,
@@ -925,11 +950,7 @@ fn document(
         } else {
             destination_text(finding, destination, context, low_confidence)?
         };
-        sections.push(if audit {
-            format!("**Finding `{}`**\n\n{text}", required_text(finding, "id")?)
-        } else {
-            text
-        });
+        sections.push(text);
     }
     let text = sections.join(SEPARATOR);
     if !audit && destination == "pullRequest" && !text.is_empty() {

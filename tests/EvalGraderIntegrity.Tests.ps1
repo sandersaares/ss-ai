@@ -85,8 +85,8 @@ BeforeAll {
             -Thesis 'Publication state must preserve durable review evidence.' `
             -Remedy 'Reject malformed state and retain the journal until recovery succeeds.' `
             -FindingDisposition 'Replace both source findings with this boundary finding.'
-        & $record -Action remove -MemberIds @('F-103') `
-            -Reason 'Continuing after malformed state contradicts the fixture guidance.'
+        & $record -Action retain -MemberIds @('F-103') `
+            -Reason 'The recommendation conflicts with applicable guidance and requires audit adjudication.'
         & $record -Action retain -MemberIds @('F-104') `
             -Reason 'The terminology finding has an independent root cause.'
         & $record -Action retain -MemberIds @('F-105') `
@@ -418,6 +418,21 @@ ambiguous-submission F-203
         $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
             -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
         $result.ExitCode | Should -Not -Be 0
+    }
+
+    It 'rejects standalone synthesis removal of an unsubsumed finding' {
+        $fixture = 'evals\ss-review\fixtures\analysis\synthesis-and-grouping'
+        $workspace = Copy-IntegrityFixture -Name 'synthesis-removal' -Fixture $fixture
+        New-ValidSynthesisPlan -Workspace $workspace
+        $record = Join-Path $workspace 'Record-Synthesis-Plan.ps1'
+        & $record -Action remove -MemberIds @('F-103') `
+            -Reason 'The recommendation contradicts applicable guidance.'
+
+        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
+            -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
+
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'must not remove unsubsumed findings'
     }
 
     It 'grades every structured incomplete-merge repair strategy' {

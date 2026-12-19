@@ -377,8 +377,12 @@ fn github_timestamp_shaped_finding_title_is_preserved() {
     let outcome = run(&fixture.args(false), &provider, &provider, &NoWait).unwrap();
     let outcome: Value = serde_json::from_str(&outcome).unwrap();
     assert_eq!(outcome["status"], "succeeded");
-    assert_eq!(provider.item.borrow().as_ref().unwrap()["title"], title);
-    assert_eq!(fixture.journal()["operations"][0]["title"], title);
+    let rendered_title = format!("F: {title}");
+    assert_eq!(
+        provider.item.borrow().as_ref().unwrap()["title"],
+        rendered_title
+    );
+    assert_eq!(fixture.journal()["operations"][0]["title"], rendered_title);
 }
 
 /// Answers Azure preflight from an in-memory project and records every request.
@@ -559,7 +563,7 @@ fn azure_creation_classifies_refusal_and_service_failure_without_replay() {
         let patch = provider.patch.borrow();
         let patch = patch.as_ref().unwrap().as_array().unwrap();
         assert_eq!(patch.len(), 4);
-        assert_eq!(patch_field(patch, "/fields/System.Title"), "A title 雪");
+        assert_eq!(patch_field(patch, "/fields/System.Title"), "F: A title 雪");
         assert!(
             patch_field(patch, "/fields/System.Description")
                 .as_str()

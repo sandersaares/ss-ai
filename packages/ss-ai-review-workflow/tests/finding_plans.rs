@@ -43,6 +43,190 @@ impl TestDirectory {
     }
 }
 
+/// Builds a complete stored record for consolidated removal contract tests.
+fn stored_consolidated_finding(id: &str, origin: &str, source_ids: &[&str]) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "id": id,
+        "sourceFindingIds": source_ids,
+        "origin": origin,
+        "title": format!("Problem {id}"),
+        "description": "Description",
+        "reasoning": "Reasoning",
+        "consequence": "Consequence",
+        "recommendedAction": "Fix",
+        "anchor": {"kind": "file", "path": "src/lib.rs"}
+    })
+}
+
+#[test]
+fn subsumed_removal_accepts_sources_named_by_surviving_synthesis_finding() {
+    let directory = TestDirectory::new("subsumed-removal");
+    let artifact = directory.path("findings.json");
+    let authored = directory.path("synthesis.json");
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [
+                stored_consolidated_finding("F1", "reviewer", &[]),
+                stored_consolidated_finding("F2", "reviewer", &[])
+            ],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &authored,
+        serde_json::to_vec(&json!({
+            "title": "Shared boundary problem",
+            "description": "Both sources share a boundary failure.",
+            "reasoning": "The same missing invariant explains both claims.",
+            "consequence": "The review misses one systemic correction.",
+            "recommendedAction": "Restore the shared invariant.",
+            "anchor": {"path": "src/lib.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let clock = FixedClock;
+    let replacement = findings::add(
+        &artifact,
+        &authored,
+        "synthesis",
+        &["F1".into(), "F2".into()],
+        &clock,
+    )
+    .unwrap();
+
+    findings::remove_with_requirement(
+        &artifact,
+        &[
+            ("F1".into(), "Fully subsumed".into()),
+            ("F2".into(), "Fully subsumed".into()),
+        ],
+        findings::RemovalRequirement::SubsumedBySynthesis,
+        &clock,
+    )
+    .unwrap();
+
+    let result = findings::read_artifact(&artifact, &clock).unwrap();
+    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(result["findings"][0]["id"], replacement);
+    assert_eq!(result["removed"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn subsumed_removal_rejects_unsubsumed_finding_without_mutating_artifact() {
+    let directory = TestDirectory::new("unsubsumed-removal");
+    let artifact = directory.path("findings.json");
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [
+                stored_consolidated_finding("F1", "reviewer", &[]),
+                stored_consolidated_finding("F2", "reviewer", &["F1"])
+            ],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let before = fs::read(&artifact).unwrap();
+
+    let error = findings::remove_with_requirement(
+        &artifact,
+        &[("F1".into(), "Guidance conflict".into())],
+        findings::RemovalRequirement::SubsumedBySynthesis,
+        &FixedClock,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(error.to_string().contains("F1"), "{error}");
+    assert_eq!(fs::read(&artifact).unwrap(), before);
+}
+
+#[test]
+fn subsumed_removal_rejects_removing_the_replacing_synthesis_finding_in_same_batch() {
+    let directory = TestDirectory::new("subsumed-replacement-removal");
+    let artifact = directory.path("findings.json");
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [
+                stored_consolidated_finding("F1", "reviewer", &[]),
+                stored_consolidated_finding("F3", "synthesis", &["F1"])
+            ],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let before = fs::read(&artifact).unwrap();
+
+    let error = findings::remove_with_requirement(
+        &artifact,
+        &[
+            ("F1".into(), "Fully subsumed".into()),
+            ("F3".into(), "Remove replacement".into()),
+        ],
+        findings::RemovalRequirement::SubsumedBySynthesis,
+        &FixedClock,
+    )
+    .unwrap_err();
+
+    assert!(error.to_string().contains("F1"), "{error}");
+    assert_eq!(fs::read(&artifact).unwrap(), before);
+}
+
+#[test]
+fn subsumed_removal_allows_partial_subsumption_when_subset_of_sources_removed() {
+    let directory = TestDirectory::new("partial-subsumed-removal");
+    let artifact = directory.path("findings.json");
+    fs::write(
+        &artifact,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "kind": "consolidated",
+            "findings": [
+                stored_consolidated_finding("F1", "reviewer", &[]),
+                stored_consolidated_finding("F2", "reviewer", &[]),
+                stored_consolidated_finding("F3", "synthesis", &["F1", "F2"])
+            ],
+            "removed": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    findings::remove_with_requirement(
+        &artifact,
+        &[("F1".into(), "Covered by synthesis".into())],
+        findings::RemovalRequirement::SubsumedBySynthesis,
+        &FixedClock,
+    )
+    .unwrap();
+
+    let result = findings::read_artifact(&artifact, &FixedClock).unwrap();
+    let ids = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["F2", "F3"]);
+}
+
 /// Holds the paths used by an oversized adjudication reconciliation fixture.
 struct ReconciliationFixture {
     /// Owns every fixture file for the test's duration.
@@ -818,6 +1002,44 @@ fn empty_merge_inputs(directory: &TestDirectory) -> (PathBuf, PathBuf) {
     fs::write(&candidates, r#"{"schemaVersion":1,"clusters":[]}"#).unwrap();
     fs::write(&plan, r#"{"schemaVersion":2,"outcomes":[]}"#).unwrap();
     (candidates, plan)
+}
+
+/// A reviewer-stage identifier must not consume the authored-title allowance.
+#[test]
+fn reviewer_title_at_authored_limit_consolidates_with_canonical_id() {
+    let directory = TestDirectory::new("reviewer-title-limit");
+    let clock = FixedClock;
+    let reviewers = directory.path("reviewers");
+    fs::create_dir_all(&reviewers).unwrap();
+    let artifact = reviewers.join("reviewer.json");
+    let authored = directory.path("finding.json");
+    let title = "a".repeat(240);
+    fs::write(
+        &authored,
+        serde_json::to_vec(&json!({
+            "title":title,
+            "description":"Description",
+            "reasoning":"Reasoning",
+            "consequence":"Consequence",
+            "recommendedAction":"Fix",
+            "anchor":{"path":"src/lib.rs"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    findings::initialize(&artifact, "focus-001-p01", "correctness", false, &clock).unwrap();
+
+    let reviewer_id = add_reviewer(&artifact, &authored, "reviewer", &[], &clock).unwrap();
+    assert_eq!(reviewer_id, "focus-001-p01-1");
+    let reviewer = findings::read_artifact(&artifact, &clock).unwrap();
+    assert_eq!(reviewer["findings"][0]["title"], title);
+
+    let (candidates, plan) = empty_merge_inputs(&directory);
+    let output = directory.path("consolidated.json");
+    let consolidated =
+        findings::consolidate(&reviewers, &candidates, &plan, &output, &clock).unwrap();
+    assert_eq!(consolidated["findings"][0]["id"], "F1");
+    assert_eq!(consolidated["findings"][0]["title"], title);
 }
 
 /// Reads arbitrary persisted IDs and their validated finding content by cluster.
@@ -2936,8 +3158,8 @@ fn finding_content_cases_cover_validation_boundaries() {
             true,
         ),
         ("control in title", "title", json!("one\ntwo"), false),
-        ("title at bound", "title", json!("a".repeat(255)), true),
-        ("title over bound", "title", json!("a".repeat(256)), false),
+        ("title at bound", "title", json!("a".repeat(240)), true),
+        ("title over bound", "title", json!("a".repeat(241)), false),
         ("unknown priority", "priority", json!("high"), false),
         ("tool-owned id", "id", json!("manual"), false),
     ] {
@@ -2999,10 +3221,10 @@ fn finding_validation_covers_prose_controls_and_structured_fields() {
     }
 
     for (title, accepted) in [
-        ("—".repeat(255), true),
-        ("—".repeat(256), false),
-        ("🤖".repeat(127), true),
-        ("🤖".repeat(128), false),
+        ("—".repeat(240), true),
+        ("—".repeat(241), false),
+        ("🤖".repeat(120), true),
+        ("🤖".repeat(121), false),
     ] {
         let mut record = baseline.clone();
         record["title"] = json!(title);

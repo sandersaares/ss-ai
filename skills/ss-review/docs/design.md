@@ -798,11 +798,20 @@ Synthesis may elevate a pattern into a broader finding only when one coherent
 explanation and action account for the underlying observations. This produces a
 smaller, more useful review without making minority or unrecognized findings
 disappear. Mutually incompatible remedies do not by themselves make either
-distinct valid finding disappear; synthesis preserves both unless one
-independently subsumes the other or a separate, supportable coordination
-finding can reconcile the recommendations. When incompatible remedies remain,
+distinct valid finding disappear. Synthesis preserves both existing findings.
+A separate, supportable coordination finding may reconcile the recommendations
+without replacing either source. When incompatible remedies remain,
 the review makes that trade-off visible in the affected recommendations instead
 of presenting them as independently actionable without qualification.
+
+Phase 4 synthesis reads the complete set of immutable used focus-area
+snapshots through `list-used-focus-areas`. It finds higher-level meta-findings
+and never rejects or re-adjudicates Phase 2 or Phase 3 findings. It removes an
+existing finding only when a surviving, newly appended `synthesis` finding
+fully encompasses that source's scope and remedy and names the source in
+`sourceFindingIds`. Native validation verifies that each removed identifier is named in
+`sourceFindingIds` of a surviving `synthesis` finding before applying the
+removal; unsubsumed findings remain for policy approval and human audit.
 
 Before a reviewer writes up a finding, it performs a bounded check for nearby
 evidence that could disconfirm the claim. The check uses directly relevant
@@ -816,6 +825,17 @@ risk without a demonstrated failure.
 
 The finding's identity survives audit, freshness checks, and
 publication, so a decision always names the same logical recommendation.
+Consolidated findings receive stable `F<n>` identifiers in positive decimal
+order. Native tooling allocates each identifier monotonically and never reuses an
+identifier after removal. Reviewer-stage identifiers remain internal; surviving
+consolidated findings use the canonical namespace.
+
+Every rendered finding presentation places the identifier before the authored
+recommendation as `<id>: <title>`. Pull request headings, tracker item titles,
+per-finding files, combined documents, self-review reports, audit documents, and
+HTML audit reports use this same prefix. Rendering owns the prefix; writeup
+workers supply the title without an identifier. Review summaries report counts
+and execution diagnostics without restating individual findings.
 
 ## Audit and approval
 
@@ -860,8 +880,8 @@ Policy approval is a separate phase before the human audit, governed only by
 bounded, disjoint shards and classifies them through a rolling pool of at most
 16 `ss-review-prep` workers. Each shard contains at most 20 findings and
 targets 65,536 serialized bytes; one unusually large finding may stand alone.
-Workers verify and read the complete used focus-area snapshots before
-classifying any assigned finding.
+Synthesis and policy-classification workers verify and read the complete used
+focus-area snapshots before evaluating or classifying findings.
 
 The review-work manifest defines the used focus-area set. Every unique
 `focusArea` path referenced by an entry with `dispatch: "review"` participates,
@@ -871,7 +891,8 @@ reviewer shards can share one snapshot path. An entry with `dispatch:
 that focus area's scope. The coordinator and every worker use the same complete
 deduplicated immutable path list. Workers page that list through
 `list-used-focus-areas` rather than receiving it in dispatch prose, so
-classification does not depend on a directory scan or partial prompt payload.
+Phase 4 guidance and classification do not depend on a directory scan or
+partial prompt payload.
 Each worker consumes one v3 `autoApprove` assignment bound to the active shard
 manifest and shard ID.
 

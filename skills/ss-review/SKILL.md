@@ -1033,17 +1033,26 @@ Use an `ss-review-prep` worker with `context_tier: "long_context"` to execute th
 
 Supply the authoritative absolute skill root, resolved absolute `ss-ai`
 executable path, session-state directory, exact `content-overview.md`,
-`references.md`, `findings.json`, and active-scope paths, and absolute
+`references.md`, `findings.json`, `review-work/manifest.json` (`MANIFEST_PATH`),
+and active-scope paths, and absolute
 skill-root paths to `workflow-data.md`, `data-guides/finding-plans.md`,
 `finding-writeup.md`, `review.md`, `error-recovery.md`,
 `pwsh-calls/append-synthesis-finding.md`, `pwsh-calls/rewrite-findings.md`,
-`pwsh-calls/write-workflow-data.md`, and `pwsh-calls/remove-findings.md`, not
-unrelated data guides.
+`pwsh-calls/write-workflow-data.md`,
+`pwsh-calls/list-used-focus-areas.md`, and
+`pwsh-calls/remove-subsumed-findings.md`, not unrelated data guides.
 
 Before dispatching the synthesis worker, run
 `pwsh-calls/verify-source-checkout.md`. For a pinned source, supply
 `--expected-commit` and `--expected-generation`; pass the verified
 `SOURCE_ROOT` verbatim in the worker prompt.
+
+Before evaluating or synthesizing findings, page
+`pwsh-calls/list-used-focus-areas.md` against `MANIFEST_PATH`. Preserve the
+`manifestSha256` returned by the first page and pass it as
+`--expected-manifest-sha256` on subsequent pages until `complete: true`. Open
+every returned immutable `focusAreaPath` before using applicable guidance.
+Never scan a live `focus-areas/` directory or accept an inline focus-area list.
 
 Supply the current capture path when one exists and the absolute skill-root path
 to `pwsh-calls/query-pr-context.md`. Query only metadata and discussion
@@ -1052,9 +1061,23 @@ discussions and perform cross-file symbol/topic searches before appending it;
 read relevant complete conversations, including later replies and edits,
 rather than reasoning from opening or search excerpts.
 
+Phase 4 identifies higher-level meta-findings, such as systemic patterns,
+cross-cutting themes, or coordination concerns, across the consolidated
+finding set. It may subsume existing sources only when a newly appended `synthesis`
+finding encompasses every source claim in scope and remedy and names each
+source in `sourceFindingIds`. Phase 4 never
+rejects, filters, or re-adjudicates an existing Phase 2 or Phase 3 finding on
+its own judgment. Phase 5 policy approval and Phase 6 human audit own those
+decisions.
+
 Review the findings in `findings.json` to identify patterns in the set of findings. For example, if there are many violations of a specific guideline, this suggests that this guideline may be misunderstood or unfamiliar to the author, and is itself a finding worth pointing out.
 
 A higher-level finding is subject to the same eligibility and proportionate-remedy rules as an individual finding: a verified, unjustified departure from applicable guidance is sufficient, without independently proving the guideline's value. Apply the stated design policy rule in `review.md` as well. Explain the consequences to the recipient and keep the systemic remedy proportionate to those consequences.
+
+The eligibility, stated-design-policy, and bounded disconfirming-check rules
+in `review.md` apply in this phase only to newly proposed higher-level
+synthesis findings. Do not apply those rules to reject or remove an existing
+Phase 2 or Phase 3 finding.
 
 Re-establish scope at the synthesized level from the immutable `scope.md`. For a
 change review, combining in-scope sources does not make unchanged generic
@@ -1079,17 +1102,26 @@ The command emits a single JSON object on standard output naming the appended fi
 
 The `synthesis` origin is what places these findings first when they are rendered, so there is no need to position them.
 
-Each higher-level finding must state a single coherent thesis. Do not bundle unrelated observations into one finding. A synthesis finding must not combine sources with different publication destinations: keep an existing-thread follow-up separate from sources with no follow-up or a different thread, so new concerns remain top-level. Shared terminology, files or data structures do not establish subsumption. A proposed shared abstraction or refactoring plan does not by itself establish a shared root cause. When that plan is the only connection between independently fixable source claims, keep them separate. Remove source findings only when one demonstrated root cause and one remedy resolve every source claim.
+Each higher-level finding must state a single coherent thesis. Do not bundle unrelated observations into one finding. A synthesis finding must not combine sources with different publication destinations: keep an existing-thread follow-up separate from sources with no follow-up or a different thread, so new concerns remain top-level. Shared terminology, files or data structures do not establish subsumption. A proposed shared abstraction or refactoring plan does not by itself establish a shared root cause. When that plan is the only connection between independently fixable source claims, keep them separate. Remove an existing source finding only when a newly appended `synthesis` finding encompasses its scope and remedy and names it in `sourceFindingIds`.
 
-Remove any individual finding that a new higher-level finding fully subsumes, preserving its impacted locations in the higher-level finding. A higher-level finding must not deliver the recommended action of a source finding it leaves standing; narrow the higher-level finding or remove the source.
+After appending a `synthesis` finding, remove an existing source finding only when that new finding fully subsumes the source's scope and remedy and names the source in `sourceFindingIds`. Preserve the source's impacted locations in the synthesis finding. A higher-level finding must not deliver the recommended action of a source finding it leaves standing; narrow the higher-level finding.
 
-Also check for direct contradictions between findings or between a finding's recommendation and applicable guidance in the focus areas used for the review. When a finding's underlying claim remains valid under applicable guidance and only its recommendation violates another applicable guideline, rewrite the recommendation with `pwsh-calls/rewrite-findings.md` to conform to the guidance; otherwise include the finding in the `removals` plan with the conflicting guideline cited as the reason.
+Also check for direct contradictions between findings or between a finding's
+recommendation and applicable guidance in the opened focus-area snapshots.
+When the underlying claim remains valid and only its recommendation conflicts,
+rewrite the recommendation with `pwsh-calls/rewrite-findings.md` to conform to
+the guidance. When the underlying claim appears to conflict with applicable
+guidance, retain the finding for Phase 5 and Phase 6 audit. Optionally use
+`pwsh-calls/rewrite-findings.md` to add concise context naming the conflicting
+guideline so the auditor can adjudicate it.
 
 Check remedy compatibility even when neither recommendation violates guidance.
 If valid findings require mutually incompatible changes, do not choose a winner
 implicitly, and do not remove a distinct valid claim merely because its remedy
-conflicts with another. Preserve both findings for audit unless one fully
-subsumes the other. Make the conflict visible to the recipient in the retained
+conflicts with another. Preserve both findings for audit. A newly appended
+`synthesis` finding may replace a source only when it fully encompasses that
+source's scope and remedy and names it in `sourceFindingIds`. Make the conflict
+visible to the recipient in the retained
 recommendations: use `pwsh-calls/rewrite-findings.md` to add concise,
 cross-referencing context to each affected finding's reasoning or
 recommended action, naming the other concrete recommendation and the decision
@@ -1101,9 +1133,13 @@ recommendations but does not duplicate or replace them. When no such synthesis
 claim is supportable, retain the distinct findings with the explicit conflict
 context and let the recipient adjudicate the trade-off.
 
-Remove findings that object to following an established pattern solely because it has no effect in a particular case. Retain them when the reviewed content demonstrates a cost beyond mere presence, a behavior change, expanded dependencies or features, or a conflict with an explicit contract. Exceptions to established patterns need justification.
-
-After every synthesis finding has been appended successfully, build a `removals` plan with `pwsh-calls/write-workflow-data.md`, appending the fully subsumed and contradicted source identifiers and reasons, then execute `pwsh-calls/remove-findings.md`. Skip this when no source finding is removed. The command emits a single JSON object naming removed findings. On error, apply `error-recovery.md` before continuing.
+After every synthesis finding has been appended successfully, build a
+`removals` plan with `pwsh-calls/write-workflow-data.md`. Include only source
+findings fully subsumed by and named in `sourceFindingIds` by a surviving newly
+appended `synthesis` finding, then
+execute `pwsh-calls/remove-subsumed-findings.md`. Skip this when no source
+finding is removed. The command emits a single JSON object naming removed
+findings. On error, apply `error-recovery.md` before continuing.
 
 Note: do not cross-reference findings positionally (e.g. "see below") as different UIs will order them differently and this can be confusing. Just refer to "related findings" if you have to.
 
@@ -1244,7 +1280,7 @@ Offer the combined document by default, with an optional in-session walkthrough 
 
 Do not merely print an available URI: the session message must contain clickable link syntax while retaining copypastable absolute paths separately as inline code for clients that cannot open local-file links. When HTML rendering did not succeed, present only the Markdown document link and path and state the rendering limitation. Include the PR reminder described above when applicable.
 
-In that session message, request that the user review the document and reply with an approval or with per-finding feedback naming specific findings by their identifier - for example to reject a finding, or to instruct you to clarify or amend one. The document quotes each finding verbatim under a `**Finding <id>**` label - do not summarize its findings, because the user approves the text that will be published, so they must see that text. Explain that `Approve findings` approves every finding in the document but not the merge. When merge approval is applicable, explain that `Approve findings and approve merge` also records the reviewer's approval of the pull request merge, submitted alongside the findings in phase 8; it does not instruct you to merge the pull request. Explain that `Review findings in-session` displays each finding in session text and asks for its own decision; selecting it approves nothing.
+In that session message, request that the user review the document and reply with an approval or with per-finding feedback naming specific findings by their identifier - for example to reject a finding, or to instruct you to clarify or amend one. The document quotes each finding verbatim with its `F<n>: <title>` heading or title - do not summarize its findings, because the user approves the text that will be published, so they must see that text. Explain that `Approve findings` approves every finding in the document but not the merge. When merge approval is applicable, explain that `Approve findings and approve merge` also records the reviewer's approval of the pull request merge, submitted alongside the findings in phase 8; it does not instruct you to merge the pull request. Explain that `Review findings in-session` displays each finding in session text and asks for its own decision; selecting it approves nothing.
 
 After emitting the session message, invoke the user-question tool with this exact question template and ordered choice labels:
 
@@ -1462,7 +1498,7 @@ The native publication command publishes each finding in full, replies into an e
 |--------|---------|
 | `succeeded` | Everything was published and service verification passed. Continue. |
 | `publishedWithFollowUpFailure` | Every finding is published and service verification passed, but a thread a reply joined could not be reopened. The command emits the result and exits nonzero. Report the threads named in the result to the user so they can reopen them by hand. **Do not run the command again** - the review is complete. |
-| anything else | Publication began and automatic reconciliation did not prove completion. Report the error to the caller together with the contents of `publication-result.json`; ask the user to inspect the pull request only when the result still requires reconciliation. When asking the user to inspect a pull request or thread for manual reconciliation, include each affected finding's title and a direct link to the target thread when known, because published comments do not include internal finding IDs or thread IDs. |
+| anything else | Publication began and automatic reconciliation did not prove completion. Report the error to the caller together with the contents of `publication-result.json`; ask the user to inspect the pull request only when the result still requires reconciliation. When asking the user to inspect a pull request or thread for manual reconciliation, include each affected finding's `F<n>` identifier, title, and a direct link to the target thread when known. Published comments do not include provider thread IDs. |
 
 The v4 journal records the approved `publicationIntentDigest`, completed batches, the stalled batch, and per-batch `preCompletionVerification` and `verification`. Readback checks finding bodies and thread identities, plus the file, diff side, and line range of anchored comments against the ordered publication plan. GitHub verifies threads in batched `nodes(ids:)` reads and binds every review to the expected pull request, authenticated author, and source commit.
 

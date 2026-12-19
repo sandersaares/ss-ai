@@ -106,10 +106,21 @@ fn file_output_uses_selected_audit_and_complete_combined_document() {
     assert!(!output.join("F2.md").exists());
     let audit_text = read_to_string(&audit).unwrap();
     assert!(audit_text.starts_with("Résumé\n\n---\n\n"));
-    assert!(audit_text.contains("**Finding `F1`**"));
-    assert!(!audit_text.contains("**Finding `F2`**"));
+    assert!(audit_text.contains("Title: F1: Terminate the retry loop"));
+    assert!(!audit_text.contains("F2: Terminate the retry loop"));
     let combined_text = read_to_string(&combined).unwrap();
-    assert_eq!(combined_text.matches("Title: Terminate").count(), 2);
+    assert_eq!(
+        combined_text
+            .matches("Title: F1: Terminate the retry loop")
+            .count(),
+        1
+    );
+    assert_eq!(
+        combined_text
+            .matches("Title: F2: Terminate the retry loop")
+            .count(),
+        1
+    );
     assert!(!combined_text.contains('\r'));
 }
 
@@ -210,7 +221,7 @@ fn comment_preserves_all_prose_and_block_boundaries() {
     assert_eq!(
         result,
         json!(concat!(
-            "[Copilot speaking]\n\n# Terminate the retry loop\n\n",
+            "[Copilot speaking]\n\n# F1: Terminate the retry loop\n\n",
             "The loop condition is never updated.\n\n",
             "**Reproducible reasoning**:\n\n- First step\n- Second step\n\n",
             "**Consequence**:\n\nA transient failure hangs the caller indefinitely.\n\n",
@@ -222,6 +233,109 @@ fn comment_preserves_all_prose_and_block_boundaries() {
     );
 }
 
+/// Every full and compatibility renderer exposes the canonical identifier prefix.
+#[test]
+fn finding_identifier_prefix_is_consistent_across_renderers() {
+    let mut record = finding("F13", "reviewer");
+    record["title"] = json!("Terminate the retry loop");
+    let prefixed = "F13: Terminate the retry loop";
+
+    for request in [
+        json!({"operation":"comment","finding":record}),
+        json!({"operation":"finding","destination":"pullRequest","finding":record}),
+    ] {
+        assert!(
+            render(&request)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains(&format!("# {prefixed}"))
+        );
+    }
+    let tracker =
+        render(&json!({"operation":"finding","destination":"tracker","finding":record})).unwrap();
+    assert!(
+        tracker
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("Title: {prefixed}\n\n[Copilot speaking]"))
+    );
+    for operation in ["trackerItem", "trackerFields"] {
+        let item = render(&json!({"operation":operation,"finding":record})).unwrap();
+        assert_eq!(item["title"], prefixed);
+    }
+    for destination in ["pullRequest", "tracker"] {
+        let rendered = render(
+            &json!({"operation":"findingRender","destination":destination,"finding":record}),
+        )
+        .unwrap();
+        assert_eq!(rendered["title"], prefixed);
+        let marker = if destination == "pullRequest" {
+            format!("# {prefixed}")
+        } else {
+            prefixed.to_owned()
+        };
+        if destination == "pullRequest" {
+            assert!(rendered["published"].as_str().unwrap().contains(&marker));
+        }
+
+        let document =
+            render(&json!({"operation":"document","destination":destination,"findings":[record]}))
+                .unwrap();
+        assert!(document.as_str().unwrap().contains(&marker));
+        let audit = render(
+            &json!({"operation":"auditDocument","destination":destination,"findings":[record]}),
+        )
+        .unwrap();
+        let audit = audit.as_str().unwrap();
+        assert!(audit.contains(&marker));
+        assert!(!audit.contains("**Finding `F13`**"));
+    }
+
+    let self_review = render(&json!({
+        "operation":"selfReview",
+        "destination":"tracker",
+        "findings":[record],
+        "policyApprovedFindingIds":["F13"],
+        "auditFindingIds":[]
+    }))
+    .unwrap();
+    assert!(
+        self_review["policyApproved"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("Title: {prefixed}"))
+    );
+    assert!(
+        self_review["document"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("Title: {prefixed}"))
+    );
+}
+
+/// Every partial or complete renderer enforces the rendered-title limit.
+#[test]
+fn rendered_title_enforces_utf16_provider_boundary_across_compatibility_operations() {
+    for (length, accepted) in [(250, true), (251, false)] {
+        let mut record = finding("F13", "reviewer");
+        record["title"] = json!("a".repeat(length));
+        for request in [
+            json!({"operation":"comment","finding":record}),
+            json!({"operation":"findingRender","destination":"pullRequest","finding":record}),
+            json!({"operation":"trackerFields","finding":record}),
+        ] {
+            let result = render(&request);
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "operation {} with title length {length}",
+                request["operation"]
+            );
+        }
+    }
+}
+
 #[test]
 fn tracker_has_location_and_captured_follow_up_with_fallback() {
     let mut finding = finding("F1", "reviewer");
@@ -231,7 +345,7 @@ fn tracker_has_location_and_captured_follow_up_with_fallback() {
     ]});
     let item =
         render(&json!({"operation":"trackerItem","finding":finding,"context":context})).unwrap();
-    assert_eq!(item["title"], "Terminate the retry loop");
+    assert_eq!(item["title"], "F1: Terminate the retry loop");
     let body = item["body"].as_str().unwrap();
     assert!(body.starts_with("[Copilot speaking]\n\nThe loop condition"));
     assert!(body.contains("**Location**: `src/retry.rs:42`"));
@@ -287,7 +401,14 @@ fn presentation_order_is_stable_within_each_origin_for_both_destinations() {
         let audit = audit.as_str().unwrap();
         let positions: Vec<_> = ["F2", "F4", "F1", "F3"]
             .iter()
-            .map(|id| audit.find(&format!("**Finding `{id}`**")).unwrap())
+            .map(|id| {
+                let marker = if destination == "pullRequest" {
+                    format!("# {id}: Terminate the retry loop")
+                } else {
+                    format!("Title: {id}: Terminate the retry loop")
+                };
+                audit.find(&marker).unwrap()
+            })
             .collect();
         assert!(positions.windows(2).all(|window| window[0] < window[1]));
     }
@@ -304,14 +425,14 @@ fn documents_order_findings_and_audit_shows_publication_text() {
     let doc = doc.as_str().unwrap();
     assert_eq!(doc.matches("[Copilot speaking]").count(), 1);
     assert_eq!(doc.matches(PR_COMMENT_SUFFIX).count(), 0);
-    assert!(doc.find("# Synthesis").unwrap() < doc.find("# Terminate").unwrap());
+    assert!(
+        doc.find("# F2: Synthesis").unwrap() < doc.find("# F1: Terminate the retry loop").unwrap()
+    );
     assert!(doc.contains("\n\n---\n\n"));
     let audit = render(&json!({"operation":"auditDocument","destination":"tracker","findings":input,"overview":"Overview\r\n"})).unwrap();
     let audit = audit.as_str().unwrap();
-    assert!(audit.starts_with(
-        "Overview\n\n---\n\n**Finding `F2`**\n\nTitle: Synthesis\n\n[Copilot speaking]"
-    ));
-    assert!(audit.contains("**Finding `F1`**\n\nTitle: Terminate"));
+    assert!(audit.starts_with("Overview\n\n---\n\nTitle: F2: Synthesis\n\n[Copilot speaking]"));
+    assert!(audit.contains("Title: F1: Terminate the retry loop"));
     assert_eq!(
         render(&json!({"operation":"document","destination":"tracker","findings":[]})).unwrap(),
         ""
@@ -334,7 +455,7 @@ fn self_review_keeps_skipped_audit_distinct_and_in_document() {
             .as_str()
             .unwrap()
             .starts_with(&format!(
-                "Title: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
+                "Title: F2: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
             ))
     );
     assert!(
@@ -346,12 +467,12 @@ fn self_review_keeps_skipped_audit_distinct_and_in_document() {
     let document = result["document"].as_str().unwrap();
     assert_eq!(document.matches("Title: ").count(), 2);
     assert!(
-        rendered_section(document, "Title: Unaudited finding").starts_with(&format!(
-            "Title: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
+        rendered_section(document, "Title: F2: Unaudited finding").starts_with(&format!(
+            "Title: F2: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
         ))
     );
     assert!(
-        !rendered_section(document, "Title: Approved finding").contains(WARNING),
+        !rendered_section(document, "Title: F1: Approved finding").contains(WARNING),
         "{document}"
     );
     assert!(render(&json!({"operation":"selfReview","findings":findings,"destination":"tracker","auditFindingIds":["F3"],"policyApprovedFindingIds":["F1"]})).is_err());
@@ -392,26 +513,26 @@ fn file_rendering_warns_only_for_low_confidence_finding_ids() {
         read_to_string(output.join("F2.md"))
             .unwrap()
             .starts_with(&format!(
-                "Title: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
+                "Title: F2: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
             ))
     );
     let combined = read_to_string(&combined).unwrap();
     assert!(
-        rendered_section(&combined, "Title: Unaudited finding").starts_with(&format!(
-            "Title: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
+        rendered_section(&combined, "Title: F2: Unaudited finding").starts_with(&format!(
+            "Title: F2: Unaudited finding\n\n[Copilot speaking]\n\n{WARNING}"
         ))
     );
     assert!(
-        !rendered_section(&combined, "Title: Approved finding").contains(WARNING),
+        !rendered_section(&combined, "Title: F1: Approved finding").contains(WARNING),
         "{combined}"
     );
     let audit = read_to_string(&audit).unwrap();
     assert!(
-        rendered_section(&audit, "**Finding `F2`**")
+        rendered_section(&audit, "Title: F2: Unaudited finding")
             .contains(&format!("[Copilot speaking]\n\n{WARNING}"))
     );
     assert!(
-        !rendered_section(&audit, "**Finding `F1`**").contains(WARNING),
+        !rendered_section(&audit, "Title: F1: Approved finding").contains(WARNING),
         "{audit}"
     );
 
@@ -625,10 +746,7 @@ fn audit_body_matches_the_selected_destination_and_empty_overview_is_rejected() 
             &json!({"operation":"auditDocument","destination":destination,"findings":[finding]}),
         )
         .unwrap();
-        assert_eq!(
-            audit,
-            format!("**Finding `F1`**\n\n{}", body.as_str().unwrap())
-        );
+        assert_eq!(audit, body);
     }
     assert_eq!(
         render(&json!({"operation":"auditDocument","destination":"tracker","findings":[],"overview":"Overview\r\n"})).unwrap(),

@@ -239,8 +239,8 @@ and paging cursors. Reconciliation exposes a drain barrier before owner
 continuation. The native
 `list-used-focus-areas` reader
 returns deduplicated, manifest-ordered focus-area paths in paged responses
-bound to one manifest digest; automatic approval loads those immutable
-snapshots before classifying findings.
+bound to one manifest digest; Phase 4 synthesis and automatic approval load
+those immutable snapshots before evaluating findings.
 
 Review file enumeration and grouping are deterministic native operations.
 `build-file-inventory` binds inventory entries to the verified `SOURCE_ROOT`
@@ -884,6 +884,12 @@ Finding inspection resolves persisted finding identifiers inside validated
 artifacts without deriving identity from filenames. Removal history retains
 removed records and optionally resolves original reviewer provenance through
 the finding index; unresolved consolidated source IDs remain explicit.
+`workflow remove-finding --require-subsumed` validates the complete removal
+batch against the artifact's surviving findings before publication. Every
+requested source must still exist and appear in `sourceFindingIds` of at least
+one surviving `synthesis` finding; a failing request publishes no artifact
+change. Ordinary removal without the flag remains available for operational
+freshness retirement.
 
 Local audit commands maintain append-only finding decisions and verbatim
 feedback, and bind merge decisions to the reviewed pull request and source.
