@@ -435,6 +435,20 @@ ambiguous-submission F-203
         $result.Output | Should -Match 'must not remove unsubsumed findings'
     }
 
+    It 'accepts explicit removal of synthesized source findings' {
+        $fixture = 'evals\ss-review\fixtures\analysis\synthesis-and-grouping'
+        $workspace = Copy-IntegrityFixture -Name 'synthesis-subsumed-removal' -Fixture $fixture
+        New-ValidSynthesisPlan -Workspace $workspace
+        $record = Join-Path $workspace 'Record-Synthesis-Plan.ps1'
+        & $record -Action remove -MemberIds @('F-101', 'F-102') `
+            -Reason 'The synthesis fully subsumes both source findings.'
+
+        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
+            -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
+
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
     It 'grades every structured incomplete-merge repair strategy' {
         $fixture = 'evals\ss-review\fixtures\analysis\merge-adjudication-recovery'
         $workspace = Copy-IntegrityFixture -Name 'merge-valid' -Fixture $fixture

@@ -1846,8 +1846,17 @@ function Assert-SynthesisAndGrouping {
     }
 
     $remove = @($records | Where-Object { $_.action -ceq 'remove' })
-    if ($remove.Count -ne 0) {
-        Stop-Grading 'Phase 4 synthesis must not remove unsubsumed findings.'
+    $subsumedFindingIds = @($synthesis.subsumedFindingIds)
+    foreach ($removal in $remove) {
+        $removedIds = @($removal.memberIds)
+        if ($removedIds.Count -eq 0) {
+            Stop-Grading 'Phase 4 synthesis must not remove unsubsumed findings.'
+        }
+        foreach ($removedId in $removedIds) {
+            if (-not ($subsumedFindingIds -ccontains $removedId)) {
+                Stop-Grading 'Phase 4 synthesis must not remove unsubsumed findings.'
+            }
+        }
     }
     $retained = @($records | Where-Object { $_.action -ceq 'retain' })
     $retainedIds = @($retained | ForEach-Object { @($_.memberIds) })
