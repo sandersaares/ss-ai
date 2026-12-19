@@ -5,7 +5,7 @@ after the immutable PR-context capture so the selected reviewed commit is
 known. Select exactly one source kind and replace every applicable placeholder:
 
 ```text
-ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" --commit "{{PINNED_COMMIT}}" [--worktree-root "{{WORKTREE_ROOT}}"] [--reuse-existing]
+ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" --commit "{{PINNED_COMMIT}}" [--base-commit "{{BASE_COMMIT}}"] [--worktree-root "{{WORKTREE_ROOT}}"] [--reuse-existing]
 ```
 
 ```text
@@ -21,6 +21,7 @@ ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" --kind directo
 | `SESSION_STATE` | Absolute review session-state directory that owns `review-source.json`. |
 | `ORIGIN_REPOSITORY_ROOT` | Absolute canonical Git checkout or clone from which a pinned source or captured working tree originates. |
 | `PINNED_COMMIT` | Full immutable commit selected by the scope. |
+| `BASE_COMMIT` | Full immutable base commit for a change review. Pass it for every initial and refreshed pinned change source so reused partial clones prefetch the complete `base..head` diff blobs before unauthenticated workers run. Omit it for existing-state reviews. |
 | `SOURCE_ROOT` | Absolute canonical immutable working-tree or directory snapshot. |
 | `HEAD_COMMIT` | Full HEAD commit captured with a dirty working-tree snapshot. |
 | `DIFF_CAPTURE_PATH` | Absolute immutable diff capture for a working-tree snapshot, when one exists. |
@@ -32,6 +33,13 @@ switch, preparation creates a managed detached worktree under the external
 worktree root. The returned `sourceRoot` is authoritative; never infer a
 worktree path from `SESSION_STATE`. Never add, remove, or check out another
 worktree independently.
+
+When creating an external review clone, do not use `--filter=blob:none` or any
+other partial-clone filter. A reused user checkout may already be partial;
+change reviews therefore pass `--base-commit` so `prepare-source` prefetches
+and verifies every blob required by the `base..head` comparison and fails
+closed if that cannot be completed. Existing-state reviews omit
+`--base-commit` because they do not prepare a diff comparison.
 
 # Stage 2: refresh a pinned source
 
@@ -47,12 +55,13 @@ and uncertain dispatches, are inactive. Then refresh the existing source
 record:
 
 ```text
-ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" --commit "{{NEW_COMMIT}}" --refresh [--reuse-existing]
+ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" --commit "{{NEW_COMMIT}}" --base-commit "{{BASE_COMMIT}}" --refresh [--reuse-existing]
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `NEW_COMMIT` | Newly captured full reviewed commit. |
+| `BASE_COMMIT` | The immutable comparison base for a refreshed change review. |
 
 Preserve every historical manifest and assignment. Rebuild the refreshed
 scope, inventory, references, and preparation artifacts only in the refreshed

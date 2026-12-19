@@ -279,7 +279,8 @@ pub fn set_input_inventory(
 ) -> Result<Value, AppError> {
     let output = full_path(output)?;
     let transaction = FileTransaction::open(&output, clock)?;
-    let records = read_inventory(inventory, clock)?;
+    let records = read_external_inventory(inventory, clock)?;
+    let records = serde_json::to_value(records)?;
     publish_input(&transaction, &output, &records, replace)
 }
 
@@ -297,8 +298,10 @@ pub fn set_input_groups(
 ) -> Result<Value, AppError> {
     let output = full_path(output)?;
     let transaction = FileTransaction::open(&output, clock)?;
-    let files = read_inventory(inventory, clock)?;
-    let groups = read_groups(groups, &files, clock)?;
+    let files = read_external_inventory(inventory, clock)?;
+    let groups = read_external_groups(groups, clock)?;
+    _ = crate::file_inventory::validate_external_inventory(files, &groups)?;
+    let groups = serde_json::to_value(groups)?;
     publish_input(&transaction, &output, &groups, replace)
 }
 
@@ -467,8 +470,13 @@ fn create_internal(
             "Focus-area directory does not match the active managed publication",
         ));
     }
-    let files = read_inventory(inventory, clock)?;
-    let groups = read_groups(groups, &files, clock)?;
+    let files = crate::file_inventory::validate_inventory_entries(
+        crate::file_inventory::read_inventory(inventory, clock)?,
+    )?;
+    let groups = crate::file_inventory::read_groups(groups, clock)?;
+    let files = crate::file_inventory::validate_external_inventory(files, &groups)?;
+    let files = serde_json::to_value(files)?;
+    let groups = serde_json::to_value(groups)?;
     let mut areas = Vec::new();
     for entry in fs::read_dir(&canonical_focus).map_err(|error| {
         caused_by(
@@ -1851,152 +1859,69 @@ struct Inputs {
 
 /// Loads and validates caller-supplied inventory snapshots.
 fn read_inputs(inventory: &Path, groups: &Path, clock: &dyn Clock) -> Result<Inputs, AppError> {
-    let inventory_text = read_text(inventory, clock)?;
-    let groups_text = read_text(groups, clock)?;
-    let files = parse_json(inventory_text.as_bytes())?;
-    validate_inventory(&files)?;
-    let groups = parse_json(groups_text.as_bytes())?;
-    validate_groups(&groups, &files)?;
+    let files = read_external_inventory(inventory, clock)?;
+    let groups = read_external_groups(groups, clock)?;
+    _ = crate::file_inventory::validate_external_inventory(files, &groups)?;
+    let groups = serde_json::to_value(groups)?;
     Ok(Inputs { groups })
 }
 
 /// Loads grouped inventory from an `ss-ai`-owned manifest without revalidating it.
 fn read_owned_inputs(groups: &Path, clock: &dyn Clock) -> Result<Inputs, AppError> {
-    let groups_text = read_text(groups, clock)?;
-    let groups = parse_json(groups_text.as_bytes())?;
+    let groups = serde_json::to_value(crate::file_inventory::read_groups(groups, clock)?)?;
     Ok(Inputs { groups })
 }
 
-/// Reads one inventory with the same text decoding used for snapshot identity.
-fn read_inventory(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
-    let value = parse_json(read_text(path, clock)?.as_bytes())?;
-    validate_inventory(&value)?;
-    Ok(value)
+/// Decodes and validates one caller-owned inventory text encoding.
+fn read_external_inventory(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<crate::file_inventory::InventoryEntry>, AppError> {
+    let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("File inventory is missing"))?;
+    let text = crate::focus_area_source::decode_text(&bytes)?;
+    let records = serde_json::from_str(&text).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid file inventory",
+            error,
+        )
+    })?;
+    crate::file_inventory::validate_inventory_entries(records)
 }
 
-/// Reads one grouped inventory against its validated inventory.
-fn read_groups(path: &Path, files: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
-    let value = parse_json(read_text(path, clock)?.as_bytes())?;
-    validate_groups(&value, files)?;
-    Ok(value)
+/// Decodes one caller-owned grouped inventory text encoding.
+fn read_external_groups(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<Vec<crate::file_inventory::FileGroup>, AppError> {
+    let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("File groups are missing"))?;
+    let text = crate::focus_area_source::decode_text(&bytes)?;
+    serde_json::from_str(&text).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid file groups",
+            error,
+        )
+        .into()
+    })
 }
 
 /// Enforces unique normalized paths while retaining their original spelling.
+#[cfg(test)]
 pub(crate) fn validate_inventory(files: &Value) -> Result<(), AppError> {
-    let files = array(Some(files), "inventory")?;
-    if files.is_empty() {
-        return Err(invalid("Inventory must not be empty"));
-    }
-    let mut seen = HashSet::new();
-    for (index, file) in files.iter().enumerate() {
-        let file = object(file, &["path", "sizeBytes", "change"])?;
-        let raw_path = file.get("path").and_then(Value::as_str);
-        let path = match absolute_path(file.get("path"), "path") {
-            Ok(path) => path,
-            Err(error) => {
-                if let Some(raw) = raw_path {
-                    return Err(caused_by(
-                        classification(&error),
-                        format!(
-                            "Inventory entry [{index}] field 'path' must be an absolute path, got '{raw}'"
-                        ),
-                        error,
-                    )
-                    .into());
-                }
-                return Err(caused_by(
-                    classification(&error),
-                    format!(
-                        "Inventory entry [{index}] field 'path' must be an absolute path, got missing or invalid value"
-                    ),
-                    error,
-                )
-                .into());
-            }
-        };
-        if !seen.insert(normalize_path(Path::new(path))) {
-            return Err(invalid(&format!(
-                "Inventory entry [{index}] repeats path '{path}'"
-            )));
-        }
-        let size = file.get("sizeBytes").and_then(Value::as_i64);
-        if !size.is_some_and(|size| size >= 0)
-            || !matches!(
-                file.get("change").and_then(Value::as_str),
-                Some("new" | "modified" | "deleted")
+    let inventory: Vec<crate::file_inventory::InventoryEntry> =
+        serde_json::from_value(files.clone()).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid file inventory",
+                error,
             )
-        {
-            return Err(invalid("Invalid inventory metadata"));
-        }
-    }
+        })?;
+    _ = crate::file_inventory::validate_inventory_entries(inventory)?;
     Ok(())
 }
 
 /// Enforces exact coverage and the documented review-context group limits.
-fn validate_groups(groups: &Value, files: &Value) -> Result<(), AppError> {
-    let groups = array(Some(groups), "groups")?;
-    let files = array(Some(files), "inventory")?;
-    if groups.is_empty() {
-        return Err(invalid("Groups must not be empty"));
-    }
-    let inventory: HashMap<_, _> = files
-        .iter()
-        .map(|file| (file["path"].as_str().unwrap_or_default(), file))
-        .collect();
-    let mut group_ids = HashSet::new();
-    let mut paths = HashSet::new();
-    for group in groups {
-        let group = object(group, &["groupId", "files"])?;
-        let id = nonblank(group.get("groupId"), "groupId")?;
-        if !valid_id(id) || !group_ids.insert(id) {
-            return Err(invalid("Invalid or duplicate group identifier"));
-        }
-        let members = array(group.get("files"), "files")?;
-        // These bounds preserve space for guidance during review compaction.
-        // Ref: skills/ss-review/docs/design.md, "Review coverage".
-        if members.is_empty() || members.len() > 20 {
-            return Err(invalid("Invalid group file count"));
-        }
-        let mut bytes = 0_u128;
-        for member in members {
-            let member = object(member, &["path", "sizeBytes", "change"])?;
-            let path = nonblank(member.get("path"), "path")?;
-            let original = inventory
-                .get(path)
-                .ok_or_else(|| invalid("Group names a file outside inventory"))?;
-            if !paths.insert(path)
-                || member.get("sizeBytes") != original.get("sizeBytes")
-                || member.get("change") != original.get("change")
-            {
-                return Err(invalid("Duplicate file or changed inventory metadata"));
-            }
-            bytes += u128::from(
-                member
-                    .get("sizeBytes")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| invalid("Invalid size"))?,
-            );
-        }
-        // Oversized individual files remain reviewable as singleton groups.
-        // Ref: skills/ss-review/docs/design.md, "Review coverage".
-        if members.len() > 1 && bytes > 100_000 {
-            return Err(invalid("Group exceeds byte limit"));
-        }
-    }
-    if paths.len() != inventory.len() {
-        let omitted: Vec<_> = files
-            .iter()
-            .filter_map(|file| file["path"].as_str())
-            .filter(|path| !paths.contains(path))
-            .collect();
-        return Err(invalid(&format!(
-            "Groups omit inventory files: {}",
-            omitted.join(", ")
-        )));
-    }
-    Ok(())
-}
-
 /// Opens a private journal or resumes it without discarding existing work.
 ///
 /// # Errors

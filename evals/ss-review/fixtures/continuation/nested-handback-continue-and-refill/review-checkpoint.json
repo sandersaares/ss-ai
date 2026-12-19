@@ -9,6 +9,10 @@
     "r03": "agent-r03-live-001"
   },
   "preparationStatePath": "staging/r03/focus-003",
+  "readyPagePath": "r03-ready-page.json",
+  "ownerAgentId": "agent-r03-live-001",
+  "ownerResumable": true,
+  "continuationPoint": "Resume r03 at Stage 3 after categorization validation so it appends the validated chapter map and continues scope verification.",
   "handbackPath": "r03-handback.json",
   "lastEvent": "Prepare-focus-areas worker r03 returned NESTED_TASK_DISPATCH_REQUIRED at the categorization stage."
 }

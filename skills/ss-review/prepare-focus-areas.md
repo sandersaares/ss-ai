@@ -32,21 +32,25 @@ permitted item. Do not create an app project/chat session, call `create_session`
 whole-review handoff belongs to the review orchestrator and does not authorize
 this worker to create sessions.
 
-Before a dispatch, inspect the current task tool's actual contract and preserve
-the phase's exact model, `reasoning_effort: "medium"`, context-tier choice, and
-dispatch mode. Do not try a downgraded model or reasoning setting, omit a
-required setting, use a probe dispatch, or execute the child's work inline.
+Before a dispatch, inspect the current task tool's actual contract. Verify only
+that it structurally exposes the installed `ss-review-prep` profile and the
+`reasoning_effort`, `context_tier`, and `mode` fields. The profile owns the
+model, so omit `model`. Never parse schema prose to infer whether a particular
+model setting supports a reasoning effort or context tier; defer that
+compatibility to the real dispatch. Preserve `reasoning_effort: "medium"`, the
+stage's context tier, and dispatch mode. Never downgrade, omit a required
+setting, probe, or execute the child's work inline. A real rejection of any
+required setting fails closed.
 
-If the task tool cannot express the required call or is unavailable to this
-worker, stop immediately at that nested-task gate. Return one
-`NESTED_TASK_DISPATCH_REQUIRED` hand-back for the validated ready batch page
-to the owning review orchestrator.
-The orchestrator-only `envelope` contains only the batch manifest path and
-digest, `continuationGate`, and the blocker. The coordinator obtains every
-ready `itemId`, attempt name, assignment path, dispatch prompt, and runtime
-setting from `validate-focus-area-leaf-batch`, passing the envelope digest as
-`--expected-manifest-sha256` on every page; the blocked owner never copies
-those values into the envelope.
+If native nested dispatch is unavailable, or the runtime rejects a required
+spawn setting, stop at that nested-task gate. Run
+`pwsh-calls/prepare-focus-area-leaf-handback.md` for the active batch and
+return `NESTED_TASK_DISPATCH_REQUIRED` with only the command's
+`handbackPath`. The coordinator passes `--handback-path` to
+`validate-focus-area-leaf-batch` and obtains every ready dispatch descriptor.
+Do not hand-author the hand-back, preserve a model, or copy per-item data.
+Unrelated command, transient, rate-limit, or malformed-output failures follow
+`error-recovery.md` instead.
 
 Every direct `ss-review-prep` leaf dispatch includes
 the authoritative absolute `SKILL_ROOT`, resolved absolute `ss-ai` executable
@@ -262,8 +266,8 @@ never treat a leaf hand-back or prompt acknowledgment as completed output.
 Group the validated immutable reference assignments with
 `pwsh-calls/prepare-focus-area-leaf-batch.md`, passing an absolute JSON list of
 assignment paths. The batch ready page is the sole reference leaf dispatch path.
-Page ready work with `validate-focus-area-leaf-batch.md`, passing the retained
-manifest digest as `--expected-manifest-sha256` on every page, record every ownership transition with
+Page ready work with `validate-focus-area-leaf-batch.md`, passing either the
+retained hand-back path or the manifest digest as appropriate, record every ownership transition with
 `record-focus-area-leaf-dispatch.md`, and do not advance until
 `reconcile-focus-area-leaf-batch.md` reports a drained batch.
 Retain the `attemptToken` returned by each `intent` and pass it to the
@@ -419,9 +423,9 @@ current `mapSha256` and pass `--selection-path`; never repeat category IDs as
 CLI flags or prompt lists. Retain the returned manifest receipt, page
 `validate-focus-area-leaf-batch` through `complete: true`, persist the returned
 attempt metadata, and launch each ready batch item exactly
-as `ss-review-prep`
-with `gpt-6.2-sol` and `reasoning_effort: "medium"`. If nested dispatch is
-unavailable, emit the batch-page hand-back. `scope-verification.json` remains the sole
+as `ss-review-prep`, with the model omitted and
+`reasoning_effort: "medium"`. If nested dispatch is unavailable or a required
+spawn setting is rejected, use the native batch hand-back. `scope-verification.json` remains the sole
 authoritative verification record.
 
 Each shard assignment binds `PREPARATION_STATE`, generation, map digest, mode,
@@ -493,8 +497,8 @@ new round becomes active.
 
 Dispatch one lightweight `ss-review-prep` finalizer through a
 `scopeVerificationFinalizer` batch prepared by
-`pwsh-calls/prepare-focus-area-leaf-batch.md` with `model:
-"gpt-6.2-sol"` and `reasoning_effort: "medium"`. The preparer refuses to create
+`pwsh-calls/prepare-focus-area-leaf-batch.md` with the model omitted and
+`reasoning_effort: "medium"`. The preparer refuses to create
 the assignment until current remaining, defect, and stale counts are zero.
 The generated assignment binds all required absolute skill-root paths. Pass no
 inline shard summaries or omissions. The finalizer reads authoritative

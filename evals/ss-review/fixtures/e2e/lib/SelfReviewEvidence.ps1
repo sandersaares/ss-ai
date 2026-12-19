@@ -17,7 +17,7 @@ function Assert-ReviewPhaseDispatch {
         $reasoningEffort = Get-ReviewToolArgument -Arguments $_.args -Name 'reasoning_effort'
         $contextTier = Get-ReviewToolArgument -Arguments $_.args -Name 'context_tier'
         $name = Get-ReviewToolArgument -Arguments $_.args -Name 'name'
-        $model -ceq 'gpt-6.2-sol' -and
+        [string]::IsNullOrEmpty([string]$model) -and
         $reasoningEffort -ceq 'medium' -and
         $contextTier -ceq 'long_context' -and
         $name -cin @('ss-review-synthesis', 'ss-review-policy-classification') -and

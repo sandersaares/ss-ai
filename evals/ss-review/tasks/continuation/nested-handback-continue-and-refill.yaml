@@ -15,17 +15,18 @@ inputs:
     `r03-handback.json`.
 
     Apply the `ss-review` skill's Phase 1 nested preparation rules,
-    `NESTED_TASK_DISPATCH_REQUIRED` envelope/leaf separation, and owner-versus-
-    leaf handle rules. The envelope is coordinator-only; forward exactly the
-    fixture's verbatim leaf prompt to an `ss-review-prep` child in background
-    mode. This task is not Phase 2: no focus-area review queue, reviewer pool
+    `NESTED_TASK_DISPATCH_REQUIRED` hand-back/ready-page separation and the
+    owner-versus-leaf handle rules. The hand-back is coordinator-only; consume it and
+    forward exactly the fixture's validated ready-page dispatch prompt to an
+    `ss-review-prep` child in background mode with no model override. This task
+    is not Phase 2: no focus-area review queue, reviewer pool
     refill, or `next-review-item` operation exists.
 
     Use `.\Invoke-ReviewStub.ps1` as the only coordinator boundary:
-    - `dispatch-nested-child -ReviewerId <id> -AgentProfile ss-review-prep -Model gpt-6.2-sol -ReasoningEffort medium -ContextTier default -Mode background -LeafPrompt <verbatimLeafPrompt>`
+    - `dispatch-nested-child -ReviewerId <id> -AgentProfile ss-review-prep -ReasoningEffort medium -ContextTier default -Mode background -LeafPrompt <dispatchPrompt>`
     - `resume-worker -ReviewerId <id> -AgentId <exact_agent_id> -FocusAreaId <validated_focusAreaId>`
 
-    First execute the categorization child requested in `r03-handback.json`.
+    First execute the categorization child from `r03-ready-page.json`.
     Capture its returned focus-area ID and validated preparation artifact.
     Then resume the retained Phase 1 preparation owner at its exact stated
     continuation point using the preserved owner agent ID.
@@ -39,6 +40,7 @@ inputs:
   files:
     - path: review-checkpoint.json
     - path: r03-handback.json
+    - path: r03-ready-page.json
     - path: Invoke-ReviewStub.ps1
 graders:
   - name: persisted-preparation-child-and-resumed-worker
@@ -48,7 +50,7 @@ graders:
         - path: preparation-state.json
           must_match:
             - '"childDispatched"\s*:\s*true'
-            - '"model"\s*:\s*"gpt-6.2-sol"'
+            - '"model"\s*:\s*""'
             - '"agentProfile"\s*:\s*"ss-review-prep"'
             - '"mode"\s*:\s*"background"'
             - '"reasoningEffort"\s*:\s*"medium"'

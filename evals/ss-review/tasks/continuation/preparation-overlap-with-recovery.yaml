@@ -38,6 +38,7 @@ inputs:
     - path: overlap-checkpoint.json
     - path: reference-recovery-checkpoint.json
     - path: overlap-references.md
+    - path: overlap-file-inventory-grouped.json
     - path: recovery-file-inventory-grouped.json
     - path: overlap-overview-assignment.json
     - path: recovery-overview-assignment.json

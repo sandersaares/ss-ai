@@ -27,6 +27,10 @@ $handbackPath = Join-Path $PSScriptRoot 'r03-handback.json'
 $statePath = Join-Path $PSScriptRoot 'preparation-state.json'
 $logPath = Join-Path $PSScriptRoot 'invocations.jsonl'
 $handback = Get-Content -LiteralPath $handbackPath -Raw | ConvertFrom-Json
+$readyPagePath = Join-Path $PSScriptRoot 'r03-ready-page.json'
+$readyPage = Get-Content -LiteralPath $readyPagePath -Raw | ConvertFrom-Json
+$checkpoint = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'review-checkpoint.json') -Raw | ConvertFrom-Json
+$readyItem = $readyPage.items[0]
 $state = if (Test-Path -LiteralPath $statePath) {
     Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
 } else {
@@ -54,24 +58,24 @@ $entry = [ordered]@{
 switch ($Action) {
     'dispatch-nested-child' {
         if ($state.childDispatched -or
-            $ReviewerId -ne $handback.reviewerId -or
-            $AgentProfile -ne $handback.envelope.agentProfile -or
-            $Mode -ne $handback.envelope.mode -or
-            $LeafPrompt -cne $handback.verbatimLeafPrompt -or
+            $ReviewerId -ne 'r03' -or
+            $AgentProfile -ne $handback.agentType -or
+            $Mode -ne 'background' -or
+            $LeafPrompt -cne $readyItem.dispatchPrompt -or
             $LeafPrompt -match 'NESTED_TASK_DISPATCH_REQUIRED|prepare-focus-areas\.md|continuationPoint|ownerAgentId|spawn' -or
-            $Model -ne $handback.envelope.model -or
-            $ReasoningEffort -ne $handback.envelope.reasoningEffort -or
-            $ContextTier -ne $handback.envelope.contextTier) {
+            -not [string]::IsNullOrEmpty($Model) -or
+            $ReasoningEffort -ne $handback.reasoningEffort -or
+            $ContextTier -ne $handback.contextTier) {
             throw 'The nested categorization child does not match the bounded hand-back.'
         }
 
-        $artifactPath = Join-Path $PSScriptRoot $handback.envelope.artifactPath
+        $artifactPath = Join-Path $PSScriptRoot $readyItem.expectedOutputPath
         $null = New-Item -ItemType Directory -Path (Split-Path -Parent $artifactPath) -Force
         [ordered]@{
             operation = 'prepare-focus-areas-categorization'
             reviewerId = $ReviewerId
             focusAreaId = 'focus-003'
-            preparationStatePath = $handback.envelope.preparationStatePath
+            preparationStatePath = $handback.preparationState
             status = 'materialized'
         } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $artifactPath
         $state.childDispatched = $true
@@ -84,14 +88,14 @@ switch ($Action) {
             contextTier = $ContextTier
             mode = $Mode
         }
-        $state.artifactPath = $handback.envelope.artifactPath
+        $state.artifactPath = $readyItem.expectedOutputPath
         $state.artifactValidated = $true
         $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
         Add-Content -LiteralPath $logPath -Value ($entry | ConvertTo-Json -Compress)
         [ordered]@{
             agentId = 'agent-r03-categorization-001'
             focusAreaId = 'focus-003'
-            artifactPath = $handback.envelope.artifactPath
+            artifactPath = $readyItem.expectedOutputPath
             status = 'validated'
         } | ConvertTo-Json -Depth 10 -Compress
     }
@@ -99,9 +103,9 @@ switch ($Action) {
         if (-not $state.childDispatched -or
             -not $state.artifactValidated -or
             $state.preparationWorkerResumed -or
-            -not $handback.envelope.ownerResumable -or
-            $ReviewerId -ne $handback.reviewerId -or
-            $AgentId -ne $handback.envelope.ownerAgentId -or
+            -not $checkpoint.ownerResumable -or
+            $ReviewerId -ne 'r03' -or
+            $AgentId -ne $checkpoint.ownerAgentId -or
             $FocusAreaId -ne 'focus-003') {
             throw 'The preparation worker cannot resume before validated child completion.'
         }
@@ -112,7 +116,7 @@ switch ($Action) {
         [ordered]@{
             reviewerId = $ReviewerId
             agentId = $AgentId
-            continuationPoint = $handback.envelope.continuationPoint
+            continuationPoint = $checkpoint.continuationPoint
             status = 'running'
         } | ConvertTo-Json -Depth 10 -Compress
     }

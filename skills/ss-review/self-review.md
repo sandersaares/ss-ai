@@ -33,4 +33,7 @@ Include concise diagnostics: self-review mode, reviewed scope, policy-approved c
 
 After delivery verification and reporting are complete, run
 `pwsh-calls/cleanup-source-checkout.md`. Do not run it earlier while source
-verification, rendering, or artifact repair can still require the source.
+verification, rendering, or artifact repair can still require the source. Then
+run `pwsh-calls/verify-complete.md` with `--mode self-review`, `--expected-state
+completed`, and the emitted `combinedPath`. Do not finish before it returns
+`verified: true` with no incomplete phases.

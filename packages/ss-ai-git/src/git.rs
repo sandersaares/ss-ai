@@ -9,7 +9,43 @@ use serde::Serialize;
 use crate::Process;
 use crate::git_diff::decode_path;
 use crate::{FileDiff, parse};
-use ss_ai_runtime::fail;
+use ss_ai_runtime::{caused_by, fail};
+
+/// Identifies the endpoint change Git reported for one path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum GitFileChangeStatus {
+    /// The new endpoint contains a path absent from the old endpoint.
+    Added,
+    /// The path changed content at both endpoints.
+    Modified,
+    /// The old endpoint contains a path absent from the new endpoint.
+    Deleted,
+    /// Git associated an old path with a new path.
+    Renamed,
+    /// Git associated a copied path with its source.
+    Copied,
+    /// Git reported a change to the path's object type.
+    TypeChanged,
+}
+
+/// Binds one Git name-status record to endpoint blob sizes.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct DiffNameStatusEntry {
+    /// Source path for rename and copy records.
+    pub old_path: Option<String>,
+    /// Destination path, or the changed path for non-pair records.
+    pub path: String,
+    /// Endpoint operation reported by Git.
+    pub status: GitFileChangeStatus,
+    /// Blob size at the old endpoint when that endpoint exists.
+    pub pre_size_bytes: Option<u64>,
+    /// Blob size at the new endpoint when that endpoint exists.
+    pub post_size_bytes: Option<u64>,
+}
 
 /// Exact endpoint comparison shared by review anchoring and change assessment.
 #[derive(Debug, Serialize)]
@@ -179,6 +215,362 @@ pub fn verify_commit_exists(
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
             format!("Object {commit} is not a Git commit"),
+        ));
+    }
+    Ok(())
+}
+
+/// Reads exact endpoint paths and blob sizes for a committed range.
+///
+/// # Errors
+///
+/// Returns an error for invalid commits, include paths, malformed Git output, or
+/// a repository that cannot supply the endpoint blobs.
+pub fn diff_name_status_with_sizes(
+    process: &dyn Process,
+    repo_root: &Path,
+    old_commit: &str,
+    new_commit: &str,
+    include_paths: &[PathBuf],
+) -> Result<Vec<DiffNameStatusEntry>, AppError> {
+    validate_commit(old_commit)?;
+    validate_commit(new_commit)?;
+    let path_refs = include_paths
+        .iter()
+        .map(PathBuf::as_path)
+        .collect::<Vec<_>>();
+    let output = git_repository_paths(
+        process,
+        repo_root,
+        &[
+            "diff",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--find-copies",
+            old_commit,
+            new_commit,
+            "--",
+        ],
+        &path_refs,
+    )?;
+    let mut records = parse_name_status(&output)?;
+    let mut specs = Vec::new();
+    for record in &records {
+        if record.status == GitFileChangeStatus::Deleted
+            || record.status == GitFileChangeStatus::Renamed
+            || record.status == GitFileChangeStatus::Copied
+        {
+            specs.push(format!(
+                "{old_commit}:{}",
+                record.old_path.as_deref().unwrap_or(record.path.as_str())
+            ));
+        } else if record.status == GitFileChangeStatus::Modified
+            || record.status == GitFileChangeStatus::TypeChanged
+        {
+            specs.push(format!("{old_commit}:{}", record.path));
+        }
+        if record.status != GitFileChangeStatus::Deleted {
+            specs.push(format!("{new_commit}:{}", record.path));
+        }
+    }
+    let sizes = if specs.is_empty() {
+        Vec::new()
+    } else {
+        object_sizes(process, repo_root, &specs)?
+    };
+    let mut sizes = sizes.into_iter();
+    for record in &mut records {
+        if record.status == GitFileChangeStatus::Deleted
+            || record.status == GitFileChangeStatus::Renamed
+            || record.status == GitFileChangeStatus::Copied
+            || record.status == GitFileChangeStatus::Modified
+            || record.status == GitFileChangeStatus::TypeChanged
+        {
+            record.pre_size_bytes = Some(sizes.next().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Git object-size batch omitted a pre-change record",
+                )
+            })??);
+        }
+        if record.status != GitFileChangeStatus::Deleted {
+            record.post_size_bytes = Some(sizes.next().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Git object-size batch omitted a post-change record",
+                )
+            })??);
+        }
+    }
+    if sizes.next().is_some() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git returned unexpected extra object-size records",
+        ));
+    }
+    Ok(records)
+}
+
+/// Parses Git's stable NUL-delimited name-status format.
+fn parse_name_status(output: &[u8]) -> Result<Vec<DiffNameStatusEntry>, AppError> {
+    let mut fields = output
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty());
+    let mut entries = Vec::new();
+    while let Some(status) = fields.next() {
+        let status = str::from_utf8(status)?;
+        let status = status.trim_end_matches('\n');
+        let kind = match status.as_bytes().first().copied() {
+            Some(b'A') => GitFileChangeStatus::Added,
+            Some(b'M') => GitFileChangeStatus::Modified,
+            Some(b'D') => GitFileChangeStatus::Deleted,
+            Some(b'R') => GitFileChangeStatus::Renamed,
+            Some(b'C') => GitFileChangeStatus::Copied,
+            Some(b'T') => GitFileChangeStatus::TypeChanged,
+            _ => {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Git returned an unknown name-status value",
+                ));
+            }
+        };
+        let paired = matches!(
+            kind,
+            GitFileChangeStatus::Renamed | GitFileChangeStatus::Copied
+        );
+        let first = String::from_utf8(
+            fields
+                .next()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Io,
+                        "Git name-status record lacks a path",
+                    )
+                })?
+                .to_vec(),
+        )?;
+        let (old_path, path) = if paired {
+            (
+                Some(first),
+                String::from_utf8(
+                    fields
+                        .next()
+                        .ok_or_else(|| {
+                            fail(
+                                ss_ai_runtime::ErrorKind::Io,
+                                "Git paired name-status record lacks its destination",
+                            )
+                        })?
+                        .to_vec(),
+                )?,
+            )
+        } else {
+            (None, first)
+        };
+        entries.push(DiffNameStatusEntry {
+            old_path,
+            path,
+            status: kind,
+            pre_size_bytes: None,
+            post_size_bytes: None,
+        });
+    }
+    Ok(entries)
+}
+
+/// Reads all requested endpoint object sizes in one batched Git process.
+fn object_sizes(
+    process: &dyn Process,
+    repo_root: &Path,
+    specs: &[String],
+) -> Result<Vec<Result<u64, AppError>>, AppError> {
+    let repository = git_path_text(repo_root)?;
+    let arguments = vec![
+        "--no-pager".to_owned(),
+        "--no-replace-objects".to_owned(),
+        "-C".to_owned(),
+        repository,
+        "cat-file".to_owned(),
+        "--batch-check=%(objectsize)".to_owned(),
+    ];
+    let input = format!("{}\n", specs.join("\n")).into_bytes();
+    let output = process.execute("git", &arguments, &input)?;
+    if !output.success {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Git object-size batch failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
+    }
+    let text = String::from_utf8(output.stdout)?;
+    let lines = text.lines().collect::<Vec<_>>();
+    if lines.len() != specs.len() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git object-size batch returned an unexpected record count",
+        ));
+    }
+    Ok(lines
+        .into_iter()
+        .map(|line| {
+            if line == "missing" || line.ends_with(" missing") {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "A required Git endpoint blob is missing",
+                ));
+            }
+            line.parse::<u64>().map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Git returned an invalid object size",
+                    error,
+                )
+                .into()
+            })
+        })
+        .collect())
+}
+
+/// Reports whether any configured remote is a partial-clone promisor.
+///
+/// # Errors
+///
+/// Returns an error when Git cannot inspect repository configuration.
+pub fn is_partial_clone(process: &dyn Process, repo_root: &Path) -> Result<bool, AppError> {
+    let repository = git_path_text(repo_root)?;
+    let output = process.execute(
+        "git",
+        &[
+            "--no-pager".to_owned(),
+            "--no-replace-objects".to_owned(),
+            "-C".to_owned(),
+            repository,
+            "config".to_owned(),
+            "--get-regexp".to_owned(),
+            r"^remote\..*\.promisor$".to_owned(),
+        ],
+        &[],
+    )?;
+    if !output.success {
+        if output.exit_code == Some(1) {
+            return Ok(false);
+        }
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Git partial-clone configuration read failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        ));
+    }
+    Ok(String::from_utf8(output.stdout)?.lines().any(|line| {
+        line.split_whitespace()
+            .nth(1)
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    }))
+}
+
+/// Fetches and verifies every blob required by one committed diff.
+///
+/// # Errors
+///
+/// Returns an error for invalid commits, a failed fetch, or blobs that remain
+/// unavailable after Git's promisor request completes.
+pub fn prefetch_diff_blobs(
+    process: &dyn Process,
+    repo_root: &Path,
+    old_commit: &str,
+    new_commit: &str,
+) -> Result<(), AppError> {
+    validate_commit(old_commit)?;
+    validate_commit(new_commit)?;
+    let raw = git_repository(
+        process,
+        repo_root,
+        &[
+            "diff-tree",
+            "-r",
+            "--no-commit-id",
+            "--raw",
+            "-z",
+            old_commit,
+            new_commit,
+        ],
+    )?;
+    let mut fields = raw
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty());
+    let mut object_ids = Vec::new();
+    while let Some(metadata) = fields.next() {
+        let metadata = str::from_utf8(metadata)?;
+        let values = metadata.split_whitespace().collect::<Vec<_>>();
+        let [old_mode, new_mode, old_object, new_object, _status] = values.as_slice() else {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Io,
+                "Git returned invalid raw diff metadata",
+            ));
+        };
+        let old_mode = old_mode.trim_start_matches(':');
+        if old_mode != "160000" && !old_object.bytes().all(|byte| byte == b'0') {
+            object_ids.push((*old_object).to_owned());
+        }
+        if *new_mode != "160000" && !new_object.bytes().all(|byte| byte == b'0') {
+            object_ids.push((*new_object).to_owned());
+        }
+        let _ = fields.next().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::Io,
+                "Git raw diff record lacks a path",
+            )
+        })?;
+    }
+    object_ids.sort();
+    object_ids.dedup();
+    if object_ids.is_empty() {
+        return Ok(());
+    }
+    let specs = format!("{}\n", object_ids.join("\n")).into_bytes();
+    let repository = git_path_text(repo_root)?;
+    let fetch = process.execute(
+        "git",
+        &[
+            "--no-pager".to_owned(),
+            "-C".to_owned(),
+            repository,
+            "cat-file".to_owned(),
+            "--batch-check=%(objectname)".to_owned(),
+        ],
+        &specs,
+    )?;
+    if !fetch.success {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Unable to prefetch partial-clone blobs for {old_commit}..{new_commit}: {}. Re-clone without --filter=blob:none or provide credentials that can fetch the missing blobs.",
+                String::from_utf8_lossy(&fetch.stderr)
+            ),
+        ));
+    }
+    let verify_args = vec![
+        "-c".to_owned(),
+        "core.promisor=false".to_owned(),
+        "cat-file".to_owned(),
+        "--batch-check=%(objectname) %(objecttype)".to_owned(),
+    ];
+    let verification = process.isolated_git_with_input(repo_root, &verify_args, &specs)?;
+    if !verification.success
+        || String::from_utf8_lossy(&verification.stdout)
+            .lines()
+            .any(|line| line.ends_with(" missing"))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Repository is a partial clone with unfetched blobs for {old_commit}..{new_commit}; re-clone without --filter=blob:none or prefetch the blobs with valid credentials"
+            ),
         ));
     }
     Ok(())

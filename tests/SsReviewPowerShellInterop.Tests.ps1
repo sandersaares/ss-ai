@@ -117,6 +117,24 @@ BeforeAll {
             Should -BeTrue
     }
 
+    function Test-ReviewJsonSchema {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $Json,
+
+            [Parameter(Mandatory)]
+            [string] $Schema
+        )
+
+        try {
+            return [bool] (Test-Json -Json $Json -Schema $Schema `
+                -ErrorAction SilentlyContinue)
+        } catch {
+            return $false
+        }
+    }
+
     function New-Finding {
         [CmdletBinding(PositionalBinding = $false)]
         param(
@@ -232,7 +250,7 @@ Describe 'PowerShell and native runtime interoperation' {
         $schemaPath = Join-Path $script:SkillRoot 'schemas\focus-area-leaf-batch.schema.json'
         $schema = Get-Content -LiteralPath $schemaPath -Raw
         $manifest = @{
-            schemaVersion = 2
+            schemaVersion = 3
             batchId = 'leaf-batch-test'
             preparationIdentity = 'identity'
             generationId = 'generation'
@@ -241,7 +259,6 @@ Describe 'PowerShell and native runtime interoperation' {
             stage = 'chapterCategorization'
             maxConcurrency = 1
             agentType = 'ss-review-prep'
-            model = 'gpt-6.2-sol'
             reasoningEffort = 'medium'
             items = @(
                 @{
@@ -255,6 +272,79 @@ Describe 'PowerShell and native runtime interoperation' {
         } | ConvertTo-Json -Depth 100 -Compress
 
         Test-Json -Json $manifest -Schema $schema | Should -BeTrue
+    }
+
+    It 'rejects retired leaf batch schema versions and model overrides' {
+        $schemaPath = Join-Path $script:SkillRoot 'schemas\focus-area-leaf-batch.schema.json'
+        $schema = Get-Content -LiteralPath $schemaPath -Raw
+        $base = @{
+            schemaVersion = 3
+            batchId = 'leaf-batch-test'
+            preparationIdentity = 'identity'
+            generationId = 'generation'
+            preparationState = 'C:\review\preparation'
+            sourceSnapshotPath = 'C:\review\snapshot.json'
+            stage = 'chapterCategorization'
+            maxConcurrency = 1
+            agentType = 'ss-review-prep'
+            reasoningEffort = 'medium'
+            items = @(
+                @{
+                    itemId = 'worker-1'
+                    attemptName = 'worker-1'
+                    assignmentPath = 'C:\review\assignment.json'
+                    assignmentSha256 = 'a' * 64
+                    expectedOutputPath = 'C:\review\output.json'
+                }
+            )
+        }
+
+        Test-Json -Json ($base | ConvertTo-Json -Depth 100 -Compress) `
+            -Schema $schema | Should -BeTrue
+
+        $retired = $base.Clone()
+        $retired.schemaVersion = 2
+        Test-ReviewJsonSchema -Json ($retired | ConvertTo-Json -Depth 100 -Compress) `
+            -Schema $schema | Should -BeFalse
+
+        $overridden = $base.Clone()
+        $overridden.model = 'must-not-be-bound'
+        Test-ReviewJsonSchema -Json ($overridden | ConvertTo-Json -Depth 100 -Compress) `
+            -Schema $schema | Should -BeFalse
+    }
+
+    It 'validates native focus-area hand-backs without a model' {
+        $batchSchema = Get-Content -LiteralPath (
+            Join-Path $script:SkillRoot 'schemas\focus-area-leaf-batch.schema.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $schema = @{
+            '$schema' = $batchSchema['$schema']
+            '$ref' = '#/$defs/handback'
+            '$defs' = $batchSchema['$defs']
+        }
+        $schemaText = $schema | ConvertTo-Json -Depth 100 -Compress
+        $handback = @{
+            schemaVersion = 1
+            kind = 'NESTED_TASK_DISPATCH_REQUIRED'
+            batchId = 'batch-1'
+            batchManifestPath = 'C:\review\batch.json'
+            batchManifestSha256 = 'a' * 64
+            preparationIdentity = 'identity'
+            generationId = 'generation'
+            preparationState = 'C:\review\preparation'
+            stage = 'chapterCategorization'
+            continuationGate = 'chapterCategorization'
+            agentType = 'ss-review-prep'
+            reasoningEffort = 'medium'
+            contextTier = 'default'
+            readyItemCount = 1
+            blocker = 'The runtime rejected the required spawn mode.'
+        }
+        Test-Json -Json ($handback | ConvertTo-Json -Depth 100 -Compress) `
+            -Schema $schemaText | Should -BeTrue
+        $handback.model = 'must-not-be-bound'
+        Test-ReviewJsonSchema -Json ($handback | ConvertTo-Json -Depth 100 -Compress) `
+            -Schema $schemaText | Should -BeFalse
     }
 
     It 'validates runtime-generated review work against the workflow schema' {

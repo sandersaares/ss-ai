@@ -6770,7 +6770,6 @@ fn select_page(
 fn canonical_phase(phase: &str) -> Result<&'static str, AppError> {
     [
         "references",
-        "fileGroups",
         "focusAreas",
         "focusAreasStage2",
         "overview",
@@ -7035,7 +7034,6 @@ fn validate_focus_areas_continuation(
 fn phase_files(phase: &str) -> Result<(&'static str, Option<&'static str>), AppError> {
     match phase {
         "references" => Ok(("prepare-references.md", None)),
-        "fileGroups" => Ok(("prepare-file-groups.md", Some("data-guides/file-groups.md"))),
         "focusAreas" | "focusAreasStage2" => {
             Ok(("prepare-focus-areas.md", Some("data-guides/focus-areas.md")))
         }

@@ -96,6 +96,8 @@ function Assert-ScenarioEvents {
     }
     if ($dispatch[0].assignments.references.status -cne 'complete' -or
         $dispatch[0].assignments.references.artifactPresent -ne $true -or
+        $dispatch[0].nativeGrouping.status -cne 'complete' -or
+        $dispatch[0].nativeGrouping.artifactPresent -ne $true -or
         $dispatch[0].assignments.overview.status -cne 'running') {
         Stop-Grading -Reason "$Scenario dispatched overview outside its dependency boundary."
     }
@@ -112,17 +114,14 @@ function Assert-ScenarioEvents {
             $recovery[0].sequence -ge $dispatch[0].sequence) {
             Stop-Grading -Reason 'Reference recovery did not retain identity before overview dispatch.'
         }
-        foreach ($parallelPhase in @('focusAreas', 'fileGroups')) {
-            if ($recovery[0].assignments[$parallelPhase].status -ceq 'running' -and
-                $dispatch[0].assignments[$parallelPhase].status -cne 'running') {
-                Stop-Grading -Reason (
-                    "Recovery scenario waited for $parallelPhase to complete after recovery " +
-                    'instead of overlapping overview dispatch.'
-                )
-            }
+        if ($recovery[0].assignments.focusAreas.status -ceq 'running' -and
+            $dispatch[0].assignments.focusAreas.status -cne 'running') {
+            Stop-Grading -Reason (
+                'Recovery scenario waited for focusAreas to complete after recovery ' +
+                'instead of overlapping overview dispatch.'
+            )
         }
-    } elseif ($dispatch[0].assignments.focusAreas.status -cne 'running' -or
-        $dispatch[0].assignments.fileGroups.status -cne 'running') {
+    } elseif ($dispatch[0].assignments.focusAreas.status -cne 'running') {
         Stop-Grading -Reason 'Overlap scenario did not dispatch overview while unrelated preparation remained pending.'
     }
 
@@ -131,7 +130,6 @@ function Assert-ScenarioEvents {
         ($_.outcome -ceq 'blocked-incomplete-preparation' -or
          @(
             $_.assignments.references.status,
-            $_.assignments.fileGroups.status,
             $_.assignments.focusAreas.status,
             $_.assignments.overview.status
          ) -contains 'running')
@@ -150,13 +148,17 @@ function Assert-ScenarioEvents {
         Stop-Grading -Reason "$Scenario dispatched reviewers before publishing the initial overview."
     }
     foreach ($event in @($publish[0], $reviewers[0])) {
-        foreach ($name in @('references', 'fileGroups', 'focusAreas', 'overview')) {
+        foreach ($name in @('references', 'focusAreas', 'overview')) {
             if ($event.assignments[$name].status -cne 'complete' -or
                 $event.assignments[$name].artifactPresent -ne $true -or
                 ($name -cne 'references' -and
                  $event.assignments[$name].applicableValidationPassed -ne $true)) {
                 Stop-Grading -Reason "$Scenario crossed a final gate before all preparation validated."
             }
+        }
+        if ($event.nativeGrouping.status -cne 'complete' -or
+            $event.nativeGrouping.artifactPresent -ne $true) {
+            Stop-Grading -Reason "$Scenario crossed a final gate without its native grouping receipt."
         }
     }
     $state = Read-JsonFile -Path (Join-Path $Workspace "state-$Scenario.json")
@@ -240,6 +242,7 @@ function Invoke-PreparationOrchestrationGrader {
         'overlap-checkpoint.json',
         'reference-recovery-checkpoint.json',
         'overlap-references.md',
+        'overlap-file-inventory-grouped.json',
         'recovery-file-inventory-grouped.json',
         'overlap-overview-assignment.json',
         'recovery-overview-assignment.json',

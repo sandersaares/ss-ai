@@ -41,10 +41,16 @@ The agent executing the review owns workflow state and user interaction.
 It decides which bounded work can run concurrently, validates the artifacts
 returned by that work, and suspends at user decisions.
 
+The invocation always uses the complete multi-phase pipeline; diff size and
+repository-instruction authorization do not admit a direct review. Competing
+review skills remain inactive. The orchestrator treats documented human gates,
+the pre-Phase-8 closed-target path, explicit cancellation, and exhausted
+recovery as the only non-complete exits.
+
 Proactor handoffs supply a per-cycle review-state directory for artifacts and
 worker outputs, isolating fixed filenames from other reviews in the same
 session. They also supply the active selection journal. The review orchestrator
-retains the validated `proactor-handoff.json` path and derives the continuation
+retains the native `proactor-handoff` path and derives the continuation
 context, latest loop instruction, pull request URL, journal, review-state
 directory, checkout, and initial capture from that file. On interruption
 or compaction before final publication, it verifies that binding with the
@@ -78,16 +84,17 @@ review finishes phase 9 without a handoff. A skipped or otherwise
 unrecognized user-input result leaves dependent state unchanged and suspends
 the review.
 
-Model, reasoning-effort, and context-tier choices in `SKILL.md` are passed as
-explicit spawn arguments. Every subagent uses medium reasoning effort,
+Reasoning-effort and context-tier choices in `SKILL.md` are passed as explicit
+spawn arguments. The custom agent profile owns the model for Phase 1–5, so
+those dispatches omit `model`; Phase 9 remains explicit. Every subagent uses medium reasoning effort,
 including child-nested workers and retries; delegated prompts carry that
 requirement to any child-local nested dispatch. The orchestrator's preflight
-requires support for all installed worker profiles and explicit spawn settings
-at its own task boundary. That includes independent Phase 2C writeup dispatch
-and any Phase 1 `ss-review-prep` leaf returned by an owner. It does not prove
-that the owner can dispatch a leaf itself: the owner checks its own tool
-contract at that gate and hands the leaf back if it cannot preserve the
-required settings. Review workers and retries receive their configured context
+requires only structural support for the installed worker profiles and spawn
+fields. It does not interpret schema prose for cross-field compatibility.
+Runtime rejection of a required value fails closed. That includes independent
+Phase 2C writeup dispatch and any Phase 1 `ss-review-prep` leaf returned by an
+owner. It does not prove that the owner can dispatch a leaf itself. Review
+workers and retries receive their configured context
 tier explicitly. Synthesis and Phase 5 auto-approval workers receive the
 long-context tier. Phase 9 learning runs as a background runtime task (Gemini 4
 Neon, medium reasoning effort) awaited by the orchestrator; the worker performs
@@ -95,7 +102,7 @@ evidence analysis and, after the orchestrator obtains user approval, prepares
 any approved pull requests in new Git worktrees. Unspecified context tiers
 remain runtime preferences.
 
-The native worker-assignment version 3 builder places the internal task-only
+The native worker-assignment version 4 builder places the internal task-only
 boundary in both the immediate dispatch prompt and the materialized phase
 prompt. Review, filter, and writeup dispatch prompts use the same compact
 bootstrap because their static worker policy lives in the installed custom
@@ -104,10 +111,11 @@ documents, workload lists, command templates, or recovery documents. The
 builder disallows app project/chat session primitives as internal worker
 substitutes.
 The `ss-review-prep-nested` Phase 1 focus-area owner may emit
-`NESTED_TASK_DISPATCH_REQUIRED` at a blocked leaf continuation point. The
-orchestrator-only envelope binds the `ss-review-prep` child, model, reasoning
-effort, context tier, preferred background mode, validated batch manifest
-digest, and ready typed leaf assignment paths. The orchestrator forwards each
+`NESTED_TASK_DISPATCH_REQUIRED` only when nested dispatch is unavailable or a
+required spawn setting is rejected. `prepare-focus-area-leaf-handback`
+materializes a compact v1 artifact bound to the validated batch manifest,
+generation, stage, continuation gate, and blocker. It has no model or per-item
+arrays. The orchestrator validates it with `--handback-path` and forwards each
 compact generated bootstrap, records journal ownership, waits for a validated
 drained batch, and then resumes the
 owner only if its handle is live and resumable. A non-resumable or terminated
@@ -143,6 +151,8 @@ carry only the immutable assignment path.
 `prepare-focus-area-leaf-batch` validates all assignments and batch-wide
 invariants into an immutable manifest, reusing an existing manifest for the
 same immutable assignment set and rejecting overlapping active work.
+Its schema v3 batch manifest does not carry a model; the installed
+`ss-review-prep` profile supplies Phase 1 leaf model selection.
 `record-focus-area-leaf-dispatch` mutates the sibling journal under a retained
 file transaction. Intent returns an attempt token, and each later transition
 must present it; active ownership also retains its exact agent identity. The
@@ -371,12 +381,19 @@ The mode never creates synthetic human verdicts or merge decisions. It stops on 
 ## Worker input boundary
 
 The coordinator prepares the review's source through `ss-ai workflow
-prepare-source` and persists the complete schema-v1 result as
+prepare-source` and persists the complete schema-v2 result as
 `review-source.json`. The record contains the source kind and canonical root,
 origin root, commit fields, immutable diff path, managed-worktree ownership,
 generation, lifecycle state, and cleanup flag. The assignment layer does not
 serialize an alternate source identity: it supplies `SOURCE_ROOT` from that
 record, plus `PINNED_COMMIT` and `SOURCE_GENERATION` for pinned commits.
+
+Pinned change reviews pass the exact base commit to initial preparation and
+refresh. External clones are complete clones. If a coordinator reuses a
+checkout configured as a partial clone, source preparation prefetches and
+verifies every blob needed by the comparison before returning `ready`. Missing
+or unreachable blobs block source preparation instead of failing later inside
+an unauthenticated worker.
 
 `verify-source` runs at every worker boundary that can reread reviewed files.
 Pinned verification requires the expected commit and generation, verifies the
@@ -431,8 +448,10 @@ unambiguous enclosing Git repository before proposing a change. Each proposal
 connects the retained evidence to the original governing section and explains
 why placement there changes future behavior. That causal trace accompanies the
 minimal edit into the approval gate. The coordinator writes
-`approved-learning-plan.json` with exact proposal and per-proposal digests
-after user approval. `validate-learning-plan` binds those digests and the
+`build-learning-plan` with the user's selected proposal identifiers and
+optional exact adjustments. The command binds proposal and per-proposal
+digests and materializes `approved-learning-plan.json` atomically.
+`validate-learning-plan` binds those digests and the
 approved target paths before the application worker receives only the plan
 path. The application pass applies only the exact approved changes; a
 substantive change requires a new approval. The snapshot remains immutable
@@ -579,21 +598,21 @@ the reusable overview heading validator, which ignores fenced examples.
 Design references, significant-change interpretation, and scope preservation
 remain semantic judgments rather than ad hoc structural parsing.
 
-`validate-workflow-input` guards file-backed handoffs that cross coordinator
-or worker boundaries. It validates merge-cluster outcomes, partitioned
-comment-authorship batches, freshness revalidation selections, and the
-proactor contracts before their consumers perform work. Its strict types bind
-paths, snapshots, cycle or decision identities, digests, uniqueness, and
-contract-specific indexes. A validation receipt verifies transport and
-authority references; it does not replace semantic review or a user decision.
+`validate-workflow-input` guards unavoidable LLM-authored file-backed handoffs
+that cross coordinator or worker boundaries: merge-cluster outcomes,
+partitioned comment-authorship batches, and freshness revalidation selections.
+Native proactor commands materialize their deterministic envelopes, and
+consumers parse those records directly. This preserves the authority and
+digest boundaries without re-validating deterministic output as LLM input.
 
 Phase-1 preparation uses a dependency graph rather than one preparation-wide
-barrier. The orchestrator dispatches references and grouping concurrently while
+barrier. `build-file-inventory` and `group-file-inventory` run as
+deterministic native operations before the orchestrator dispatches references;
 it runs focus-area Stage 1 directly. A confirmed miss admits
-`ss-review-prep-nested` at Stage 2 without waiting for references or grouping;
+`ss-review-prep-nested` at Stage 2 without waiting for references;
 a validated hit does not admit that worker. Successful references completion
-admits an independent overview assignment; grouping and Stage 1/2/3 focus-area
-preparation remain active without becoming overview prerequisites. Each
+admits an independent overview assignment; Stage 1/2/3 focus-area
+preparation can remain active without becoming an overview prerequisite. Each
 worker-assignment command runs in its own attempt directory and returns one
 `dispatchPrompt`, which the orchestrator forwards verbatim as that assignment's
 sole prompt. Concatenating assignment outputs would couple unrelated dispatches
@@ -603,20 +622,27 @@ quoting selected by the dispatch host. Static recovery and paging prose remain
 in the custom agent and `prompt.md`, so claim validation and assignment creation
 share one canonical compact builder.
 
-Phase-1 joins successful references, grouping, focus-area preparation, and
+Phase-1 joins successful references, native grouping, focus-area preparation, and
 overview before either external overview publication or phase-2 reviewer
 dispatch. A validated orchestrator cache hit or a completed and validated
 `ss-review-prep-nested` generation satisfies focus-area preparation. Each
 expected artifact must exist; grouping, focus-area, and overview outputs use
 their existing validators. References have no separate output validator
 because they are prose. A failed prerequisite assignment blocks only dependent
-work: a references failure blocks overview dispatch, while a grouping or
-focus-area failure does not cancel an already running overview. Recovery
+work: a references failure blocks overview dispatch, while a focus-area
+failure does not cancel an already running overview. Recovery
 resumes the same retained identity or creates an assignment that binds to that
 retained state; it never replaces unrelated successful work. This scheduling
 does not move the external publication gate or authorization checks. Timing
 diagnostics support later comparison but do not by themselves demonstrate a
 speed improvement.
+
+`verify-complete` is the terminal authority. It reads the durable Phase 1,
+Phase 2A, Phase 2B, Phase 2C, synthesis, policy-classification, destination,
+and cleanup artifacts. Completed ordinary reviews satisfy the selected
+destination contract; completed self-reviews require the combined report and
+forbid remote publication artifacts. Paused or escalated states carry an exact
+reason instead of impersonating completion.
 
 Prepared input commands maintain per-attempt counters for setup attempts, repeated
 setup, shared reads, first-read failures, malformed query preparation, and

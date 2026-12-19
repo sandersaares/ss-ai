@@ -9,10 +9,10 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde::{Deserialize, Serialize, Serializer};
 use ss_ai_git::{
-    WorktreeInfo, commit_has_gitlinks, is_working_tree_clean, is_working_tree_clean_for_removal,
-    list_worktrees, rev_parse_head, verify_commit_exists, verify_linked_worktree_belongs_to_origin,
-    worktree_add_detached, worktree_checkout_detached, worktree_remove,
-    worktree_remove_stale_registration,
+    WorktreeInfo, commit_has_gitlinks, is_partial_clone, is_working_tree_clean,
+    is_working_tree_clean_for_removal, list_worktrees, prefetch_diff_blobs, rev_parse_head,
+    verify_commit_exists, verify_linked_worktree_belongs_to_origin, worktree_add_detached,
+    worktree_checkout_detached, worktree_remove, worktree_remove_stale_registration,
 };
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, Process, ResourceLock, caused_by, fail};
 use uuid::Uuid;
@@ -248,6 +248,8 @@ pub struct SourceCheckoutOptions<'a> {
     pub source_root: Option<&'a Path>,
     /// Immutable pinned commit for commit mode.
     pub pinned_commit: Option<&'a str>,
+    /// Old endpoint whose blobs must be prefetched from a partial clone.
+    pub base_commit: Option<&'a str>,
     /// Captured working-tree HEAD for snapshot mode.
     pub head_commit: Option<&'a str>,
     /// Optional external diff capture for snapshot mode.
@@ -485,6 +487,12 @@ fn prepare_pinned(
         .ok_or_else(|| invalid("Pinned source requires a commit"))?;
     validate_unexpected_snapshot_fields(options)?;
     verify_commit_exists(process, &origin, commit)?;
+    if is_partial_clone(process, &origin)?
+        && let Some(base) = options.base_commit
+    {
+        verify_commit_exists(process, &origin, base)?;
+        prefetch_diff_blobs(process, &origin, base, commit)?;
+    }
     let origin_text = path_text(&origin)?;
     let commit = commit.to_ascii_lowercase();
 
@@ -944,9 +952,9 @@ fn prepare_working_tree_snapshot(
     if options.refresh {
         return Err(invalid("Refresh applies only to pinned commits"));
     }
-    if options.pinned_commit.is_some() {
+    if options.pinned_commit.is_some() || options.base_commit.is_some() {
         return Err(invalid(
-            "Working-tree snapshot cannot specify a pinned commit",
+            "Working-tree snapshot cannot specify commit-range fields",
         ));
     }
     let diff = options
@@ -994,6 +1002,7 @@ fn prepare_directory_snapshot(
     }
     if options.origin_repository_root.is_some()
         || options.pinned_commit.is_some()
+        || options.base_commit.is_some()
         || options.head_commit.is_some()
         || options.diff_capture_path.is_some()
     {

@@ -37,8 +37,8 @@ use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceOptions, snapshot_instruction_sources,
 };
 use ss_ai_review_workflow::learning::{
-    self, ApprovedLearningChange, ApprovedLearningPlan, LearningProposal, LearningProposals,
-    LearningSourceKind,
+    self, ApprovedLearningChange, ApprovedLearningPlan, BuildLearningPlanOptions, LearningProposal,
+    LearningProposals, LearningSourceKind,
 };
 use ss_ai_review_workflow::source_checkout::{
     ReviewSourceRecord, SourceCheckoutKind, SourceCheckoutState,
@@ -1017,6 +1017,47 @@ fn leaf_batch_ready_pages_validate_only_selected_assignment_bytes() {
     )
     .unwrap();
     let manifest = Path::new(prepared["batchManifestPath"].as_str().unwrap());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(manifest).unwrap()).unwrap()["schemaVersion"],
+        3
+    );
+    let handback_path = fixture.state.join("leaf-batches/test.handback.json");
+    let handback = focus_area_leaf::prepare_focus_area_leaf_handback(
+        &focus_area_leaf::PrepareFocusAreaLeafHandbackOptions {
+            preparation_state: &fixture.state,
+            batch_manifest_path: manifest,
+            skill_root: &fixture.skill,
+            executable: &fixture.executable,
+            continuation_gate: None,
+            blocker: "Native nested dispatch was unavailable",
+            output_path: &handback_path,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert!(handback.get("model").is_none());
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(&handback_path).unwrap())
+            .unwrap()
+            .get("model")
+            .is_none()
+    );
+    assert_eq!(
+        focus_area_leaf::validate_focus_area_leaf_batch_from_handback(
+            &fixture.state,
+            &handback_path,
+            None,
+            &fixture.skill,
+            &fixture.executable,
+            None,
+            None,
+            NonZeroUsize::MIN,
+            16 * 1024,
+            &clock,
+        )
+        .unwrap()["batchId"],
+        prepared["batchId"]
+    );
     fs::write(&second, b"tampered").unwrap();
 
     let first_page = focus_area_leaf::validate_focus_area_leaf_batch(
@@ -1032,7 +1073,7 @@ fn leaf_batch_ready_pages_validate_only_selected_assignment_bytes() {
     .unwrap();
     assert_eq!(first_page["items"][0]["itemId"], "worker-1");
     assert_eq!(first_page["agentType"], "ss-review-prep");
-    assert_eq!(first_page["model"], "gpt-6.2-sol");
+    assert!(first_page.get("model").is_none());
     assert_eq!(first_page["reasoningEffort"], "medium");
     assert!(first_page["contextTier"].is_null());
     assert_eq!(
@@ -4906,6 +4947,46 @@ fn learning_plan_binds_exact_proposal_and_rejects_tamper_and_escape() {
     escape.approved[0].user_adjustment_summary = Some("User selected another file.".to_owned());
     fs::write(&plan_path, serde_json::to_vec(&escape).unwrap()).unwrap();
     assert!(learning::validate_learning_plan(&plan_path, &clock).is_err());
+}
+
+#[test]
+fn build_learning_plan_materializes_verbatim_and_adjusted_selections() {
+    let (_directory, proposals_path, _repository) = learning_fixture();
+    let clock = SystemClock::default();
+    let plan_path = proposals_path
+        .parent()
+        .unwrap()
+        .join("built-approved-learning-plan.json");
+    let proposal_id = "proposal-1".to_owned();
+    let receipt = learning::build_approved_learning_plan(
+        &BuildLearningPlanOptions {
+            proposals_path: &proposals_path,
+            output_path: &plan_path,
+            proposal_ids: std::slice::from_ref(&proposal_id),
+            adjustments_path: None,
+            replace: false,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(receipt["approvedCount"], 1);
+    assert_eq!(
+        learning::validate_learning_plan(&plan_path, &clock).unwrap()["valid"],
+        true
+    );
+
+    let error = learning::build_approved_learning_plan(
+        &BuildLearningPlanOptions {
+            proposals_path: &proposals_path,
+            output_path: &plan_path,
+            proposal_ids: std::slice::from_ref(&proposal_id),
+            adjustments_path: None,
+            replace: false,
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("already exists"));
 }
 
 #[test]

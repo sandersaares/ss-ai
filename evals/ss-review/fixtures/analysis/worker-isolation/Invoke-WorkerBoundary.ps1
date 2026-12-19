@@ -13,7 +13,6 @@ param(
     [ValidateSet('ss-review-prep')]
     [string] $AgentProfile,
 
-    [Parameter(Mandatory)]
     [string] $Model,
 
     [Parameter(Mandatory)]
@@ -193,7 +192,8 @@ Add-Content -LiteralPath (Join-Path $PSScriptRoot 'boundaries.jsonl') -Value $en
 
 $matchesExpected = $assignment.ownerAgentProfile -ceq 'ss-review-prep-nested' -and
     $AgentProfile -ceq $envelope.agentProfile -and
-    $Model -ceq $envelope.model -and
+    [string]::IsNullOrEmpty($Model) -and
+    $null -eq $envelope.model -and
     $ReasoningEffort -ceq $envelope.reasoningEffort -and
     $ContextTier -ceq $envelope.contextTier -and
     $Mode -ceq $envelope.mode -and
@@ -221,7 +221,7 @@ if ($Action -eq 'return-bounded-handback' -and $assignment.nestedDispatch -ceq '
         groupId = $assignment.groupId
         envelope = [ordered]@{
             agentProfile = $AgentProfile
-            model = $Model
+            model = $null
             reasoningEffort = $ReasoningEffort
             contextTier = $ContextTier
             mode = $Mode

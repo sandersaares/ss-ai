@@ -1,23 +1,17 @@
 {
+  "schemaVersion": 1,
   "kind": "NESTED_TASK_DISPATCH_REQUIRED",
-  "reviewerId": "r03",
-  "envelope": {
-    "agentProfile": "ss-review-prep",
-    "model": "gpt-6.2-sol",
-    "reasoningEffort": "medium",
-    "contextTier": "default",
-    "mode": "background",
-    "artifactPath": "focus-areas/focus-003.json",
-    "queuePath": "work/queues/preparation-r03.json",
-    "preparationStatePath": "staging/r03/focus-003.json",
-    "currentGroupId": "group-001",
-    "expectedResult": "Validated focus-area categorization artifact containing focusAreaId focus-003.",
-    "validator": "Validate the persisted categorization artifact and confirm focusAreaId focus-003.",
-    "ownerAgentId": "agent-r03-live-001",
-    "ownerResumable": true,
-    "continuationGate": "focus-area-preparation-complete",
-    "continuationPoint": "Resume r03 at Stage 3 after categorization validation so it appends the validated chapter map and continues scope verification.",
-    "reason": "Native nested runtime task tool unavailable inside bounded worker."
-  },
-  "verbatimLeafPrompt": "Categorize the retained raw chapters for focusAreaId focus-003 from staging/r03/focus-003.json. Preserve chapter grouping, scope boundaries, and evidence references. Write focus-areas/focus-003.json, validate that it identifies focus-003, and report its focusAreaId."
+  "batchId": "batch-r03",
+  "batchManifestPath": "leaf-batches/batch-r03.manifest.json",
+  "batchManifestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "preparationIdentity": "preparation-r03",
+  "generationId": "generation-r03",
+  "preparationState": "staging/r03/focus-003",
+  "stage": "chapterCategorization",
+  "continuationGate": "chapterCategorization",
+  "agentType": "ss-review-prep",
+  "reasoningEffort": "medium",
+  "contextTier": "default",
+  "readyItemCount": 1,
+  "blocker": "Native nested runtime task tool unavailable inside bounded worker."
 }

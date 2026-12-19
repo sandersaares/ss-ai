@@ -98,14 +98,16 @@ the invocation.
 
 For a multi-repository invocation or schedule, persist the complete resolved
 list, in priority order, to `{{SESSION_STATE}}/repository-schedule.json`.
-Include schema version, dry-run mode, policy path, each supported HTTPS
-`repositoryUrl`, and its tenant or `null`. Validate that file with
-`ss-ai workflow validate-workflow-input --kind repository-schedule-plan`.
-Do not sort, deduplicate, or reinterpret a validated plan; it is the invocation's
+Materialize it with `ss-ai workflow prepare-repository-schedule`, passing each
+repository with `--repository` and supplying the resolved dry-run mode, policy
+path, shared tenant, and per-repository tenant overrides. The command emits the
+schema version, policy path, each supported HTTPS `repositoryUrl`, and its
+tenant or `null`, then returns the persisted path and SHA-256 digest.
+Do not sort, deduplicate, or reinterpret a materialized plan; it is the invocation's
 authoritative ordered schedule. A convenient single-repository invocation may
 retain the scalar repository and optional tenant configuration described below,
 without creating a schedule plan. Use the same rule for one-repository schedules.
-See [the schedule validation recipe](commands.md#stage-1-discovery-and-history).
+See [the schedule materialization recipe](commands.md#stage-1-discovery-and-history).
 
 For each repository, create a fresh absolute run path in session
 state and process that repository from discovery through final results before

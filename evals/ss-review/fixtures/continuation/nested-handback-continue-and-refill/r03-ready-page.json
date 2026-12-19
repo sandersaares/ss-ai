@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "manifestSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "agentType": "ss-review-prep",
+  "reasoningEffort": "medium",
+  "contextTier": "default",
+  "items": [
+    {
+      "itemId": "r03-categorization",
+      "attemptName": "r03-categorization-a1",
+      "assignmentPath": "staging/r03/focus-003.json",
+      "assignmentSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expectedOutputPath": "focus-areas/focus-003.json",
+      "dispatchPrompt": "Categorize the retained raw chapters for focusAreaId focus-003 from staging/r03/focus-003.json. Preserve chapter grouping, scope boundaries, and evidence references. Write focus-areas/focus-003.json, validate that it identifies focus-003, and report its focusAreaId."
+    }
+  ],
+  "complete": true
+}

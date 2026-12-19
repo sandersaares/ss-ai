@@ -305,7 +305,7 @@ fn export_batch(
 }
 
 /// Adds a suffix without losing information about the caller's filename.
-fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     name.into()

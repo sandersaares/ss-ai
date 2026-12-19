@@ -82,6 +82,12 @@ uninitialized, mismatched, or dirty submodule prevents source verification.
 Managed worktrees do not initialize submodules, so the coordinator rejects a
 commit containing gitlinks before creating or moving one. A caller must prepare
 an initialized clean checkout and reuse it explicitly for such a commit.
+When the origin is a partial clone and the caller supplies a base commit for a
+pinned change review, preparation prefetches every blob in the base-to-head
+range before it exposes source authority. Existing-state reviews omit the base
+commit because worktree checkout already materializes the reviewed tree. Git's
+authenticated promisor fetch runs before unauthenticated worker reads;
+preparation fails when any required blob remains unavailable.
 Source refreshes publish the pending commit identity before changing Git state,
 so an interrupted refresh can reconcile without confusing the old and new
 generations. Cleanup removes only a verified coordinator worktree and never
@@ -235,6 +241,29 @@ continuation. The native
 returns deduplicated, manifest-ordered focus-area paths in paged responses
 bound to one manifest digest; automatic approval loads those immutable
 snapshots before classifying findings.
+
+Review file enumeration and grouping are deterministic native operations.
+`build-file-inventory` binds inventory entries to the verified `SOURCE_ROOT`
+and emits typed `new`, `modified`, or `deleted` records with endpoint byte
+sizes. `group-file-inventory` partitions that inventory once and preserves
+oversized individual files as singleton groups. The review coordinator never
+receives an LLM worker assignment for file grouping.
+
+The Phase 1 leaf batch manifest owns the dispatch profile, reasoning effort,
+and optional context tier but not a model override; the installed custom agent
+profile owns the model for every Phase 1–5 dispatch. A coordinator that cannot
+perform required native nested dispatch records only a bounded hand-back
+request containing the batch path and digest, generation identity, gate, and
+technical blocker. The hand-back never copies item lists or workload data.
+The approved learning plan follows the same principle: native code binds each
+user-selected proposal and adjustment to the exact validated proposal digest
+and target authorization.
+
+`verify-complete` proves terminal completion from durable artifacts rather than
+a coordinator assertion. It distinguishes completed, paused, and escalated
+states and validates the destination-specific publication evidence. A paused
+or escalated state requires an explicit reason and reports completed and
+incomplete phases without weakening the completed-state checks.
 
 `prepare-next-writeups` and explicit writeup assignment preparation create
 bounded Phase 2C attempts under the writeup ledger. Each assignment points to the existing

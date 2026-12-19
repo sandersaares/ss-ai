@@ -134,6 +134,49 @@ pub struct ApprovedLearningChange {
     pub user_adjustment_summary: Option<String>,
 }
 
+/// Supplies user-authorized overrides for one proposal selected in a plan.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "The persisted type name is part of the requested learning-plan contract"
+)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "Every adjustment field is part of the approval boundary"
+)]
+pub struct LearningPlanAdjustment {
+    /// Proposal selected by the user.
+    pub proposal_id: String,
+    /// Optional replacement repository target.
+    pub target_repository: Option<String>,
+    /// Optional replacement file target.
+    pub target_file_path: Option<String>,
+    /// Optional replacement edit text.
+    pub approved_edit: Option<String>,
+    /// Required explanation when a resolved value differs.
+    pub user_adjustment_summary: Option<String>,
+}
+
+/// Supplies validated proposal bytes and user selections for plan creation.
+#[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The native builder consumes the complete approval-selection boundary"
+)]
+pub struct BuildLearningPlanOptions<'a> {
+    /// Immutable validated proposal presentation.
+    pub proposals_path: &'a Path,
+    /// Destination for the approved plan.
+    pub output_path: &'a Path,
+    /// Proposal IDs approved verbatim by the user.
+    pub proposal_ids: &'a [String],
+    /// Optional JSON array of substantive user adjustments.
+    pub adjustments_path: Option<&'a Path>,
+    /// Whether an existing approved plan may be replaced.
+    pub replace: bool,
+}
+
 /// Validated proposal presentation with deterministic approval digests.
 #[derive(Debug)]
 #[expect(
@@ -176,6 +219,182 @@ pub fn validate_learning_proposals(
         read_bytes(&path, clock)?.ok_or_else(|| invalid("Learning proposals are missing"))?;
     let locked = validate_learning_proposal_bytes(&bytes, clock)?;
     Ok(locked.validated)
+}
+
+/// Builds an approved learning plan from validated proposals and user choices.
+///
+/// # Errors
+///
+/// Returns an error for stale or invalid proposals, unknown or duplicate
+/// selections, unauthorized targets, missing adjustment details, or output
+/// conflicts.
+pub fn build_approved_learning_plan(
+    options: &BuildLearningPlanOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let proposals_path = canonical_file(options.proposals_path, "Learning proposals")?;
+    let proposal_bytes = read_bytes(&proposals_path, clock)?
+        .ok_or_else(|| invalid("Learning proposals are missing"))?;
+    let locked @ LockedLearningProposals { .. } =
+        validate_learning_proposal_bytes(&proposal_bytes, clock)?;
+    let adjustments: Vec<LearningPlanAdjustment> = match options.adjustments_path {
+        Some(path) => {
+            let bytes = read_bytes(&canonical_file(path, "Learning adjustments")?, clock)?
+                .ok_or_else(|| invalid("Learning adjustments are missing"))?;
+            serde_json::from_slice(&bytes).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid learning adjustments",
+                    error,
+                )
+            })?
+        }
+        None => Vec::new(),
+    };
+    let validated = &locked.validated;
+    let proposal_by_id = validated
+        .proposals
+        .proposals
+        .iter()
+        .map(|proposal| (proposal.proposal_id.as_str(), proposal))
+        .collect::<std::collections::HashMap<_, _>>();
+    let digest_by_id = validated
+        .proposal_sha256
+        .iter()
+        .map(|(id, digest)| (id.as_str(), digest.as_str()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let source_by_id = validated
+        .proposal_source_path
+        .iter()
+        .map(|(id, path)| (id.as_str(), path.as_deref()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut selected = HashSet::new();
+    let mut adjustments_by_id = std::collections::HashMap::new();
+    for id in options.proposal_ids {
+        if id.trim().is_empty() || !proposal_by_id.contains_key(id.as_str()) {
+            return Err(invalid("Learning selection references an unknown proposal"));
+        }
+        if !selected.insert(id.as_str()) {
+            return Err(invalid(
+                "Learning selection contains a duplicate proposalId",
+            ));
+        }
+    }
+    for adjustment in &adjustments {
+        if adjustment.proposal_id.trim().is_empty()
+            || !proposal_by_id.contains_key(adjustment.proposal_id.as_str())
+        {
+            return Err(invalid(
+                "Learning adjustment references an unknown proposal",
+            ));
+        }
+        if !selected.insert(adjustment.proposal_id.as_str())
+            || adjustments_by_id
+                .insert(adjustment.proposal_id.as_str(), adjustment)
+                .is_some()
+        {
+            return Err(invalid(
+                "Learning selections contain a duplicate proposalId",
+            ));
+        }
+    }
+    if selected.is_empty() {
+        return Err(invalid(
+            "Learning plan requires at least one approved proposal",
+        ));
+    }
+    let mut approved = Vec::new();
+    for proposal in &validated.proposals.proposals {
+        if !selected.contains(proposal.proposal_id.as_str()) {
+            continue;
+        }
+        let adjustment = adjustments_by_id
+            .get(proposal.proposal_id.as_str())
+            .copied();
+        let target_repository = adjustment
+            .and_then(|entry| entry.target_repository.as_deref())
+            .or(proposal.target_repository.as_deref())
+            .ok_or_else(|| invalid("Approved learning proposal requires targetRepository"))?;
+        let target_file_path = adjustment
+            .and_then(|entry| entry.target_file_path.as_deref())
+            .unwrap_or(&proposal.target_file_path);
+        let approved_edit = adjustment
+            .and_then(|entry| entry.approved_edit.as_deref())
+            .unwrap_or(&proposal.minimal_edit);
+        if target_file_path.trim().is_empty() || approved_edit.trim().is_empty() {
+            return Err(invalid(
+                "Approved learning target and edit must be nonempty",
+            ));
+        }
+        let user_adjusted = proposal.target_repository.as_deref() != Some(target_repository)
+            || proposal.target_file_path != target_file_path
+            || proposal.minimal_edit != approved_edit;
+        let user_adjustment_summary = adjustment
+            .and_then(|entry| entry.user_adjustment_summary.as_deref())
+            .map(str::trim);
+        if user_adjusted && !user_adjustment_summary.is_some_and(|summary| !summary.is_empty()) {
+            return Err(invalid(
+                "Adjusted learning proposal requires a userAdjustmentSummary",
+            ));
+        }
+        if !user_adjusted && user_adjustment_summary.is_some() {
+            return Err(invalid(
+                "Unadjusted learning proposal must not carry an adjustment summary",
+            ));
+        }
+        let change = ApprovedLearningChange {
+            proposal_id: proposal.proposal_id.clone(),
+            proposal_sha256: digest_by_id
+                .get(proposal.proposal_id.as_str())
+                .ok_or_else(|| invalid("Learning proposal digest is missing"))?
+                .to_string(),
+            target_repository: target_repository.to_owned(),
+            target_file_path: target_file_path.to_owned(),
+            approved_edit: approved_edit.to_owned(),
+            user_adjusted,
+            user_adjustment_summary: user_adjusted
+                .then(|| {
+                    user_adjustment_summary
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("Learning adjustment summary is missing"))
+                })
+                .transpose()?,
+        };
+        validate_adjustment(proposal, &change)?;
+        validate_target(
+            &validated.proposals,
+            proposal,
+            &change,
+            &locked.snapshot,
+            source_by_id
+                .get(proposal.proposal_id.as_str())
+                .copied()
+                .flatten(),
+        )?;
+        approved.push(change);
+    }
+    let output_path = canonical_output_path(options.output_path)?;
+    let transaction = FileTransaction::open_existing_parent(&output_path, clock)?;
+    if transaction.read_bytes()?.is_some() && !options.replace {
+        return Err(invalid(
+            "Approved learning plan already exists; pass --replace to overwrite",
+        ));
+    }
+    let plan = ApprovedLearningPlan {
+        schema_version: 1,
+        proposals_path: path_text(&proposals_path)?,
+        proposals_sha256: validated.proposals_sha256.clone(),
+        approved,
+    };
+    transaction.write_bytes(&serde_json::to_vec(&plan)?)?;
+    Ok(json!({
+        "status": "Recorded",
+        "planPath": path_text(&output_path)?,
+        "proposalsPath": plan.proposals_path,
+        "proposalsSha256": plan.proposals_sha256,
+        "approvedCount": plan.approved.len(),
+        "approvedProposalIds": plan.approved.iter().map(|change| &change.proposal_id).collect::<Vec<_>>()
+    }))
 }
 
 /// Validates an approved plan against the exact proposal bytes and source roots.
@@ -489,6 +708,16 @@ fn validate_learning_proposal_bytes(
         snapshot,
         _operation: operation,
     })
+}
+
+fn canonical_output_path(path: &Path) -> Result<PathBuf, AppError> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| invalid("Learning plan output requires a file name"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Learning plan output requires a parent directory"))?;
+    Ok(canonical_directory(parent, "Learning plan output directory")?.join(file_name))
 }
 
 fn validate_adjustment(

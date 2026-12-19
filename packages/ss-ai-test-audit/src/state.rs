@@ -23,7 +23,7 @@ use crate::model::{
     ClassificationJournal, ContractAuthority, ContractProfile, IndexEntry, IndexedFile, Inventory,
     RUBRIC_VERSION, TestCase,
 };
-use crate::scan::digest;
+pub(crate) use crate::scan::digest;
 
 /// Bounds each evidence page to a human-reviewable targeted search result.
 const MAX_SEARCH_RESULTS: usize = 200;

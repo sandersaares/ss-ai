@@ -19,8 +19,7 @@ source record is always verified and populates the source fields.
 canonical capture path (null when absent), diagnostics path, phase selectors,
 and `sharedDocument` records. Its `sourceRoot`, `sourceGeneration`, and
 `pinnedCommit` fields are all present or all null. Supported phases are
-`references`, `fileGroups`,
-`focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
+`references`, `focusAreas`, `focusAreasStage2`, `overview`, `filter`, `review`, `autoApprove`,
 `writeup`, and `adjudicate`. A `filter` assignment requires `groupId` and
 `manifestPath`; `review` requires `reviewerId`, `manifestPath`, and
 `progressPath`; `autoApprove` requires `manifestPath`, `shardManifestPath`, and
@@ -42,7 +41,6 @@ envelopes use `schemaVersion: 1`.
 | Phase | Required selectors or paths | Document roles |
 | --- | --- | --- |
 | `references` | `scopePath` | `prompt`, `scope`, optional query recipe |
-| `fileGroups` | `scopePath` | `prompt`, `scope`, `workflowData`, optional query recipe |
 | `focusAreas` | `scopePath`; optional continuation | `prompt`, `scope`, `workflowData`, optional query recipe |
 | `focusAreasStage2` | active `sourceSnapshotPath`; optional continuation and scope | `prompt`, `workflowData`, optional scope/query recipe |
 | `overview` | `scopePath` | `prompt`, `scope`, `references`, optional query recipe |

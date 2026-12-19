@@ -175,10 +175,6 @@ fn input_and_assessment_child() {
     let files = json!([{"path":workspace.path("a.rs"),"sizeBytes":1,"change":"modified"},
         {"path":workspace.path("deleted.rs"),"sizeBytes":1,"change":"deleted"}]);
     let inventory_draft = workspace.put("inventory-draft.json", &files);
-    let group_draft = workspace.put(
-        "groups-draft.json",
-        &json!([{"groupId":"group-001","files":files}]),
-    );
     let inventory = workspace.path("inventory.json");
     let groups = workspace.path("groups.json");
     let output = run(&[
@@ -204,15 +200,11 @@ fn input_and_assessment_child() {
         2
     );
     let output = run(&[
-        "set-review-input",
-        "--kind",
-        "groups",
-        "--input-path",
-        &group_draft,
-        "--path",
-        &groups,
+        "group-file-inventory",
         "--inventory-path",
         &inventory,
+        "--output-path",
+        &groups,
     ]);
     assert!(
         output.status.success(),

@@ -21,7 +21,7 @@ PowerShell serialization or quote-escaping tutorials.
 | `SKILL_ROOT` | Absolute sibling `ss-review` skill directory used to prepare focus areas. |
 | `FOCUS_AREAS_SESSION` | Fresh, empty **absolute** session-state directory for user-scoped focus-area preparation. |
 | `SOURCE_DIRECTORY` | Exact `sourceDirectory` returned by `snapshot-instructions`. |
-| `REPOSITORY_SCHEDULE_PATH` | Absolute path of the validated multi-repository `repository-schedule-plan` file. Omit this input for a convenient single-repository scalar invocation. |
+| `REPOSITORY_SCHEDULE_PATH` | Absolute output path of the natively materialized multi-repository `repository-schedule-plan` file. Omit this input for a convenient single-repository scalar invocation. |
 | `FOCUS_ASSIGNMENT_OUTPUT` | Fresh absolute output directory for the Stage 2 worker assignment. |
 | `CONTINUATION_PATH` | Absolute retained `FocusAreasContinuation` v2 path used only when replacing a Stage 2 owner. |
 | `FOCUS_AREA_ID` | Next focus-area identifier returned by `focus-areas`. |
@@ -51,18 +51,19 @@ active repository, complete its final results, then repeat them with the next
 repository URL and a fresh run path. Do not pass a repository list to one native
 run.
 
-For a multi-repository invocation or schedule, write the ordered plan before
-any repository receives remote work and validate it with:
+For a multi-repository invocation or schedule, materialize the ordered plan
+before any repository receives remote work:
 
 ```powershell
-ss-ai workflow validate-workflow-input --kind repository-schedule-plan --path "{{REPOSITORY_SCHEDULE_PATH}}"
+ss-ai workflow prepare-repository-schedule --output-path "{{REPOSITORY_SCHEDULE_PATH}}" {{REPOSITORY_ARGUMENTS}} --policy-path "{{POLICY}}" {{DRY_RUN_ARGUMENT}} {{TENANT_ARGUMENTS}}
 ```
 
 The strict v1 JSON uses `schemaVersion`, `dryRun`, `policyPath`, and
 `repositories`; each repository contains `repositoryUrl` and `tenant` (use
-`null` for an unresolved optional tenant). Preserve order and do not
-deduplicate after validation. Read the receipt's `repositoryCount` and `dryRun`;
-stop on a nonzero exit or validation error. A single-repository scalar
+`null` for an unresolved optional tenant). Preserve order through repeated
+`--repository` arguments and do not reinterpret the materialized plan. Read the
+receipt's `repositoryCount`, `sha256`, and `dryRun`; stop on a nonzero exit.
+A single-repository scalar
 invocation can omit this plan and proceed with the repository and optional
 tenant values directly.
 

@@ -29,6 +29,30 @@ These mode rules apply whether the review runs directly or through delegated exe
 
 # Execution ownership and user decisions
 
+An explicit `ss-review` invocation, including a user-authorized
+`ss-review-proactor` handoff, supersedes generic host guidance that permits a
+review to be completed directly for a small diff or avoided by not splitting
+work across focus areas. **There is no small-diff exemption.** Every one-file
+or one-line scope runs the complete multi-phase `ss-review` pipeline through
+Phase 5 and the applicable finalization path. Never fall back to a direct
+single-pass review.
+
+While `ss-review` is active, do not invoke a workspace review skill, a generic
+`code-review` skill or agent, or another repository's review skill. This rule
+also applies when a repository reports `Repository instructions: not
+authorized` or when the reviewed repository is external.
+
+Do not admit that the workflow is incomplete and end the turn as though that
+were a successful outcome. Before terminal completion, execute every remaining
+phase unless one of these documented boundaries applies: a human decision gate
+for Phase 6 audit, Phase 8 destination/closed-PR/reconciliation, Phase 9
+learning approval, or report-tool installation; explicit user authorization
+for manual state repair; exhausted `error-recovery.md` for a concrete
+unrecoverable technical blocker; explicit user cancellation; or the
+pre-Phase-8 `targetClosed` abort. Report the exact blocker and affected paths
+after exhausted recovery. Otherwise continue through finalization and require
+`ss-ai workflow verify-complete` to succeed before claiming completion.
+
 The agent executing this skill owns review orchestration. An explicitly authorized
 whole-review handoff may select a runtime subagent or an app child session. That
 handoff owns the entire review and does not authorize the receiving worker to
@@ -54,36 +78,37 @@ the blocker to the orchestrator. In non-interactive `self-review` mode, which
 forbids user questions, an unrecoverable stuck state remains a blocker: report
 it and stop rather than silently mutating state.
 
-Before starting phase 1, verify from the orchestrator's own actual tool
-contracts that it can dispatch and track the required background runtime task
-subagents through the installed `ss-review-prep`, `ss-review-prep-nested`,
-`ss-review-worker`, and `ss-review-writeup` custom agent profiles. This
-capability includes independent Phase 2C finding writeup tasks and any
-`ss-review-prep` focus-area leaf tasks that the Phase 1 owner hands back to the
-orchestrator. Preserve every required model, reasoning-effort, context-tier,
-and mode setting for every dispatch. This preflight does not require advance
-proof that a child worker has native nested-task support. The
-`ss-review-prep-nested` focus-area owner checks its own runtime at the leaf
-dispatch gate and returns `NESTED_TASK_DISPATCH_REQUIRED` when native nested
-dispatch or a required spawn setting is unavailable. Do not assume a delegate
-inherits its caller's capabilities; the delegate must check its own tools. Do
-not create a session or worker merely to probe support. Do not substitute app
-project or chat sessions for internal task workers. If the orchestrator's own
-tools cannot establish the required dispatch and tracking support, do not
-start review work: a delegated review returns the blocker to its caller, which
-executes the review itself if capable or otherwise pauses. A direct invocation
-with no caller reports the blocker and pauses.
+Before starting Phase 1, inspect the active session's actual tool schema and
+verify only structural support:
 
-The Phase 1 focus-area preparation owner uses a
-`NESTED_TASK_DISPATCH_REQUIRED` hand-back only when its native task primitive
-or a required spawn setting is unavailable. Other preparation workers and
-review workers never use this response. The blocked owner returns one
-orchestrator-only `envelope` containing only the validated batch manifest path
-and digest, `continuationGate`, and the blocker. It does not copy ready item
-IDs, attempt names, assignment paths, or prompts. The coordinator pages
-`validate-focus-area-leaf-batch` with the envelope's digest as
-`--expected-manifest-sha256` on every page to obtain those dispatch
-descriptors.
+1. The runtime exposes native subagent dispatch and tracking tools, including
+   the operations needed to launch, inspect, and resume tasks.
+2. The task schema contains the installed `ss-review-prep`,
+   `ss-review-prep-nested`, `ss-review-worker`, and `ss-review-writeup`
+   profiles.
+3. The task schema structurally exposes `reasoning_effort`, `context_tier`,
+   `mode`, and `model`. Phase 1–5 profiles own their models; Phase 9 supplies
+   its explicit model.
+
+Never infer cross-field compatibility by parsing prose in a tool schema. In
+particular, do not reject a review because schema prose does not state whether
+a named model supports `medium` reasoning or a phase's context tier. Defer
+compatibility to the real dispatch. If the runtime rejects a required setting,
+fail closed immediately: do not downgrade, omit, substitute an app session, or
+reduce coverage. A delegated review returns that exact blocker to its caller.
+The child owner performs the same structural gate before nested leaf dispatch.
+Do not create a session or worker merely to probe support.
+
+The Phase 1 focus-area preparation owner uses `NESTED_TASK_DISPATCH_REQUIRED`
+only when native nested dispatch is unavailable or the runtime rejects a
+required `reasoning_effort`, `context_tier`, or `mode` setting. It never uses
+that status for timeouts, rate limits, command errors, malformed output, or
+other failures; those paths follow `error-recovery.md`. The blocked owner
+creates a native hand-back with
+`pwsh-calls/prepare-focus-area-leaf-handback.md` and returns its
+`handbackPath`. The coordinator passes that path to
+`validate-focus-area-leaf-batch --handback-path` to obtain ready descriptors.
+The hand-back contains no model or per-item arrays.
 
 The orchestrator dispatches the ready descriptors to `ss-review-prep` leaves.
 Run the bounded 16-slot rolling pool from
@@ -153,47 +178,19 @@ A question directed to the user is a hard suspension point. Ask it through the
 available user-input interface when possible. A delegated review that cannot
 ask the user must stop that dependent work and return control to its caller.
 
-When the review has a validated `ss-review-proactor` handoff, perform the
-file-backed handoff described by `ss-review-proactor`:
+When the review has a validated `ss-review-proactor` handoff, allocate a fresh
+`decisionId`, write the complete ordinary-session presentation to
+`{{REVIEW_STATE}}/proactor-decisions/<decisionId>.presentation.md`, and invoke
+the Stage 1 command in `pwsh-calls/proactor-decision.md`. The command binds
+and atomically registers the presentation, question, ordered choices, and
+free-form policy. Return only its verified `promptPath` and the presentation
+path to the caller.
 
-Allocate a fresh `decisionId` and write the complete ordinary-session
-presentation to
-`{{REVIEW_STATE}}/proactor-decisions/<decisionId>.presentation.md` and the strict
-`proactor-user-prompt` record to the sibling `<decisionId>.prompt.json`.
-Persist the complete destination-specific finding text or document links and
-the applicable PR reminder in the presentation; do not return only the question
-text. Bind the prompt to the validated handoff, its SHA-256 digest, the
-presentation and its SHA-256 digest, review stage, exact question, exact ordered
-choices, and free-form policy. Validate the prompt before returning its path
-and the presentation path to the caller:
-
-```powershell
-ss-ai workflow validate-workflow-input `
-  --kind proactor-user-prompt `
-  --path '{{PENDING_PROMPT_PATH}}'
-```
-
-The caller displays the validated presentation verbatim and in order, collects
-only the user's direct answer, writes
-`{{REVIEW_STATE}}/proactor-decisions/<decisionId>.response.json`, validates that
-response, and relays its path with bounded identifiers. Before resuming any
-dependent phase, validate the relayed response:
-
-```powershell
-ss-ai workflow validate-workflow-input `
-  --kind proactor-user-response `
-  --path '{{PROMPT_RESPONSE_PATH}}'
-```
-
-| Placeholder | Description |
-|-------------|-------------|
-| `PENDING_PROMPT_PATH` | Absolute path of the decision-scoped `proactor-user-prompt` file. |
-| `PROMPT_RESPONSE_PATH` | Absolute path of the relayed decision-scoped `proactor-user-response` file. |
-
-Require a `valid: true` receipt for the selected kind. Stop on any command
-failure or validation error without presenting, consuming, or inferring an
-answer. After response validation, consume the validated `answer` from that
-file; never reconstruct it from relay prose.
+The caller displays the presentation verbatim, obtains the user's direct
+answer, invokes the Stage 2 command in `pwsh-calls/proactor-decision.md`, and
+relays the resulting `responsePath`. Parse that native response file directly
+before resuming dependent work; never reconstruct the answer from relay prose
+and never invoke `validate-workflow-input` for these deterministic envelopes.
 
 An ordinary delegated review has no proactor handoff and must not use the
 proactor decision paths or validators. When that review cannot prompt the user
@@ -452,11 +449,17 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
 
    Immediately after scope resolution, and for a pull request immediately
    after this capture, run `pwsh-calls/prepare-source-checkout.md` before
-   step 4. For a clean pinned Git source, use `pinnedCommit`; use
+   step 4. For a clean pinned Git source, use `pinnedCommit` and pass the
+   immutable `--base-commit` for a change review; use
    `workingTreeSnapshot` for a captured dirty Git tree and
    `directorySnapshot` outside Git. A proactor's clean isolated cycle checkout
    may be reused with `--reuse-existing`. Record the returned `SOURCE_ROOT`,
-   `PINNED_COMMIT`, `SOURCE_GENERATION`, and `originRepositoryRoot`.
+   `PINNED_COMMIT`, `SOURCE_GENERATION`, and `originRepositoryRoot`. If this
+   review needs a new external clone, create a complete clone; never pass
+   `--filter=blob:none` or another partial-clone filter. A reused checkout may
+   already be partial, which is why change reviews always provide
+   `--base-commit` to source preparation so native prefetch can fail closed
+   before worker analysis.
 
 3. If `indeterminateCommentCount` is nonzero, classify every indeterminate comment before treating the capture as complete. The capture proves machine authorship only where an account type or an explicit marker settles it; agents also identify themselves by emoji and by other conventions that no fixed rule captures.
 
@@ -489,34 +492,25 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
 
 4. Unless this is self-review, check report-rendering prerequisites using `pwsh-calls/check-report-tools.md`. Check host eligibility before asking permission to install anything. An unsupported host reports the limitation and retains Markdown without prompting. For an eligible host, readiness requires its real HTML/Mermaid probe, not merely installed executables or a completed browser download. Missing or unusable prerequisites require the platform setup guidance and an installation prompt, not an implicit fallback or automatic installation. Apply the user-decision rules; if installation is declined or fails, explicitly retain Markdown presentation and continue the review. Remember that choice for this run rather than asking again at every rendering step.
 
-   Prepare a file-inventory draft from the pinned `scope.md`, not from whatever
-   diff is convenient at inventory time, and build it exclusively from the
-   returned `SOURCE_ROOT`. For a change review, derive the
-   inventory from the exact comparison recorded in the scope and preserve the
-   complete changed-file set. Read changed working-tree files from the
-   immutable source snapshot when the review includes uncommitted content, and
-   read deleted content from the recorded baseline. For an existing-state
-   review, enumerate every existing file in the recorded content boundary in
-   the clean revision or immutable source snapshot, including files unchanged
-   relative to any branch; do not run or infer from a default-branch diff. Mark
-   every existing-state file `modified` because the inventory schema describes
-   reviewed content rather than a claim that Git changed it. Preserve selected
-   repository-relative paths inside a snapshot and use the snapshot root as the
-   repository root when preparing path scopes.
+   Build `file-inventory.json` with
+   `pwsh-calls/build-file-inventory.md`, using `change` mode for the exact
+   commit comparison in `scope.md` or `existing-state` mode for the complete
+   selected content boundary. Existing-state mode works for both pinned-commit
+   and working-tree snapshot sources. For a pinned-commit change review, pass
+   the immutable base commit. Native inventory generation preserves deleted
+   paths and emits both sides of renames. For any `workingTreeSnapshot` change
+   review, use the retained inventory fallback in
+   `pwsh-calls/write-review-input.md`: the native change inventory compares
+   pinned commits and therefore cannot include the snapshot's uncommitted
+   changes safely.
 
-   Store the inventory in session state as an array of
-   `{ "path": "absolute path", "sizeBytes": 123, "change": "modified" }`
-   records. Use `new`, `modified`, or `deleted` for `change` and the pre-change
-   size for deleted change-review files. Preserve deleted files even though
-   their paths no longer exist; workers inspect their pre-change content and
-   removal diff. Represent a rename with both its deleted old path and new
-   path. Existing-state reviews contain the selected files that exist at the
-   pinned revision, so deleted paths are not introduced solely from another
-   branch's history. Publish the draft as `file-inventory.json` using
-   `pwsh-calls/write-review-input.md`, with `--replace` only for explicit
-   freshness regeneration. Keep it flat and complete; the next step derives
-   groups without relevance filtering.
 5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
+
+   First group that exact inventory with
+   `pwsh-calls/group-file-inventory.md`. Native grouping preserves every entry
+   exactly once and applies the file-count and byte bounds without relevance
+   filtering. Both inventory and grouping reject overwrite unless explicit
+   freshness regeneration passes `--replace`.
 
    Before every source-dependent Phase 1 preparation dispatch or replacement,
    pass the checkpoint's `--expected-commit` and `--expected-generation`
@@ -529,12 +523,11 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    checkout state.
 
    * Instruct an `ss-review-prep` worker to generate `references.md`.
-   * Instruct an `ss-review-prep` worker to generate
-     `file-inventory-grouped.json`. It groups the full inventory by directory
-     structure within the file-count and byte bounds; it does not select a
-     subset for review.
 
-   While those workers run, execute Stage 1 of focus-area preparation directly
+   File inventory and grouping are deterministic native Phase 1 work, not
+   worker dispatches.
+
+   While the reference worker runs, execute Stage 1 of focus-area preparation directly
    in this orchestrator:
 
    1. If `Repository instructions: authorized` appears in `scope.md`, identify
@@ -567,26 +560,24 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    stop that generation and restart focus-area Stage 1. On a resulting miss,
    prepare and dispatch a fresh owner, passing expected source identity
    directly to its assignment command. If the failed owner returns
-   `NESTED_TASK_DISPATCH_REQUIRED`, consume its coordinator-only envelope.
-   Verify the source
-   at most once that turn, retain the envelope's manifest path and digest, page
-   all ready items through `validate-focus-area-leaf-batch` with the retained
-   digest as `--expected-manifest-sha256` on every page, record each
+   `NESTED_TASK_DISPATCH_REQUIRED`, consume its returned `handbackPath`. Pass
+   that path to `validate-focus-area-leaf-batch --handback-path` on every page,
+   record each
    dispatch intent, acknowledgement, uncertainty, or resolution, and reconcile
    the entire batch to its drain barrier. Only after durable stage output
    validates may the coordinator resume the retained owner. Do not dispatch an
    unvalidated ready descriptor or create an app session.
 
-   Do not wait for grouping or focus-area preparation before continuing with the
+   Do not wait for focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
-   successful. A grouping or focus-area failure blocks phase 1 completion but
+   successful. A focus-area failure blocks phase 1 completion but
    does not cancel, restart, or otherwise alter an independently progressing
    references or overview assignment. A references failure blocks overview
    dispatch until that assignment is safely recovered at its retained attempt
    and state identity.
 
-6. As soon as the references assignment from step 5 completes successfully and `references.md` is present, independently instruct an `ss-review-prep` worker to generate `content-overview.md` with the prompt in `prepare-content-overview.md`, while grouping and focus-area preparation continue. Build and retain this overview assignment separately and forward only its generated prompt.
-   This step depends on `file-inventory.json` and the completed `references.md`; it does not depend on grouping or focus-area preparation.
+6. As soon as the references assignment from step 5 completes successfully and `references.md` is present, independently instruct an `ss-review-prep` worker to generate `content-overview.md` with the prompt in `prepare-content-overview.md`, while focus-area preparation continues. Build and retain this overview assignment separately and forward only its generated prompt.
+   This step depends on `file-inventory.json` and the completed `references.md`; it does not depend on focus-area preparation.
    For a pull request review, also supply the current checked capture path and `pwsh-calls/query-pr-context.md` so the overview can query only the URL and commit metadata it needs.
    The overview is derived from the content itself. Do not treat a pull request title or description as a source of truth for it.
    It separates documented design changes, with design-document references, from significant behavioral changes to existing logic whose previous behavior was undocumented. The latter section does not repeat design changes; when it lists entries, it notes that the previous behavior may have been incorrect, so an entry may be a fix rather than a design change.
@@ -594,7 +585,8 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    After the subagent completes, run `pwsh-calls/validate-content-overview.md` for title, ordered nonempty sections, and the captured PR link. Assess the applicable design references and the caveat when Significant changes lists entries semantically. Change sections with no applicable entries must say so. Re-execute if validation fails; do not write an ad hoc structural validator.
 
    During initial phase-1 preparation, before leaving phase 1, await every
-   required references, grouping, focus-area, and overview assignment. Focus-area
+   required references, focus-area, and overview assignment and require the
+   native inventory and grouped inventory receipts. Focus-area
    preparation is satisfied by either the orchestrator's validated Stage 1
    cache hit or a completed and validated `ss-review-prep-nested` generation.
    Require successful worker completion and each expected artifact to be
@@ -744,8 +736,8 @@ Include the compaction notes from `review.md` in every assignment. They guide au
    expected coverage; a consumed queue is not a coverage record. If the
    generation is no longer ready, restart focus-area discovery and preparation.
    If grouped-inventory validation fails before the output directory exists,
-   regenerate the groups using `prepare-file-groups.md` with the reported
-   errors and retry initialization. For other initialization errors, apply
+   rerun `pwsh-calls/group-file-inventory.md` with `--replace`, retain the
+   corrected receipt, and retry initialization. For other initialization errors, apply
    `error-recovery.md` while preserving existing state. Do not initialize again
    after the manifest has been published or when resuming active work.
 
@@ -1131,6 +1123,7 @@ directly composed revalidation worker.
 If `reviewedSourceCommitChanged` is true, finish every active or uncertain
 worker, fetch the new commit into `originRepositoryRoot`, and run
 `pwsh-calls/prepare-source-checkout.md` with `--refresh --commit <newSha>`
+and `--base-commit <newBase>`
 before any revalidation dispatch. Run `pwsh-calls/verify-source-checkout.md`
 for that exact `PINNED_COMMIT` and `SOURCE_GENERATION`, and pass the verified
 bindings verbatim. When the reviewed source commit did not change, verify the
@@ -1178,7 +1171,7 @@ Drive dispatch through
 `PhaseComplete` action. For an explicit batch claim, use
 `pwsh-calls/prepare-next-classification-shards.md`; omit `--count` so native
 capacity accounting claims only available slots. Dispatch each returned item
-to an `ss-review-prep` worker with model `gpt-6.2-sol`,
+to an `ss-review-prep` worker with the profile-owned model omitted,
 `reasoning_effort: "medium"`, and `context_tier: "long_context"`. Forward its
 `dispatchPrompt` verbatim. Use `attemptName` as the task name.
 
@@ -1304,6 +1297,7 @@ uncertain replacements.
 If `reviewedSourceCommitChanged` is true, complete all active and uncertain
 workers, fetch the new commit into `originRepositoryRoot`, and run
 `pwsh-calls/prepare-source-checkout.md` with `--refresh --commit <newSha>`
+and `--base-commit <newBase>`
 before this verification or any revalidation dispatch. When only the merge-base
 changes, retain the current source generation and do not use `--refresh`; a
 stable `reviewedSourceCommit` does not make a changed comparison fresh.
@@ -1657,12 +1651,13 @@ session, and do not substitute an app project/chat session.
    * If the user declines all proposed changes, finish this phase without
      creating any pull requests.
 
-3. If the user approves changes, persist `approved-learning-plan.json` v1
-   with the validated `proposalsPath`, `proposalsSha256`, exact
-   `proposalSha256` bindings, and only the approved entries and explicit
-   adjustments. Validate it with `pwsh-calls/validate-learning-plan.md`
-   before dispatch. Any substantive edit after approval requires a fresh user
-   approval cycle and a new validated plan.
+3. If the user approves changes, invoke
+   `pwsh-calls/build-learning-plan.md` with only the approved proposal IDs and
+   any exact user adjustments. The native command binds the validated proposal
+   and per-proposal digests and writes `approved-learning-plan.json` v1.
+   Validate it with `pwsh-calls/validate-learning-plan.md` before dispatch. Any
+   substantive edit after approval requires a fresh user approval cycle and a
+   new validated plan.
 
    Resume the learning worker or dispatch a fresh background runtime task
    (Gemini 4 Neon with `model: "gemini-4-neon"`,
@@ -1677,6 +1672,11 @@ learning work remains, run `pwsh-calls/cleanup-source-checkout.md`. The source
 retirement never prevents the explicitly approved learning pass from creating
 its own worktree in each instruction repository; those learning worktrees are
 not review source checkouts and remain outside this cleanup.
+
+Then run `pwsh-calls/verify-complete.md` with `--mode ordinary` and the actual
+terminal destination. Do not claim completion until the command returns
+`verified: true`; if it reports missing or incomplete phases, resume those
+phases rather than ending with a partial summary.
 
 After this phase completes, a proactor handoff returns to [proactor stage 5](../ss-review-proactor/SKILL.md#stage-5-summary-and-continuation) to mark the active reservation complete and make its summary and continuation decision. Preserve the latest user loop instruction; a pause, failure, or unanswered learning question is not completion. Standalone `ss-review` invocations finish here without selecting another review.
 
