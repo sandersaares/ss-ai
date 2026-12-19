@@ -4,7 +4,7 @@ Paths in this guide are relative to the skill root. Expansion records use
 `schemaVersion: 2`; categorization follows its separate schema.
 
 Every generated focus area's embedded applicability map remains complete:
-`effectiveScope`, `pathScope`, declarations, every origin alternative, and
+`effectiveScope`, `necessaryPathScope`, declarations, every origin alternative, and
 uncertainties are inputs to the Phase 2A semantic-filter catalog. A path-only
 scope supplies decisive criteria when the group's paths prove the result, but
 it is not an unconditional filesystem filter. The precursor retains a focus
@@ -129,8 +129,10 @@ envelopes directly.
 Use `pwsh-calls/update-focus-area-verification.md` for the authoritative
 `scope-verification.json`. Each record has `schemaVersion`, `generationId`,
 `mapPath`, `mapSha256`, `outputsSha256`, whole-map `verdict`, `omissions`, `summary`,
-`emptyMapConfirmed`, and `chapters`. Chapter records bind `chapterId` to
-`observedDigest` and append-only observations. Each observation has a monotonic
+`emptyMapConfirmed`, and `chapters`. Native verification binds each chapter
+record to the active chapter digest and retains append-only observations.
+Transient worker drafts supply only chapter IDs and semantic verdicts.
+Each observation has a monotonic
 sequence, a `verified` or `defect` verdict, structured `defects`, and optional
 explicit adjudication for an opposite verdict.
 Publication requires a `clean` map digest, no omissions, a nonblank summary, and

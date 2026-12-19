@@ -113,7 +113,7 @@ Run an independent repository runner list operation in the audited checkout and 
 
 For a pinned diff, reconcile only `selection.selectedTests` and changed shared helpers without live selected callers. Keep `selection.deletedTests` as provenance. Ignore untouched neighboring runner rows and filter Rustdoc doctests out of the ordinary inventory comparison.
 
-Stop before classification or reporting when a confirmed ordinary runner-only test lacks a native row, or when `mockPredicateCrossCheck` reports a source-marker versus inventoried-predicate mismatch. Preserve state and the exact diagnostic. Record a source-keyed revalidation list with `path:start-end:expression`, old ID, and disposition: `missing test`, `phantom test`, `phantom assertion`, `fixture correction`, or `mock predicate`. A fixed scanner requires fresh `initialize` in a new empty state directory and fresh evidence selection.
+Stop before classification or reporting when a confirmed ordinary runner-only test lacks a native row, or when `mockPredicateCrossCheck` reports a source-marker versus inventoried-predicate mismatch. Preserve state and the exact diagnostic. Record a free-form Markdown or text note in session state that identifies the affected files, lines, expressions, old IDs when available, and why each item is discrepant. A fixed scanner requires fresh `initialize` in a new empty state directory and fresh evidence selection.
 
 Continue after non-blocking `conditionalAssertion`, parse-fallback, unsupported-language, or nested-symlink diagnostics, retaining them as coverage metadata.
 
@@ -166,14 +166,11 @@ artifacts. Retain `batchPath` unchanged; never reproject or replace it with an
 inline excerpt.
 
 For source-keyed revalidation, discrepancy follow-up, or an evidence-only
-subset, write an immutable file-backed selection before delegation. Bind that
-selection to the audit revision and exact audit selection identity, enumerate
-the bounded source keys or batch subset there, and pass its path plus scalar
-role identifiers to the worker. Do not enumerate assertion or contract lists in
-the prompt. When a coordinator uses a native `revalidation-selection` contract,
-validate its file with the [revalidation selection recipe](commands.md#validate-a-revalidation-selection)
-before dispatch; otherwise use the audit's strict file-backed selection
-artifact and validate its audit identity and source fingerprint before use.
+subset, write an immutable free-form Markdown or text handoff file in session
+state before delegation. Describe the affected sources, audit revision and
+selection, and the reason each source needs follow-up, then pass its path plus
+scalar role identifiers to the worker. Do not enumerate assertion or contract
+lists in the prompt.
 
 Supply the authoritative absolute skill root, resolved absolute `ss-ai`
 executable path, absolute state directory, and absolute skill-root paths to
@@ -207,7 +204,7 @@ Keep uncertainty attached to each label. One label's `Confirmed` status does
 not make another label certain, and an inherited external convention is not a
 citation until its exact source appears in the evidence index.
 
-Use whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file) to write [compact-submission.schema.json](schemas/compact-submission.schema.json). Copy the exact `batchFingerprint` and `evidenceHandle` values. For reuse, supply explicit `reuseFrom`, `equivalenceConfirmed: true`, and nonempty replacement `citationHandles`. Add `unlinkedReason` only when no caller is established. Submit with [Submit a compact row batch](commands.md#submit-a-compact-row-batch), then immediately read `nextBatch.displayPath` after `continue`.
+Use whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file) to write [compact-submission.schema.json](schemas/compact-submission.schema.json). Copy the exact `evidenceHandle` values. For reuse, supply explicit `reuseFrom` and nonempty replacement `citationHandles`. Add `unlinkedReason` only when no caller is established. Submit with [Submit a compact row batch](commands.md#submit-a-compact-row-batch), then immediately read `nextBatch.displayPath` after `continue`.
 
 `advance`, `record-batch`, and repeated `next-batch` are recovery or inspection operations, not the normal submission loop.
 
@@ -241,7 +238,7 @@ Investigate broad citation reuse, one rationale used for unlike predicates, and
 analogous predicates with different labels. Revise only after selecting fresh
 evidence against the immutable snapshot.
 
-For `counterexampleReviewSample`, write [semantic-review.schema.json](schemas/semantic-review.schema.json) with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). Copy `auditId`, snapshot, and `judgmentJournalSha256`; cover every sampled assertion and rerun `report --semantic-review-path`. Fresh `initialize` in a new empty state directory is required when an alternative invalidates a judgment or for `pathPredictedJudgment` and `templatedJudgment`; semantic review cannot waive that reselection.
+For `counterexampleReviewSample`, write [semantic-review.schema.json](schemas/semantic-review.schema.json) with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). Cover every sampled assertion with counterexample prose and rerun `report --semantic-review-path`. Native code stamps audit, snapshot, journal, and retained-disposition fields. Fresh `initialize` in a new empty state directory is required when an alternative invalidates a judgment or for `pathPredictedJudgment` and `templatedJudgment`; semantic review cannot waive that reselection.
 
 Review `manualClarificationReview` independently of label agreement. Never relabel solely to close the queue.
 

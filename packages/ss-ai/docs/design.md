@@ -278,15 +278,13 @@ The `ss-ai` native utility materializes deterministic scheduling
 `repository-schedule-plan`, delegated `proactor-handoff`, and correlated
 `proactor-user-prompt` and `proactor-user-response` envelopes. Consumers parse
 these deterministic scheduling, handoff, and correlation envelopes directly
-without re-validation. These envelopes do not pass through
-`validate-workflow-input`. That command is the common strict validator for
-unavoidable LLM-authored structured inputs. Their first deterministic consumer
-validates merge-cluster outcomes, comment-authorship batches, revalidation
-selections, structured user-decision choices, and other such inputs once before
-acting, rejecting invalid data so the coordinator can repair it locally or
-re-invoke the producing LLM step. The envelopes do not grant authority by
-themselves: user gates, reservation ownership, and each worker's role remain
-separate decisions.
+without re-validation. Deterministic consumers validate unavoidable LLM-authored
+inputs once at the boundary, derive values they already own, and reject invalid
+data so the coordinator can repair it locally or re-invoke the producing LLM
+step. The slim input contracts omit digests and identities that native code can
+derive from immutable assignments and persisted state. These envelopes do not
+grant authority by themselves: user gates, reservation ownership, and each
+worker's role remain separate decisions.
 
 Phase 3 adjudication ingestion validates every draft against its sibling
 immutable assignment and authoritative candidate plan. Independent drafts for

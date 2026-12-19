@@ -18,7 +18,6 @@ Each concurrent verification shard writes a distinct JSON input file:
   "chapters": [
     {
       "chapterId": "chapter-id",
-      "observedDigest": "lowercase-chapter-digest",
       "verdict": "verified",
       "defects": [],
       "adjudication": null
@@ -44,7 +43,7 @@ verdicts for the same chapter and digest require an adjudication:
 Allowed `defectType` values are `erroneousExclusion`, `erroneousInclusion`,
 `missingException`, `droppedInheritedConstraint`,
 `misrepresentedUncertainty`, and `invalidBoundaryAdjustment`. Allowed
-`affectedField` values are `effectiveScope`, `necessaryPathScope`, `pathScope`,
+`affectedField` values are `effectiveScope`, `necessaryPathScope`,
 `declarations`, `origins`, `uncertainties`, and `contentBoundary`.
 
 ```json
@@ -70,21 +69,20 @@ The lightweight finalizer uses a separate input file:
 {
   "chapters": [],
   "verdict": "clean",
-  "mapSha256": "lowercase-map-digest",
-  "outputsSha256": "lowercase-rendered-output-digest",
   "omissions": [],
   "summary": "Fresh nonblank map-wide verification summary.",
   "emptyMapConfirmed": false
 }
 ```
 
-Clean finalization requires fresh, nonblank `summary`, matching `mapSha256` and
-`outputsSha256` from the same paged whole-map `compare`, and explicit
+Clean finalization requires fresh, nonblank `summary` and explicit
 `omissions: []`. `emptyMapConfirmed: true` is required only for an empty map.
+Native verification derives the active map and output digests.
 If any prior or newly found omission remains, finalize `needsRepair` with only
 the outstanding omissions.
 
-`record` appends observations by `(chapterId, observedDigest)` while retaining the canonical
+`record` derives the active chapter digest and appends observations by chapter
+and current digest while retaining the canonical
 lock order `OPERATION_LOCK -> focus-areas -> map_path ->
 scope-verification.json`. Concurrent shard results therefore cannot clobber
 one another, and stale digest history remains available for audit.
@@ -100,6 +98,6 @@ rejected.
 Continue only when every shard's categories have a durable current observation
 or a current-digest defect. Route missing chapters back to replacement shards,
 repair defects and omissions, then reverify only affected categories. Drain all
-live and uncertain shards before repair or finalization. The finalizer may use
-fresh `compare` digests even when an earlier reorder left the prior
-`outputsMatch: false`; the clean record updates the output binding.
+live and uncertain shards before repair or finalization. The finalizer uses the active generation's derived digests even when an earlier
+reorder left the prior `outputsMatch: false`; the clean record updates the
+output binding.

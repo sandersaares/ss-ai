@@ -122,9 +122,8 @@ fn reconciliation_fixture(name: &str) -> ReconciliationFixture {
     )
     .unwrap();
 
-    let candidate_hash = ss_ai_review_context::bytes_hash(&fs::read(&candidates_path).unwrap());
     let mut draft_paths = Vec::new();
-    for (cluster_index, finding_ids) in clusters.iter().enumerate() {
+    for cluster_index in 0..clusters.len() {
         let attempt_directory = directory.path(&format!("attempt-{cluster_index}"));
         fs::create_dir_all(&attempt_directory).unwrap();
         let draft_path = attempt_directory.join("outcome.json");
@@ -177,14 +176,9 @@ fn reconciliation_fixture(name: &str) -> ReconciliationFixture {
         fs::write(
             &draft_path,
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "mergeCandidatesPath": candidates_path,
-                "mergeCandidatesSha256": candidate_hash,
-                "clusterIndices": [cluster_index],
                 "outcomes": [{
                     "decision": "keep-separate",
                     "clusterIndices": [cluster_index],
-                    "findingIds": finding_ids,
                     "reason": "The concerns require component reconciliation."
                 }]
             }))
@@ -213,21 +207,15 @@ fn reconciliation_fixture(name: &str) -> ReconciliationFixture {
     assert_eq!(buffered["bufferedConflictCount"], clusters.len());
 
     let reconciled_draft_path = draft_paths[0].clone();
-    let all_indices = (0..clusters.len()).collect::<Vec<_>>();
     fs::write(
         &reconciled_draft_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "mergeCandidatesPath": candidates_path,
-            "mergeCandidatesSha256": candidate_hash,
-            "clusterIndices": all_indices,
             "outcomes": clusters
                 .iter()
                 .enumerate()
-                .map(|(cluster_index, finding_ids)| json!({
+                .map(|(cluster_index, _finding_ids)| json!({
                     "decision": "keep-separate",
                     "clusterIndices": [cluster_index],
-                    "findingIds": finding_ids,
                     "reason": "The component concerns are independent."
                 }))
                 .collect::<Vec<_>>()
@@ -484,7 +472,7 @@ fn plan_write_validates_shard_draft_before_publication() {
     .unwrap();
     fs::write(
         &draft,
-        r#"{"schemaVersion":1,"decisions":[{"findingId":"F-1","decision":"auto-approved","reason":"   "},{"findingId":"F-2","decision":"needs-audit","reason":"Trace unavailable"}]}"#,
+        r#"{"decisions":[{"findingId":"F-1","decision":"auto-approved","reason":"   "},{"findingId":"F-2","decision":"needs-audit","reason":"Trace unavailable"}]}"#,
     )
     .unwrap();
     let clock = SystemClock::default();
@@ -502,11 +490,11 @@ fn plan_write_validates_shard_draft_before_publication() {
     );
     assert!(!staging.exists());
 
-    fs::write(
-        &draft,
-        r#"{"schemaVersion":1,"decisions":[{"findingId":"F-1","decision":"auto-approved","reason":"Policy match"}]}"#,
-    )
-    .unwrap();
+    let valid =
+        r#"{"decisions":[{"findingId":"F-1","decision":"auto-approved","reason":"Policy match"}]}"#;
+    let mut encoded = vec![0xff, 0xfe];
+    encoded.extend(valid.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(&draft, encoded).unwrap();
     assert_eq!(
         workflow_plan::write_from_draft(
             workflow_plan::PlanKind::Decisions,
@@ -546,7 +534,7 @@ fn plan_write_rejects_foreign_shard_finding_before_publication() {
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     fs::write(
         &draft,
-        r#"{"schemaVersion":1,"decisions":[{"findingId":"FOREIGN","decision":"needs-audit","reason":"Audit"}]}"#,
+        r#"{"decisions":[{"findingId":"FOREIGN","decision":"needs-audit","reason":"Audit"}]}"#,
     )
     .unwrap();
     assert!(!staging.exists());
@@ -758,7 +746,7 @@ fn plan_write_rejects_manifest(
     fs::write(&manifest_path, serde_json::to_vec(manifest).unwrap()).unwrap();
     fs::write(
         &draft_path,
-        r#"{"schemaVersion":1,"decisions":[{"findingId":"F-1","decision":"needs-audit","reason":"Audit required"}]}"#,
+        r#"{"decisions":[{"findingId":"F-1","decision":"needs-audit","reason":"Audit required"}]}"#,
     )
     .unwrap();
     workflow_plan::write_from_draft(
@@ -802,7 +790,6 @@ fn shard_plan_rejects_untrimmed_reasons() {
         fs::write(
             &draft_path,
             serde_json::to_vec(&json!({
-                "schemaVersion":1,
                 "decisions":[{"findingId":"F-1","decision":"needs-audit","reason":reason}]
             }))
             .unwrap(),
@@ -847,7 +834,7 @@ fn cluster_finding_reader_uses_artifact_contents_not_filenames() {
         serde_json::to_vec(&json!({
             "title":"Problem", "description":"What fails", "reasoning":"Why",
             "consequence":"Impact", "recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/lib.rs"}
+            "anchor":{"path":"src/lib.rs"}
         }))
         .unwrap(),
     )
@@ -888,7 +875,7 @@ fn cluster_finding_reader_deduplicates_multiple_clusters() {
         serde_json::to_vec(&json!({
             "title":"Problem", "description":"What fails", "reasoning":"Why",
             "consequence":"Impact", "recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/lib.rs"}
+            "anchor":{"path":"src/lib.rs"}
         }))
         .unwrap(),
     )
@@ -940,7 +927,7 @@ fn cluster_finding_reader_validates_unselected_artifacts() {
         serde_json::to_vec(&json!({
             "title":"Problem", "description":"What fails", "reasoning":"Why",
             "consequence":"Impact", "recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/lib.rs"}
+            "anchor":{"path":"src/lib.rs"}
         }))
         .unwrap(),
     )
@@ -1092,7 +1079,7 @@ fn reviewer_validation_errors_identify_artifact_path() {
         serde_json::to_vec(&json!({
             "title":"Problem", "description":"What fails", "reasoning":"Why",
             "consequence":"Impact", "recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/lib.rs"}
+            "anchor":{"path":"src/lib.rs"}
         }))
         .unwrap(),
     )
@@ -1182,7 +1169,7 @@ fn artifacts_and_plans_preserve_work_across_failed_batches() {
     let content = json!({
         "title":"Problem", "description":"What fails", "reasoning":"Why",
         "consequence":"Impact", "recommendedAction":"Fix",
-        "anchor":{"kind":"line","path":"src/./lib.rs","startLine":3}
+        "anchor":{"path":"src/./lib.rs","startLine":3}
     });
     fs::write(&finding, serde_json::to_vec(&content).unwrap()).unwrap();
     findings::initialize(&artifact, "reviewer", "correctness", false, &clock).unwrap();
@@ -1654,7 +1641,7 @@ fn merge_preserves_locations_and_untouched_findings() {
         json!({
             "title":"Problem", "description":"What fails", "reasoning":"Why",
             "consequence":"Impact", "recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":path}
+            "anchor":{"path":path}
         })
     };
     let authored = directory.path("finding.json");
@@ -1818,7 +1805,7 @@ fn consolidation_context_rejects_inherited_absent_thread() {
         json!({
             "title":"Problem","description":"What fails","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":path},
+            "anchor":{"path":path},
             "followUp":{"threadId":"T1","commentId":"C1"}
         })
     };
@@ -1841,7 +1828,7 @@ fn consolidation_context_rejects_inherited_absent_thread() {
         serde_json::to_vec(&json!({
             "title":"Problem","description":"What fails","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/first.rs"},
+            "anchor":{"path":"src/first.rs"},
             "impactedLocations":[{"path":"src/second.rs"}]
         }))
         .unwrap(),
@@ -1950,7 +1937,7 @@ fn merge_requires_exact_publication_destination_homogeneity() {
             let mut content = json!({
                 "title":"Problem","description":"What fails","reasoning":"Why",
                 "consequence":"Impact","recommendedAction":"Fix",
-                "anchor":{"kind":"file","path":path}
+                "anchor":{"path":path}
             });
             if let Some((thread_id, comment_id)) = follow_up {
                 content["followUp"] = json!({"threadId":thread_id,"commentId":comment_id});
@@ -2038,7 +2025,7 @@ fn synthesis_requires_homogeneous_sources_when_source_backed() {
         json!({
             "title":"Systemic problem","description":"What fails","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/lib.rs"}
+            "anchor":{"path":"src/lib.rs"}
         })
     };
     let source_set = |first, second| {
@@ -2357,7 +2344,7 @@ fn concurrent_appends_allocate_distinct_ids() {
                     "reasoning":"Why",
                     "consequence":"Impact",
                     "recommendedAction":"Fix",
-                    "anchor":{"kind":"file","path":"src/lib.rs"}
+                    "anchor":{"path":"src/lib.rs"}
                 }))
                 .unwrap(),
             )
@@ -2772,7 +2759,7 @@ fn synchronized_updates_preserve_both_rewrites() {
     let mut content = json!({
         "title":"The retry loop never terminates", "description":"What fails",
         "reasoning":"Why", "consequence":"Impact", "recommendedAction":"Fix",
-        "anchor":{"kind":"line","path":"src/retry.rs","startLine":42}
+        "anchor":{"path":"src/retry.rs","startLine":42}
     });
     fs::write(&original, serde_json::to_vec(&content).unwrap()).unwrap();
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
@@ -2820,7 +2807,7 @@ fn lifecycle_preserves_records_through_index_and_consolidation() {
         "reasoning":"The counter is incremented in a branch that cannot be reached.",
         "consequence":"A transient failure hangs the caller indefinitely.",
         "recommendedAction":"Increment the counter outside the branch.",
-        "anchor":{"kind":"line","path":"src/./retry.rs","startLine":42},
+        "anchor":{"path":"src/./retry.rs","startLine":42},
         "references":[{"text":"Reference","url":"https://example.invalid"}],
         "impactedLocations":[{"path":"src/backoff.rs","startLine":8}],
         "followUp":{"threadId":"RT_kw1","commentId":"PRRC_1"}
@@ -2930,7 +2917,7 @@ fn finding_content_cases_cover_validation_boundaries() {
         "reasoning":"The counter is incremented in a branch that cannot be reached.",
         "consequence":"A transient failure hangs the caller indefinitely.",
         "recommendedAction":"Increment the counter outside the branch.",
-        "anchor":{"kind":"line","path":"src/retry.rs","startLine":42}
+        "anchor":{"path":"src/retry.rs","startLine":42}
     });
     let mut cases = vec![("valid", baseline.clone(), true)];
     for (name, field, value, valid) in [
@@ -3096,7 +3083,7 @@ fn consolidation_merge_cases_preserve_evidence() {
             "reasoning":"The counter is incremented in a branch that cannot be reached.",
             "consequence":"A transient failure hangs the caller indefinitely.",
             "recommendedAction":"Increment the counter outside the branch.",
-            "anchor":{"kind":"line","path":path,"startLine":line},
+            "anchor":{"path":path,"startLine":line},
             "followUp":{"threadId":"RT_kw1","commentId":"PRRC_1"}
         })
     };
@@ -3147,6 +3134,7 @@ fn consolidation_merge_cases_preserve_evidence() {
     let native =
         findings::consolidate(&reviewers, &candidates, &plan, &native_output, &clock).unwrap();
     let mut merged_expected = covering.clone();
+    merged_expected["anchor"]["kind"] = json!("line");
     merged_expected["anchor"]["side"] = json!("right");
     merged_expected["impactedLocations"][0]["side"] = json!("right");
     merged_expected["references"] = json!([]);
@@ -3155,6 +3143,7 @@ fn consolidation_merge_cases_preserve_evidence() {
     merged_expected["origin"] = json!("synthesis");
     merged_expected["sourceFindingIds"] = json!(["g1-1", "g2-1"]);
     let mut untouched = finding("src/retry.rs", 42);
+    untouched["anchor"]["kind"] = json!("line");
     untouched["anchor"]["endLine"] = json!(42);
     untouched["anchor"]["side"] = json!("right");
     untouched["references"] = json!([]);
@@ -3232,15 +3221,11 @@ fn finding_anchor_cases_cover_validation_boundaries() {
         "reasoning":"The counter is incremented in a branch that cannot be reached.",
         "consequence":"A transient failure hangs the caller indefinitely.",
         "recommendedAction":"Increment the counter outside the branch.",
-        "anchor":{"kind":"line","path":"src/retry.rs","startLine":42}
+        "anchor":{"path":"src/retry.rs","startLine":42}
     });
     let mut cases = Vec::new();
     for (name, anchor, valid) in [
-        (
-            "file anchor",
-            json!({"kind":"file","path":"src/retry.rs"}),
-            true,
-        ),
+        ("file anchor", json!({"path":"src/retry.rs"}), true),
         (
             "internal location kind",
             json!({"kind":"location","path":"src/retry.rs"}),
@@ -3248,47 +3233,47 @@ fn finding_anchor_cases_cover_validation_boundaries() {
         ),
         (
             "file with position",
-            json!({"kind":"file","path":"src/retry.rs","startLine":1}),
-            false,
+            json!({"path":"src/retry.rs","startLine":1}),
+            true,
         ),
         (
             "missing line",
-            json!({"kind":"line","path":"src/retry.rs"}),
+            json!({"path":"src/retry.rs","endLine":42}),
             false,
         ),
         (
             "zero line",
-            json!({"kind":"line","path":"src/retry.rs","startLine":0}),
+            json!({"path":"src/retry.rs","startLine":0}),
             false,
         ),
         (
             "reversed lines",
-            json!({"kind":"line","path":"src/retry.rs","startLine":42,"endLine":41}),
+            json!({"path":"src/retry.rs","startLine":42,"endLine":41}),
             false,
         ),
         (
             "left side",
-            json!({"kind":"line","path":"src/retry.rs","startLine":42,"side":"left"}),
+            json!({"path":"src/retry.rs","startLine":42,"side":"left"}),
             true,
         ),
         (
             "unknown side",
-            json!({"kind":"line","path":"src/retry.rs","startLine":42,"side":"middle"}),
+            json!({"path":"src/retry.rs","startLine":42,"side":"middle"}),
             false,
         ),
         (
             "canonicalizable",
-            json!({"kind":"line","path":"src/./retry.rs","startLine":42}),
+            json!({"path":"src/./retry.rs","startLine":42}),
             true,
         ),
         (
             "escaping path",
-            json!({"kind":"line","path":"../retry.rs","startLine":42}),
+            json!({"path":"../retry.rs","startLine":42}),
             false,
         ),
         (
             "backslash path",
-            json!({"kind":"line","path":"src\\retry.rs","startLine":42}),
+            json!({"path":"src\\retry.rs","startLine":42}),
             false,
         ),
     ] {
@@ -3327,7 +3312,7 @@ fn bom_prefixed_finding_artifact_and_plan_inputs_interoperate() {
     let plan = directory.path("updates.json");
     let draft = directory.path("draft.json");
     let bom = |text: &[u8]| [b"\xef\xbb\xbf".as_slice(), text].concat();
-    let finding = br#"{"title":"Problem","description":"What fails","reasoning":"Why","consequence":"Impact","recommendedAction":"Fix","anchor":{"kind":"file","path":"src/lib.rs"}}"#;
+    let finding = br#"{"title":"Problem","description":"What fails","reasoning":"Why","consequence":"Impact","recommendedAction":"Fix","anchor":{"path":"src/lib.rs"}}"#;
     fs::write(&content, bom(finding)).unwrap();
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
     add_reviewer(&artifact, &content, "reviewer", &[], &clock).unwrap();
@@ -3431,7 +3416,7 @@ fn standalone_validation_reports_all_damaged_reviewer_evidence() {
     let clock = SystemClock::default();
     let artifact = directory.path("g1.json");
     let content = directory.path("finding.json");
-    fs::write(&content, r#"{"title":"The retry loop never terminates","description":"The loop condition is never updated.","reasoning":"Why","consequence":"Impact","recommendedAction":"Fix","anchor":{"kind":"line","path":"src/retry.rs","startLine":42}}"#).unwrap();
+    fs::write(&content, r#"{"title":"The retry loop never terminates","description":"The loop condition is never updated.","reasoning":"Why","consequence":"Impact","recommendedAction":"Fix","anchor":{"path":"src/retry.rs","startLine":42}}"#).unwrap();
     findings::initialize(&artifact, "g1", "correctness", false, &clock).unwrap();
     add_reviewer(&artifact, &content, "reviewer", &[], &clock).unwrap();
     let mut damaged = findings::read_artifact(&artifact, &clock).unwrap();

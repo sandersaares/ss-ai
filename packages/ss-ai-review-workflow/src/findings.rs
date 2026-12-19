@@ -21,10 +21,7 @@ use ss_ai_runtime::{
 
 use crate::review_work::same_focus_area_identity;
 use crate::worker_input;
-use crate::workflow_input::{
-    MergeClusterOutcomeFile, validate_merge_cluster_outcome,
-    validate_reconciled_merge_cluster_outcome,
-};
+use crate::workflow_input::{read_merge_cluster_outcome, validate_merge_cluster_outcome};
 use crate::workflow_plan::{
     Cluster, MAX_COMPONENT_FINDINGS, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json,
 };
@@ -2180,6 +2177,9 @@ pub fn consolidate_result_with_manifest_and_context(
             for name in ["schemaVersion", "id", "origin", "sourceFindingIds"] {
                 fields.remove(name);
             }
+            if let Some(anchor) = fields.get_mut("anchor").and_then(Value::as_object_mut) {
+                anchor.remove("kind");
+            }
             Some((
                 validated_content(content)?,
                 text(finding.get("origin"), "origin")?.to_owned(),
@@ -2263,29 +2263,28 @@ pub fn ingest_adjudicator_drafts(
             .parent()
             .ok_or_else(|| invalid("Adjudicator draft requires a parent directory"))?
             .join("assignment.json");
-        let bytes = read_bytes(&draft_path, clock)?
-            .ok_or_else(|| invalid("Adjudicator draft is missing"))?;
-        let draft: MergeClusterOutcomeFile = serde_json::from_slice(&bytes)
-            .map_err(|error| invalid(&format!("Invalid adjudicator draft: {error}")))?;
-        let receipt = if allow_reconciled {
-            validate_reconciled_merge_cluster_outcome(&draft, &draft_path, clock)?
+        let draft = read_merge_cluster_outcome(&draft_path, clock)?;
+        let cluster_indices = if allow_reconciled {
+            reconciled_draft_cluster_indices(&assignment_path, &candidates_path, &pending, clock)?
         } else {
-            validate_merge_cluster_outcome(&draft, &draft_path, clock)?
+            let cluster_indices = assignment_cluster_indices(&assignment_path, clock)?;
+            worker_input::validate_adjudication_outcome_assignment(
+                &assignment_path,
+                &candidates_path,
+                &cluster_indices,
+                clock,
+            )?;
+            cluster_indices
         };
-        if fs::canonicalize(&draft.merge_candidates_path)? != candidates_path {
-            return Err(invalid(
-                "Adjudicator draft names a different candidate plan",
-            ));
-        }
-        let plan_items =
-            crate::workflow_plan::prepare_merge_outcomes(&draft.outcomes, &draft_path)?;
-        let outcomes_sha256 = bytes_hash(&canonical_json_bytes(&serde_json::to_value(
-            &draft.outcomes,
-        )?)?);
+        let receipt =
+            validate_merge_cluster_outcome(&draft, &candidates_path, &cluster_indices, clock)?;
+        let outcomes = receipt.outcomes;
+        let plan_items = crate::workflow_plan::prepare_merge_outcomes(&outcomes, &draft_path)?;
+        let outcomes_sha256 = bytes_hash(&canonical_json_bytes(&serde_json::to_value(&outcomes)?)?);
         let reconciled = if allow_reconciled {
             let reconciled = reconciled_component_authority(
                 &assignment_path,
-                &draft.cluster_indices,
+                &cluster_indices,
                 &outcomes_sha256,
                 &candidates_path,
                 &pending,
@@ -2304,11 +2303,11 @@ pub fn ingest_adjudicator_drafts(
             &worker_input::adjudication_outcome_authority(
                 &assignment_path,
                 &candidates_path,
-                &draft.cluster_indices,
+                &cluster_indices,
                 clock,
             )?
         };
-        validate_adjudicator_merge_destinations(&draft, authority, &draft_path, clock)?;
+        validate_adjudicator_merge_destinations(&outcomes, authority, &draft_path, clock)?;
         let finding_ids = receipt.finding_id_set;
         if reconciled
             .as_ref()
@@ -2335,7 +2334,7 @@ pub fn ingest_adjudicator_drafts(
                 worker_input::adjudication_outcome_authority(
                     &assignment_path,
                     &candidates_path,
-                    &draft.cluster_indices,
+                    &cluster_indices,
                     clock,
                 )?,
                 None,
@@ -2344,7 +2343,7 @@ pub fn ingest_adjudicator_drafts(
         validated.push((
             draft_path,
             assignment_path,
-            draft,
+            cluster_indices,
             authority,
             finding_ids,
             plan_items,
@@ -2371,7 +2370,15 @@ pub fn ingest_adjudicator_drafts(
     let mut newly_buffered = Vec::new();
     for (
         position,
-        (draft_path, assignment_path, draft, authority, finding_ids, items, reconciled_receipt),
+        (
+            draft_path,
+            assignment_path,
+            cluster_indices,
+            authority,
+            finding_ids,
+            items,
+            reconciled_receipt,
+        ),
     ) in validated.iter().enumerate()
     {
         let replayed = reconciled_receipt
@@ -2396,7 +2403,7 @@ pub fn ingest_adjudicator_drafts(
             assignment_path: assignment_path.to_string_lossy().into_owned(),
             draft_path: draft_path.to_string_lossy().into_owned(),
             component_id: authority.component_id.clone(),
-            cluster_indices: draft.cluster_indices.clone(),
+            cluster_indices: cluster_indices.clone(),
             finding_ids: finding_ids.iter().cloned().collect(),
             requires_coordinator_reconciliation: authority.requires_coordinator_reconciliation,
             cross_draft_finding_overlap: overlap_positions.contains(&position),
@@ -2616,6 +2623,40 @@ fn reconciled_component_authority(
     })
 }
 
+/// Resolves the complete component cluster set for a coordinator repair draft.
+fn reconciled_draft_cluster_indices(
+    assignment_path: &Path,
+    candidates_path: &Path,
+    pending: &PendingReconciliation,
+    clock: &dyn Clock,
+) -> Result<Vec<usize>, AppError> {
+    let assignment_path = fs::canonicalize(assignment_path)?;
+    let component_id = pending
+        .buffered_drafts
+        .iter()
+        .find(|entry| {
+            fs::canonicalize(&entry.assignment_path).is_ok_and(|path| path == assignment_path)
+        })
+        .map(|entry| entry.component_id.as_str())
+        .or_else(|| {
+            pending
+                .reconciled_components
+                .iter()
+                .find(|receipt| {
+                    receipt.assignment_paths.iter().any(|path| {
+                        fs::canonicalize(path).is_ok_and(|path| path == assignment_path)
+                    })
+                })
+                .map(|receipt| receipt.component_id.as_str())
+        })
+        .ok_or_else(|| invalid("Reconciled draft is not present in pending reconciliation"))?;
+    Ok(
+        worker_input::authoritative_component_clusters(candidates_path, component_id, clock)?
+            .into_iter()
+            .collect(),
+    )
+}
+
 /// Reconstructs merged authority from every assignment recorded for a component.
 fn reconciled_component_from_assignments(
     assignment_paths: &BTreeSet<String>,
@@ -2701,12 +2742,12 @@ fn buffered_finding_overlap(
 }
 
 fn validate_adjudicator_merge_destinations(
-    draft: &MergeClusterOutcomeFile,
+    outcomes: &[MergeOutcome],
     authority: &worker_input::AdjudicationOutcomeAuthority,
     draft_path: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    for outcome in &draft.outcomes {
+    for outcome in outcomes {
         let MergeOutcome::Merge(merge) = outcome else {
             continue;
         };
@@ -3388,9 +3429,21 @@ fn read_content(path: &Path, clock: &dyn Clock) -> Result<ValidatedContent, AppE
 }
 
 /// Establishes the authored-content boundary before adding tool-owned fields.
-fn validated_content(value: Value) -> Result<ValidatedContent, AppError> {
+fn validated_content(mut value: Value) -> Result<ValidatedContent, AppError> {
+    // The authored field is redundant with the line range. Remove it before
+    // validation so persisted anchor kinds cannot influence the derived form.
+    if let Some(anchor) = value.get_mut("anchor").and_then(Value::as_object_mut)
+        && anchor
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| matches!(kind, "line" | "file"))
+    {
+        anchor.remove("kind");
+    }
     validate_content(&value, false)?;
-    Ok(ValidatedContent(value))
+    let mut value = ValidatedContent(value);
+    normalize_content(&mut value.0)?;
+    Ok(value)
 }
 
 /// Constructs the tool-owned portion without trusting author-supplied identity.
@@ -3510,6 +3563,7 @@ fn validate_content(value: &Value, record: bool) -> Result<(), AppError> {
             .get("anchor")
             .ok_or_else(|| invalid("Missing anchor"))?,
         true,
+        record,
     )?;
     if let Some(references) = fields.get("references") {
         for reference in array(Some(references), "references")? {
@@ -3522,7 +3576,7 @@ fn validate_content(value: &Value, record: bool) -> Result<(), AppError> {
     }
     if let Some(locations) = fields.get("impactedLocations") {
         for entry in array(Some(locations), "impactedLocations")? {
-            location(entry, false)?;
+            location(entry, false, record)?;
         }
     }
     if let Some(follow_up) = fields.get("followUp") {
@@ -3534,20 +3588,22 @@ fn validate_content(value: &Value, record: bool) -> Result<(), AppError> {
 }
 
 /// Validates a repository-relative anchor or impacted location.
-fn location(value: &Value, anchor: bool) -> Result<(), AppError> {
+fn location(value: &Value, anchor: bool, record: bool) -> Result<(), AppError> {
     let fields = object(
         value,
-        if anchor {
+        if anchor && record {
             &["kind", "path", "startLine", "endLine", "side"]
         } else {
             &["path", "startLine", "endLine", "side"]
         },
     )?;
     canonical_path(text(fields.get("path"), "path")?)?;
-    let kind = if anchor {
+    let kind = if anchor && record {
         text(fields.get("kind"), "kind")?
+    } else if fields.contains_key("startLine") {
+        "line"
     } else {
-        "location"
+        "file"
     };
     if anchor && !matches!(kind, "line" | "file") {
         return Err(invalid("Invalid anchor kind"));
@@ -3591,7 +3647,7 @@ fn normalize_content(value: &mut Value) -> Result<(), AppError> {
     for name in ["references", "impactedLocations"] {
         value.entry(name).or_insert_with(|| json!([]));
     }
-    normalize_location(
+    normalize_anchor(
         value
             .get_mut("anchor")
             .ok_or_else(|| invalid("Missing anchor"))?,
@@ -3603,6 +3659,24 @@ fn normalize_content(value: &mut Value) -> Result<(), AppError> {
     {
         normalize_location(location)?;
     }
+    Ok(())
+}
+
+/// Stamps the persisted anchor kind derived from the authored line range.
+fn normalize_anchor(value: &mut Value) -> Result<(), AppError> {
+    let kind = if value
+        .as_object()
+        .is_some_and(|anchor| anchor.contains_key("startLine"))
+    {
+        "line"
+    } else {
+        "file"
+    };
+    normalize_location(value)?;
+    value
+        .as_object_mut()
+        .ok_or_else(|| invalid("Invalid anchor"))?
+        .insert("kind".to_owned(), json!(kind));
     Ok(())
 }
 
@@ -3746,7 +3820,7 @@ mod artifact_tests {
         json!({
             "title": title, "description": "Details", "reasoning": "Why",
             "consequence": "Impact", "recommendedAction": "Fix",
-            "anchor": {"kind":"line", "path":"src/./file.rs", "startLine":1}
+            "anchor": {"path":"src/./file.rs", "startLine":1}
         })
     }
 
@@ -3777,7 +3851,8 @@ mod artifact_tests {
             "schemaVersion":1, "id":id, "sourceFindingIds":["source"],
             "origin":"synthesis", "title":"Replacement", "description":"Details",
             "reasoning":"Why", "consequence":"Impact", "recommendedAction":"Fix",
-            "anchor":{"kind":"line", "path":"src/./file.rs", "startLine":1}
+            "anchor":{"kind":"line","path":"src/file.rs","startLine":1,"endLine":1,"side":"right"},
+            "references":[], "impactedLocations":[]
         });
         assert_eq!(records[0], expected);
         artifact.remove(&id, "not applicable", "timestamp").unwrap();
@@ -3800,7 +3875,7 @@ mod artifact_tests {
         assert!(!third_id.trim().is_empty());
         let artifact = artifact.into_value();
         assert_eq!(artifact["removed"][0]["finding"]["id"], id);
-        assert_eq!(artifact["findings"][0]["anchor"]["path"], "src/./file.rs");
+        assert_eq!(artifact["findings"][0]["anchor"]["path"], "src/file.rs");
         validate_artifact(&artifact).unwrap();
     }
 

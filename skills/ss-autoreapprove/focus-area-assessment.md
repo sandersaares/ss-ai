@@ -89,9 +89,7 @@ Write one verdict in assignment order for every focus area:
 {
   "verdicts": [
     {
-      "snapshotDigest": "{{SNAPSHOT_DIGEST}}",
       "focusAreaId": "{{FOCUS_AREA_ID}}",
-      "focusAreaDigest": "{{FILE_SHA256}}",
       "disposition": "insignificant",
       "rationale": "The applicable mandatory guidelines are satisfied.",
       "violations": [],
@@ -109,11 +107,12 @@ Record the file through the attempt-bound command:
 
 | Placeholder | Description |
 | --- | --- |
-| `SNAPSHOT_DIGEST` | Immutable snapshot digest from the assignment and read result. |
 | `FOCUS_AREA_ID` | One focus-area identifier in assignment order. |
-| `FILE_SHA256` | Complete-file digest from the assignment. |
 | `ASSIGNMENT_DIGEST` | SHA-256 from the immutable assignment envelope. |
 | `VERDICT_PATH` | Absolute path to the batch verdict JSON. |
+
+Do not repeat the snapshot or focus-area digests in the worker file. Native code
+derives both values from the active assessment and immutable assignment.
 
 For a `significant` verdict, include a `violations` item and exact native
 evidence reference. For `insignificant` and `uncertain`, use an empty violations

@@ -2,13 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "batchFingerprint", "rows"],
+  "required": ["rows"],
   "properties": {
-    "schemaVersion": { "const": 4 },
-    "batchFingerprint": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
-    },
     "rows": {
       "type": "array",
       "minItems": 1,
@@ -47,7 +42,6 @@
       "additionalProperties": false,
       "required": [
         "classification",
-        "evidenceStatus",
         "observedFact",
         "rationale",
         "citationHandles",
@@ -55,7 +49,6 @@
       ],
       "properties": {
         "classification": { "$ref": "#/$defs/classification" },
-        "evidenceStatus": { "enum": ["Confirmed", "Ambiguous"] },
         "observedFact": { "type": "string", "minLength": 1 },
         "rationale": { "type": "string", "minLength": 1 },
         "citationHandles": {
@@ -91,7 +84,6 @@
           "then": {
             "required": ["decisiveClause", "observationStrength"],
             "properties": {
-              "evidenceStatus": { "const": "Confirmed" },
               "citationHandles": { "minItems": 1 }
             }
           }
@@ -101,8 +93,7 @@
             "properties": { "classification": { "const": "Implicit" } }
           },
           "then": {
-            "required": ["inspectedAuthorityRuleIds", "missingPremise"],
-            "properties": { "evidenceStatus": { "const": "Ambiguous" } }
+            "required": ["inspectedAuthorityRuleIds", "missingPremise"]
           }
         },
         {
@@ -114,8 +105,7 @@
             }
           },
           "then": {
-            "required": ["incidentalReason", "inspectedAuthorityRuleIds", "missingPremise"],
-            "properties": { "evidenceStatus": { "const": "Confirmed" } }
+            "required": ["incidentalReason", "inspectedAuthorityRuleIds", "missingPremise"]
           }
         },
         {
@@ -199,8 +189,7 @@
       "clarificationGroup": { "$ref": "#/$defs/clarificationGroup" },
       "candidateRole": {
         "enum": ["observation", "fixtureSetup", "faultInjection", "cleanup"]
-      },
-      "candidateDisposition": { "const": "included" }
+      }
     },
     "explicitJudgmentRow": {
       "type": "object",
@@ -221,8 +210,7 @@
         "unresolvedCallerReason": { "$ref": "#/$defs/sharedRowProperties/unresolvedCallerReason" },
         "reviewReason": { "$ref": "#/$defs/sharedRowProperties/reviewReason" },
         "clarificationGroup": { "$ref": "#/$defs/sharedRowProperties/clarificationGroup" },
-        "candidateRole": { "$ref": "#/$defs/sharedRowProperties/candidateRole" },
-        "candidateDisposition": { "$ref": "#/$defs/sharedRowProperties/candidateDisposition" }
+        "candidateRole": { "$ref": "#/$defs/sharedRowProperties/candidateRole" }
       },
       "allOf": [
         {
@@ -267,7 +255,7 @@
     "reuseRow": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["assertionId", "reuseFrom", "equivalenceConfirmed", "judgmentBasis", "labels", "testPerspectives"],
+      "required": ["assertionId", "reuseFrom", "judgmentBasis", "labels", "testPerspectives"],
       "properties": {
         "assertionId": { "$ref": "#/$defs/sharedRowProperties/assertionId" },
         "judgmentBasis": { "$ref": "#/$defs/sharedRowProperties/judgmentBasis" },
@@ -275,7 +263,6 @@
           "type": "string",
           "pattern": "^A[0-9]{6}$"
         },
-        "equivalenceConfirmed": { "const": true },
         "labels": {
           "type": "array",
           "minItems": 1,
@@ -287,8 +274,7 @@
         "unresolvedCallerReason": { "$ref": "#/$defs/sharedRowProperties/unresolvedCallerReason" },
         "reviewReason": { "$ref": "#/$defs/sharedRowProperties/reviewReason" },
         "clarificationGroup": { "$ref": "#/$defs/sharedRowProperties/clarificationGroup" },
-        "candidateRole": { "$ref": "#/$defs/sharedRowProperties/candidateRole" },
-        "candidateDisposition": { "$ref": "#/$defs/sharedRowProperties/candidateDisposition" }
+        "candidateRole": { "$ref": "#/$defs/sharedRowProperties/candidateRole" }
       },
       "allOf": [
         {

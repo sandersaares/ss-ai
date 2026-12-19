@@ -229,7 +229,7 @@ impl Audit {
 const TWO_ASSERTIONS: &str = "#[test]\nfn checks() { assert!(true); assert_eq!(1, 1); }\n";
 
 #[test]
-fn compact_submissions_cannot_replay_against_another_batch_with_the_same_ids() {
+fn compact_submissions_use_the_supplied_batch_without_requiring_a_fingerprint() {
     let audit = Audit::new(TWO_ASSERTIONS);
     let first = audit.export("first.json", 1);
     let first_batch = read_json(artifact(&first, "batchPath"));
@@ -242,37 +242,21 @@ fn compact_submissions_cannot_replay_against_another_batch_with_the_same_ids() {
     let later_batch = read_json(artifact(&later, "batchPath"));
     assert_eq!(later_batch["assertions"][0]["id"], *first_id);
     assert_eq!(later["snapshotSha256"], first["snapshotSha256"]);
-    assert_ne!(later["batchFingerprint"], first["batchFingerprint"]);
 
     let submission = audit.state.join("submission.json");
     let row = incidental(first_id, "citationHandles");
     let output = audit.state.join("next.json");
-    let journal = audit.journal();
-    write_json(&submission, &json!({"schemaVersion": 4, "rows": [row]}));
-    let submit_first = || {
-        submit(
-            &audit.state,
-            artifact(&first, "batchPath"),
-            &submission,
-            &output,
-            1,
-            &TestClock,
-        )
-    };
-    assert!(submit_first().is_err(), "the fingerprint is mandatory");
     write_submission(&submission, &first, &row);
-    let _error = submit(
+    let receipt = submit(
         &audit.state,
-        artifact(&later, "batchPath"),
+        artifact(&first, "batchPath"),
         &submission,
         &output,
         1,
         &TestClock,
     )
-    .unwrap_err();
-
-    assert_eq!(audit.journal(), journal);
-    assert_eq!(parse(submit_first().unwrap())["nextAction"], "report");
+    .unwrap();
+    assert_eq!(parse(receipt)["nextAction"], "report");
 }
 
 #[test]
@@ -1235,7 +1219,6 @@ fn reports_emit_high_priority_missing_clarification_requests_diagnostic() {
     write_json(
         &profile_path,
         &json!({
-            "schemaVersion": 3,
             "name": "unresolved-policy",
             "interface": "Rust library",
             "audience": "downstream callers",
@@ -1461,14 +1444,13 @@ fn open_directory_handle(path: &Path, share_delete: bool) -> File {
 
 /// Builds an incidental row in either the compact or low-level format.
 fn incidental(id: &Value, evidence_field: &str) -> Value {
-    json!({
+    let mut row = json!({
         "assertionId": id,
         "actualOutcome": "The fixture observes a local value.",
 
         "judgmentBasis": "predicateEvidence",
         "labels": [{
             "classification": "Incidental",
-            "evidenceStatus": "Confirmed",
             "observedFact": "The predicate observes a test-local value",
             "rationale": "The value is local to the test.",
             (evidence_field): [],
@@ -1477,16 +1459,18 @@ fn incidental(id: &Value, evidence_field: &str) -> Value {
         }],
         "callingTestIds": [],
         "testPerspectives": [],
-    })
+    });
+    if evidence_field == "citations" {
+        row["labels"][0]["evidenceStatus"] = json!("Confirmed");
+    }
+    row
 }
 
 /// Persists a compact submission explicitly bound to its exported batch.
-fn write_submission(path: &Path, receipt: &Value, row: &Value) {
+fn write_submission(path: &Path, _receipt: &Value, row: &Value) {
     write_json(
         path,
         &json!({
-            "schemaVersion": 4,
-            "batchFingerprint": receipt["batchFingerprint"],
             "rows": [row],
         }),
     );

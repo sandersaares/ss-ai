@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 use std::env;
-use std::fmt::Write as _;
 use std::fs;
 use std::num::NonZeroUsize;
 #[cfg(unix)]
@@ -415,7 +414,7 @@ fn prepare_published_focus_cache(
     )
     .unwrap();
     let map = json!({
-        "schemaVersion": 2,
+        "schemaVersion":3,
         "categories": [{"id": "all", "title": "All"}],
         "chapters": [{
             "id": "rule",
@@ -448,35 +447,18 @@ fn prepare_published_focus_cache(
         &clock,
     )
     .unwrap();
-    let assembled = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
-    let inspection = focus_area_verify::inspect(
-        preparation,
-        focus_area_verify::InspectOptions {
-            map_path: &map_path,
-            mode: focus_area_verify::InspectMode::Chapters,
-            category_id: None,
-            chapter_id: None,
-            after: None,
-            limit: NonZeroUsize::new(50).unwrap(),
-            include_text: false,
-        },
-        &clock,
-    )
-    .unwrap();
+    _ = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
     focus_area_verify::update_verification(
         preparation,
         focus_area_verify::VerificationOperation::Record(
             serde_json::to_vec(&json!({
                 "chapters": [{
                     "chapterId": "rule",
-                    "observedDigest": inspection["chapters"][0]["chapterDigest"],
                     "verdict": "verified",
                     "defects": [],
                     "adjudication": null
                 }],
                 "verdict": "clean",
-                "mapSha256": assembled["mapSha256"],
-                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": false
@@ -832,7 +814,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": [category(0), category(1)],
             "chapters": [chapter(0), chapter(1)]
         }))
@@ -871,7 +853,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": [],
             "chapters": []
         }))
@@ -885,7 +867,7 @@ fn batch2_learning_and_verification_commands_round_trip() {
         after: None,
         limit: NonZeroUsize::MIN,
     };
-    let verification_status = focus_area_verify::update_verification(
+    _ = focus_area_verify::update_verification(
         &preparation,
         focus_area_verify::VerificationOperation::Status,
         verification_options,
@@ -897,8 +879,6 @@ fn batch2_learning_and_verification_commands_round_trip() {
         focus_area_verify::VerificationOperation::Record(
             serde_json::to_vec(&json!({
                 "chapters": [],
-                "mapSha256": verification_status["mapSha256"],
-                "outputsSha256": verification_status["outputsSha256"],
                 "verdict": "clean",
                 "omissions": [],
                 "summary": "The intentionally empty map has been verified.",
@@ -1136,7 +1116,7 @@ fn prepare_verification_shards_cli_spills_large_page() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": categories,
             "chapters": chapters
         }))
@@ -1298,7 +1278,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
     )
     .unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -1311,7 +1291,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         &clock,
     )
     .unwrap();
-    let assembled = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
+    _ = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
     let inspection = focus_area_verify::inspect(
         preparation,
         focus_area_verify::InspectOptions {
@@ -1333,7 +1313,6 @@ fn review_initialization_cli_binds_the_preparation_identity() {
         .map(|chapter| {
             json!({
                 "chapterId": chapter["id"],
-                "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
                 "defects": [],
                 "adjudication": null
@@ -1346,8 +1325,6 @@ fn review_initialization_cli_binds_the_preparation_identity() {
             serde_json::to_vec(&json!({
                 "chapters": chapters,
                 "verdict": "clean",
-                "mapSha256": assembled["mapSha256"],
-                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": false
@@ -1457,7 +1434,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                 })
             };
             let map = json!({
-                "schemaVersion": 2,
+                "schemaVersion":3,
                 "categories": [{"id": "rules", "title": "Rules"}],
                 "chapters": [{
                     "id": "rule",
@@ -1480,7 +1457,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                 &clock,
             )
             .unwrap();
-            let assembled = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
+            _ = focus_area_map::assemble(preparation, &map_path, &clock).unwrap();
 
             let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
                 .args(["workflow", "inspect-focus-area-map", "--session-state"])
@@ -1497,7 +1474,7 @@ fn review_initialization_cli_binds_the_preparation_identity() {
             );
             let inspection_envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(inspection_envelope["delivery"], "file");
-            let inspection: Value = serde_json::from_slice(
+            let _inspection: Value = serde_json::from_slice(
                 &fs::read(inspection_envelope["path"].as_str().unwrap()).unwrap(),
             )
             .unwrap();
@@ -1508,14 +1485,12 @@ fn review_initialization_cli_binds_the_preparation_identity() {
                 serde_json::to_vec(&json!({
                     "chapters": [{
                         "chapterId": "rule",
-                        "observedDigest": inspection["chapters"][0]["chapterDigest"],
                         "verdict": "verified",
                         "defects": [],
                         "adjudication": null
                     }],
                     "verdict": "clean",
-                    "mapSha256": assembled["mapSha256"],
-                    "outputsSha256": assembled["outputsSha256"],
+
                     "omissions": [],
                     "summary": "The chapter matches its retained source.",
                     "emptyMapConfirmed": false
@@ -2439,7 +2414,7 @@ fn regroup_title_path_accepts_a_trailing_line_ending() {
     )
     .unwrap();
     let span = |root| json!({"root":root,"path":"guide.md","startLine":1,"endLine":2});
-    let map = json!({"schemaVersion":2,"categories":[{"id":"rules","title":"Rules"}],
+    let map = json!({"schemaVersion":3,"categories":[{"id":"rules","title":"Rules"}],
         "chapters":[{"id":"rule","categoryId":"rules","content":span("instruction-set-raw"),
             "sources":[span("instruction-set-source")],"applicability":[{
                 "effectiveScope":"No explicit restriction; interpret the guideline in context.",
@@ -2611,66 +2586,6 @@ fn consolidation_cli_rejects_inherited_follow_up_absent_from_context() {
     assert!(!result.status.success(), "{stderr}");
     assert!(stderr.contains("absent from capture"), "{stderr}");
     assert!(!output.exists());
-}
-
-/// The overview command accepts BOM-marked Unicode and rejects Markdown substitutes.
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn validate_overview_cli_preserves_unicode_and_structure_contract() {
-    let directory = Builder::new()
-        .prefix("overview-structure-cli-")
-        .tempdir()
-        .unwrap();
-    let overview = directory.path().join("overview café 雪.md");
-    let headings = [
-        "Mission",
-        "Substance",
-        "Design changes",
-        "Significant changes",
-        "Structure",
-        "Mechanism",
-        "Completeness assessment",
-        "Related history",
-        "Related work",
-    ];
-    let mut complete = String::from("# Content overview\n\n");
-    for heading in headings {
-        writeln!(complete, "## {heading}\n\nContent café 雪.").unwrap();
-    }
-    let mut bom_marked = b"\xef\xbb\xbf".to_vec();
-    bom_marked.extend_from_slice(complete.as_bytes());
-    fs::write(&overview, bom_marked).unwrap();
-
-    let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["workflow", "validate-overview", "--path"])
-        .arg(&overview)
-        .output()
-        .unwrap();
-    assert!(
-        validation.status.success(),
-        "{}",
-        String::from_utf8_lossy(&validation.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<Value>(&validation.stdout).unwrap()["isValid"],
-        true
-    );
-
-    for invalid in [
-        format!("{complete}\n## Mission\nextra"),
-        complete.replace("## Mission", "```text\n## Mission\n```"),
-        complete.replace("## Mission\n\nContent café 雪.", "## Mission"),
-    ] {
-        fs::write(&overview, invalid).unwrap();
-        let validation = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-            .args(["workflow", "validate-overview", "--path"])
-            .arg(&overview)
-            .output()
-            .unwrap();
-        assert!(!validation.status.success());
-        assert!(validation.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&validation.stderr).starts_with("invalidInput: "));
-    }
 }
 
 /// Finding commands preserve authored text through creation, reads, and updates.
@@ -3185,16 +3100,6 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
         (&["prune-worktrees", "--worktree-root", "missing"], true),
         (
             &[
-                "validate-workflow-input",
-                "--kind",
-                "merge-cluster-outcome",
-                "--path",
-                "missing",
-            ],
-            false,
-        ),
-        (
-            &[
                 "prepare-repository-schedule",
                 "--output-path",
                 "repository-schedule.json",
@@ -3236,10 +3141,6 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
                 "audit",
                 "--presentation-path",
                 "missing",
-                "--question",
-                "Question?",
-                "--choice",
-                "Yes",
             ],
             false,
         ),
@@ -3861,7 +3762,6 @@ fn all_workflow_commands_dispatch_with_a_bounded_stack() {
             false,
         ),
         (&["render", "--request-path", "missing"], false),
-        (&["validate-overview", "--path", "missing"], false),
         (
             &[
                 "prepare-markdown",
@@ -4371,7 +4271,7 @@ fn focus_area_cli_emits_one_json_document_for_valid_commands() {
     )
     .unwrap();
     let map = json!({
-        "schemaVersion": 2,
+        "schemaVersion":3,
         "categories": [{"id": "rules", "title": "Rules"}],
         "chapters": [{
             "id": "rule",
@@ -4597,7 +4497,7 @@ fn focus_area_map_cli_appends_regroups_and_replaces() {
     )
     .unwrap();
     let mut map = json!({
-        "schemaVersion": 2,
+        "schemaVersion":3,
         "categories": [{"id": "general", "title": "General"}],
         "chapters": [{
             "id": "rule",
@@ -4722,7 +4622,7 @@ fn focus_area_map_cli_removes_and_repairs_chapters() {
     };
     let map_path = session.join("focus-area-map.json");
     let map = json!({
-        "schemaVersion":2,
+        "schemaVersion":3,
         "categories":[{"id":"rules","title":"Rules"},{"id":"other","title":"Other"}],
         "chapters":[chapter("ch-1","rules",1,1),chapter("ch-2","other",2,2)]
     });
@@ -4757,7 +4657,7 @@ fn focus_area_map_cli_removes_and_repairs_chapters() {
 
     fs::write(&map_path, serde_json::to_vec(&map).unwrap()).unwrap();
     let replacement = json!({
-        "schemaVersion":2,
+        "schemaVersion":3,
         "categories":[{"id":"rules","title":"Rules"}],
         "chapters":[chapter("ch-1","rules",1,2)]
     });
@@ -5412,644 +5312,6 @@ fn empty_mutation_plans_fail_without_changing_the_artifact() {
     }
 }
 
-/// Runs the public validator and returns its compact success receipt.
-fn validate_workflow_fixture(kind: &str, path: &Path) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args([
-            "workflow",
-            "validate-workflow-input",
-            "--kind",
-            kind,
-            "--path",
-        ])
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
-}
-
-/// Confirms strict schemas reject drift without relying on semantic references.
-fn assert_strict_workflow_contract(kind: &str, path: &Path, valid: &Value) {
-    let mut wrong_version = valid.clone();
-    wrong_version["schemaVersion"] = json!(2);
-    fs::write(path, serde_json::to_vec(&wrong_version).unwrap()).unwrap();
-    assert_rejected_workflow_fixture(kind, path);
-
-    let mut unknown_field = valid.clone();
-    unknown_field["unexpected"] = json!(true);
-    fs::write(path, serde_json::to_vec(&unknown_field).unwrap()).unwrap();
-    assert_rejected_workflow_fixture(kind, path);
-
-    fs::write(path, serde_json::to_vec(valid).unwrap()).unwrap();
-}
-
-/// Asserts that the CLI rejects one invalid P2 workflow input.
-fn assert_rejected_workflow_fixture(kind: &str, path: &Path) {
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args([
-            "workflow",
-            "validate-workflow-input",
-            "--kind",
-            kind,
-            "--path",
-        ])
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(
-        !output.status.success(),
-        "{kind} unexpectedly accepted {}",
-        path.display()
-    );
-    assert!(!output.stderr.is_empty());
-}
-
-/// Builds a capture fixture accepted by the effective authorship reader.
-fn workflow_capture(authorship: &str) -> Value {
-    json!({
-        "schemaVersion": 4,
-        "fetchedUtc": "2026-01-01T00:00:00Z",
-        "platform": "gitHub",
-        "repositoryUrl": "https://github.com/owner/repo",
-        "pullRequestUrl": "https://github.com/owner/repo/pull/7",
-        "target": {"platform": "gitHub", "pullRequestId": 7},
-        "authenticatedIdentity": {"id": "user"},
-        "pullRequest": {
-            "id": 7,
-            "title": "Title",
-            "description": "Body",
-            "author": null,
-            "createdUtc": null,
-            "sourceRef": null,
-            "targetRef": null,
-            "reviewedSourceCommit": "b".repeat(40),
-            "reviewedMergeBaseCommit": "a".repeat(40),
-            "isAuthoredBySelf": false,
-            "isDraft": false
-        },
-        "reviewers": [],
-        "revisions": [],
-        "threads": [{
-            "id": "thread-1",
-            "url": null,
-            "openingCommentId": "comment-1",
-            "kind": "text",
-            "resolution": "active",
-            "isOutdated": false,
-            "isAuthoredBySelf": false,
-            "context": null,
-            "decision": null,
-            "eventUtc": null,
-            "lastUpdatedUtc": null,
-            "comments": [{
-                "id": "comment-1",
-                "url": null,
-                "content": "Review text",
-                "parentId": null,
-                "author": null,
-                "authorship": authorship,
-                "authorshipEvidence": [],
-                "isAuthoredBySelf": false,
-                "publishedUtc": null,
-                "lastEditedUtc": null
-            }]
-        }]
-    })
-}
-
-/// Builds one complete stored finding for strict artifact validation.
-fn workflow_finding(id: &str) -> Value {
-    json!({
-        "schemaVersion": 1,
-        "id": id,
-        "sourceFindingIds": [id],
-        "origin": "reviewer",
-        "title": "Finding",
-        "description": "Problem",
-        "reasoning": "Reason",
-        "consequence": "Impact",
-        "recommendedAction": "Fix",
-        "anchor": {"kind": "file", "path": "src/lib.rs"}
-    })
-}
-
-/// Binds a merge draft to the immutable v4 component assignment under test.
-fn write_workflow_adjudication_assignment(
-    fixture: &ReviewFixture,
-    candidates_path: &Path,
-    cluster_indices: &[usize],
-) {
-    let candidates: Value = serde_json::from_slice(&fs::read(candidates_path).unwrap()).unwrap();
-    let finding_count = cluster_indices
-        .iter()
-        .flat_map(|index| {
-            candidates["clusters"][*index]["findingIds"]
-                .as_array()
-                .unwrap()
-        })
-        .filter_map(Value::as_str)
-        .collect::<BTreeSet<_>>()
-        .len();
-    let documents = ["prompt", "scope", "workflowData"]
-        .into_iter()
-        .map(|id| {
-            json!({
-                "id": id,
-                "path": fixture.0.path().join(format!("{id}.md")),
-                "sha256": "F".repeat(64),
-                "sizeBytes": 1,
-                "lineCount": 1
-            })
-        })
-        .collect::<Vec<_>>();
-    fs::write(
-        fixture.0.path().join("assignment.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 4,
-            "phase": "adjudicate",
-            "resume": false,
-            "sourceRoot": fixture.0.path(),
-            "sourceGeneration": 1,
-            "pinnedCommit": null,
-            "diagnosticsPath": fixture.0.path().join("input-diagnostics.json"),
-            "contextPath": null,
-            "candidatesPath": candidates_path,
-            "clusterIndices": cluster_indices,
-            "componentId": "component-001",
-            "grouped": cluster_indices.len() > 1,
-            "oversizedComponent": false,
-            "componentClusterCount": cluster_indices.len(),
-            "componentFindingCount": finding_count,
-            "requiresCoordinatorReconciliation": false,
-            "documents": documents
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn workflow_input_validates_merge_cluster_outcomes_against_exact_candidates() {
-    let fixture = ReviewFixture::new();
-    let candidates_path = fixture.0.path().join("merge-candidates.json");
-    let candidates = json!({
-        "schemaVersion": 1,
-        "clusters": [{"findingIds": ["F-1", "F-2", "F-3", "F-4"]}]
-    });
-    fs::write(&candidates_path, serde_json::to_vec(&candidates).unwrap()).unwrap();
-    fs::write(
-        fixture.0.path().join("finding-index.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "findings": (["F-1", "F-2", "F-3", "F-4"].iter().enumerate().map(|(index, id)| json!({
-                "id": id,
-                "reviewerId": "reviewer",
-                "focusArea": "correctness",
-                "title": format!("Finding {}", index + 1),
-                "description": "Problem",
-                "recommendedAction": "Fix",
-                "anchorPath": "src/lib.rs",
-                "impactedPaths": ["src/lib.rs"]
-            })).collect::<Vec<_>>())
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
-    let path = fixture.0.path().join("merge-cluster-outcome.json");
-    let mut document = json!({
-        "schemaVersion": 1,
-        "mergeCandidatesPath": candidates_path,
-        "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&fs::read(&candidates_path).unwrap()),
-        "clusterIndices": [0],
-        "outcomes": [
-            {
-                "decision": "merge",
-                "clusterIndices": [0],
-                "sourceFindingIds": ["F-1", "F-2"],
-                "findingPath": "first-merge.json"
-            },
-            {
-                "decision": "merge",
-                "clusterIndices": [0],
-                "sourceFindingIds": ["F-3", "F-4"],
-                "findingPath": "second-merge.json"
-            }
-        ]
-    });
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    let receipt = validate_workflow_fixture("merge-cluster-outcome", &path);
-    assert_eq!(receipt["valid"], true);
-    assert_eq!(receipt["outcomeCount"], 2);
-    assert_strict_workflow_contract("merge-cluster-outcome", &path, &document);
-
-    document["outcomes"] = json!([{
-        "decision": "merge",
-        "clusterIndices": [0],
-        "sourceFindingIds": ["F-1", "F-2"],
-        "findingPath": "subset-merge.json"
-    }]);
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert_eq!(
-        validate_workflow_fixture("merge-cluster-outcome", &path)["outcomeCount"],
-        1
-    );
-
-    let invalid_outcomes = [
-        json!([
-            {"decision":"merge","clusterIndices":[0],"sourceFindingIds":["F-1","F-2"],"findingPath":"one.json"},
-            {"decision":"merge","clusterIndices":[0],"sourceFindingIds":["F-2","F-3"],"findingPath":"two.json"}
-        ]),
-        json!([{
-            "decision":"keep-separate",
-            "clusterIndices":[0],
-            "findingIds":["F-1","F-2"],
-            "reason":"Subset is not the complete cluster"
-        }]),
-        json!([
-            {"decision":"keep-separate","clusterIndices":[0],"findingIds":["F-1","F-2","F-3","F-4"],"reason":"Keep all separate"},
-            {"decision":"merge","clusterIndices":[0],"sourceFindingIds":["F-1","F-2"],"findingPath":"merge.json"}
-        ]),
-        json!([{
-            "decision":"merge",
-            "clusterIndices":[0],
-            "sourceFindingIds":["F-1","F-unknown"],
-            "findingPath":"foreign.json"
-        }]),
-    ];
-    for outcomes in invalid_outcomes {
-        let mut invalid = document.clone();
-        invalid["outcomes"] = outcomes;
-        fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
-        assert_rejected_workflow_fixture("merge-cluster-outcome", &path);
-    }
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn validate_merge_cluster_cli_spills_large_finding_receipts() {
-    let fixture = ReviewFixture::new();
-    let candidates_path = fixture.0.path().join("large-merge-candidates.json");
-    let finding_ids = (0..12)
-        .map(|index| format!("finding-{index:02}-{}", "x".repeat(2_000)))
-        .collect::<Vec<_>>();
-    let candidates_bytes = serde_json::to_vec(&json!({
-        "schemaVersion": 1,
-        "clusters": [{"findingIds": finding_ids}]
-    }))
-    .unwrap();
-    fs::write(&candidates_path, &candidates_bytes).unwrap();
-    fs::write(
-        fixture.0.path().join("finding-index.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "findings": finding_ids.iter().enumerate().map(|(index, id)| json!({
-                "id": id,
-                "reviewerId": format!("reviewer-{}", index % 2),
-                "focusArea": "correctness",
-                "title": id,
-                "description": "Problem",
-                "recommendedAction": "Fix",
-                "anchorPath": "src/lib.rs",
-                "impactedPaths": ["src/lib.rs"]
-            })).collect::<Vec<_>>()
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
-    let outcome_path = fixture.0.path().join("large-merge-outcome.json");
-    fs::write(
-        &outcome_path,
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "mergeCandidatesPath": candidates_path,
-            "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&candidates_bytes),
-            "clusterIndices": [0],
-            "outcomes": [{
-                "decision": "merge",
-                "clusterIndices": [0],
-                "sourceFindingIds": finding_ids,
-                "findingPath": "merged.json"
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let output = workflow_command()
-        .args([
-            "workflow",
-            "validate-workflow-input",
-            "--kind",
-            "merge-cluster-outcome",
-            "--path",
-        ])
-        .arg(&outcome_path)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(output.stdout.len() <= DEFAULT_OUTPUT_BUDGET_BYTES);
-    let descriptor: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(descriptor["delivery"], "file");
-    let full: Value =
-        serde_json::from_slice(&fs::read(descriptor["path"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(full["findingIds"].as_array().unwrap().len(), 12);
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn plan_append_accepts_merge_cluster_outcome_file_atomically() {
-    let fixture = ReviewFixture::new();
-    let candidates_path = fixture.0.path().join("merge-candidates.json");
-    let candidates = json!({
-        "schemaVersion": 1,
-        "clusters": [{"findingIds": ["A", "B", "C", "D"]}]
-    });
-    let candidates_bytes = serde_json::to_vec(&candidates).unwrap();
-    fs::write(&candidates_path, &candidates_bytes).unwrap();
-    fs::write(
-        fixture.0.path().join("finding-index.json"),
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "findings": (["A", "B", "C", "D"].iter().map(|id| json!({
-                "id": id,
-                "reviewerId": "reviewer",
-                "focusArea": "correctness",
-                "title": id,
-                "description": "Problem",
-                "recommendedAction": "Fix",
-                "anchorPath": "src/lib.rs",
-                "impactedPaths": ["src/lib.rs"]
-            })).collect::<Vec<_>>())
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    write_workflow_adjudication_assignment(&fixture, &candidates_path, &[0]);
-    let outcome_path = fixture.0.path().join("merge-cluster-outcome.json");
-    fs::write(
-        &outcome_path,
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "mergeCandidatesPath": candidates_path,
-            "mergeCandidatesSha256": ss_ai_review_context::bytes_hash(&candidates_bytes),
-            "clusterIndices": [0],
-            "outcomes": [
-                {
-                    "decision": "merge",
-                    "clusterIndices": [0],
-                    "sourceFindingIds": ["A", "B"],
-                    "findingPath": "first.json"
-                },
-                {
-                    "decision": "merge",
-                    "clusterIndices": [0],
-                    "sourceFindingIds": ["C", "D"],
-                    "findingPath": "second.json"
-                }
-            ]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let plan_path = fixture.0.path().join("merge-plan.json");
-    for (command, item_path) in [
-        ("plan-initialize", None),
-        ("plan-append", Some(&outcome_path)),
-    ] {
-        let mut invocation = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
-        invocation
-            .args(["workflow", command, "--kind", "mergePlan", "--path"])
-            .arg(&plan_path);
-        if let Some(item_path) = item_path {
-            invocation.arg("--item-path").arg(item_path);
-        }
-        let output = invocation.env("PATH", "").output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let plan: Value = serde_json::from_slice(&fs::read(&plan_path).unwrap()).unwrap();
-    assert_eq!(
-        plan["outcomes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|outcome| outcome["sourceFindingIds"].clone())
-            .collect::<Vec<_>>(),
-        [json!(["A", "B"]), json!(["C", "D"])]
-    );
-
-    let conflict_plan = fixture.0.path().join("conflict-plan.json");
-    let existing_path = fixture.0.path().join("existing.json");
-    fs::write(
-        &existing_path,
-        serde_json::to_vec(&json!({
-            "decision": "merge",
-            "clusterIndices": [0],
-            "sourceFindingIds": ["C", "D"],
-            "findingPath": "existing-finding.json"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    for (command, item_path) in [
-        ("plan-initialize", None),
-        ("plan-append", Some(&existing_path)),
-    ] {
-        let mut invocation = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
-        invocation
-            .args(["workflow", command, "--kind", "mergePlan", "--path"])
-            .arg(&conflict_plan);
-        if let Some(item_path) = item_path {
-            invocation.arg("--item-path").arg(item_path);
-        }
-        let output = invocation.env("PATH", "").output().unwrap();
-        assert!(output.status.success());
-    }
-    let before = fs::read(&conflict_plan).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .args(["workflow", "plan-append", "--kind", "mergePlan", "--path"])
-        .arg(&conflict_plan)
-        .arg("--item-path")
-        .arg(&outcome_path)
-        .env("PATH", "")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert_eq!(fs::read(&conflict_plan).unwrap(), before);
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn workflow_input_binds_comment_batches_to_effective_snapshot_identity() {
-    let fixture = ReviewFixture::new();
-    let context_path = fixture.0.path().join("context.json");
-    fs::write(
-        &context_path,
-        serde_json::to_vec(&workflow_capture("indeterminate")).unwrap(),
-    )
-    .unwrap();
-    let clock = SystemClock::default();
-    let capture = ss_ai_review_context::read_capture(&context_path, &clock).unwrap();
-    let snapshot_id = ss_ai_review_context::snapshot_id(&capture).unwrap();
-    let path = fixture.0.path().join("comment-authorship-batch.json");
-    let document = json!({
-        "schemaVersion": 1,
-        "contextPath": context_path,
-        "snapshotId": snapshot_id,
-        "batchId": "batch-1",
-        "comments": [{"threadId": "thread-1", "commentId": "comment-1"}]
-    });
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert_eq!(
-        validate_workflow_fixture("comment-authorship-batch", &path)["commentCount"],
-        1
-    );
-    assert_strict_workflow_contract("comment-authorship-batch", &path, &document);
-
-    let mut stale = document.clone();
-    stale["snapshotId"] = json!("stale");
-    fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("comment-authorship-batch", &path);
-
-    let mut duplicate = document.clone();
-    duplicate["comments"] = json!([
-        {"threadId": "thread-1", "commentId": "comment-1"},
-        {"threadId": "thread-1", "commentId": "comment-1"}
-    ]);
-    fs::write(&path, serde_json::to_vec(&duplicate).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("comment-authorship-batch", &path);
-
-    fs::write(
-        &context_path,
-        serde_json::to_vec(&workflow_capture("human")).unwrap(),
-    )
-    .unwrap();
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("comment-authorship-batch", &path);
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn workflow_input_validates_freshness_selection_ids_and_capture_reference() {
-    let fixture = ReviewFixture::new();
-    let context_path = fixture.0.path().join("context.json");
-    let findings_path = fixture.0.path().join("findings.json");
-    fs::write(
-        &context_path,
-        serde_json::to_vec(&workflow_capture("indeterminate")).unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        &findings_path,
-        serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "kind": "consolidated",
-            "findings": [workflow_finding("F-1")]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let path = fixture.0.path().join("revalidation-selection.json");
-    let document = json!({
-        "schemaVersion": 1,
-        "findingsPath": findings_path,
-        "findingsSha256": ss_ai_review_context::bytes_hash(&fs::read(&findings_path).unwrap()),
-        "contextPath": context_path,
-        "selectionId": "selection-1",
-        "findingIds": ["F-1"]
-    });
-    fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-    assert_eq!(
-        validate_workflow_fixture("revalidation-selection", &path)["findingCount"],
-        1
-    );
-    assert_strict_workflow_contract("revalidation-selection", &path, &document);
-
-    for ids in [json!(["F-unknown"]), json!(["F-1", "F-1"])] {
-        let mut invalid = document.clone();
-        invalid["findingIds"] = ids;
-        fs::write(&path, serde_json::to_vec(&invalid).unwrap()).unwrap();
-        assert_rejected_workflow_fixture("revalidation-selection", &path);
-    }
-
-    let clock = SystemClock::default();
-    let capture = ss_ai_review_context::read_capture(&context_path, &clock).unwrap();
-    let approved_path = fixture.0.path().join("approved-findings.json");
-    fs::write(
-        &approved_path,
-        serde_json::to_vec(&json!({
-            "schemaVersion": 2,
-            "target": capture["target"],
-            "reviewedSourceCommit": capture["pullRequest"]["reviewedSourceCommit"],
-            "reviewedMergeBaseCommit": capture["pullRequest"]["reviewedMergeBaseCommit"],
-            "reviewedContextHash": ss_ai_review_context::evidence_hash(&capture).unwrap(),
-            "findings": [workflow_finding("F-1")]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let approved_selection = json!({
-        "schemaVersion": 1,
-        "findingsPath": approved_path,
-        "findingsSha256": ss_ai_review_context::bytes_hash(&fs::read(&approved_path).unwrap()),
-        "contextPath": context_path,
-        "selectionId": "selection-2",
-        "findingIds": ["F-1"]
-    });
-    fs::write(&path, serde_json::to_vec(&approved_selection).unwrap()).unwrap();
-    assert_eq!(
-        validate_workflow_fixture("revalidation-selection", &path)["selectionId"],
-        "selection-2"
-    );
-
-    let mut refreshed = capture;
-    refreshed["pullRequest"]["reviewedSourceCommit"] = json!("c".repeat(40));
-    refreshed["pullRequest"]["reviewedMergeBaseCommit"] = json!("d".repeat(40));
-    refreshed["threads"][0]["comments"][0]["content"] = json!("Refreshed review text");
-    fs::write(&context_path, serde_json::to_vec(&refreshed).unwrap()).unwrap();
-    assert_eq!(
-        validate_workflow_fixture("revalidation-selection", &path)["selectionId"],
-        "selection-2"
-    );
-
-    let mut wrong_target = refreshed.clone();
-    wrong_target["target"]["pullRequestId"] = json!(8);
-    fs::write(&context_path, serde_json::to_vec(&wrong_target).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("revalidation-selection", &path);
-
-    fs::write(&context_path, serde_json::to_vec(&refreshed).unwrap()).unwrap();
-    let mut invalid_approved: Value =
-        serde_json::from_slice(&fs::read(&approved_path).unwrap()).unwrap();
-    invalid_approved["schemaVersion"] = json!(3);
-    fs::write(
-        &approved_path,
-        serde_json::to_vec(&invalid_approved).unwrap(),
-    )
-    .unwrap();
-    let mut invalid_selection = approved_selection;
-    invalid_selection["findingsSha256"] = json!(ss_ai_review_context::bytes_hash(
-        &fs::read(&approved_path).unwrap()
-    ));
-    fs::write(&path, serde_json::to_vec(&invalid_selection).unwrap()).unwrap();
-    assert_rejected_workflow_fixture("revalidation-selection", &path);
-}
-
 /// Runs all native proactor commands through the public CLI boundary.
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
@@ -6139,14 +5401,6 @@ fn workflow_cli_materializes_and_consumes_proactor_envelopes() {
         .args(["--decision-id", "decision-1", "--stage", "publication"])
         .arg("--presentation-path")
         .arg(&presentation)
-        .args([
-            "--question",
-            "Approve the review?",
-            "--choice",
-            "Approve",
-            "--choice",
-            "Reject",
-        ])
         .output()
         .unwrap();
     assert!(
@@ -6174,20 +5428,4 @@ fn workflow_cli_materializes_and_consumes_proactor_envelopes() {
         serde_json::from_slice(&fs::read(decisions.join("decision-1.response.json")).unwrap())
             .unwrap();
     assert_eq!(response["answer"], "Approve");
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires a native subprocess")]
-fn workflow_input_rejects_removed_deterministic_envelope_kinds() {
-    let fixture = ReviewFixture::new();
-    let path = fixture.0.path().join("input.json");
-    fs::write(&path, "{}").unwrap();
-    for kind in [
-        "repository-schedule-plan",
-        "proactor-handoff",
-        "proactor-user-prompt",
-        "proactor-user-response",
-    ] {
-        assert_rejected_workflow_fixture(kind, &path);
-    }
 }

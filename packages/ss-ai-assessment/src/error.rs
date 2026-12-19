@@ -317,11 +317,6 @@ classified_error!(
     "Invalid focus-area binding"
 );
 classified_error!(
-    StaleFocusAreaDigest,
-    ss_ai_runtime::ErrorKind::InvalidInput,
-    "Focus-area verdict digest does not match the bound focus area"
-);
-classified_error!(
     UnknownFocusArea,
     ss_ai_runtime::ErrorKind::InvalidInput,
     "Unknown focus-area identifier"
@@ -340,11 +335,6 @@ classified_error!(
     OutOfOrderFocusArea,
     ss_ai_runtime::ErrorKind::InvalidInput,
     "Focus-area verdict does not match the next queued focus area"
-);
-classified_error!(
-    StaleSnapshotDigest,
-    ss_ai_runtime::ErrorKind::InvalidInput,
-    "Focus-area verdict belongs to a different assessment snapshot"
 );
 classified_error!(
     InvalidFocusAreaVerdict,

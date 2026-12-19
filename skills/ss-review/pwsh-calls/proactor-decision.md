@@ -1,7 +1,7 @@
 # Stage 1: prepare the delegated user prompt
 
 ```text
-ss-ai workflow prepare-proactor-prompt --handoff-path "{{HANDOFF_PATH}}" --decision-id "{{DECISION_ID}}" --stage "{{STAGE}}" --presentation-path "{{PRESENTATION_PATH}}" --question "{{QUESTION}}" {{CHOICE_ARGUMENTS}} {{OPTIONAL_FREEFORM_ARGUMENT}} [--output-path "{{PENDING_PROMPT_PATH}}"]
+ss-ai workflow prepare-proactor-prompt --handoff-path "{{HANDOFF_PATH}}" --decision-id "{{DECISION_ID}}" --stage "{{STAGE}}" --presentation-path "{{PRESENTATION_PATH}}" [--output-path "{{PENDING_PROMPT_PATH}}"]
 ```
 
 | Placeholder | Description |
@@ -9,10 +9,7 @@ ss-ai workflow prepare-proactor-prompt --handoff-path "{{HANDOFF_PATH}}" --decis
 | `HANDOFF_PATH` | Absolute native proactor handoff path supplied by the caller. |
 | `DECISION_ID` | Fresh safe decision identifier. |
 | `STAGE` | Current review stage requesting the user decision. |
-| `PRESENTATION_PATH` | Exact presentation path under the review state's `proactor-decisions` directory. |
-| `QUESTION` | Exact user-facing question. |
-| `CHOICE_ARGUMENTS` | Zero or more `--choice <text>` arguments in the required order. |
-| `OPTIONAL_FREEFORM_ARGUMENT` | `--allow-freeform` only when the gate permits a free-form answer. |
+| `PRESENTATION_PATH` | Exact Markdown presentation path under the review state's `proactor-decisions` directory, containing all context, the question, and any suggested options. |
 | `PENDING_PROMPT_PATH` | Optional canonical prompt path returned by the command when omitted. |
 
 Require the receipt and return its `promptPath` to the caller with the
@@ -32,4 +29,4 @@ ss-ai workflow record-proactor-response --prompt-path "{{PENDING_PROMPT_PATH}}" 
 
 Require the receipt, parse the native response artifact directly, and consume
 its exact `answer`. Never reconstruct an answer from relay prose and never call
-`validate-workflow-input` for this deterministic envelope.
+another validator for this deterministic envelope.

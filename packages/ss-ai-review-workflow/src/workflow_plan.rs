@@ -13,7 +13,6 @@ use ss_ai_review_context::decode_workflow_text;
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 
 use crate::classification_shards::{self, ShardBinding};
-use crate::workflow_input::{MergeClusterOutcomeFile, validate_merge_cluster_outcome};
 
 /// Selects the schema and list in a workflow plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,6 +214,26 @@ pub struct Decision {
         skip_serializing_if = "Option::is_none"
     )]
     pub feedback: Option<String>,
+}
+
+/// Agent-authored classification decisions before native journal stamping.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ShardDecisionsInput {
+    /// Decisions produced for the assigned classification shard.
+    pub(crate) decisions: Vec<ShardDecisionInput>,
+}
+
+/// One policy classification decision supplied by an agent.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ShardDecisionInput {
+    /// Finding selected by the immutable shard assignment.
+    pub(crate) finding_id: String,
+    /// Policy verdict for the selected finding.
+    pub(crate) decision: DecisionValue,
+    /// Free-form rationale for the policy verdict.
+    pub(crate) reason: String,
 }
 
 /// Audit decision vocabulary.
@@ -539,39 +558,12 @@ fn parse_item_bytes(kind: PlanKind, bytes: &[u8]) -> Result<PlanItem, AppError> 
 fn parse_append_items(
     kind: PlanKind,
     bytes: &[u8],
-    draft_path: &Path,
-    clock: &dyn Clock,
+    _draft_path: &Path,
+    _clock: &dyn Clock,
 ) -> Result<Vec<PlanItem>, AppError> {
     if kind == PlanKind::MergePlan {
         validate_exact_plan_integers(bytes)?;
         let value = parse_json(bytes)?;
-        if value.get("outcomes").is_some() {
-            let document: MergeClusterOutcomeFile =
-                serde_json::from_value(value).map_err(|error| {
-                    caused_by(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Invalid merge cluster outcome",
-                        error,
-                    )
-                })?;
-            validate_merge_cluster_outcome(&document, draft_path, clock)?;
-            return document
-                .outcomes
-                .into_iter()
-                .map(|outcome| {
-                    parse_item(
-                        PlanKind::MergePlan,
-                        serde_json::to_value(outcome).map_err(|error| {
-                            caused_by(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Cannot serialize merge cluster outcome",
-                                error,
-                            )
-                        })?,
-                    )
-                })
-                .collect();
-        }
         return Ok(vec![parse_item(kind, value)?]);
     }
     Ok(vec![parse_item_bytes(kind, bytes)?])
@@ -792,6 +784,67 @@ pub fn write_from_draft(
             "Workflow draft is missing",
         )
     })?;
+    if let Some(binding) = &binding {
+        let input: ShardDecisionsInput =
+            serde_json::from_value(parse_json(&bytes)?).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Invalid shard decision input",
+                    error,
+                )
+            })?;
+        let plan = Plan {
+            kind: PlanKind::Decisions,
+            items: input
+                .decisions
+                .iter()
+                .map(|decision| {
+                    PlanItem::Decision(Decision {
+                        finding_id: decision.finding_id.clone(),
+                        decision: decision.decision,
+                        reason: Some(decision.reason.clone()),
+                        feedback: None,
+                    })
+                })
+                .collect(),
+        };
+        classification_shards::validate_plan(&plan, path, binding, clock)?;
+        let transaction = FileTransaction::open(path, clock)?;
+        if let Some(existing) = transaction.read_bytes()? {
+            let existing_input: ShardDecisionsInput =
+                serde_json::from_value(parse_json(&existing)?).map_err(|error| {
+                    caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Invalid existing shard decision input",
+                        error,
+                    )
+                })?;
+            let existing = Plan {
+                kind: PlanKind::Decisions,
+                items: existing_input
+                    .decisions
+                    .iter()
+                    .map(|decision| {
+                        PlanItem::Decision(Decision {
+                            finding_id: decision.finding_id.clone(),
+                            decision: decision.decision,
+                            reason: Some(decision.reason.clone()),
+                            feedback: None,
+                        })
+                    })
+                    .collect(),
+            };
+            if existing == plan {
+                return Ok(plan.items.len());
+            }
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Shard decision input already exists with different content",
+            ));
+        }
+        transaction.write_bytes(&bytes)?;
+        return Ok(plan.items.len());
+    }
     let mut plan = parse_plan(kind, &bytes)?;
     normalize_item_paths(&mut plan, draft_path)?;
     for (index, item) in plan.items.iter().enumerate() {
@@ -799,10 +852,6 @@ pub fn write_from_draft(
             check_item_conflict(existing, item)?;
         }
     }
-    if let Some(binding) = &binding {
-        _ = classification_shards::validate_plan(&plan, path, binding, clock)?;
-    }
-
     let item_count = plan.items.len();
     let transaction = FileTransaction::open(path, clock)?;
     if let Some(bytes) = transaction.read_bytes()? {

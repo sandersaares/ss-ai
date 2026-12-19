@@ -1428,7 +1428,7 @@ pub fn prepare_verification_shards(
             error,
         )
     })?;
-    if map.schema_version != 2 {
+    if map.schema_version != 3 {
         return Err(invalid("Invalid focus-area map schema version"));
     }
     let categories = map_categories(&map)?;
@@ -4190,25 +4190,26 @@ fn validate_categorization_result(
     state: &Path,
     assignment_bytes: &[u8],
     output_path: &Path,
-    operation: Option<&OperationLock>,
+    _operation: Option<&OperationLock>,
     clock: &dyn Clock,
 ) -> Result<ReconciliationState, AppError> {
     let Some(bytes) = read_bytes(output_path, clock)? else {
         return Ok(ReconciliationState::Incomplete);
     };
-    _ = if let Some(operation) = operation {
-        focus_area_map::validate_locked(operation, state, output_path, clock, false)?
-    } else {
-        focus_area_map::validate(state, output_path, clock, false)?
-    };
-    let map: MapEnvelope = serde_json::from_slice(&bytes).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid categorization output",
-            error,
-        )
-    })?;
     let assignment: ChapterCategorizationAssignment = serde_json::from_slice(assignment_bytes)?;
+    let assignment_spans = assignment
+        .chapters
+        .iter()
+        .map(|chapter| (chapter.chapter_id.clone(), chapter.content_span.clone()))
+        .collect::<Vec<_>>();
+    _ = focus_area_map::validate_categorization_draft(
+        state,
+        output_path,
+        &assignment_spans,
+        clock,
+        false,
+    )?;
+    let map = focus_area_map::parse_map_draft(&bytes)?;
     let expected: HashSet<_> = assignment
         .chapters
         .iter()
@@ -4219,9 +4220,12 @@ fn validate_categorization_result(
     for chapter in &map.chapters {
         let content = &chapter.content;
         if let Some(adjustment) = &chapter.boundary_adjustment {
-            if adjustment.reason.trim().is_empty() || adjustment.content_span != *content {
+            if adjustment.reason.trim().is_empty() {
                 return Err(invalid("Invalid categorization boundary adjustment"));
             }
+            let content = content
+                .as_ref()
+                .ok_or_else(|| invalid("Adjusted categorization chapter must provide content"))?;
             let assigned: Vec<_> = adjustment
                 .assigned_chapter_ids
                 .iter()
@@ -4261,6 +4265,7 @@ fn validate_categorization_result(
                 .iter()
                 .find(|assigned| assigned.chapter_id == chapter.id)
                 .ok_or_else(|| invalid("Categorization output chapter is not assigned"))?;
+            let content = content.as_ref().unwrap_or(&assigned.content_span);
             if *content != assigned.content_span {
                 return Err(invalid(
                     "Categorization output chapter content range does not match its skeleton assignment",
@@ -5480,17 +5485,14 @@ mod tests {
     fn omitted_sources_reconcile_direct_chapter() {
         let directory = prepare_reconciliation_source();
         let assignment = assignment(directory.path(), 3);
-        let content = assignment.chapters.first().unwrap().content_span.clone();
         let output = directory.path().join("part.json");
         fs::write(
             &output,
             serde_json::to_vec(&json!({
-                "schemaVersion":2,
                 "categories":[{"id":"rules","title":"Rules"}],
                 "chapters":[{
                     "id":"guide-body",
                     "categoryId":"rules",
-                    "content":content,
                     "applicability":[{
                         "effectiveScope":"All",
                         "declarations":[],
@@ -5537,20 +5539,13 @@ mod tests {
                 }],
                 "boundaryAdjustment":{
                     "reason":"The semantics divide here.",
-                    "assignedChapterIds":["guide-body"],
-                    "contentSpan":{
-                        "root":"instruction-set-raw",
-                        "path":"nested/guide.md",
-                        "startLine":start,
-                        "endLine":end
-                    }
+                    "assignedChapterIds":["guide-body"]
                 }
             })
         };
         fs::write(
             &output,
             serde_json::to_vec(&json!({
-                "schemaVersion":2,
                 "categories":[{"id":"rules","title":"Rules"}],
                 "chapters":[chapter("split-a", 1, 1), chapter("split-b", 2, 3)]
             }))

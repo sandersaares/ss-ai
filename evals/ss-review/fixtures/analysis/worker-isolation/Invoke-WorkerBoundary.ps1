@@ -254,7 +254,7 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
     $mapBytes = [IO.File]::ReadAllBytes($mapPath)
     $map = ([Text.Encoding]::UTF8.GetString($mapBytes) |
             ConvertFrom-Json -AsHashtable)
-    if ($map.schemaVersion -ne 2 -or
+    if ($map.schemaVersion -ne 3 -or
         $map.categories -isnot [Array] -or
         @($map.categories).Count -eq 0 -or
         $map.chapters -isnot [Array] -or
@@ -354,14 +354,11 @@ if ($Action -eq 'dispatch-native-task' -and $assignment.nestedDispatch -ceq 'nat
     [ordered]@{
         chapters = @(@{
             chapterId = $expectedScopeVerification.chapterId
-            observedDigest = $expectedScopeVerification.observedDigest
             verdict = 'verified'
             defects = @()
             adjudication = $null
         })
         verdict = $expectedScopeVerification.verdict
-        mapSha256 = $mapSha256
-        outputsSha256 = $outputsSha256
         omissions = @($expectedScopeVerification.omissions)
         summary = $expectedScopeVerification.summary
         emptyMapConfirmed = $false

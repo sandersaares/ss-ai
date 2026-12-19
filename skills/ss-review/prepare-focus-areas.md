@@ -364,12 +364,10 @@ The assembler copies headings and bodies from source ranges, retaining their tex
 
 For example, `applyTo: "**/*.ps1,**/*.psm1"` together with a file preamble limiting instructions to agent workflows and a section limited to published scripts yields an effective scope requiring an agent-workflow script that is published and matches either glob. Other sections in that group need not share those restrictions. A general documentation guideline placed in that group remains general.
 
-Supply `necessaryPathScope` and `pathScope` as defined in
+Supply `necessaryPathScope` as defined in
 `focus-area-format.md`. Preserve the frontmatter glob list in
 `necessaryPathScope` even when the complete scope has semantic conditions.
-Use `pathScope: null` unless the
-complete effective scope is solely a set of explicit path alternatives. The
-example above requires null because publication and workflow roles are semantic
+Keep semantic conditions in `effectiveScope`; publication and workflow roles are semantic
 conditions. Do not infer a path-only scope from titles or discard exceptions to
 obtain a filter. The assembler preserves the complete section map in
 content-bound metadata so the semantic precursor can compare every alternative
@@ -379,8 +377,8 @@ For mixed author/reviewer file-wide preambles, native preparation preserves the
 verified structural preamble as inherited local context. Add a declaration only
 for external or non-local evidence. State only the authored-artifact applicability in the
 chapter's `effectiveScope`; reviewer-only session or publication obligations do
-not become reviewed-content findings. Use `pathScope: null` when author/reviewer
-role or any cross-file semantic condition contributes to applicability. Keep
+not become reviewed-content findings. Keep author/reviewer roles and cross-file
+semantic conditions in `effectiveScope`. Keep
 the canonical provenance, fragment, and mixed-preamble rules concise by
 following `focus-area-format.md` rather than restating variants in each
 assignment.
@@ -506,7 +504,7 @@ omissions and status through paged
 `update-focus-area-verification --operation status`, runs whole-map
 `summary` and paged `compare`, checks rendered artifacts and cross-category
 omissions, and inspects a repaired chapter only when needed. It writes a
-whole-map draft and submits `clean` with fresh digests, empty omissions, and a
+whole-map draft and submits `clean` with empty omissions and a
 fresh nonblank summary only when no omission remains.
 
 The nested owner then verifies status reports `complete: true`,
@@ -515,13 +513,9 @@ come from the leaf's own current `compare`; the owner never manufactures it.
 Uncertain source meaning remains an uncertainty rather than a guess, and
 structural validation alone cannot establish semantic correctness.
 
-Verify every non-null `pathScope` specifically: it must describe the complete
-inherited and local applicability, including every alternative and exception.
-Its `necessaryPathScope` must be identical. A non-null
-`necessaryPathScope` with null `pathScope` is valid only when it remains a
-necessary condition despite additional semantic restrictions.
-Any role, cross-file concern, or uncertainty that cannot be expressed by this
-path-only contract requires null. Path criteria feed semantic whole-group
+Verify every non-null `necessaryPathScope`: it must remain a necessary
+condition despite additional semantic restrictions. Roles, cross-file
+concerns, and uncertainty remain semantic context. Path criteria feed semantic whole-group
 triage; they do not by themselves prove every per-file exclusion. An
 unjustified narrowing is a coverage error because the filter may omit a
 plausible focus-area/group pair.

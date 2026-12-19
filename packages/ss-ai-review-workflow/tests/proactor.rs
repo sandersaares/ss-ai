@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::proactor::{
-    LoopMode, PrepareProactorHandoffOptions, PrepareProactorPromptOptions,
-    PrepareRepositoryScheduleOptions, RecordProactorResponseOptions, SelectionMode,
-    prepare_proactor_handoff, prepare_proactor_prompt, prepare_repository_schedule,
+    LoopMode, PROACTOR_USER_PROMPT_SCHEMA_VERSION, PrepareProactorHandoffOptions,
+    PrepareProactorPromptOptions, PrepareRepositoryScheduleOptions, RecordProactorResponseOptions,
+    SelectionMode, prepare_proactor_handoff, prepare_proactor_prompt, prepare_repository_schedule,
     record_proactor_response,
 };
 use ss_ai_runtime::{SystemClock, classification};
@@ -267,14 +267,20 @@ fn prepare_prompt_and_record_response_consume_and_replay_exact_decision() {
             decision_id: "decision-1",
             stage: "publication",
             presentation_path: &presentation,
-            question: "Approve?",
-            choices: &["Approve".to_owned(), "Reject".to_owned()],
-            allow_freeform: false,
             output_path: None,
         },
         &clock,
     )
     .unwrap();
+    let prompt_record: Value =
+        serde_json::from_slice(&fs::read(&prompt.prompt_path).unwrap()).unwrap();
+    assert_eq!(
+        prompt_record["schemaVersion"],
+        PROACTOR_USER_PROMPT_SCHEMA_VERSION
+    );
+    assert!(prompt_record.get("question").is_none());
+    assert!(prompt_record.get("choices").is_none());
+    assert!(prompt_record.get("allowFreeform").is_none());
     let state: Value =
         serde_json::from_slice(&fs::read(decisions.join("state.json")).unwrap()).unwrap();
     assert_eq!(state["pending"]["decisionId"], "decision-1");
@@ -284,9 +290,6 @@ fn prepare_prompt_and_record_response_consume_and_replay_exact_decision() {
             decision_id: "decision-1",
             stage: "publication",
             presentation_path: &presentation,
-            question: "Approve?",
-            choices: &["Approve".to_owned(), "Reject".to_owned()],
-            allow_freeform: false,
             output_path: None,
         },
         &clock,
@@ -308,10 +311,13 @@ fn prepare_prompt_and_record_response_consume_and_replay_exact_decision() {
     assert_eq!(consumed["pending"], Value::Null);
     assert_eq!(consumed["lastConsumed"]["decisionId"], "decision-1");
     assert_eq!(response.decision_id, "decision-1");
+    let response_record: Value =
+        serde_json::from_slice(&fs::read(&response.response_path).unwrap()).unwrap();
+    assert_eq!(response_record["answer"], " Approve ");
     let replay = record_proactor_response(
         &RecordProactorResponseOptions {
             prompt_path: Path::new(&prompt.prompt_path),
-            answer: "Approve",
+            answer: " Approve ",
             output_path: None,
         },
         &clock,
@@ -345,9 +351,6 @@ fn prepare_prompt_rejects_pending_conflict_and_invalid_layout() {
             decision_id: "decision-1",
             stage: "publication",
             presentation_path: &first,
-            question: "Question?",
-            choices: &["Yes".to_owned()],
-            allow_freeform: false,
             output_path: None,
         },
         &clock,
@@ -362,9 +365,6 @@ fn prepare_prompt_rejects_pending_conflict_and_invalid_layout() {
                 decision_id: "decision-2",
                 stage: "publication",
                 presentation_path: &second,
-                question: "Question?",
-                choices: &["Yes".to_owned()],
-                allow_freeform: false,
                 output_path: None,
             },
             &clock,
@@ -378,9 +378,6 @@ fn prepare_prompt_rejects_pending_conflict_and_invalid_layout() {
                 decision_id: "../escape",
                 stage: "publication",
                 presentation_path: &first,
-                question: "Question?",
-                choices: &["Yes".to_owned()],
-                allow_freeform: false,
                 output_path: None,
             },
             &clock,
@@ -394,9 +391,6 @@ fn prepare_prompt_rejects_pending_conflict_and_invalid_layout() {
                 decision_id: "decision-3",
                 stage: "publication",
                 presentation_path: &root.path().join("wrong.md"),
-                question: "Question?",
-                choices: &[],
-                allow_freeform: false,
                 output_path: None,
             },
             &clock,
@@ -421,9 +415,6 @@ fn consumed_prompt_identifiers_cannot_reopen_older_decisions() {
             decision_id: "decision-1",
             stage: "publication",
             presentation_path: &first_presentation,
-            question: "First?",
-            choices: &["Yes".to_owned()],
-            allow_freeform: false,
             output_path: None,
         },
         &clock,
@@ -444,9 +435,6 @@ fn consumed_prompt_identifiers_cannot_reopen_older_decisions() {
             decision_id: "decision-2",
             stage: "publication",
             presentation_path: &second_presentation,
-            question: "Second?",
-            choices: &["Yes".to_owned()],
-            allow_freeform: false,
             output_path: None,
         },
         &clock,
@@ -469,9 +457,6 @@ fn consumed_prompt_identifiers_cannot_reopen_older_decisions() {
                 decision_id: "decision-1",
                 stage: "publication",
                 presentation_path: &first_presentation,
-                question: "First?",
-                choices: &["Yes".to_owned()],
-                allow_freeform: false,
                 output_path: None,
             },
             &clock,
@@ -512,15 +497,12 @@ fn record_response_enforces_external_answer_and_immutable_presentation() {
             decision_id: "decision-1",
             stage: "publication",
             presentation_path: &presentation,
-            question: "Question?",
-            choices: &["Yes".to_owned()],
-            allow_freeform: false,
             output_path: None,
         },
         &clock,
     )
     .unwrap();
-    for answer in ["", "[Skipped by user]", "No"] {
+    for answer in ["", "[Skipped by user]"] {
         assert!(
             record_proactor_response(
                 &RecordProactorResponseOptions {
@@ -548,7 +530,7 @@ fn record_response_enforces_external_answer_and_immutable_presentation() {
 }
 
 #[test]
-fn record_response_accepts_freeform_answer_when_enabled() {
+fn record_response_preserves_verbatim_answer() {
     let root = tempdir().unwrap();
     let (handoff, review_state) = prepare_handoff(root.path());
     let presentation = review_state
@@ -562,9 +544,6 @@ fn record_response_accepts_freeform_answer_when_enabled() {
             decision_id: "decision-freeform",
             stage: "publication",
             presentation_path: &presentation,
-            question: "Describe the chosen action.",
-            choices: &[],
-            allow_freeform: true,
             output_path: None,
         },
         &clock,

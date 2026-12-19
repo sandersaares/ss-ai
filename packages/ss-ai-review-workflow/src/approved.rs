@@ -276,41 +276,6 @@ pub(crate) fn check_approved_value(
     Ok(())
 }
 
-/// Checks that an approved set remains bound to a revalidation target.
-///
-/// Revalidation deliberately accepts refreshed evidence for the same target;
-/// the approved set retains the original capture provenance for that refresh.
-///
-/// # Errors
-///
-/// Rejects malformed approved sets, unsupported captures, and target changes.
-pub(crate) fn check_approved_for_revalidation(
-    document: &Value,
-    context: &Value,
-) -> Result<(), AppError> {
-    check_approved_schema(document)?;
-    if context.get("schemaVersion").and_then(Value::as_u64) != Some(4) {
-        return Err(invalid("Unsupported capture schema version"));
-    }
-    let target = document
-        .get("target")
-        .filter(|value| !value.is_null())
-        .ok_or_else(|| invalid("Capture-bound approved set requires a target"))?;
-    for field in [
-        "reviewedSourceCommit",
-        "reviewedMergeBaseCommit",
-        "reviewedContextHash",
-    ] {
-        required_text(document, field)?;
-    }
-    if Some(target) != context.get("target").filter(|value| !value.is_null()) {
-        return Err(invalid(
-            "Approved set is not bound to the refreshed capture target",
-        ));
-    }
-    Ok(())
-}
-
 /// Checks the approved artifact independently of its capture binding.
 pub(crate) fn check_approved_schema(document: &Value) -> Result<(), AppError> {
     let object = document

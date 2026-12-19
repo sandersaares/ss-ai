@@ -2,7 +2,7 @@
 ss-ai workflow prepare-repository-schedule --output-path "{{REPOSITORY_SCHEDULE_PATH}}" {{REPOSITORY_ARGUMENTS}}
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" --claim-message-path "{{CLAIM_MESSAGE_PATH}}" --selection-mode "{{SELECTION_MODE}}"
 ss-ai workflow prepare-proactor-handoff --journal-path "{{STATE_PATH}}" --checkout-path "{{CHECKOUT_PATH}}" --review-state-path "{{REVIEW_STATE_PATH}}" --cycle-id "{{CYCLE_ID}}" --claim-message-path "{{CLAIM_MESSAGE_PATH}}" --selection-mode fifo --loop-mode "{{LOOP_MODE}}" --output-path "{{HANDOFF_PATH}}" {{OPTIONAL_LOOP_INSTRUCTION_ARGUMENT}}
-ss-ai workflow prepare-proactor-prompt --handoff-path "{{HANDOFF_PATH}}" --decision-id "{{DECISION_ID}}" --stage "{{STAGE}}" --presentation-path "{{PRESENTATION_PATH}}" --question "{{QUESTION}}" {{CHOICE_ARGUMENTS}} {{OPTIONAL_FREEFORM_ARGUMENT}} --output-path "{{PENDING_PROMPT_PATH}}"
+ss-ai workflow prepare-proactor-prompt --handoff-path "{{HANDOFF_PATH}}" --decision-id "{{DECISION_ID}}" --stage "{{STAGE}}" --presentation-path "{{PRESENTATION_PATH}}" --output-path "{{PENDING_PROMPT_PATH}}"
 ss-ai workflow record-proactor-response --prompt-path "{{PENDING_PROMPT_PATH}}" --answer-file "{{ANSWER_PATH}}" --output-path "{{PROMPT_RESPONSE_PATH}}"
 ss-ai review confirm --state-path "{{STATE_PATH}}"
 ss-ai review check --state-path "{{STATE_PATH}}"
@@ -79,7 +79,8 @@ For a delegated human decision, materialize `PENDING_PROMPT_PATH` before
 presenting it. Run `review check` and require the matching active target before
 presentation or replay. After the real user answers, use the native response
 command to create `PROMPT_RESPONSE_PATH`; it verifies the same cycle, unique
-decision, prompt bytes, presentation digest, and ordered choice. Relay only
+decision, prompt bytes, and presentation digest. The response stores the
+user's nonblank UTF-8 answer verbatim. Relay only
 that returned path to the delegate. Parse native prompt and response envelopes
 directly. Do not resume a prompt, response, or review from stale retained
 files. The decision-state transaction retains one active decision and the

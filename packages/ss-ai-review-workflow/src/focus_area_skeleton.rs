@@ -1069,7 +1069,7 @@ mod tests {
         assert_eq!(scope.base, ".");
 
         let applicability = serde_json::json!({
-            "schemaVersion": 2,
+            "schemaVersion": 3,
             "categories": [{"id": "rust", "title": "Rust"}],
             "chapters": [{
                 "id": "rust-rule",
@@ -1096,7 +1096,6 @@ mod tests {
                     }],
                     "origins": ["local"],
                     "uncertainties": [],
-                    "pathScope": scope,
                     "necessaryPathScope": scope
                 }]
             }]

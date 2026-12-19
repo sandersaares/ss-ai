@@ -27,7 +27,7 @@ pub const REPOSITORY_SCHEDULE_SCHEMA_VERSION: u32 = 1;
 /// Identifies the current deterministic proactor-handoff contract.
 pub const PROACTOR_HANDOFF_SCHEMA_VERSION: u32 = 1;
 /// Identifies the current deterministic proactor-prompt contract.
-pub const PROACTOR_USER_PROMPT_SCHEMA_VERSION: u32 = 1;
+pub const PROACTOR_USER_PROMPT_SCHEMA_VERSION: u32 = 2;
 /// Identifies the current deterministic proactor-response contract.
 pub const PROACTOR_USER_RESPONSE_SCHEMA_VERSION: u32 = 1;
 /// Identifies the current durable proactor-decision state contract.
@@ -225,15 +225,9 @@ pub struct ProactorUserPrompt {
     pub presentation_path: String,
     /// SHA-256 digest of the exact presentation bytes.
     pub presentation_sha256: String,
-    /// Exact question displayed to the user.
-    pub question: String,
-    /// Ordered permitted answers.
-    pub choices: Vec<String>,
-    /// Allows an answer outside `choices`.
-    pub allow_freeform: bool,
 }
 
-/// Supplies one presentation and question for prompt materialization.
+/// Supplies one free-form presentation for prompt materialization.
 #[derive(Clone, Debug)]
 pub struct PrepareProactorPromptOptions<'a> {
     /// Handoff authorizing the delegated review.
@@ -244,12 +238,6 @@ pub struct PrepareProactorPromptOptions<'a> {
     pub stage: &'a str,
     /// Existing Markdown presentation at the decision's canonical path.
     pub presentation_path: &'a Path,
-    /// Nonempty question displayed to the user.
-    pub question: &'a str,
-    /// Ordered unique permitted answers.
-    pub choices: &'a [String],
-    /// Allows an answer outside `choices`.
-    pub allow_freeform: bool,
     /// Optional destination, which must match the canonical decision path.
     pub output_path: Option<&'a Path>,
 }
@@ -595,22 +583,8 @@ pub fn prepare_proactor_prompt(
     clock: &dyn Clock,
 ) -> Result<ProactorPromptResult, AppError> {
     valid_decision_id(options.decision_id)?;
-    if options.stage.trim().is_empty() || options.question.trim().is_empty() {
-        return Err(invalid("stage and question must be nonempty"));
-    }
-    let choices = options
-        .choices
-        .iter()
-        .map(|choice| nonempty(choice).map(str::to_owned))
-        .collect::<Result<Vec<_>, AppError>>()?;
-    let unique = choices.iter().collect::<HashSet<_>>();
-    if unique.len() != choices.len() {
-        return Err(invalid("Prompt choices must be unique"));
-    }
-    if choices.is_empty() && !options.allow_freeform {
-        return Err(invalid(
-            "Prompt choices are required when free-form answers are disabled",
-        ));
+    if options.stage.trim().is_empty() {
+        return Err(invalid("stage must be nonempty"));
     }
     let handoff_path = canonical_file(options.handoff_path, "Proactor handoff")?;
     let handoff_bytes =
@@ -671,9 +645,6 @@ pub fn prepare_proactor_prompt(
         stage: options.stage.trim().to_owned(),
         presentation_path: path_text(&presentation_path)?,
         presentation_sha256: presentation_sha256.clone(),
-        question: options.question.to_owned(),
-        choices,
-        allow_freeform: options.allow_freeform,
     };
     let prompt_bytes = encode(&prompt)?;
     let prompt_sha256 = bytes_hash(&prompt_bytes);
@@ -783,19 +754,6 @@ pub fn record_proactor_response(
             "Proactor response cannot use the skipped-question sentinel",
         ));
     }
-    if !prompt.allow_freeform
-        && !prompt
-            .choices
-            .iter()
-            .any(|choice| choice.trim() == trimmed_answer)
-    {
-        return Err(invalid("Answer must match one of the prompt choices"));
-    }
-    let persisted_answer = if prompt.allow_freeform {
-        answer
-    } else {
-        trimmed_answer
-    };
     let output_path = match options.output_path {
         Some(path) => canonical_output_in(&review_state_path, path)?,
         None => expected_decision_file(&review_state_path, &prompt.decision_id, "response.json")?,
@@ -815,7 +773,7 @@ pub fn record_proactor_response(
         prompt_path: path_text(&prompt_path)?,
         prompt_sha256: prompt_sha256.clone(),
         presentation_sha256: presentation_sha256.clone(),
-        answer: persisted_answer.to_owned(),
+        answer: answer.to_owned(),
     };
     let response_bytes = encode(&response)?;
     let response_sha256 = bytes_hash(&response_bytes);

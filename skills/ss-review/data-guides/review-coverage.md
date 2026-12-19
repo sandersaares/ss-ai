@@ -26,7 +26,6 @@ group through `pwsh-calls/record-assessment-batch.md`:
 
 ```json
 {
-  "schemaVersion": 3,
   "groupId": "group-001",
   "assessments": [],
   "findingIds": [],
@@ -38,7 +37,7 @@ group through `pwsh-calls/record-assessment-batch.md`:
 group file not already assessed in the journal; an empty
 array is valid only when all files already have records. `findingIds` contains only findings already durable before this batch, including
 retained findings from an interrupted attempt, or `[]` for none. `pendingFindings`
-contains one nonblank free-form `assessment` object for each newly detected
+contains one nonblank free-form string for each newly detected
 finding. The `ss-review-worker` performs detection and eligibility; it does
 not author finding JSON or wait for a nested writeup child.
 

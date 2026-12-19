@@ -16,23 +16,128 @@
 )]
 
 use std::collections::HashSet;
-use std::fmt;
 use std::path::Path;
 
 use ohno::AppError;
-use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_runtime::FileTransaction;
 
 use crate::error::fail;
+use crate::json::required_optional;
+use crate::target::Platform;
 use crate::tracker_body::{AcceptedRewrite, BodyVerdict, adjudication_excerpts, compare_ado_body};
 use crate::tracker_target::{TrackerTarget, azure_url_identity};
 use crate::{TrackerPublicationItem, classification};
 
 /// Separates native tracker journal records from legacy skill-produced records.
 const JOURNAL_SCHEMA_VERSION: u64 = 2;
+
+/// Names the mutually exclusive tracker transaction phases.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum TrackerStatus {
+    InProgress,
+    Failed,
+    Succeeded,
+    NeedsAdjudication,
+    ResumeReady,
+}
+
+/// Identifies tracker operations whose receipts may affect external state.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum TrackerOperationKind {
+    CreateItem,
+    VerifyItems,
+}
+
+/// Records the provider-write evidence available for one operation.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum TrackerOutcome {
+    Pending,
+    Succeeded,
+    Failed,
+    Ambiguous,
+}
+
+/// Binds an accepted Azure body deviation to its approved hashes.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AcceptedRewriteRecord {
+    expected_body_hash: String,
+    stored_body_hash: String,
+}
+
+/// Models one durable create or verification operation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrackerOperationRecord {
+    operation: TrackerOperationKind,
+    #[serde(deserialize_with = "required_optional")]
+    finding_id: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    title: Option<String>,
+    outcome: TrackerOutcome,
+    #[serde(deserialize_with = "required_optional")]
+    item_id: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    item_node_id: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    url: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accepted_rewrite: Option<AcceptedRewriteRecord>,
+}
+
+/// Retains the exact evidence required for a human body-rewrite decision.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrackerAdjudicationRecord {
+    finding_id: String,
+    item_id: String,
+    title: String,
+    expected_body_hash: String,
+    stored_body_hash: String,
+    #[serde(deserialize_with = "required_optional")]
+    similarity: Option<f64>,
+    first_difference: usize,
+    sent_excerpt: String,
+    stored_excerpt: String,
+}
+
+/// Models the complete tracker journal written by the native transaction.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TrackerJournalRecord {
+    schema_version: u64,
+    started_utc: String,
+    platform: Platform,
+    target: TrackerTarget,
+    tracker_url: String,
+    #[serde(deserialize_with = "required_optional")]
+    work_item_type: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    area_path: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    description_field: Option<String>,
+    #[serde(deserialize_with = "required_optional")]
+    parent_item_id: Option<String>,
+    plan_hash: String,
+    status: TrackerStatus,
+    #[serde(deserialize_with = "required_optional")]
+    message: Option<String>,
+    operations: Vec<TrackerOperationRecord>,
+    #[serde(deserialize_with = "required_optional")]
+    verification: Option<Vec<Value>>,
+    #[serde(deserialize_with = "required_optional")]
+    adjudication: Option<TrackerAdjudicationRecord>,
+}
 
 #[cfg(any(test, feature = "private-fuzz"))]
 pub use fuzz::fuzz_tracker_transaction;
@@ -118,114 +223,6 @@ pub(crate) fn execute(
         started_utc,
         acceptance,
     )
-}
-
-/// Rejects duplicate keys at every level before interpreting a persisted record.
-struct Unique(Value);
-
-impl<'de> Deserialize<'de> for Unique {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(UniqueVisitor)
-    }
-}
-
-struct UniqueVisitor;
-
-impl<'de> Visitor<'de> for UniqueVisitor {
-    type Value = Unique;
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("JSON without duplicate or case-ambiguous properties")
-    }
-    fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Unique, E> {
-        Ok(Unique(json!(v)))
-    }
-    fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Unique, E> {
-        Ok(Unique(json!(v)))
-    }
-    fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Unique, E> {
-        Ok(Unique(json!(v)))
-    }
-    fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Unique, E> {
-        Ok(Unique(json!(v)))
-    }
-    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Unique, E> {
-        Ok(Unique(json!(v)))
-    }
-    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Unique, E> {
-        Ok(Unique(json!(v)))
-    }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Unique, E> {
-        Ok(Unique(Value::Null))
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Unique, A::Error> {
-        let mut values = Vec::new();
-        while let Some(value) = seq.next_element::<Unique>()? {
-            values.push(value.0);
-        }
-        Ok(Unique(Value::Array(values)))
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Unique, A::Error> {
-        let mut values = Map::new();
-        let mut keys = HashSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key.to_ascii_lowercase()) {
-                return Err(A::Error::custom("Duplicate JSON property"));
-            }
-            values.insert(key, map.next_value::<Unique>()?.0);
-        }
-        Ok(Unique(Value::Object(values)))
-    }
-}
-
-/// Rejects JSON keys that `serde_json` reserves for its internal value encoding.
-///
-/// With arbitrary precision enabled, `serde_json` interprets an object containing
-/// its private number key as a number. Check raw object keys before reading a
-/// `Value` so a journal cannot use that representation to change JSON types.
-fn reject_private_json_keys(bytes: &[u8]) -> Result<(), AppError> {
-    let mut bytes_with_positions = bytes.iter().enumerate();
-    while let Some((start, byte)) = bytes_with_positions.next() {
-        if *byte != b'"' {
-            continue;
-        }
-        let mut escaped = false;
-        let mut end = None;
-        for (position, byte) in bytes_with_positions.by_ref() {
-            if escaped {
-                escaped = false;
-            } else if *byte == b'\\' {
-                escaped = true;
-            } else if *byte == b'"' {
-                end = Some(position);
-                break;
-            }
-        }
-        let end = end.ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Malformed tracker journal string",
-            )
-        })?;
-        let next = bytes[end.saturating_add(1)..]
-            .iter()
-            .copied()
-            .find(|byte| !byte.is_ascii_whitespace());
-        if next == Some(b':') {
-            let key: String = serde_json::from_slice(&bytes[start..=end]).map_err(|e| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    format!("Malformed tracker journal key: {e}"),
-                )
-            })?;
-            if key.starts_with("$serde_json::private::") {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Tracker journal uses a reserved JSON key",
-                ));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Checks the target through its own complete identity validation.
@@ -316,192 +313,68 @@ fn hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn valid_hash(value: &Value) -> bool {
-    value.as_str().is_some_and(|s| {
-        s.len() == 64
-            && s.bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    })
+/// Deserializes the native journal and rejects incompatible schema versions.
+fn parse_record(bytes: &[u8]) -> Result<TrackerJournalRecord, AppError> {
+    let record: TrackerJournalRecord = serde_json::from_slice(bytes).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Malformed tracker publication journal: {error}"),
+        )
+    })?;
+    if record.schema_version != JOURNAL_SCHEMA_VERSION {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Tracker publication journal uses an incompatible schema",
+        ));
+    }
+    Ok(record)
 }
 
-fn nullable_string(value: Option<&Value>) -> bool {
-    value.is_some_and(|v| v.is_null() || v.is_string())
-}
-
-/// Rejects malformed or contradictory records before replay or continuation.
+/// Validates a constructed journal through the same typed boundary used on read.
 fn validate_record(record: &Value) -> Result<(), AppError> {
+    let parsed: TrackerJournalRecord = serde_json::from_value(record.clone()).map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Invalid tracker publication journal: {error}"),
+        )
+    })?;
+    if parsed.schema_version != JOURNAL_SCHEMA_VERSION {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Tracker publication journal uses an incompatible schema",
+        ));
+    }
+    let mut created_item_ids = HashSet::new();
+    if parsed
+        .operations
+        .iter()
+        .filter(|operation| operation.outcome == TrackerOutcome::Succeeded)
+        .filter_map(|operation| operation.item_id.as_deref())
+        .any(|item_id| !created_item_ids.insert(item_id))
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Tracker publication journal contains a duplicate provider item",
+        ));
+    }
+    Ok(())
+}
+
+/// Ensures provider receipts cannot alter the tracker target represented in a read.
+fn validate_record_target(record: &TrackerJournalRecord) -> Result<(), AppError> {
     let invalid = || {
         fail(
             ss_ai_runtime::ErrorKind::InvalidState,
             "Invalid tracker publication journal",
         )
     };
-    if !record.is_object()
-        || record["schemaVersion"] != JOURNAL_SCHEMA_VERSION
-        || validate_target(&record["target"]).is_err()
-        || record["platform"] != record["target"]["platform"]
-        || !nonempty(&record["startedUtc"])
-        || !nonempty(&record["trackerUrl"])
-        || record["trackerUrl"] != record["target"]["webUrl"]
-        || !valid_hash(&record["planHash"])
-        || ![
-            "workItemType",
-            "areaPath",
-            "descriptionField",
-            "parentItemId",
-            "message",
-        ]
-        .iter()
-        .all(|key| nullable_string(record.get(*key)))
-        || !record
-            .get("verification")
-            .is_some_and(|v| v.is_null() || v.is_array())
-        || !record
-            .get("adjudication")
-            .is_some_and(|v| v.is_null() || v.is_object())
-    {
-        return Err(invalid());
-    }
-    if record["platform"] == "azureDevOps"
-        && ["workItemType", "areaPath", "descriptionField"]
-            .iter()
-            .any(|key| !nonempty(&record[*key]))
-    {
-        return Err(invalid());
-    }
-    let status = record["status"].as_str().ok_or_else(invalid)?;
-    if !matches!(
-        status,
-        "inProgress" | "failed" | "succeeded" | "needsAdjudication" | "resumeReady"
-    ) {
-        return Err(invalid());
-    }
-    let ops = record["operations"].as_array().ok_or_else(invalid)?;
-    let Some((verify, creates)) = ops.split_last() else {
-        return Err(invalid());
-    };
-    if verify["operation"] != "verifyItems"
-        || !["operation", "findingId", "title", "outcome"]
-            .iter()
-            .all(|key| verify.get(*key).is_some())
-        || !verify["findingId"].is_null()
-        || !verify["title"].is_null()
-        || !["itemId", "itemNodeId", "url", "message"]
-            .iter()
-            .all(|key| nullable_string(verify.get(*key)))
-        || !verify["itemId"].is_null()
-        || !verify["itemNodeId"].is_null()
-        || !verify["url"].is_null()
-        || !matches!(
-            verify["outcome"].as_str(),
-            Some("pending" | "succeeded" | "failed")
+    record.target.validate().map_err(|error| {
+        fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            format!("Invalid tracker publication journal target: {error}"),
         )
-    {
-        return Err(invalid());
-    }
-    let mut ids = HashSet::new();
-    let mut item_ids = HashSet::new();
-    let mut pending_seen = false;
-    for op in creates {
-        if !op.is_object()
-            || op["operation"] != "createItem"
-            || !nonempty(&op["findingId"])
-            || !nonempty(&op["title"])
-            || !ids.insert(op["findingId"].as_str())
-            || !["itemId", "itemNodeId", "url", "message"]
-                .iter()
-                .all(|k| nullable_string(op.get(*k)))
-        {
-            return Err(invalid());
-        }
-        match op["outcome"].as_str() {
-            Some("succeeded")
-                if !pending_seen
-                    && nonempty(&op["itemId"])
-                    && nonempty(&op["itemNodeId"])
-                    && nonempty(&op["url"])
-                    && item_ids.insert(op["itemId"].as_str()) => {}
-            Some("pending" | "failed" | "ambiguous") => {
-                if pending_seen && op["outcome"] != "pending" {
-                    return Err(invalid());
-                }
-                pending_seen = true;
-                if !op["itemId"].is_null() || !op["itemNodeId"].is_null() || !op["url"].is_null() {
-                    return Err(invalid());
-                }
-            }
-            _ => return Err(invalid()),
-        }
-        if let Some(accepted) = op.get("acceptedRewrite")
-            && (!accepted.is_object()
-                || record["platform"] != "azureDevOps"
-                || op["outcome"] != "succeeded"
-                || !valid_hash(&accepted["expectedBodyHash"])
-                || !valid_hash(&accepted["storedBodyHash"]))
-        {
-            return Err(invalid());
-        }
-    }
-    if status == "succeeded"
-        && (pending_seen || verify["outcome"] != "succeeded" || !record["verification"].is_array())
-        || status != "succeeded" && verify["outcome"] == "succeeded"
-        || status != "succeeded" && !record["verification"].is_null()
-        || matches!(status, "needsAdjudication" | "resumeReady")
-            && (verify["outcome"] != "pending"
-                || creates
-                    .iter()
-                    .any(|op| matches!(op["outcome"].as_str(), Some("failed" | "ambiguous"))))
-    {
-        return Err(invalid());
-    }
-    if status == "succeeded" {
-        let verified = record["verification"].as_array().ok_or_else(invalid)?;
-        if verified.len() != creates.len()
-            || verified.iter().zip(creates).any(|(item, op)| {
-                item["findingId"] != op["findingId"]
-                    || item["itemId"] != op["itemId"]
-                    || item["url"] != op["url"]
-                    || item["title"] != op["title"]
-                    || !item["descriptionFormat"].is_string()
-            })
-        {
-            return Err(invalid());
-        }
-    }
-    if status == "needsAdjudication" {
-        let adjudication = &record["adjudication"];
-        if record["platform"] != "azureDevOps"
-            || !nonempty(&adjudication["itemId"])
-            || !nonempty(&adjudication["findingId"])
-            || !nonempty(&adjudication["title"])
-            || !adjudication.get("similarity").is_some_and(|v| {
-                v.is_null() || v.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n))
-            })
-            || !adjudication["sentExcerpt"].is_string()
-            || !adjudication["storedExcerpt"].is_string()
-            || !valid_hash(&adjudication["expectedBodyHash"])
-            || !valid_hash(&adjudication["storedBodyHash"])
-            || adjudication
-                .get("firstDifference")
-                .and_then(Value::as_u64)
-                .and_then(|value| usize::try_from(value).ok())
-                .is_none()
-            || !creates.iter().any(|op| {
-                op["outcome"] == "succeeded"
-                    && op["itemId"] == adjudication["itemId"]
-                    && op["findingId"] == adjudication["findingId"]
-                    && op["title"] == adjudication["title"]
-            })
-        {
-            return Err(invalid());
-        }
-    } else if !record["adjudication"].is_null() {
-        return Err(invalid());
-    }
-    if status == "resumeReady"
-        && (record["platform"] != "azureDevOps"
-            || !creates.iter().any(|op| op.get("acceptedRewrite").is_some()))
-    {
+    })?;
+    if record.platform != record.target.platform || record.tracker_url != record.target.web_url {
         return Err(invalid());
     }
     Ok(())
@@ -525,29 +398,13 @@ fn check_prior_inner(
         };
     };
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    let _: Unique = serde_json::from_slice(bytes).map_err(|e| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            format!("Malformed tracker journal: {e}"),
-        )
-    })?;
-    reject_private_json_keys(bytes)?;
-    // The duplicate-key visitor checks the complete input, but under serde_json's
-    // arbitrary-precision feature numeric values reach it as private map tokens.
-    // Deserialize again as Value so numbers retain their actual JSON types.
-    let old: Value = serde_json::from_slice(bytes).map_err(|e| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            format!("Malformed tracker journal: {e}"),
-        )
-    })?;
-    validate_record(&old)?;
+    let old = parse_record(bytes)?;
+    validate_record_target(&old)?;
     if let Some(acceptance) = acceptance {
-        let recorded_target = validate_target(&old["target"])?;
-        if !recorded_target.matches(&supplied_target)?
+        if !old.target.matches(&supplied_target)?
             || !matches!(
-                old["status"].as_str(),
-                Some("needsAdjudication" | "resumeReady")
+                old.status,
+                TrackerStatus::NeedsAdjudication | TrackerStatus::ResumeReady
             )
         {
             return Err(fail(
@@ -555,44 +412,66 @@ fn check_prior_inner(
                 "Tracker publication is not paused for this target",
             ));
         }
-        let binding = if old["status"] == "needsAdjudication" {
-            &old["adjudication"]
-        } else {
-            old["operations"]
-                .as_array()
-                .and_then(|ops| {
-                    ops.iter().find(|op| {
-                        op["itemId"] == acceptance.item_id && op.get("acceptedRewrite").is_some()
-                    })
-                })
-                .map(|op| &op["acceptedRewrite"])
-                .ok_or_else(|| {
+        let (item_id, expected_body_hash, stored_body_hash) =
+            if old.status == TrackerStatus::NeedsAdjudication {
+                let adjudication = old.adjudication.as_ref().ok_or_else(|| {
                     fail(
                         ss_ai_runtime::ErrorKind::InvalidState,
-                        "No matching accepted rewrite",
+                        "No tracker adjudication is available",
                     )
-                })?
-        };
-        let id_matches = old["status"] == "resumeReady" || binding["itemId"] == acceptance.item_id;
+                })?;
+                (
+                    Some(adjudication.item_id.as_str()),
+                    adjudication.expected_body_hash.as_str(),
+                    adjudication.stored_body_hash.as_str(),
+                )
+            } else {
+                old.operations
+                    .iter()
+                    .find(|operation| {
+                        operation.item_id.as_deref() == Some(acceptance.item_id)
+                            && operation.accepted_rewrite.is_some()
+                    })
+                    .and_then(|operation| operation.accepted_rewrite.as_ref())
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "No matching accepted rewrite",
+                        )
+                    })
+                    .map(|accepted| {
+                        (
+                            None,
+                            accepted.expected_body_hash.as_str(),
+                            accepted.stored_body_hash.as_str(),
+                        )
+                    })?
+            };
+        let id_matches = item_id.is_none_or(|item_id| item_id == acceptance.item_id);
         if !id_matches
-            || binding["expectedBodyHash"] != acceptance.expected_body_hash
-            || binding["storedBodyHash"] != acceptance.stored_body_hash
+            || expected_body_hash != acceptance.expected_body_hash
+            || stored_body_hash != acceptance.stored_body_hash
         {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
                 "Acceptance names a different item or body",
             ));
         }
-        return Ok(Some(old));
+        return Ok(Some(
+            serde_json::to_value(old).expect("A typed tracker journal always serializes"),
+        ));
     }
-    let ops = old["operations"]
-        .as_array()
-        .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing operations"))?;
-    let clean = old["status"] == "failed"
-        && ops
+    let clean = old.status == TrackerStatus::Failed
+        && old
+            .operations
             .iter()
-            .filter(|op| op["operation"] == "createItem")
-            .all(|op| matches!(op["outcome"].as_str(), Some("failed" | "pending")));
+            .filter(|operation| operation.operation == TrackerOperationKind::CreateItem)
+            .all(|operation| {
+                matches!(
+                    operation.outcome,
+                    TrackerOutcome::Failed | TrackerOutcome::Pending
+                )
+            });
     if clean {
         Ok(None)
     } else {
@@ -1090,6 +969,7 @@ mod tests {
         fail_create: Option<ss_ai_runtime::ErrorKind>,
         fail_after: usize,
         fail_read: bool,
+        incomplete_receipt: bool,
         rewrite: bool,
         changed: bool,
         duplicate_id: bool,
@@ -1127,7 +1007,11 @@ mod tests {
             let record = json!({"itemId":id, "itemNodeId":id, "url":format!("https://example.test/{id}"),
                 "title":item.title, "body":body, "descriptionFormat":"Markdown"});
             self.records.push(record.clone());
-            Ok(record)
+            if self.incomplete_receipt {
+                Ok(json!({"itemId":id, "itemNodeId":id, "title":item.title, "body":body}))
+            } else {
+                Ok(record)
+            }
         }
         fn read(&mut self, receipt: &Value) -> Result<Value, AppError> {
             let current = self.observed.borrow();
@@ -1277,6 +1161,35 @@ mod tests {
             ["create first", "read 1", "wait", "create second"]
         );
         _ = check_prior_inner(&mut journal, &target("gitHub"), None).unwrap_err();
+    }
+
+    #[test]
+    fn incomplete_provider_identity_persists_its_receipt_and_blocks_replay() {
+        let (mut journal, mut provider) = setup();
+        provider.incomplete_receipt = true;
+
+        let result = call(&mut journal, &mut provider, "gitHub", &plan(), None).unwrap();
+
+        assert_eq!(result["status"], "failed");
+        assert_eq!(result["ambiguousOperationCount"], 1);
+        let record: Value = serde_json::from_slice(journal.bytes.as_ref().unwrap()).unwrap();
+        super::validate_record(&record).unwrap();
+        assert_eq!(record["operations"][0]["outcome"], "ambiguous");
+        assert_eq!(
+            record["operations"][0]["receipt"],
+            json!({
+                "itemId": "1",
+                "itemNodeId": "1",
+                "title": "First",
+                "body": "A finding with enough approved text to compare accurately."
+            })
+        );
+        assert_eq!(provider.calls, ["create first"]);
+        let error = check_prior_inner(&mut journal, &target("gitHub"), None).unwrap_err();
+        assert_eq!(
+            crate::classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
     }
 
     #[test]
@@ -1751,40 +1664,6 @@ mod tests {
             &provider.calls[..4],
             ["create first", "read 1", "read 1", "create second"]
         );
-    }
-
-    #[test]
-    fn malformed_or_duplicate_journal_records_never_authorize_writes() {
-        let (mut journal, mut provider) = setup();
-        provider.fail_create = Some(ss_ai_runtime::ErrorKind::PermissionDenied);
-        call(&mut journal, &mut provider, "gitHub", &plan(), None).unwrap();
-        let original = String::from_utf8(journal.bytes.clone().unwrap()).unwrap();
-        for bytes in [
-            original
-                .replace(
-                    "\"status\":\"failed\"",
-                    "\"status\":\"inProgress\",\"status\":\"failed\"",
-                )
-                .into_bytes(),
-            br#"{"schemaVersion":1,"status":"failed","operations":[]}"#.to_vec(),
-        ] {
-            journal.bytes = Some(bytes);
-            _ = check_prior_inner(&mut journal, &target("gitHub"), None).unwrap_err();
-        }
-    }
-
-    #[test]
-    fn private_json_number_tokens_cannot_disguise_object_types() {
-        for bytes in [
-            br#"{"similarity":{"$serde_json::private::Number":"0.995"}}"#.as_slice(),
-            br#"{"schemaVersion":{"\u0024serde_json::private::Number":"1"}}"#.as_slice(),
-        ] {
-            _ = super::reject_private_json_keys(bytes).unwrap_err();
-        }
-        super::reject_private_json_keys(
-            br#"{"body":"a \"$serde_json::private::Number\" literal","similarity":0.995}"#,
-        )
-        .unwrap();
     }
 
     #[test]

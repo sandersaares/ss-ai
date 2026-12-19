@@ -21,9 +21,8 @@ use ss_ai_review_workflow::{
     anchors, approved, audit, classification_shards, completion, dispatch_ledger, file_inventory,
     findings, focus_area_expansion, focus_area_generation, focus_area_leaf, focus_area_map,
     focus_area_skeleton, focus_area_verify, focus_cache, instruction_sources, learning,
-    learning_summary, markdown, markdown_preparation, overview_validation, proactor, report_html,
-    report_tools, review_filter, review_work, source_checkout, worker_input, workflow_input,
-    workflow_plan,
+    learning_summary, markdown, markdown_preparation, proactor, report_html, report_tools,
+    review_filter, review_work, source_checkout, worker_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -47,13 +46,6 @@ struct WorkflowCli {
 /// Keeps clap's generated command construction within a bounded stack frame.
 #[derive(Debug, Subcommand)]
 enum WorkflowCommand {
-    /// Validate one strict, semantic P2 workflow input contract.
-    ValidateWorkflowInput {
-        #[arg(long, value_enum)]
-        kind: WorkflowInputKind,
-        #[arg(long)]
-        path: PathBuf,
-    },
     #[command(flatten)]
     Dispatch(Box<DispatchCommand>),
     #[command(flatten)]
@@ -135,12 +127,6 @@ enum ProactorCommand {
         stage: String,
         #[arg(long)]
         presentation_path: PathBuf,
-        #[arg(long)]
-        question: String,
-        #[arg(long = "choice")]
-        choices: Vec<String>,
-        #[arg(long)]
-        allow_freeform: bool,
         #[arg(long)]
         output_path: Option<PathBuf>,
     },
@@ -1613,15 +1599,6 @@ enum WorkerUtilitiesCommand {
         #[arg(long)]
         request_path: PathBuf,
     },
-    /// Validate the prepared overview and its captured pull request link.
-    ValidateOverview {
-        /// Path for path.
-        #[arg(long)]
-        path: PathBuf,
-        /// Optional path for context path.
-        #[arg(long)]
-        context_path: Option<PathBuf>,
-    },
     /// Render a validated finding artifact or approved set for audit and delivery.
     #[command(
         after_help = "--context-path is valid only with --destination tracker. --overview-path requires --audit-document-path. --policy-decisions-path requires complete policy-only coverage of a consolidated findings.json, before --finding-id filtering, and rejects any human decision history."
@@ -1864,7 +1841,6 @@ impl Debug for WorkerUtilitiesCommand {
             Self::WorkerDocument { .. } => "WorkerDocument",
             Self::Render { .. } => "Render",
             Self::RenderMarkdownFiles { .. } => "RenderMarkdownFiles",
-            Self::ValidateOverview { .. } => "ValidateOverview",
             Self::PrepareMarkdown { .. } => "PrepareMarkdown",
             Self::ResolveAnchor { .. } => "ResolveAnchor",
         };
@@ -2866,27 +2842,6 @@ enum VerificationOperation {
     Reset,
 }
 
-/// Selects a strict file-backed P2 workflow contract.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum WorkflowInputKind {
-    #[value(name = "merge-cluster-outcome")]
-    MergeClusterOutcome,
-    #[value(name = "comment-authorship-batch")]
-    CommentAuthorshipBatch,
-    #[value(name = "revalidation-selection")]
-    RevalidationSelection,
-}
-
-impl From<WorkflowInputKind> for workflow_input::WorkflowInputKind {
-    fn from(value: WorkflowInputKind) -> Self {
-        match value {
-            WorkflowInputKind::MergeClusterOutcome => Self::MergeClusterOutcome,
-            WorkflowInputKind::CommentAuthorshipBatch => Self::CommentAuthorshipBatch,
-            WorkflowInputKind::RevalidationSelection => Self::RevalidationSelection,
-        }
-    }
-}
-
 /// Runs native proactor envelope materialization and returns bounded receipts.
 fn run_proactor(command: ProactorCommand, clock: &dyn Clock) -> Result<String, AppError> {
     match command {
@@ -2985,9 +2940,6 @@ fn run_proactor(command: ProactorCommand, clock: &dyn Clock) -> Result<String, A
             decision_id,
             stage,
             presentation_path,
-            question,
-            choices,
-            allow_freeform,
             output_path,
         } => {
             let handoff_path = absolute(handoff_path)?;
@@ -2999,9 +2951,6 @@ fn run_proactor(command: ProactorCommand, clock: &dyn Clock) -> Result<String, A
                     decision_id: &decision_id,
                     stage: &stage,
                     presentation_path: &presentation_path,
-                    question: &question,
-                    choices: &choices,
-                    allow_freeform,
                     output_path: output_path.as_deref(),
                 },
                 clock,
@@ -3244,22 +3193,6 @@ where
         }
     };
     match cli.command {
-        WorkflowCommand::ValidateWorkflowInput { kind, path } => {
-            let path = absolute(path)?;
-            let result = workflow_input::validate_workflow_input(kind.into(), &path, clock)?;
-            let spill_directory = path.parent().ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Workflow input path requires a parent",
-                )
-            })?;
-            emit_bounded_json(
-                &result,
-                spill_directory,
-                "validate-workflow-input",
-                DEFAULT_OUTPUT_BUDGET_BYTES,
-            )
-        }
         WorkflowCommand::Proactor(command) => run_proactor(*command, clock),
         WorkflowCommand::Dispatch(command) => match *command {
             DispatchCommand::PrepareNextClassificationShards {
@@ -5722,14 +5655,6 @@ fn run_worker_utilities(
             })?;
             Ok(serde_json::to_string(&markdown::render_files_json(
                 &bytes, clock,
-            )?)?)
-        }
-        WorkerUtilitiesCommand::ValidateOverview { path, context_path } => {
-            Ok(serde_json::to_string(&overview_validation::validate(
-                &path,
-                context_path.as_deref(),
-                &ss_ai_review::validate_overview_structure,
-                clock,
             )?)?)
         }
         WorkerUtilitiesCommand::PrepareMarkdown {

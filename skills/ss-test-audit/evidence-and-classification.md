@@ -157,20 +157,20 @@ they do not imply that every group member shares the response.
 
 # Compact submission and reuse rules
 
-A fresh row supplies the assertion ID, actual outcome, `judgmentBasis: "predicateEvidence"`, labels, and `testPerspectives`. Each label supplies classification, evidence status, a distinct observed fact, rationale, exact citations, observation strength, and applicable reasons. Add `claimScope: "helpSurface"` for CLI help and `runtimeBehavior` for behavioral authority.
+A fresh row supplies the assertion ID, actual outcome, `judgmentBasis: "predicateEvidence"`, labels, and `testPerspectives`. Each label supplies classification, a distinct observed fact, rationale, exact citations, observation strength, and applicable reasons. Native code derives evidence status from classification. Add `claimScope: "helpSurface"` for CLI help and `runtimeBehavior` for behavioral authority.
 
-For `IntentionalIncidental`, include the exact comment evidence handle. For active uncertain control-flow or fallible candidates, set `candidateRole: "observation"` and `candidateDisposition: "included"`. Move fixtures, injected faults, and cleanup to initialization corrections.
+For `IntentionalIncidental`, include the exact comment evidence handle. For active uncertain control-flow or fallible candidates, set `candidateRole: "observation"`; native code derives `candidateDisposition: "included"`. Move fixtures, injected faults, and cleanup to initialization corrections.
 
 Omit `callingTestIds` for a directly owned assertion. Add it only for a genuinely shared assertion with source-backed or agent-confirmed indirect callers. Use `unresolvedCallerReason` for a possible additional caller that still needs inspection. Provide `unlinkedReason` only when no caller is established.
 
-To reuse an accepted row, include `reuseFrom`, `equivalenceConfirmed: true`, and one replacement per source label. Repeat the classification and `observedFact`, replace `citationHandles` with nonempty current handles, and omit inherited semantic text. Provide caller attribution and `unlinkedReason` explicitly when the reused row needs them, with `unlinkedReason` only if no caller is established. Native validation rejects implicit reuse or empty citation replacement.
+To reuse an accepted row, include `reuseFrom` and one replacement per source label. The field itself explicitly confirms reuse. Repeat the classification and `observedFact`, replace `citationHandles` with nonempty current handles, and omit inherited semantic text. Provide caller attribution and `unlinkedReason` explicitly when the reused row needs them, with `unlinkedReason` only if no caller is established. Native validation rejects empty citation replacement.
 
 When a source label has positional `citationDecisiveClauses` and all replacement citations share its single `decisiveClause`, pass `citationDecisiveClauses: []`. This directs validation to the label's common `decisiveClause`; omitting the field rejects changed citations.
 
-Copy the current `batchFingerprint` exactly; never recompute it or reuse an
-earlier generation. Every handle must come from the active audit. Multiple
-citations are separate array entries, and citation-specific decisive wording
-must remain in citation order.
+Every handle must come from the active audit. Native code binds the submission
+to the exact batch path supplied to `submit`. Multiple citations are separate
+array entries, and citation-specific decisive wording must remain in citation
+order.
 
 `judgmentBasis: "predicateEvidence"` is mandatory. A worker may transport an
 accepted semantic judgment, but path prediction, template interpolation, and

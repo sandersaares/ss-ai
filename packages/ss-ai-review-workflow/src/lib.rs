@@ -24,7 +24,6 @@ pub mod learning;
 pub mod learning_summary;
 pub mod markdown;
 pub mod markdown_preparation;
-pub mod overview_validation;
 pub mod proactor;
 pub mod report_html;
 pub mod report_tools;

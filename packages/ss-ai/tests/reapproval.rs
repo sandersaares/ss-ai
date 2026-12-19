@@ -1875,7 +1875,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         &map_path,
         MapOperation::Append(
             serde_json::to_vec(&json!({
-                "schemaVersion": 2,
+                "schemaVersion": 3,
                 "categories": categories,
                 "chapters": chapters
             }))
@@ -1884,7 +1884,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         &FixedClock,
     )
     .unwrap();
-    let assembled = focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
+    _ = focus_area_map::assemble(staged, &map_path, &FixedClock).unwrap();
     let inspection = focus_area_verify::inspect(
         staged,
         focus_area_verify::InspectOptions {
@@ -1906,7 +1906,6 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         .map(|chapter| {
             json!({
                 "chapterId": chapter["id"],
-                "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
                 "defects": [],
                 "adjudication": null
@@ -1919,8 +1918,6 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
             serde_json::to_vec(&json!({
                 "chapters": verifications,
                 "verdict": "clean",
-                "mapSha256": assembled["mapSha256"],
-                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": false
@@ -4960,9 +4957,7 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
                     json!([])
                 };
                 json!({
-                    "snapshotDigest": snapshot,
                     "focusAreaId": focus_area_id,
-                    "focusAreaDigest": area["fileSha256"],
                     "disposition": disposition,
                     "rationale": if disposition == "uncertain" {
                         "The available evidence does not establish compliance."
@@ -5066,9 +5061,7 @@ fn focus_area_refusals_and_overrides_require_assignment_bound_request_receipts()
             let provider = repository.provider(ado);
             provider.enable_self_request();
             let focus_session = prepared_focus_areas(&root, &["alpha"]);
-            let (snapshot, prepared, focus_page) =
-                prepare_focus_sequence(&root, &provider, &focus_session);
-            let area = &focus_page["items"][0];
+            let (snapshot, prepared, _) = prepare_focus_sequence(&root, &provider, &focus_session);
             let change_id = prepared["changes"][0]["id"].as_str().unwrap();
             let reserved = work(
                 &root,
@@ -5132,9 +5125,7 @@ fn focus_area_refusals_and_overrides_require_assignment_bound_request_receipts()
             }
             let verdict = json!({
                 "verdicts": [{
-                    "snapshotDigest": snapshot,
                     "focusAreaId": "alpha",
-                    "focusAreaDigest": area["fileSha256"],
                     "disposition": disposition,
                     "rationale": "The complete assigned evidence supports this verdict.",
                     "violations": violation,
@@ -5321,14 +5312,15 @@ fn parallel_focus_area_batches_recover_dispatch_and_short_circuit_live_work() {
         .map(|(index, area)| {
             let significant = index == 0;
             json!({
-                "snapshotDigest": snapshot,
                 "focusAreaId": area["focusAreaId"],
-                "focusAreaDigest": area["fileSha256"],
                 "disposition": if significant { "significant" } else { "insignificant" },
                 "rationale": if significant { "A mandatory rule is violated." } else { "The focus area is satisfied." },
                 "violations": if significant {
                     json!([{
-                        "chapterId": "mandatory",
+                        "chapterId": format!(
+                            "chapter-{}",
+                            area["focusAreaId"].as_str().unwrap()
+                        ),
                         "guidelineSummary": "Preserve the required invariant.",
                         "changeId": change_id
                     }])
@@ -5420,9 +5412,7 @@ fn out_of_order_focus_area_staging_accepts_in_deterministic_queue_order() {
                     let is_significant = significant
                         && index == 0;
                     json!({
-                        "snapshotDigest": snapshot,
                         "focusAreaId": area["focusAreaId"],
-                        "focusAreaDigest": area["fileSha256"],
                         "disposition": if is_significant { "significant" } else { "insignificant" },
                         "rationale": if is_significant {
                             "A mandatory rule is violated."
@@ -5431,7 +5421,10 @@ fn out_of_order_focus_area_staging_accepts_in_deterministic_queue_order() {
                         },
                         "violations": if is_significant {
                             json!([{
-                                "chapterId": "mandatory",
+                                "chapterId": format!(
+                                    "chapter-{}",
+                                    area["focusAreaId"].as_str().unwrap()
+                                ),
                                 "guidelineSummary": "Preserve the required invariant.",
                                 "changeId": change_id
                             }])
@@ -5590,9 +5583,7 @@ fn failed_focus_area_attempt_reconciles_to_monotonic_revision() {
     let area = &assignment["payload"]["focusAreas"][0];
     let stale_verdict = json!({
         "verdicts": [{
-            "snapshotDigest": snapshot,
             "focusAreaId": area["focusAreaId"],
-            "focusAreaDigest": area["fileSha256"],
             "disposition": "insignificant",
             "rationale": "The rule is satisfied.",
             "violations": [],
@@ -5685,9 +5676,7 @@ fn exit_time_exhaustion_is_persisted_before_returning() {
     let batch = &reserved["batches"][0];
     let verdict = json!({
         "verdicts": [{
-            "snapshotDigest": snapshot,
             "focusAreaId": area["focusAreaId"],
-            "focusAreaDigest": area["fileSha256"],
             "disposition": "insignificant",
             "rationale": "No strong violation was found.",
             "violations": [],

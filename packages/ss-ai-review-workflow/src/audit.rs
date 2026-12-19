@@ -23,7 +23,9 @@ use crate::classification_shards;
 use crate::dispatch_ledger::{self, DispatchAttempt, DispatchLedger, DispatchState};
 use crate::findings::read_artifact;
 use crate::source_checkout::verify_source;
-use crate::workflow_plan::{self, Decision, DecisionValue, PlanItem, PlanKind, parse_json};
+use crate::workflow_plan::{
+    self, Decision, DecisionValue, PlanItem, PlanKind, ShardDecisionsInput, parse_json,
+};
 
 /// Keeps the validated document and its last verdict for each finding together.
 pub(crate) struct DecisionJournal {
@@ -338,8 +340,27 @@ fn add_shard_decisions_inner(
             "Decision plan does not match the manifest-selected staging path",
         ));
     }
-    let plan = workflow_plan::read(PlanKind::Decisions, plan_path, clock)?;
-    classification_shards::validate_plan_items(&plan, &shard, allow_partial_subset)?;
+    let plan_bytes =
+        read_bytes(plan_path, clock)?.ok_or_else(|| invalid("Shard decision input is missing"))?;
+    let input: ShardDecisionsInput =
+        serde_json::from_value(parse_json(&plan_bytes)?).map_err(|error| {
+            caused_by(
+                ErrorKind::InvalidInput,
+                "Invalid shard decision input",
+                error,
+            )
+        })?;
+    let requests = input
+        .decisions
+        .into_iter()
+        .map(|decision| Decision {
+            finding_id: decision.finding_id,
+            decision: decision.decision,
+            reason: Some(decision.reason),
+            feedback: None,
+        })
+        .collect::<Vec<_>>();
+    classification_shards::validate_plan_items(&requests, &shard, allow_partial_subset)?;
 
     let mut document = match transaction.read_bytes()? {
         Some(bytes) => parse(&bytes)?,
@@ -350,10 +371,7 @@ fn add_shard_decisions_inner(
     let mut additions = Vec::new();
     let mut recorded = Vec::new();
     let mut replayed = Vec::new();
-    for item in plan.items() {
-        let PlanItem::Decision(mut request) = item.clone() else {
-            return Err(invalid("Expected a decision plan"));
-        };
+    for mut request in requests {
         if request
             .feedback
             .as_deref()

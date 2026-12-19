@@ -9,12 +9,75 @@ use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, from_str, from_value, json, to_vec_pretty};
 use sha2::{Digest, Sha256};
 use ss_ai_runtime::{Clock, FileTransaction, decode_text_with_bom, fail, read_bytes};
 use uuid::Uuid;
 
 use crate::target::{Platform, Target};
+
+/// Separates frozen overview metadata from later workflow records.
+const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+/// Separates review captures consumed by the overview transaction.
+const CAPTURE_SCHEMA_VERSION: u32 = 4;
+
+/// Accepts provider pull-request identifiers in their documented wire forms.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+enum CapturePullRequestId {
+    Number(u64),
+    Text(String),
+}
+
+impl CapturePullRequestId {
+    /// Converts either provider representation into the routing identity.
+    fn number(self) -> Option<u64> {
+        match self {
+            Self::Number(value) => Some(value),
+            Self::Text(value) => value.parse().ok(),
+        }
+    }
+}
+
+/// Selects the reviewed commits from the provider capture.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CapturePullRequest {
+    id: CapturePullRequestId,
+    reviewed_source_commit: String,
+    reviewed_merge_base_commit: String,
+}
+
+/// Models the selected routing and commit fields of a provider capture.
+///
+/// Captures include provider-specific evidence outside this selection, so
+/// unknown fields remain available to the capture owner and are not revalidated.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureContext {
+    schema_version: u32,
+    platform: Platform,
+    pull_request_url: String,
+    target: Target,
+    pull_request: CapturePullRequest,
+}
+
+/// Models the complete frozen overview metadata written by this crate.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OverviewSnapshotRecord {
+    schema_version: u32,
+    run_id: String,
+    pull_request_url: String,
+    target: Value,
+    source_commit: String,
+    merge_base_commit: String,
+    created_utc: String,
+    source_hash: String,
+    markdown_path: String,
+    markdown_hash: String,
+}
 
 /// Selects an already loaded capture or a complete capture file.
 #[derive(Clone, Copy)]
@@ -121,47 +184,33 @@ impl FrozenSnapshot {
         &self.source_hash
     }
 
-    /// Builds typed fields only from a structurally valid snapshot record.
+    /// Builds typed fields from the crate's complete snapshot record.
     fn from_record(record: Value) -> Result<Self, SnapshotError> {
         let invalid = || SnapshotError::invalid_state("Invalid or modified overview snapshot");
-        let Value::Object(record) = record else {
+        let record: OverviewSnapshotRecord = from_value(record).map_err(|error| {
+            SnapshotError::invalid_state_caused_by("Invalid or modified overview snapshot", error)
+        })?;
+        if record.schema_version != SNAPSHOT_SCHEMA_VERSION {
             return Err(invalid());
-        };
-        record
-            .get("runId")
-            .and_then(Value::as_str)
-            .filter(|value| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        }
+        if record.markdown_path.is_empty() {
+            return Err(invalid());
+        }
+        let markdown_path = record.markdown_path.clone();
+        let markdown_hash = record.markdown_hash.clone();
+        let source_commit = record.source_commit.clone();
+        let merge_base_commit = record.merge_base_commit.clone();
+        let source_hash = record.source_hash.clone();
+        let record = serde_json::to_value(record)
+            .map_err(|error| {
+                SnapshotError::invalid_state_caused_by(
+                    "Invalid or modified overview snapshot",
+                    error,
+                )
+            })?
+            .as_object()
+            .cloned()
             .ok_or_else(invalid)?;
-        let markdown_path = record
-            .get("markdownPath")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(invalid)?;
-        let markdown_hash = record
-            .get("markdownHash")
-            .and_then(Value::as_str)
-            .filter(|value| hash_shape(value))
-            .ok_or_else(invalid)?
-            .to_owned();
-        let source_commit = record
-            .get("sourceCommit")
-            .and_then(Value::as_str)
-            .filter(|value| commit(value))
-            .ok_or_else(invalid)?
-            .to_owned();
-        let merge_base_commit = record
-            .get("mergeBaseCommit")
-            .and_then(Value::as_str)
-            .filter(|value| commit(value))
-            .ok_or_else(invalid)?
-            .to_owned();
-        let source_hash = record
-            .get("sourceHash")
-            .and_then(Value::as_str)
-            .filter(|value| hash_shape(value))
-            .ok_or_else(invalid)?
-            .to_owned();
         Ok(Self {
             record,
             markdown_path,
@@ -500,6 +549,9 @@ pub(crate) fn frozen_snapshot_for_test(
     FrozenSnapshot::from_record(json!({
         "schemaVersion": 1,
         "runId": run_id,
+        "pullRequestUrl": "https://example.test/pr/1",
+        "target": {},
+        "createdUtc": "2026-01-01T00:00:00Z",
         "markdownPath": markdown_path,
         "markdownHash": markdown_hash,
         "sourceCommit": "a".repeat(40),
@@ -539,7 +591,7 @@ pub(crate) fn freeze_overview(
     let existing = snapshot_transaction
         .read_bytes()
         .map_err(|error| SnapshotError::io_caused_by(error.to_string(), error.into_std_error()))?;
-    let overview = decode_text_with_bom(&required_bytes(&source_path, clock)?);
+    let overview = decode_overview(&required_bytes(&source_path, clock)?)?;
     let source_hash = hash(overview.as_bytes());
     if let Some(bytes) = existing {
         let snapshot = parse_json(&bytes, true)?;
@@ -590,6 +642,16 @@ pub(crate) fn freeze_overview(
     FrozenSnapshot::from_record(snapshot)
 }
 
+/// Decodes authored overview bytes without replacing malformed UTF-8.
+fn decode_overview(bytes: &[u8]) -> Result<String, SnapshotError> {
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    str::from_utf8(bytes)
+        .map(ToOwned::to_owned)
+        .map_err(|error| {
+            SnapshotError::invalid_input_caused_by("Overview is not valid UTF-8", error)
+        })
+}
+
 /// Keeps the overview's internal line endings and Unicode in the frozen report.
 fn make_report(url: &str, source: &str, base: &str, overview: &str) -> String {
     format!(
@@ -601,20 +663,24 @@ fn make_report(url: &str, source: &str, base: &str, overview: &str) -> String {
 /// Establishes that the capture names the same concrete PR and inspected commits.
 pub(crate) fn validate_context(context: &Value) -> Result<ValidatedContext<'_>, SnapshotError> {
     let invalid = || SnapshotError::invalid_input("Invalid pull request capture");
-    if context.get("schemaVersion").and_then(Value::as_u64) != Some(4) {
+    let capture: CaptureContext = from_value(context.clone()).map_err(|error| {
+        SnapshotError::invalid_input_caused_by(
+            format!("Invalid pull request capture: {error}"),
+            error,
+        )
+    })?;
+    if capture.schema_version != CAPTURE_SCHEMA_VERSION {
         return Err(invalid());
     }
+    let target_value = context.get("target").ok_or_else(invalid)?;
     let url = context
         .get("pullRequestUrl")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    let target_value = context.get("target").ok_or_else(invalid)?;
-    let target: Target = from_value(target_value.clone()).map_err(|error| {
-        SnapshotError::invalid_input_caused_by(
-            format!("Invalid pull request target: {error}"),
-            error,
-        )
-    })?;
+    let target = capture.target;
+    if url != capture.pull_request_url {
+        return Err(invalid());
+    }
     let parsed = Target::pull_request(url, Some(target.platform)).map_err(|error| {
         SnapshotError::invalid_input_caused_by(
             format!("Invalid pull request URL: {error}"),
@@ -633,26 +699,26 @@ pub(crate) fn validate_context(context: &Value) -> Result<ValidatedContext<'_>, 
             != parsed.project.as_deref().map(str::to_lowercase)
         || target.collection_url.as_deref().map(str::to_lowercase)
             != parsed.collection_url.as_deref().map(str::to_lowercase)
-        || context.get("platform") != target_value.get("platform")
+        || capture.platform != target.platform
     {
         return Err(invalid());
     }
-    let pr = context.get("pullRequest").ok_or_else(invalid)?;
-    let pr_id = pr
-        .get("id")
-        .and_then(|id| id.as_u64().or_else(|| id.as_str()?.parse().ok()));
-    if pr_id != Some(u64::from(target.pull_request_id)) {
+    if capture.pull_request.id.number() != Some(u64::from(target.pull_request_id)) {
         return Err(invalid());
     }
-    let source = pr
-        .get("reviewedSourceCommit")
+    let source = context
+        .pointer("/pullRequest/reviewedSourceCommit")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    let base = pr
-        .get("reviewedMergeBaseCommit")
+    let base = context
+        .pointer("/pullRequest/reviewedMergeBaseCommit")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    if !commit(source) || !commit(base) {
+    if source != capture.pull_request.reviewed_source_commit
+        || base != capture.pull_request.reviewed_merge_base_commit
+        || source.trim().is_empty()
+        || base.trim().is_empty()
+    {
         return Err(SnapshotError::invalid_input(
             "Overview requires inspected source and merge-base commits",
         ));
@@ -674,53 +740,30 @@ fn validate_snapshot(
     clock: &dyn Clock,
 ) -> Result<FrozenSnapshot, SnapshotError> {
     let invalid = || SnapshotError::invalid_state("Invalid or modified overview snapshot");
-    if snapshot.get("schemaVersion").and_then(Value::as_u64) != Some(1)
-        || snapshot.get("pullRequestUrl").and_then(Value::as_str) != Some(url)
-        || snapshot.get("target") != Some(target)
-        || !snapshot
-            .get("sourceCommit")
-            .and_then(Value::as_str)
-            .is_some_and(commit)
-        || !snapshot
-            .get("mergeBaseCommit")
-            .and_then(Value::as_str)
-            .is_some_and(commit)
-        || !snapshot
-            .get("runId")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        || !snapshot
-            .get("createdUtc")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.parse::<jiff::Timestamp>().is_ok())
-        || !snapshot
-            .get("sourceHash")
-            .and_then(Value::as_str)
-            .is_some_and(hash_shape)
-        || !snapshot
-            .get("markdownHash")
-            .and_then(Value::as_str)
-            .is_some_and(hash_shape)
+    let record: OverviewSnapshotRecord = from_value(snapshot).map_err(|error| {
+        SnapshotError::invalid_state_caused_by("Invalid or modified overview snapshot", error)
+    })?;
+    if record.schema_version != SNAPSHOT_SCHEMA_VERSION
+        || record.pull_request_url != url
+        || record.target != *target
+        || record.markdown_path.is_empty()
     {
         return Err(invalid());
     }
-    let path = snapshot
-        .get("markdownPath")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(invalid)?;
-    let bytes = required_bytes(Path::new(path), clock)?;
-    if snapshot.get("markdownHash").and_then(Value::as_str) != Some(&hash(&bytes)) {
+    let bytes = required_bytes(Path::new(&record.markdown_path), clock)?;
+    if record.markdown_hash != hash(&bytes) {
         return Err(invalid());
     }
-    FrozenSnapshot::from_record(snapshot)
+    FrozenSnapshot::from_record(
+        serde_json::to_value(record).expect("A typed overview snapshot always serializes"),
+    )
 }
 
-/// Applies the same ordered heading, placeholder, and private-path gate as PowerShell.
+/// Rejects blank, placeholder, or private-path content before publication.
 fn validate_overview(text: &str, output: &Path, skill: &Path) -> Result<(), SnapshotError> {
-    validate_overview_structure(text).map_err(|error| {
-        SnapshotError::invalid_input_caused_by("Invalid overview structure", error.into_std_error())
-    })?;
+    if text.trim().is_empty() {
+        return Err(SnapshotError::invalid_input("Overview is empty"));
+    }
     // PowerShell's `-match` is case-insensitive by default.
     let placeholder =
         Regex::new(r"\{\{[A-Za-z_][A-Za-z_0-9]*\}\}").expect("Fixed placeholder expression");
@@ -748,72 +791,6 @@ fn validate_overview(text: &str, output: &Path, skill: &Path) -> Result<(), Snap
     Ok(())
 }
 
-/// Checks the section structure shared by preparation and publication.
-///
-/// # Errors
-///
-/// Rejects missing, duplicate, empty, or unordered required sections.
-#[doc(hidden)]
-pub fn validate_overview_structure(text: &str) -> Result<(), AppError> {
-    let required = [
-        "Mission",
-        "Substance",
-        "Design changes",
-        "Significant changes",
-        "Structure",
-        "Mechanism",
-        "Completeness assessment",
-        "Related history",
-        "Related work",
-    ];
-    let mut sections: Vec<(&str, bool)> = Vec::new();
-    let mut open: Option<String> = None;
-    for line in text.split(['\r', '\n']) {
-        if let Some((run, rest)) = fence_marker(line) {
-            if let Some(previous) = &open {
-                if run.as_bytes().first() == previous.as_bytes().first()
-                    && run.len() >= previous.len()
-                    && rest.trim().is_empty()
-                {
-                    open = None;
-                }
-            } else {
-                open = Some(run.to_owned());
-            }
-        } else if open.is_none()
-            && let Some(found) = line.strip_prefix("## ").filter(|name| !name.is_empty())
-        {
-            sections.push((found.trim_end(), false));
-            continue;
-        }
-        if let Some((_, has_content)) = sections.last_mut() {
-            *has_content |= !line.trim().is_empty();
-        }
-    }
-    let mut previous = None;
-    for name in required {
-        let matches: Vec<_> = sections
-            .iter()
-            .enumerate()
-            .filter(|(_, section)| section.0 == name)
-            .collect();
-        let [(position, (_, has_content))] = matches.as_slice() else {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Missing, empty, or unordered {name} section"),
-            ));
-        };
-        if previous.is_some_and(|index| *position <= index) || !has_content {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Missing, empty, or unordered {name} section"),
-            ));
-        }
-        previous = Some(*position);
-    }
-    Ok(())
-}
-
 /// Checks authored overview text using the publication validation rules.
 ///
 /// This internal-library entry point lets offline tooling exercise the same
@@ -824,7 +801,19 @@ pub fn overview_text_is_publishable(text: &str, output: &Path, skill: &Path) -> 
     validate_overview(text, output, skill).is_ok()
 }
 
-/// Recognizes Markdown fences with the same indentation and run rules as PowerShell.
+/// Enforces the only remaining structure requirement for offline callers.
+#[doc(hidden)]
+pub fn validate_overview_structure(text: &str) -> Result<(), AppError> {
+    if text.trim().is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Overview is empty",
+        ));
+    }
+    Ok(())
+}
+
+/// Recognizes Markdown fences for the comment splitter's balanced boundaries.
 fn fence_marker(line: &str) -> Option<(&str, &str)> {
     let indent = line.chars().take_while(|ch| ch.is_whitespace()).count();
     if indent > 3 {
@@ -877,14 +866,6 @@ fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Restricts stored hashes to canonical lowercase SHA-256 text.
-fn hash_shape(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Uses `DateTimeOffset`'s round-trip UTC representation for PowerShell readers.
 fn powershell_timestamp(clock: &dyn Clock) -> String {
     let instant = clock.now();
@@ -897,10 +878,6 @@ fn powershell_timestamp(clock: &dyn Clock) -> String {
 }
 
 /// Recognizes the full inspected Git object IDs required by publication.
-fn commit(value: &str) -> bool {
-    (40..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -911,9 +888,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        FrozenSnapshot, MAX_COMMENT_BYTES, MAX_PART_LABEL_BYTES, PR_COMMENT_SUFFIX, commit,
-        frozen_snapshot_for_test, hash, hash_shape, make_report, parse_json, split_at_boundaries,
-        split_comment_bodies, validate_context, validate_overview,
+        FrozenSnapshot, MAX_COMMENT_BYTES, MAX_PART_LABEL_BYTES, PR_COMMENT_SUFFIX,
+        decode_overview, frozen_snapshot_for_test, hash, make_report, parse_json,
+        split_at_boundaries, split_comment_bodies, validate_context, validate_overview,
     };
     use crate::OverviewInput;
 
@@ -961,41 +938,11 @@ mod tests {
     }
 
     #[test]
-    fn required_sections_are_ordered_unique_nonempty_and_outside_fences() {
+    fn overview_accepts_nonempty_author_content_without_prescribed_sections() {
         let output = Path::new("/private/output");
         let skill = Path::new("/private/skill");
-        let valid = overview();
-        validate_overview(&valid, output, skill).unwrap();
-        assert!(
-            validate_overview(
-                &valid.replace("## Mission", "```\n## Mission\n```"),
-                output,
-                skill
-            )
-            .is_err()
-        );
-        assert!(
-            validate_overview(
-                &valid.replace("## Mission", "## Mission\nText\n## Mission"),
-                output,
-                skill
-            )
-            .is_err()
-        );
-        assert!(
-            validate_overview(
-                &valid.replace("## Mission\nContent", "## Mission\n  "),
-                output,
-                skill
-            )
-            .is_err()
-        );
-        let swapped = valid
-            .replace("## Mission", "## TEMP")
-            .replace("## Substance", "## Mission")
-            .replace("## TEMP", "## Substance");
-        assert!(validate_overview(&swapped, output, skill).is_err());
-        validate_overview(&format!("{valid}\n~~~\n## Mission\n~~~"), output, skill).unwrap();
+        validate_overview("# Review overview\n\nSubstantive analysis.", output, skill).unwrap();
+        assert!(validate_overview(" \r\n\t", output, skill).is_err());
     }
 
     #[test]
@@ -1031,7 +978,7 @@ mod tests {
         for (pointer, value) in [
             ("/pullRequest/id", json!(43)),
             ("/target/pullRequestId", json!(43)),
-            ("/pullRequest/reviewedSourceCommit", json!("bad")),
+            ("/pullRequest/reviewedSourceCommit", json!(" ")),
             ("/pullRequest/reviewedMergeBaseCommit", json!("")),
             ("/schemaVersion", json!(1)),
             ("/platform", json!("azureDevOps")),
@@ -1134,6 +1081,16 @@ mod tests {
     }
 
     #[test]
+    fn authored_overview_rejects_invalid_utf8() {
+        let error = decode_overview(b"# Overview\n\xff").unwrap_err();
+        assert!(error.to_string().contains("Overview is not valid UTF-8"));
+        assert_eq!(
+            decode_overview(b"\xef\xbb\xbf# Overview\n").unwrap(),
+            "# Overview\n"
+        );
+    }
+
+    #[test]
     fn overview_debug_formatters_accept_large_nested_values() {
         let capture = json!({"pullRequestUrl": {"nested": ["large"]}});
         let input = OverviewInput {
@@ -1148,7 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_fences_hide_duplicate_headings_only_until_closed() {
+    fn arbitrary_fenced_content_remains_publishable() {
         let output = Path::new("/private/output");
         let skill = Path::new("/private/skill");
         for marker in ['`', '~'] {
@@ -1161,10 +1118,8 @@ mod tests {
                         overview()
                     );
                     validate_overview(&text, output, skill).unwrap();
-                    assert!(
-                        validate_overview(&format!("{text}\n## Mission\nContent"), output, skill)
-                            .is_err()
-                    );
+                    validate_overview(&format!("{text}\n## Mission\nContent"), output, skill)
+                        .unwrap();
                 }
             }
         }
@@ -1176,11 +1131,6 @@ mod tests {
             hash(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        assert!(hash_shape(&hash(b"")));
-        assert!(!hash_shape(&hash(b"").to_uppercase()));
-        assert!(commit(&"f".repeat(40)));
-        assert!(commit(&"A".repeat(64)));
-        assert!(!commit(&"f".repeat(39)));
     }
 
     #[test]

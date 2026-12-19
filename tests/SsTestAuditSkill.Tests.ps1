@@ -27,7 +27,6 @@ BeforeAll {
         )
         $documented = @{
             classification = 'Documented'
-            evidenceStatus = 'Confirmed'
             observedFact = 'The ordered values survive emit and parse.'
             rationale = 'The public serialization contract states this round trip.'
             citationHandles = @('E0123456789ab-1')
@@ -36,7 +35,6 @@ BeforeAll {
         }
         $incidental = @{
             classification = 'Incidental'
-            evidenceStatus = 'Confirmed'
             observedFact = 'The emitted spelling is the asserted spelling.'
             rationale = 'The contract permits another parseable spelling.'
             citationHandles = @('E0123456789ab-2')
@@ -46,8 +44,6 @@ BeforeAll {
             observationStrength = 'exact'
         }
         $submission = @{
-            schemaVersion = 4
-            batchFingerprint = '1' * 64
             rows = @(
                 @{
                     assertionId = 'A000001'; actualOutcome = 'The ordered values round trip.'

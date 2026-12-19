@@ -9,7 +9,7 @@ state, or independently resolve a source. Stop and report a blocker if
 
 A Phase 2A `filter` assignment owns one claimed file group and compares it with
 the full snapshotted focus-area catalog. Apply every chapter, applicability
-alternative, `effectiveScope`, `pathScope`, origin, and uncertainty. Read the
+alternative, `effectiveScope`, `necessaryPathScope`, origin, and uncertainty. Read the
 full snapshotted focus-area file when the catalog or embedded metadata is
 inconclusive. Do not prune from a heading, filename, or truncated summary.
 
@@ -254,7 +254,7 @@ Example finding with illustrative content and multiline Markdown:
   "impactedLocations": [
     { "path": "src/retry.rs", "startLine": 40, "endLine": 48 }
   ],
-  "anchor": { "kind": "line", "path": "src/retry.rs", "startLine": 42 }
+  "anchor": { "path": "src/retry.rs", "startLine": 42 }
 }
 ```
 

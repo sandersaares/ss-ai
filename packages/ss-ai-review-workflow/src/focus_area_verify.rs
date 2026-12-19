@@ -194,7 +194,6 @@ pub(crate) enum SemanticDefectType {
 pub(crate) enum AffectedApplicabilityField {
     EffectiveScope,
     NecessaryPathScope,
-    PathScope,
     Declarations,
     Origins,
     Uncertainties,
@@ -216,10 +215,6 @@ struct VerificationInput {
     /// Chapter observations in the worker's current inspection batch.
     #[serde(default)]
     chapters: Vec<ChapterVerificationInput>,
-    /// Whole-map digest observed by the verifier before clean finalization.
-    map_sha256: Option<String>,
-    /// Rendered-output digest observed by the verifier before clean finalization.
-    outputs_sha256: Option<String>,
     /// Optional whole-map finalization request.
     verdict: Option<VerificationVerdict>,
     /// Optional complete list of known semantic omissions.
@@ -237,7 +232,6 @@ struct VerificationInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChapterVerificationInput {
     chapter_id: String,
-    observed_digest: String,
     verdict: ChapterVerdict,
     defects: Vec<SemanticDefect>,
     adjudication: Option<VerdictAdjudication>,
@@ -1392,24 +1386,6 @@ fn record_verification(
                 format!("Duplicate chapterId '{}'", chapter.chapter_id),
             ));
         }
-        let current_digest = loaded
-            .chapter_digests
-            .get(&chapter.chapter_id)
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    format!("Unknown chapterId '{}'", chapter.chapter_id),
-                )
-            })?;
-        if chapter.observed_digest != *current_digest {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::StaleGeneration,
-                format!(
-                    "Observed digest is stale for chapter '{}'",
-                    chapter.chapter_id
-                ),
-            ));
-        }
     }
     let mut records: BTreeMap<_, _> = if let Some(existing) = existing {
         if existing.schema_version != 2 {
@@ -1446,12 +1422,17 @@ fn record_verification(
     }
     for chapter in input.chapters {
         validate_verification_input(&chapter)?;
-        let key = (chapter.chapter_id.clone(), chapter.observed_digest.clone());
+        let current_digest = loaded
+            .chapter_digests
+            .get(&chapter.chapter_id)
+            .expect("chapter identifiers were checked above")
+            .clone();
+        let key = (chapter.chapter_id.clone(), current_digest.clone());
         let record = records
             .entry(key)
             .or_insert_with(|| ChapterVerificationRecord {
                 chapter_id: chapter.chapter_id.clone(),
-                observed_digest: chapter.observed_digest.clone(),
+                observed_digest: current_digest,
                 observations: Vec::new(),
             });
         append_observation(record, chapter)?;
@@ -1544,33 +1525,11 @@ fn record_verification(
             "Explicit final verdict must be clean or needsRepair",
         ));
     }
-    if input
-        .outputs_sha256
-        .as_deref()
-        .is_some_and(|observed| outputs_sha256 != Some(observed))
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Scope verification outputsSha256 must match the inspected rendered outputs",
-        ));
-    }
     if input.verdict == Some(VerificationVerdict::Clean) {
-        if input.map_sha256.as_deref() != Some(loaded.map_sha256.as_str()) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Clean scope verification mapSha256 must match the inspected map",
-            ));
-        }
         if outputs_sha256.is_none() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
                 "Rendered focus-area outputs are missing",
-            ));
-        }
-        if input.outputs_sha256.as_deref() != outputs_sha256 {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Clean scope verification outputsSha256 must match the inspected rendered outputs",
             ));
         }
         if !outputs_match {

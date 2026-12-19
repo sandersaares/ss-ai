@@ -7,9 +7,10 @@ use serde_json::Value;
 use ss_ai_runtime::fail;
 
 use crate::model::{
-    AssertionSite, Batch, CLASSIFICATION_SCHEMA_VERSION, Citation, Classification,
-    ClassificationBatch, ClassificationKind, ClassificationLabel, CompactClassificationLabel,
-    CompactSubmission, CompactSubmissionRow, ContractProfile, IndexEntry, JudgmentBasis,
+    AssertionSite, Batch, CLASSIFICATION_SCHEMA_VERSION, CandidateDisposition, Citation,
+    Classification, ClassificationBatch, ClassificationKind, ClassificationLabel,
+    CompactClassificationLabel, CompactSubmission, CompactSubmissionRow, ContractProfile,
+    EvidenceStatus, IndexEntry, JudgmentBasis,
 };
 use crate::state::{LoadedState, citation_authority, evidence_index, require_audit_version};
 
@@ -151,6 +152,16 @@ fn resolve_submission_row(
     }
 }
 
+/// Derives the evidence certainty dictated by the semantic classification.
+fn evidence_status(classification: ClassificationKind) -> EvidenceStatus {
+    match classification {
+        ClassificationKind::Implicit => EvidenceStatus::Ambiguous,
+        ClassificationKind::Documented
+        | ClassificationKind::Incidental
+        | ClassificationKind::IntentionalIncidental => EvidenceStatus::Confirmed,
+    }
+}
+
 /// Requires the semantic fields to be supplied directly rather than inherited.
 fn resolve_explicit_row(
     row: CompactSubmissionRow,
@@ -159,13 +170,6 @@ fn resolve_explicit_row(
     index: &[IndexEntry],
     profile: Option<&ContractProfile>,
 ) -> Result<Classification, AppError> {
-    if row.equivalence_confirmed.is_some() {
-        return Err(submission_error(
-            &row.assertion_id,
-            "equivalenceConfirmed",
-            "The field applies only when reuseFrom is present",
-        ));
-    }
     let calling_test_ids = resolve_calling_test_ids(
         row.calling_test_ids,
         assertion,
@@ -202,7 +206,9 @@ fn resolve_explicit_row(
         review_reason: row.review_reason,
         clarification_group: row.clarification_group,
         candidate_role: row.candidate_role,
-        candidate_disposition: row.candidate_disposition,
+        candidate_disposition: row
+            .candidate_role
+            .map(|_| CandidateDisposition::Included),
     })
 }
 
@@ -216,13 +222,6 @@ fn resolve_reuse_row(
     index: &[IndexEntry],
     profile: Option<&ContractProfile>,
 ) -> Result<Classification, AppError> {
-    if row.equivalence_confirmed != Some(true) {
-        return Err(submission_error(
-            &row.assertion_id,
-            "equivalenceConfirmed",
-            format!("Reuse from '{reuse_from}' requires explicit true confirmation"),
-        ));
-    }
     for (field, present) in [("actualOutcome", row.actual_outcome.is_some())] {
         if present {
             return Err(submission_error(
@@ -296,7 +295,7 @@ fn resolve_reuse_row(
             .clarification_group
             .or_else(|| source.clarification_group.clone()),
         candidate_role: row.candidate_role,
-        candidate_disposition: row.candidate_disposition,
+        candidate_disposition: row.candidate_role.map(|_| CandidateDisposition::Included),
     })
 }
 
@@ -345,11 +344,7 @@ fn resolve_explicit_label(
     };
     Ok(ClassificationLabel {
         kind: label.classification,
-        evidence_status: required_row_value(
-            label.evidence_status,
-            assertion_id,
-            &format!("{field}.evidenceStatus"),
-        )?,
+        evidence_status: evidence_status(label.classification),
         observed_fact: required_row_value(
             label.observed_fact,
             assertion_id,
@@ -437,7 +432,6 @@ fn resolve_reuse_labels(
                 ));
             }
             for (field, present) in [
-                ("evidenceStatus", replacement.evidence_status.is_some()),
                 ("rationale", replacement.rationale.is_some()),
                 ("incidentalReason", replacement.incidental_reason.is_some()),
                 ("decisiveClause", replacement.decisive_clause.is_some()),

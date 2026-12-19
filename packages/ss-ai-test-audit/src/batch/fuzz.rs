@@ -288,14 +288,12 @@ fn fuzz_classification_transitions_against_a_map() {
                     continue;
                 }
                 let submission = from_value(json!({
-                    "schemaVersion": CLASSIFICATION_SCHEMA_VERSION, "batchFingerprint": "unused in canonical transition",
                     "rows": export.assertions.iter().map(|site| json!({
                         "assertionId": site.assertion.id,
                         "actualOutcome": "expected value",
                         "judgmentBasis": "predicateEvidence",
                         "labels": [{
                             "classification": "Implicit",
-                            "evidenceStatus": "Ambiguous",
                             "observedFact": "The public operation shape suggests this behavior",
                             "rationale": "The public name suggests this behavior",
                             "citationHandles": [],

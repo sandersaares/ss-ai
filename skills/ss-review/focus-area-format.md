@@ -12,14 +12,17 @@ review session receives those artifacts only after successful publication.
 
 ## Document
 
-Every map has `schemaVersion: 2`, `categories`, and `chapters`. All properties
-shown in the schema are required; unknown properties are rejected. Arrays remain
+Every worker map draft has `categories` and `chapters`; native assembly stamps
+persisted `schemaVersion: 3`. All properties shown in the draft schema are
+required when applicable; unknown properties are rejected. Arrays remain
 arrays even when empty or containing one item. Use `[]` for absent declarations,
 reference origins, or uncertainty; do not omit these fields or use `null`.
 
 Categories contain a unique `id` and a nonblank, single-line `title`. Identifiers
 use lowercase letters, digits, and separating hyphens. A chapter has a unique
-`id`, one existing `categoryId`, a `content` span, and nonempty `applicability`.
+`id`, one existing `categoryId`, and nonempty `applicability`. Omit `content`
+when the skeleton chapter is unchanged; provide it when `boundaryAdjustment`
+claims a corrected range.
 `sources` may be omitted or `null` only for an unchanged direct file because
 native validation derives the canonical `instruction-set-source` span. Assign
 chapter IDs before dispatch so workers cannot rename or
@@ -116,20 +119,15 @@ rule governs the target artifact or activity named by its scope; a related file
 consulted only as evidence does not itself acquire that rule unless the
 declarations say so. Set `necessaryPathScope` whenever path globs are a
 conservative necessary condition, even if semantic conditions also apply.
-Set optional `pathScope` to null whenever cross-file
-applicability, reviewer role, semantic exceptions, mixed path-and-role scope, or
-uncertainty contributes to the complete alternative. A non-null `pathScope` is
-valid only when explicit paths alone express the entire applicability
-alternative, and then `necessaryPathScope` must be identical. An absent value
-also requires review.
-Only a complete effective scope expressible solely as path alternatives may use
+Semantic conditions and uncertainty remain in free-form `effectiveScope`.
+Only a conservative necessary path condition belongs in `necessaryPathScope`:
 `{ "base": ".", "include": ["**/*.ps1", "**/*.psm1"] }`. The base is the
 repository root (`.`) or an explicit repository-relative governing directory.
 Use slash-separated paths, literal segments, `*` and `?` within a segment, and
 `**` as a complete segment for any directory depth. Expand simple alternatives
 into separate patterns; do not use negation, braces, character classes, or
-traversal segments. Non-path exceptions or cross-file applicability require null,
-not an approximation based on a filename or category title.
+traversal segments. Non-path exceptions or cross-file applicability remain semantic context, not
+an approximation based on a filename or category title.
 
 Native preparation inherits verified structural file-wide preambles
 automatically; they do not belong in `declarations`. Describe the authored-artifact applicability in
@@ -146,7 +144,7 @@ review work, but cannot exclude a possible case-sensitive match.
 The assembler embeds a versioned, content-digest-bound map in each focus-area
 Markdown file. Cache storage preserves it with the guidance. The precursor
 semantic-filter pass reads the complete applicability catalog, including every
-alternative's `effectiveScope`, `necessaryPathScope`, `pathScope`, `origins`, and `uncertainties`,
+alternative's `effectiveScope`, `necessaryPathScope`, `origins`, and `uncertainties`,
 against each file group. Path criteria can make a group decision decisive
 without reading reviewed file contents, but they are inputs to semantic judgment
 rather than a complete deterministic predispatch glob filter. The full
@@ -168,7 +166,6 @@ frontmatter at lines 1-3 and inherited scope at line 4:
 
 ```json
 {
-  "schemaVersion": 2,
   "categories": [{ "id": "script-contracts", "title": "Script contracts" }],
   "chapters": [{
     "id": "named-arguments",
@@ -191,7 +188,6 @@ frontmatter at lines 1-3 and inherited scope at line 4:
         "base": ".",
         "include": ["**/*.ps1", "**/*.psm1"]
       },
-      "pathScope": null,
       "declarations": [],
       "origins": [],
       "uncertainties": []

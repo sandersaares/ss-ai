@@ -13,7 +13,6 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_workflow::findings;
-use ss_ai_review_workflow::overview_validation;
 use ss_ai_review_workflow::workflow_plan;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, classification, fail};
 use tempfile::{Builder, TempDir};
@@ -166,24 +165,6 @@ fn malformed_artifact_identifies_json_failure() {
     assert_invalid(&error, &["broken.json", "Invalid JSON"]);
 }
 
-/// Preparation propagates the supplied validator's classification and cause.
-#[test]
-fn overview_validation_retains_injected_error() {
-    let workspace = Workspace::new("overview-cause");
-    let path = workspace.path("overview.md");
-    fs::write(&path, "# Content overview\n").unwrap();
-    let validator = |_: &str| {
-        Err(ss_ai_runtime::caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid structure",
-            std::io::Error::other("validator cause"),
-        )
-        .into())
-    };
-    let error = overview_validation::validate(&path, None, &validator, &FixedClock).unwrap_err();
-    assert_invalid(&error, &["Invalid structure", "validator cause"]);
-}
-
 /// Merge diagnostics identify unknown sources and each kind of uncovered location.
 #[test]
 fn merge_diagnostics_identify_unknown_sources_and_lost_locations() {
@@ -300,19 +281,19 @@ fn complete_merge_adjudication_reports_all_outcomes() {
         "merged-a.json",
         &json!({"title":"Merged A","description":"Details","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            "anchor":{"path":"src/shared.rs"}}),
     );
     workspace.write(
         "merged-b.json",
         &json!({"title":"Merged B","description":"Details","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            "anchor":{"path":"src/shared.rs"}}),
     );
     workspace.write(
         "merged-c.json",
         &json!({"title":"Merged C","description":"Details","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            "anchor":{"path":"src/shared.rs"}}),
     );
     let candidates = workspace.write(
         "candidates.json",
@@ -452,7 +433,7 @@ fn invalid_merge_adjudication_rejects_cross_cluster_and_conflicting_claims() {
         "merged.json",
         &json!({"title":"Merged","description":"Details","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            "anchor":{"path":"src/shared.rs"}}),
     );
     let output = workspace.path("consolidated.json");
     let original = b"existing output";
@@ -553,7 +534,7 @@ fn overlapping_keep_separate_clusters_reject_multi_finding_merges_in_any_order()
         "merged.json",
         &json!({"title":"Merged","description":"Details","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            "anchor":{"path":"src/shared.rs"}}),
     );
     let candidates = workspace.write(
         "candidates.json",
@@ -600,7 +581,7 @@ fn overlapping_keep_separate_clusters_allow_a_single_shared_merge_member() {
         "merged.json",
         &json!({"title":"Merged","description":"Details","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            "anchor":{"path":"src/shared.rs"}}),
     );
     let candidates = workspace.write(
         "candidates.json",
@@ -645,7 +626,7 @@ fn multi_cluster_merges_reject_single_source_support_and_disconnected_sources() 
         "merged.json",
         &json!({"title":"Merged","description":"Details","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            "anchor":{"path":"src/shared.rs"}}),
     );
     let candidates = workspace.write(
         "candidates.json",
@@ -757,7 +738,7 @@ fn connected_overlapping_and_split_cluster_merges_remain_supported() {
                 path,
                 &json!({"title":"Merged","description":"Details","reasoning":"Why",
                     "consequence":"Impact","recommendedAction":"Fix",
-                    "anchor":{"kind":"file","path":"src/shared.rs"}}),
+                    "anchor":{"path":"src/shared.rs"}}),
             );
         }
         let candidates = workspace.write(
@@ -858,7 +839,7 @@ fn incomplete_bridge_can_be_reconciled_in_a_fresh_plan() {
         "merged.json",
         &json!({"title":"Merged","description":"Details","reasoning":"Why",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"src/shared.rs"}}),
+            "anchor":{"path":"src/shared.rs"}}),
     );
     let candidates = workspace.write(
         "candidates.json",

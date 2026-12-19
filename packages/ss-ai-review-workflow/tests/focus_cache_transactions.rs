@@ -563,7 +563,7 @@ fn prepare_generation(
 /// Writes the clean semantic receipt required by production publication.
 fn write_scope_verification(
     generation: &focus_area_generation::Generation,
-    assembled: &serde_json::Value,
+    _assembled: &serde_json::Value,
     clock: &dyn Clock,
 ) {
     let preparation = Path::new(&generation.session_state);
@@ -589,7 +589,6 @@ fn write_scope_verification(
         .map(|chapter| {
             serde_json::json!({
                 "chapterId": chapter["id"],
-                "observedDigest": chapter["chapterDigest"],
                 "verdict": "verified",
                 "defects": [],
                 "adjudication": null
@@ -602,8 +601,6 @@ fn write_scope_verification(
             serde_json::to_vec(&serde_json::json!({
                 "chapters": chapters,
                 "verdict": "clean",
-                "mapSha256": assembled["mapSha256"],
-                "outputsSha256": assembled["outputsSha256"],
                 "omissions": [],
                 "summary": "Generated scope and provenance match the retained sources.",
                 "emptyMapConfirmed": chapters.is_empty()
@@ -667,7 +664,7 @@ fn prepare_generation_with_degraded_expansion(
     focus_area_expansion::update(staged, Operation::Finalize, clock).unwrap();
     let span = |root| serde_json::json!({"root": root, "path": "external/test/rules.md", "startLine": 1, "endLine": 1});
     let map = serde_json::json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "categories": [{"id": "all", "title": "All"}],
         "chapters": [{
             "id": "rule", "categoryId": "all",
@@ -1160,7 +1157,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
         "origins":[],"declarations":[],"uncertainties":[]
     });
     let map = serde_json::json!({
-        "schemaVersion":2,"categories":[{"id":"all","title":"All"}],
+        "schemaVersion":3,"categories":[{"id":"all","title":"All"}],
         "chapters":[{"id":"skill","categoryId":"all",
             "content":skill_span("instruction-set-raw"),
             "sources":[skill_span("instruction-set-source")],
@@ -1173,7 +1170,7 @@ fn assert_source_cache_origin(use_alias: bool, external: bool) {
             "content":span("instruction-set-raw","linked.md"),
             "sources":[span("instruction-set-raw","linked.md")],
             "applicability":[{"effectiveScope":"all","origins":[uri],
-                "declarations":[],"uncertainties":[],"pathScope":null}]}]
+                "declarations":[],"uncertainties":[]}]}]
     });
     let map_path = staged.join("focus-area-map.json");
     focus_area_map::update(
@@ -1587,7 +1584,7 @@ fn cache_manifest_orders_input_records_by_ordinal_path() {
         })
         .collect();
     let map = json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "categories": categories,
         "chapters": chapters
     });

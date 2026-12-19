@@ -180,7 +180,6 @@ fn classification_preparation_and_commit_wait_for_controlled_locks() {
     fs::write(
         &draft,
         to_vec(&json!({
-            "schemaVersion":1,
             "decisions":[{"findingId":"F-1","decision":"needs-audit","reason":"Review required"}]
         }))
         .unwrap(),
@@ -976,26 +975,20 @@ fn write_single_shard_plan(
     decision: &Value,
     clock: &dyn Clock,
 ) {
-    let draft = workspace.path("draft.json");
+    let mut decision = decision.clone();
+    if let Some(object) = decision.as_object_mut() {
+        object.remove("feedback");
+    }
     fs::write(
-        &draft,
+        &prepared.staging,
         to_vec(&json!({
-            "schemaVersion":1,
             "decisions":[decision]
         }))
         .unwrap(),
     )
     .unwrap();
-    workflow_plan::write_from_draft(
-        workflow_plan::PlanKind::Decisions,
-        &prepared.staging,
-        &draft,
-        Some(&prepared.manifest),
-        Some("shard-001"),
-        false,
-        clock,
-    )
-    .unwrap();
+    let _ = clock;
+    let _ = workspace;
 }
 
 #[test]
@@ -1106,7 +1099,6 @@ fn shard_commit_rejects_history_wide_conflicts() {
         fs::write(
             &prepared.decisions,
             to_vec(&json!({
-                "schemaVersion":1,
                 "decisions":[
                     {
                         "findingId":"F-1",
@@ -1246,7 +1238,6 @@ fn classification_shards_share_poll_eligibility_and_commit_replays() {
     fs::write(
         &draft,
         to_vec(&json!({
-            "schemaVersion":1,
             "decisions":[
                 {"findingId":"F-3","decision":"auto-approved","reason":"Matched policy"}
             ]
@@ -1381,7 +1372,6 @@ fn partial_shard_commit_retires_only_after_durable_subset_publication() {
     fs::write(
         &draft,
         to_vec(&json!({
-            "schemaVersion":1,
             "decisions":[{
                 "findingId":"F-1",
                 "decision":"auto-approved",

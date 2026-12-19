@@ -14,7 +14,7 @@ assigned existing-state content is eligible and no diff exists.
 
 Compare the assigned group against every focus area in the full catalog. Every
 chapter and every alternative applicability context matters, including
-`effectiveScope`, `pathScope`, `origins`, and `uncertainties`. Read the full
+`effectiveScope`, `necessaryPathScope`, `origins`, and `uncertainties`. Read the full
 snapshotted focus-area Markdown when the catalog is inconclusive or lacks an
 embedded applicability map. Retain plausible matches; exclude a focus area only
 when it is clearly unlikely to apply to every member of the group across every

@@ -1,7 +1,8 @@
 # Audit records
 
-Paths in this guide are relative to the skill root. Audit and merge-approval
-envelopes use `schemaVersion: 1`.
+Paths in this guide are relative to the skill root. Persisted audit and
+merge-approval records use `schemaVersion: 1`; transient classification shard
+decisions omit it.
 
 Preserve each verbatim feedback fragment in a text file, then use
 `pwsh-calls/record-audit-feedback.md`. The tool appends an `auditFeedback` record
@@ -52,12 +53,13 @@ finding identifiers, and disjoint `classificationShard` records. Each shard
 binds a payload digest, serialized byte size, maximum line size, and exact
 input and staging paths. A complete manifest has no shards. An
 `classificationShardInput` is a pretty-printed envelope containing
-`schemaVersion`, `shardId`, `findingIds`, and the complete corresponding
-finding objects.
+`shardId`, `findingIds`, and the complete corresponding
+finding objects plus the deterministic manifest fields.
 
-Workers write decisions plans to the manifest's
+Workers write `{ "decisions": [...] }` plans to the manifest's
 `stagingDecisionPath` through shard-aware `plan-write`. They never write the
-decision journal. A shard-aware `plan-write` accepts only policy classifications
+decision journal. Transient shard decisions omit `schemaVersion` and feedback.
+A shard-aware `plan-write` accepts only policy classifications
 with non-empty trimmed reasons. Exact coverage is required unless the
 coordinator explicitly permits a nonempty partial subset for a confirmed
 stopped worker.

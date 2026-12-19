@@ -183,7 +183,7 @@ impl BatchFixture {
                     "disposition":"reviewed","scope":"","reason":""})
             })
             .collect();
-        json!({"schemaVersion":3,"groupId":group,
+        json!({"groupId":group,
             "assessments":assessments,"findingIds":[],"pendingFindings":[]})
     }
 
@@ -232,7 +232,6 @@ impl BatchFixture {
                 })
                 .collect();
             let batch = json!({
-                "schemaVersion":3,
                 "groupId":group_id,
                 "assessments":assessments,
                 "findingIds":[],
@@ -285,6 +284,16 @@ impl BatchFixture {
         record.insert("id".to_owned(), json!(id));
         record.insert("sourceFindingIds".to_owned(), json!([]));
         record.insert("origin".to_owned(), json!("reviewer"));
+        let anchor = record
+            .get_mut("anchor")
+            .and_then(Value::as_object_mut)
+            .expect("finding fixtures have an anchor");
+        let kind = if anchor.contains_key("startLine") {
+            "line"
+        } else {
+            "file"
+        };
+        anchor.insert("kind".to_owned(), json!(kind));
         artifact["findings"].as_array_mut().unwrap().push(finding);
         fs::write(&self.artifact, serde_json::to_vec(&artifact).unwrap()).unwrap();
         id
@@ -620,9 +629,9 @@ fn batched_completion_claims_live_work_and_replays_transitions() {
     let fixture = BatchFixture::new("claim-next-prose");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let mut finding_batch = fixture.batch("rename", &[0, 1]);
-    finding_batch["pendingFindings"] = json!([{"assessment":"Original evidence"}]);
+    finding_batch["pendingFindings"] = json!(["Original evidence"]);
     fixture.complete(&finding_batch).unwrap();
-    finding_batch["pendingFindings"][0]["assessment"] = json!("Conflicting evidence");
+    finding_batch["pendingFindings"][0] = json!("Conflicting evidence");
     assert!(
         review_work::complete_batch_with_options(
             &fixture.queue,
@@ -714,8 +723,7 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
     let fixture = BatchFixture::new("writeup-crash");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["pendingFindings"] =
-        json!([{"assessment":"First finding"}, {"assessment":"Second finding"}]);
+    batch["pendingFindings"] = json!(["First finding", "Second finding"]);
     let committed = fixture.complete(&batch).unwrap();
     assert_eq!(
         committed["writeupIds"],
@@ -750,7 +758,7 @@ fn writeup_materialization_recovers_artifact_first_crashes_and_rejects_conflicts
         serde_json::to_vec(&json!({
             "title":"Problem","description":"Description","reasoning":"Evidence",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"old.rs"}
+            "anchor":{"path":"old.rs"}
         }))
         .unwrap(),
     )
@@ -848,7 +856,7 @@ fn writeup_diagnostics_beside_draft_are_rejected_before_materialization() {
     let fixture = BatchFixture::new("writeup-invalid-diagnostics-path");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
+    batch["pendingFindings"] = json!(["Finding"]);
     fixture.complete(&batch).unwrap();
     fixture.finish_detection();
     let finding = fixture.workspace.path("finding.json");
@@ -857,7 +865,7 @@ fn writeup_diagnostics_beside_draft_are_rejected_before_materialization() {
         serde_json::to_vec(&json!({
             "title":"Problem","description":"Description","reasoning":"Evidence",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"old.rs"}
+            "anchor":{"path":"old.rs"}
         }))
         .unwrap(),
     )
@@ -886,8 +894,7 @@ fn concurrent_distinct_writeups_preserve_both_materializations() {
     let fixture = BatchFixture::new("concurrent-distinct-writeups");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["pendingFindings"] =
-        json!([{"assessment":"First finding"}, {"assessment":"Second finding"}]);
+    batch["pendingFindings"] = json!(["First finding", "Second finding"]);
     fixture.complete(&batch).unwrap();
     fixture.finish_detection();
     let finding = fixture.workspace.put(
@@ -895,7 +902,7 @@ fn concurrent_distinct_writeups_preserve_both_materializations() {
         &json!({
             "title":"Problem","description":"Description","reasoning":"Evidence",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"old.rs"}
+            "anchor":{"path":"old.rs"}
         }),
     );
 
@@ -935,7 +942,7 @@ fn concurrent_duplicate_writeup_retries_are_idempotent() {
     let fixture = BatchFixture::new("concurrent-duplicate-writeup");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["pendingFindings"] = json!([{"assessment":"One finding"}]);
+    batch["pendingFindings"] = json!(["One finding"]);
     fixture.complete(&batch).unwrap();
     fixture.finish_detection();
     let finding = fixture.workspace.put(
@@ -943,7 +950,7 @@ fn concurrent_duplicate_writeup_retries_are_idempotent() {
         &json!({
             "title":"Problem","description":"Description","reasoning":"Evidence",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"old.rs"}
+            "anchor":{"path":"old.rs"}
         }),
     );
 
@@ -973,7 +980,7 @@ fn writeup_replay_hashes_canonical_finding_keys() {
     let fixture = BatchFixture::new("canonical-replay");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
+    batch["pendingFindings"] = json!(["Finding"]);
     fixture.complete(&batch).unwrap();
     fixture.finish_detection();
     let finding = fixture.workspace.put(
@@ -984,7 +991,7 @@ fn writeup_replay_hashes_canonical_finding_keys() {
             "reasoning":"Evidence",
             "consequence":"Impact",
             "recommendedAction":"Fix",
-            "anchor":{"kind":"line","path":"old.rs","startLine":7}
+            "anchor":{"path":"old.rs","startLine":7}
         }),
     );
     let finding_id = findings::add_writeup(
@@ -1001,7 +1008,7 @@ fn writeup_replay_hashes_canonical_finding_keys() {
     let reordered = fixture.workspace.path("reordered.json");
     fs::write(
         &reordered,
-        br#"{"recommendedAction":"Fix","consequence":"Impact","reasoning":"Evidence","description":"Description","title":"Problem","anchor":{"startLine":7,"path":"old.rs","kind":"line"}}"#,
+        br#"{"recommendedAction":"Fix","consequence":"Impact","reasoning":"Evidence","description":"Description","title":"Problem","anchor":{"startLine":7,"path":"old.rs"}}"#,
     )
     .unwrap();
     assert_eq!(
@@ -1025,7 +1032,7 @@ fn writeup_materialization_rejects_cross_reviewer_artifacts_without_changes() {
     let fixture = BatchFixture::new("cross-reviewer");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["pendingFindings"] = json!([{"assessment":"Finding"}]);
+    batch["pendingFindings"] = json!(["Finding"]);
     fixture.complete(&batch).unwrap();
     fixture.finish_detection();
     let other = fixture.workspace.path("other-artifact.json");
@@ -1035,7 +1042,7 @@ fn writeup_materialization_rejects_cross_reviewer_artifacts_without_changes() {
         &json!({
             "title":"Problem","description":"Description","reasoning":"Evidence",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"old.rs"}
+            "anchor":{"path":"old.rs"}
         }),
     );
     let artifact_before = fs::read(&other).unwrap();
@@ -1063,7 +1070,7 @@ fn strict_writeup_gate_rejects_missing_duplicate_and_unmaterialized_entries() {
         let fixture = BatchFixture::new(damage);
         review_work::next(&fixture.queue, &FixedClock).unwrap();
         let mut batch = fixture.batch("rename", &[0, 1]);
-        batch["pendingFindings"] = json!([{"assessment":"First"}, {"assessment":"Second"}]);
+        batch["pendingFindings"] = json!(["First", "Second"]);
         fixture.complete(&batch).unwrap();
         fixture.finish_detection();
         let finding = fixture.workspace.put(
@@ -1071,7 +1078,7 @@ fn strict_writeup_gate_rejects_missing_duplicate_and_unmaterialized_entries() {
             &json!({
                 "title":"Problem","description":"Description","reasoning":"Evidence",
                 "consequence":"Impact","recommendedAction":"Fix",
-                "anchor":{"kind":"file","path":"old.rs"}
+                "anchor":{"path":"old.rs"}
             }),
         );
         findings::add_writeup(
@@ -1187,7 +1194,7 @@ fn enqueue_writeup_preserves_detection_for_repair_and_clarification() {
         &json!({
             "title":"Problem","description":"Description","reasoning":"Evidence",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"old.rs"}
+            "anchor":{"path":"old.rs"}
         }),
     );
     findings::add_writeup(
@@ -1219,7 +1226,7 @@ fn clarification_recovers_an_artifact_first_writeup_receipt() {
     let fixture = BatchFixture::new("clarification-artifact-first");
     review_work::next(&fixture.queue, &FixedClock).unwrap();
     let mut batch = fixture.batch("rename", &[0, 1]);
-    batch["pendingFindings"] = json!([{"assessment":"Original"}]);
+    batch["pendingFindings"] = json!(["Original"]);
     fixture.complete(&batch).unwrap();
     fixture.finish_detection();
     let finding = fixture.workspace.put(
@@ -1227,7 +1234,7 @@ fn clarification_recovers_an_artifact_first_writeup_receipt() {
         &json!({
             "title":"Problem","description":"Description","reasoning":"Evidence",
             "consequence":"Impact","recommendedAction":"Fix",
-            "anchor":{"kind":"file","path":"old.rs"}
+            "anchor":{"path":"old.rs"}
         }),
     );
     findings::add_writeup(
@@ -1409,7 +1416,7 @@ fn withdrawal_receipts_survive_before_and_after_completion() {
             &json!({
                 "title":"Problem","description":"Description","reasoning":"Evidence",
                 "consequence":"Impact","recommendedAction":"Fix",
-                "anchor":{"kind":"file","path":"old.rs"}
+                "anchor":{"path":"old.rs"}
             }),
         );
         let content: Value = serde_json::from_slice(&fs::read(&finding).unwrap()).unwrap();
@@ -1487,7 +1494,7 @@ fn area(workspace: &Workspace, contexts: &[Value]) -> PathBuf {
     let content = "Rules\n";
     let digest = format!("{:X}", Sha256::digest(content.as_bytes()));
     let metadata = json!({"schemaVersion":2,"contentSha256":digest,"map":{
-        "schemaVersion":2,"categories":[{"id":"all","title":"All"}],"chapters":chapters}});
+        "schemaVersion":3,"categories":[{"id":"all","title":"All"}],"chapters":chapters}});
     let encoded = STANDARD.encode(serde_json::to_vec(&metadata).unwrap());
     fs::write(
         focus.join("area.md"),
@@ -1504,7 +1511,7 @@ fn context(scope: &Value) -> Value {
         "origins":[],"uncertainties":[]});
     if !scope.is_null() {
         value["necessaryPathScope"] = scope.clone();
-        value["pathScope"] = scope.clone();
+        value["necessaryPathScope"] = scope.clone();
     }
     value
 }
@@ -1720,7 +1727,7 @@ fn area_text_for_stale_metadata() -> String {
     let content = "Rules\n";
     let span = json!({"root":"instruction-set-raw","path":"rules.md","startLine":1,"endLine":1});
     let metadata = json!({"schemaVersion":2,"contentSha256":format!("{:x}", Sha256::digest(content.as_bytes())),
-        "map":{"schemaVersion":2,"categories":[{"id":"all","title":"All"}],
+        "map":{"schemaVersion":3,"categories":[{"id":"all","title":"All"}],
         "chapters":[{"id":"rule","categoryId":"all","content":span,"sources":[span],
             "applicability":[context(&json!({"base":".","include":["**/*.ps1"]}))]}]}});
     format!(

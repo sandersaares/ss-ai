@@ -77,7 +77,7 @@ Write one finding object that preserves the reviewer's assessment and:
 - uses an exact line anchor and `side: "left"` when the reviewer identifies
   removed content; and
 - omits tooling-owned fields such as `schemaVersion`, `id`, `sourceFindingIds`,
-  and `origin`.
+  `origin`, and `anchor.kind`.
 
 Use this field contract:
 
@@ -103,9 +103,11 @@ documentation; focus on essential, important factors.
 Every finding anchors to a repository-relative forward-slash path without a
 leading slash:
 
-- `{ "kind": "line", "path": "...", "startLine": n, "endLine": n }` for
+- `{ "path": "...", "startLine": n, "endLine": n }` for
   a line-specific claim;
-- `{ "kind": "file", "path": "..." }` for a file-wide claim.
+- `{ "path": "..." }` for a file-wide claim.
+
+Native ingestion derives and persists the anchor kind from `startLine`.
 
 Use `side: "left"` for removed content. Otherwise omit `side` for the added
 side. Anchor the file that directly supports the claim in every review mode.

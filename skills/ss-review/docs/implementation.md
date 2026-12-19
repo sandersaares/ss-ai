@@ -229,14 +229,15 @@ step after user approval, which may open pull requests limited to the exact
 user-approved changes and target repositories supplied by the orchestrator; the
 prohibition remains in full force for learning analysis and all other workers.
 
-A delegated review orchestrator returns a user gate as one complete handoff:
-the exact question, ordered choices, and every ordinary-session presentation
-element required before it. The caller presents that material unchanged before
-asking the user and relays only the user's exact response. This preserves audit
-text, links, and pull request identity across the delegation boundary.
+A delegated review orchestrator returns a user gate as one complete Markdown
+handoff containing the exact question, any suggested options, and every
+ordinary-session presentation element required before it. The caller presents
+that material unchanged before asking the user and relays only the user's exact
+response. This preserves audit text, links, and pull request identity across
+the delegation boundary.
 
-Review workers retain all detection and applicability judgment. Each assessment
-batch uses schema version 3 and carries nonblank free-form `pendingFindings`.
+Review workers retain all detection and applicability judgment. Each assessment batch carries nonblank free-form `pendingFindings` strings and
+lets native ingestion stamp persisted journal metadata.
 `complete-review-batch` commits the assessments, deterministic `writeupIds`,
 receipt, completion, and next claim together. The reviewer continues through
 its private queue without a nested task pause. The orchestrator later lists
@@ -598,9 +599,10 @@ the reusable overview heading validator, which ignores fenced examples.
 Design references, significant-change interpretation, and scope preservation
 remain semantic judgments rather than ad hoc structural parsing.
 
-`validate-workflow-input` guards unavoidable LLM-authored file-backed handoffs
-that cross coordinator or worker boundaries: merge-cluster outcomes,
-partitioned comment-authorship batches, and freshness revalidation selections.
+Merge-cluster outcomes are parsed and validated in their single deterministic
+ingestion transaction. Comment-authorship and freshness dispatches use immutable
+file-backed ID lists because they have no separate deterministic validation
+command.
 Native proactor commands materialize their deterministic envelopes, and
 consumers parse those records directly. This preserves the authority and
 digest boundaries without re-validating deterministic output as LLM input.
@@ -794,9 +796,8 @@ verified artifacts under the same recipe and source digests without repeating
 semantic generation work. Unresolved source meaning remains explicit and
 cannot serve as an exclusion rule.
 
-An optional `pathScope` declares a complete path-only effective scope per
-applicability context. Null or absent metadata, semantic conditions, and
-uncertainty keep the full semantic criterion available. The assembler embeds the complete map subset
+`necessaryPathScope` declares a conservative path pre-filter. Semantic
+conditions and uncertainty retain the full semantic criterion. The assembler embeds the complete map subset
 and a digest of the rendered guidance in each focus-area Markdown file. This
 travels through the existing cache without a separate artifact or loss of
 section boundaries. Preparation verifies semantic equivalence against sources. The precursor does
@@ -1264,7 +1265,7 @@ content it describes. It is produced from the reviewed files, surrounding
 documentation, references, and repository history after those inputs are
 available.
 
-`prepare-content-overview.md` defines the ordered section headings, including
+`prepare-content-overview.md` supplies advisory narrative guidance, including
 Design changes and Significant changes immediately after Substance. The overview
 worker compares the before and after states against the relevant design
 documents, including their pre-change versions when updated or removed. It cites
@@ -1274,9 +1275,10 @@ was undocumented, without duplicating entries. That list carries the caveat that
 the previous behavior may have been incorrect and an entry may be a fix rather
 than a design change.
 
-The orchestrator verifies the headings, applicable design references, and the
-caveat when Significant changes lists entries.
-Snapshot creation also enforces the section order before publication. Sections
+The orchestrator assesses the narrative, applicable design references, and the
+caveat when Significant changes lists entries. It does not impose a rigid
+heading or section order. Snapshot creation rejects empty text, private-path
+leakage, and unresolved workflow placeholders before publication. Sections
 without applicable entries remain present and explicitly say so; reviews of
 content as it stands do not manufacture a before state.
 

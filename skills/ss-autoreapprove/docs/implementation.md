@@ -5,7 +5,7 @@ The primary agent resolves the complete ordered repository scope and calls
 The native command validates supported repository URLs, tenant associations,
 dry-run mode, and the policy file, then atomically publishes the schedule and a
 digest-bound receipt. Consumers deserialize this `ss-ai`-written deterministic
-record directly instead of sending it through `validate-workflow-input`.
+record directly.
 
 Automatic reapproval creates one temporary focus-area session when an inspected
 pull request requires assessment. Stage 1 writes user-scoped instructions into
@@ -62,7 +62,10 @@ artifacts retain request receipts only in the per-PR run; no request or exemptio
 enters the shared focus-area cache.
 
 Workers share one captured PR diff read across the focus areas in a batch.
-Native code accepts only completed batches at the earliest queue position. A
+Native code derives each persisted verdict's snapshot and focus-area digests
+from the active assessment and bound assignment after accepting the worker's
+digest-free semantic input. Native code accepts only completed batches at the
+earliest queue position. A
 significant verdict completes the accepted prefix immediately and changes later
 pending, staged, or live batches to `ShortCircuited`.
 

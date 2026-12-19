@@ -1411,7 +1411,7 @@ function Get-ValidScopeMapSha256 {
     $map = Read-JsonFile -Path $Path
     if (-not (Test-SetEqual -Left @($map.Keys) `
                 -Right @('schemaVersion', 'categories', 'chapters')) -or
-        $map.schemaVersion -ne 1 -or
+        $map.schemaVersion -ne 3 -or
         $map.categories -isnot [Array] -or
         @($map.categories).Count -eq 0 -or
         $map.chapters -isnot [Array] -or
@@ -1690,7 +1690,7 @@ function Assert-WorkerIsolation {
     if (-not (Test-SetEqual `
             -Left @($scopeVerification.Keys) `
             -Right $expectedKeys) -or
-        $scopeVerification.schemaVersion -ne 1 -or
+        $scopeVerification.schemaVersion -ne 2 -or
         $scopeVerification.generationId -cne $expectedScopeVerification.generationId -or
         $scopeVerification.mapPath -cne [IO.Path]::GetFullPath(
             $mapPath
@@ -1709,8 +1709,9 @@ function Assert-WorkerIsolation {
             $expectedScopeVerification.chapterId -or
         $scopeVerification.chapters[0].observedDigest -cne `
             $expectedScopeVerification.observedDigest -or
-        $scopeVerification.chapters[0].verdict -cne 'verified' -or
-        $scopeVerification.chapters[0].note -cne $expectedScopeVerification.note -or
+        @($scopeVerification.chapters[0].observations).Count -ne 1 -or
+        $scopeVerification.chapters[0].observations[0].sequenceNumber -ne 1 -or
+        $scopeVerification.chapters[0].observations[0].verdict -cne 'verified' -or
         $receipt.scopeVerificationCommand -cne `
             'ss-ai workflow update-focus-area-verification --operation record' -or
         $receipt.scopeVerificationInputPath -cne `
@@ -1723,18 +1724,17 @@ function Assert-WorkerIsolation {
     if (-not (Test-SetEqual `
             -Left @($scopeVerificationInput.Keys) `
             -Right @(
-                'chapters', 'verdict', 'mapSha256', 'outputsSha256', 'omissions', 'summary',
+                'chapters', 'verdict', 'omissions', 'summary',
                 'emptyMapConfirmed'
             )) -or
         @($scopeVerificationInput.chapters).Count -ne 1 -or
         $scopeVerificationInput.chapters[0].chapterId -cne `
             $expectedScopeVerification.chapterId -or
-        $scopeVerificationInput.chapters[0].observedDigest -cne `
-            $expectedScopeVerification.observedDigest -or
         $scopeVerificationInput.chapters[0].verdict -cne 'verified' -or
         $scopeVerificationInput.verdict -cne 'clean' -or
-        $scopeVerificationInput.mapSha256 -cne $mapSha256 -or
-        $scopeVerificationInput.outputsSha256 -cne $outputsSha256) {
+        $scopeVerificationInput.chapters[0].ContainsKey('observedDigest') -or
+        $scopeVerificationInput.ContainsKey('mapSha256') -or
+        $scopeVerificationInput.ContainsKey('outputsSha256')) {
         Stop-Grading 'The verification leaf did not submit its own CLI record.'
     }
 }

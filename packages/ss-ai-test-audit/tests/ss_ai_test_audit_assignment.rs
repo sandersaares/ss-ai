@@ -324,7 +324,6 @@ fn write_contract_profile(path: &Path) {
     fs::write(
         path,
         to_vec_pretty(&json!({
-            "schemaVersion": 3,
             "name": "library API",
             "interface": "Rust library",
             "audience": "crate users",

@@ -18,8 +18,8 @@ use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
 use crate::model::{
     AuditSummary, Classification, ClassificationKind, ConsistencyDiagnostic, ContractProfile,
     EvidenceStatus, InventoryCorrection, JudgmentBasis, ModuleSummary, REPORT_SCHEMA_VERSION,
-    ScanDiagnostic, SemanticReview, TestPerspective, TraceRow, is_clarification_request_reason,
-    is_undecidable_review_reason,
+    ScanDiagnostic, SemanticReview, SemanticReviewEntry, SemanticReviewInput, TestPerspective,
+    TraceRow, is_clarification_request_reason, is_undecidable_review_reason,
 };
 use crate::scan::digest;
 use crate::state::{
@@ -163,7 +163,13 @@ pub fn report_with_review(
         None
     };
     let semantic_review = review_path
-        .map(|path| validate_semantic_review(path, &loaded, &consistency_diagnostics))
+        .map(|path| {
+            if semantic_review_path.is_some() {
+                read_semantic_review(path, &loaded, &consistency_diagnostics)
+            } else {
+                validate_stored_semantic_review(path, &loaded, &consistency_diagnostics)
+            }
+        })
         .transpose()?;
     if let Some(path) = semantic_review_path {
         let review = semantic_review.as_ref().ok_or_else(|| {
@@ -345,7 +351,7 @@ pub(crate) fn require_semantic_complete(
                 format!("The {side} audit is awaiting counterexample review"),
             ));
         }
-        _ = validate_semantic_review(&review_path, loaded, &diagnostics)?;
+        _ = validate_stored_semantic_review(&review_path, loaded, &diagnostics)?;
     }
     Ok(())
 }
@@ -1318,10 +1324,45 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
     Ok(output)
 }
 
-/// Flags review patterns without changing semantic judgments or rates.
-/// Validates a bounded attestation for the native counterexample sample.
-fn validate_semantic_review(
+/// Reads one LLM-authored counterexample review and stamps native audit bindings.
+fn read_semantic_review(
     path: &Path,
+    loaded: &LoadedState,
+    diagnostics: &[ConsistencyDiagnostic],
+) -> Result<SemanticReview, AppError> {
+    let input: SemanticReviewInput =
+        parse_json(&read_semantic_review_bytes(path)?, "semantic review")?;
+    let review = SemanticReview {
+        schema_version: 1,
+        audit_id: loaded.state.audit_id.clone(),
+        snapshot_sha256: loaded.state.snapshot_sha256.clone(),
+        journal_sha256: judgment_journal_digest(loaded)?,
+        reviews: input
+            .reviews
+            .into_iter()
+            .map(|entry| SemanticReviewEntry {
+                assertion_id: entry.assertion_id,
+                counterexample: entry.counterexample,
+                disposition: "retained".to_owned(),
+            })
+            .collect(),
+    };
+    validate_semantic_review_record(review, loaded, diagnostics)
+}
+
+/// Validates the persisted counterexample review at a later report boundary.
+fn validate_stored_semantic_review(
+    path: &Path,
+    loaded: &LoadedState,
+    diagnostics: &[ConsistencyDiagnostic],
+) -> Result<SemanticReview, AppError> {
+    let review = parse_json(&read_semantic_review_bytes(path)?, "semantic review")?;
+    validate_semantic_review_record(review, loaded, diagnostics)
+}
+
+/// Verifies one complete review record against the active audit and sample.
+fn validate_semantic_review_record(
+    review: SemanticReview,
     loaded: &LoadedState,
     diagnostics: &[ConsistencyDiagnostic],
 ) -> Result<SemanticReview, AppError> {
@@ -1337,6 +1378,63 @@ fn validate_semantic_review(
             "Semantic review is not required for this assertion set",
         ));
     }
+    if review.schema_version != 1
+        || review.audit_id != loaded.state.audit_id
+        || review.snapshot_sha256 != loaded.state.snapshot_sha256
+        || review.journal_sha256 != judgment_journal_digest(loaded)?
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::StaleState,
+            "Semantic review does not match this audit, snapshot, and accepted judgment journal",
+        ));
+    }
+    let mut reviewed = BTreeSet::new();
+    for entry in &review.reviews {
+        if !required.contains(&entry.assertion_id) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Semantic review contains assertion '{}' outside the required counterexample sample",
+                    entry.assertion_id
+                ),
+            ));
+        }
+        if entry.counterexample.trim().is_empty() {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Semantic review assertion '{}' requires a concrete counterexample",
+                    entry.assertion_id
+                ),
+            ));
+        }
+        if entry.disposition != "retained" {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                format!(
+                    "Semantic review assertion '{}' has invalid disposition '{}'",
+                    entry.assertion_id, entry.disposition
+                ),
+            ));
+        }
+        if !reviewed.insert(entry.assertion_id.clone()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Semantic review repeats an assertion",
+            ));
+        }
+    }
+    if reviewed != required {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Semantic review must cover every assertion in the native counterexample sample",
+        ));
+    }
+    Ok(review)
+}
+
+/// Reads a bounded, regular semantic review file without following FIFOs.
+fn read_semantic_review_bytes(path: &Path) -> Result<Vec<u8>, AppError> {
     // Do not open a known nonregular file: opening a FIFO could block.
     if !path
         .metadata()
@@ -1390,62 +1488,7 @@ fn validate_semantic_review(
             "Semantic review exceeds the bounded input size",
         ));
     }
-    let review: SemanticReview = parse_json(&bytes, "semantic review")?;
-    let journal_sha256 = judgment_journal_digest(loaded)?;
-    if review.schema_version != 1
-        || review.audit_id != loaded.state.audit_id
-        || review.snapshot_sha256 != loaded.state.snapshot_sha256
-        || review.journal_sha256 != journal_sha256
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleState,
-            "Semantic review does not match this audit, snapshot, and accepted judgment journal",
-        ));
-    }
-
-    let mut reviewed = BTreeSet::new();
-    for entry in &review.reviews {
-        if !required.contains(&entry.assertion_id) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!(
-                    "Semantic review contains assertion '{}' outside the required counterexample sample",
-                    entry.assertion_id
-                ),
-            ));
-        }
-        if entry.counterexample.trim().is_empty() {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!(
-                    "Semantic review assertion '{}' requires a concrete counterexample",
-                    entry.assertion_id
-                ),
-            ));
-        }
-        if entry.disposition != "retained" {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!(
-                    "Semantic review assertion '{}' has disposition '{}'; initialize a fresh audit when the judgment changes",
-                    entry.assertion_id, entry.disposition
-                ),
-            ));
-        }
-        if !reviewed.insert(entry.assertion_id.clone()) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Semantic review repeats an assertion",
-            ));
-        }
-    }
-    if reviewed != required {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Semantic review must cover every assertion in the native counterexample sample",
-        ));
-    }
-    Ok(review)
+    Ok(bytes)
 }
 
 /// Binds semantic review to the exact accepted classification journal.

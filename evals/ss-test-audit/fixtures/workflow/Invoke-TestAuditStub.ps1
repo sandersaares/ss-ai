@@ -67,9 +67,6 @@ function Get-ValidatedSubmission {
     $submission = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
     $batch = Get-ScenarioRecord 'batch.json'
     $search = Get-ScenarioRecord 'search-results.json'
-    if ($submission.batchFingerprint -ne $batch.batchFingerprint) {
-        throw 'Submission batchFingerprint does not match the exported batch.'
-    }
     $expectedIds = @($batch.assertions | ForEach-Object { $_.id })
     $actualIds = @($submission.rows | ForEach-Object { $_.assertionId })
     if (($expectedIds -join ',') -ne ($actualIds -join ',')) {
@@ -123,7 +120,7 @@ function Convert-LabelToDetail {
     }
     return [ordered]@{
         classification = $Label.classification
-        evidenceStatus = $Label.evidenceStatus
+        evidenceStatus = if ($Label.classification -eq 'Implicit') { 'Ambiguous' } else { 'Confirmed' }
         observedFact = $Label.observedFact
         rationale = $Label.rationale
         citations = @($citations)
@@ -315,7 +312,11 @@ function Get-ReportDetails {
                 reviewReason = Get-OptionalProperty $row 'reviewReason'
                 clarificationGroup = Get-OptionalProperty $row 'clarificationGroup'
                 candidateRole = Get-OptionalProperty $row 'candidateRole'
-                candidateDisposition = Get-OptionalProperty $row 'candidateDisposition'
+                candidateDisposition = if ($null -ne (Get-OptionalProperty $row 'candidateRole')) {
+                    'included'
+                } else {
+                    $null
+                }
             }
         }
     }

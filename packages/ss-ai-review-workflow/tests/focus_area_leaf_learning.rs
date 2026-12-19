@@ -188,6 +188,12 @@ impl Fixture {
             + "\n";
         fs::write(self.state.join("instruction-set-source/guide.md"), &source).unwrap();
         fs::write(self.state.join("instruction-set-raw/guide.md"), &source).unwrap();
+        if category_count == 0 {
+            write_json(
+                &self.state.join("focus-area-expansion-status.json"),
+                &json!({"schemaVersion":2,"state":"Complete","references":[]}),
+            );
+        }
         for root in ["instruction-set-source", "instruction-set-raw"] {
             if self.state.join(root).join("skill/focus-areas.md").exists() {
                 fs::write(self.state.join(root).join("skill/focus-areas.md"), "").unwrap();
@@ -221,7 +227,7 @@ impl Fixture {
         fs::write(
             self.state.join("focus-area-map.json"),
             serde_json::to_vec(&json!({
-                "schemaVersion": 2,
+                "schemaVersion":3,
                 "categories": categories,
                 "chapters": chapters
             }))
@@ -312,7 +318,7 @@ fn write_repairable_map(fixture: &Fixture) -> PathBuf {
     write_json(
         &map_path,
         &json!({
-            "schemaVersion":2,
+            "schemaVersion":3,
             "categories":[{"id":"category-0","title":"Category 0"},{"id":"category-1","title":"Category 1"},{"id":"category-2","title":"Category 2"}],
             "chapters":[
                 {"id":"chapter-0","categoryId":"category-0","content":span(1),
@@ -350,7 +356,7 @@ fn noncanonical_absolute_path(path: &Path) -> PathBuf {
 
 /// Records one current-map observation for every chapter.
 fn record_map_observations(fixture: &Fixture, map_path: &Path, verdict: &str, clock: &dyn Clock) {
-    let assembled = focus_area_map::assemble(&fixture.state, map_path, clock).unwrap();
+    _ = focus_area_map::assemble(&fixture.state, map_path, clock).unwrap();
     let digests = focus_area_verify::test_chapter_digests(&fixture.state, map_path, clock).unwrap();
     let map: Value = serde_json::from_slice(&fs::read(map_path).unwrap()).unwrap();
     let previous: Option<Value> = fs::read(fixture.state.join("scope-verification.json"))
@@ -399,7 +405,6 @@ fn record_map_observations(fixture: &Fixture, map_path: &Path, verdict: &str, cl
             };
             json!({
                 "chapterId":chapter_id,
-                "observedDigest":digests[chapter_id],
                 "verdict":if verdict == "clean" {"verified"} else {"defect"},
                 "defects":if verdict == "clean" {json!([])} else {json!([{
                     "ruleId":"needs-repair",
@@ -416,8 +421,6 @@ fn record_map_observations(fixture: &Fixture, map_path: &Path, verdict: &str, cl
         VerificationOperation::Record(
             serde_json::to_vec(&json!({
                 "chapters":observations,
-                "mapSha256":assembled["mapSha256"],
-                "outputsSha256":assembled["outputsSha256"],
                 "verdict":verdict,
                 "omissions":[],
                 "summary":"Controlled verification outcome.",
@@ -1862,7 +1865,7 @@ fn complete_empty_verification(
         after: None,
         limit: NonZeroUsize::MIN,
     };
-    let status = focus_area_verify::update_verification(
+    _ = focus_area_verify::update_verification(
         state,
         VerificationOperation::Status,
         options,
@@ -1874,8 +1877,6 @@ fn complete_empty_verification(
         VerificationOperation::Record(
             serde_json::to_vec(&json!({
                 "chapters": [],
-                "mapSha256": status["mapSha256"],
-                "outputsSha256": status["outputsSha256"],
                 "verdict": "clean",
                 "omissions": [],
                 "summary": "The intentionally empty map has been verified.",
@@ -2088,7 +2089,7 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
     write_json(
         &map_path,
         &json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": categories,
             "chapters": chapters
         }),
@@ -2123,13 +2124,10 @@ fn shard_reconciliation_collects_verification_status_past_fifty_chapters() {
         incomplete["incompleteItemIds"].as_array().unwrap().len(),
         usize::try_from(prepared["itemCount"].as_u64().unwrap()).unwrap()
     );
-    let digests =
-        focus_area_verify::test_chapter_digests(&fixture.state, &map_path, &clock).unwrap();
     let observations: Vec<_> = (0..line_count)
         .map(|index| {
             json!({
                 "chapterId": format!("chapter-{index}"),
-                "observedDigest": digests[format!("chapter-{index}").as_str()],
                 "verdict": "verified",
                 "defects": [],
                 "adjudication": null
@@ -2612,7 +2610,6 @@ fn partially_verified_round_reuses_assignments_but_rejects_stale_expected_digest
             serde_json::to_vec(&json!({
                 "chapters":[{
                     "chapterId":target.chapter_id,
-                    "observedDigest":target.expected_digest,
                     "verdict":"verified",
                     "defects":[],
                     "adjudication":null
@@ -3256,7 +3253,7 @@ fn verification_rounds_survive_map_repair_and_reverify_replacement_digest() {
 
     let first_digest = bytes_hash(&fs::read(&map_path).unwrap());
     let replacement = json!({
-        "schemaVersion":2,
+        "schemaVersion":3,
         "categories":[{"id":"category-0","title":"Category 0"}],
         "chapters":[{
             "id":"chapter-0","categoryId":"category-0",
@@ -4501,7 +4498,7 @@ fn finalizer_rejects_unresolved_chapters() {
     fs::write(
         &map_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": [{"id": "category", "title": "Category"}],
             "chapters": [{
                 "id": "chapter",
@@ -4725,10 +4722,22 @@ fn active_generation_supports_all_focus_area_leaf_stages() {
     )
     .unwrap();
 
+    for root in ["instruction-set-source", "instruction-set-raw"] {
+        for relative in ["guide.md", "skill/focus-areas.md"] {
+            let path = state.join(root).join(relative);
+            if path.exists() {
+                fs::write(path, "").unwrap();
+            }
+        }
+    }
+    write_json(
+        &state.join("focus-area-expansion-status.json"),
+        &json!({"schemaVersion":2,"state":"Complete","references":[]}),
+    );
     fs::write(
         state.join("focus-area-map.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
+            "schemaVersion":3,
             "categories": [],
             "chapters": []
         }))

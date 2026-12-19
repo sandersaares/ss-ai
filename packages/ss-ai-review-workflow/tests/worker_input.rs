@@ -542,7 +542,6 @@ fn auto_approve_assignment_and_commit_create_a_nested_journal_path() {
     let draft = workspace.put(
         "nested-journal-draft.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
             "decisions": [{
                 "findingId": "F-1",
                 "decision": "auto-approved",
@@ -618,7 +617,6 @@ fn retired_classification_attempt_ingests_its_immutable_claim_after_pass_rotatio
     let draft = workspace.put(
         "retired-draft.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
             "decisions": [{
                 "findingId": "F-1",
                 "decision": "auto-approved",
@@ -740,7 +738,6 @@ fn classification_staging_is_ingested_only_after_confirmed_termination() {
     let draft = workspace.put(
         "termination-plan.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
             "decisions": [{
                 "findingId": "F-1",
                 "decision": "auto-approved",
@@ -858,7 +855,6 @@ fn failed_classification_attempt_commits_only_new_partial_decisions() {
     let draft = workspace.put(
         "partial-plan.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
             "decisions": [{
                 "findingId": "F-1",
                 "decision": "auto-approved",
@@ -961,7 +957,6 @@ fn shard_decisions_reject_bound_and_uncertain_attempts() {
         let draft = workspace.put(
             "direct-gate-plan.json",
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
                 "decisions": [{
                     "findingId": "F-1",
                     "decision": "auto-approved",
@@ -1073,7 +1068,6 @@ fn shard_decisions_use_latest_attempt_and_reject_abandoned_attempts() {
         let draft = workspace.put(
             "replacement-gate-plan.json",
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
                 "decisions": [{
                     "findingId": "F-1",
                     "decision": "auto-approved",
@@ -1159,7 +1153,6 @@ fn classification_replacement_records_progress_on_its_exact_attempt() {
     let draft = workspace.put(
         "replacement-progress-plan.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
             "decisions": [{
                 "findingId": "F-1",
                 "decision": "auto-approved",
@@ -1264,7 +1257,6 @@ fn classification_attempt_recovery_preserves_recorded_progress_after_journal_com
     let draft = workspace.put(
         "recovery-plan.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
             "decisions": [{
                 "findingId": "F-1",
                 "decision": "auto-approved",
@@ -1454,7 +1446,6 @@ fn classification_claim_names_include_pass_identity_across_nonempty_passes() {
     let draft = workspace.put(
         "multi-pass-partial.json",
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
             "decisions": [{
                 "findingId": "F-1",
                 "decision": "auto-approved",
@@ -2528,7 +2519,6 @@ fn leaf_batch_continuation_rejects_undrained_dispatch_journal() {
     fs::write(
         state.join("focus-area-parts/worker-1.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 2,
             "categories": [{
                 "id": "category-1",
                 "title": "Category 1"
@@ -7492,9 +7482,6 @@ fn adjudicator_draft_ingestion_auto_ingests_clean_components_and_rejects_wrong_a
     let prepared = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
     let plan_path = workspace.0.join("merge-plan.json");
     workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan_path, &BatchClock).unwrap();
-    let candidate_bytes = fs::read(&fixture.candidates).unwrap();
-    let candidate_hash = bytes_hash(&candidate_bytes);
-    let clusters = [vec!["A", "B"], vec!["C", "D"]];
     let mut drafts = Vec::new();
     for assignment in prepared["prepared"].as_array().unwrap() {
         let outcome_path = PathBuf::from(assignment["outcomeDraftPath"].as_str().unwrap());
@@ -7506,7 +7493,6 @@ fn adjudicator_draft_ingestion_auto_ingests_clean_components_and_rejects_wrong_a
                 json!({
                     "decision": "keep-separate",
                     "clusterIndices": [index],
-                    "findingIds": clusters[index],
                     "reason": "The concerns are independent."
                 })
             })
@@ -7514,10 +7500,6 @@ fn adjudicator_draft_ingestion_auto_ingests_clean_components_and_rejects_wrong_a
         fs::write(
             &outcome_path,
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "mergeCandidatesPath": fixture.candidates,
-                "mergeCandidatesSha256": candidate_hash,
-                "clusterIndices": cluster_indices,
                 "outcomes": outcomes
             }))
             .unwrap(),
@@ -7553,9 +7535,7 @@ fn adjudicator_draft_ingestion_auto_ingests_clean_components_and_rejects_wrong_a
 
     let unauthorized: Value = serde_json::from_slice(&fs::read(&drafts[0]).unwrap()).unwrap();
     let mut unauthorized = unauthorized;
-    unauthorized["clusterIndices"] = json!([1]);
     unauthorized["outcomes"][0]["clusterIndices"] = json!([1]);
-    unauthorized["outcomes"][0]["findingIds"] = json!(clusters[1]);
     fs::write(&drafts[0], serde_json::to_vec(&unauthorized).unwrap()).unwrap();
     let error = findings::ingest_adjudicator_drafts(
         &fixture.candidates,
@@ -7588,21 +7568,15 @@ fn adjudicator_draft_ingestion_buffers_oversized_component() {
     let prepared = prepare_adjudication_fixture(&workspace, &fixture, &[]).unwrap();
     let assignment = &prepared["prepared"][0];
     assert_eq!(assignment["requiresCoordinatorReconciliation"], true);
-    let candidate_hash = bytes_hash(&fs::read(&fixture.candidates).unwrap());
     let mut draft_paths = Vec::new();
     for (cluster_index, assignment) in prepared["prepared"].as_array().unwrap().iter().enumerate() {
         let draft_path = PathBuf::from(assignment["outcomeDraftPath"].as_str().unwrap());
         fs::write(
             &draft_path,
             serde_json::to_vec(&json!({
-                "schemaVersion": 1,
-                "mergeCandidatesPath": fixture.candidates,
-                "mergeCandidatesSha256": candidate_hash,
-                "clusterIndices": [cluster_index],
                 "outcomes": [{
                     "decision": "keep-separate",
                     "clusterIndices": [cluster_index],
-                    "findingIds": clusters[cluster_index],
                     "reason": "The whole component needs coordinator review."
                 }]
             }))
@@ -7663,7 +7637,7 @@ fn adjudicator_draft_ingestion_buffers_oversized_component() {
                 {"path": "src/D.rs"}, {"path": "src/E.rs"}, {"path": "src/F.rs"},
                 {"path": "src/G.rs"}, {"path": "src/H.rs"}
             ],
-            "anchor": {"kind": "file", "path": "src/A.rs"}
+            "anchor": {"path": "src/A.rs"}
         }))
         .unwrap(),
     )
@@ -7675,10 +7649,6 @@ fn adjudicator_draft_ingestion_buffers_oversized_component() {
             .unwrap(),
     );
     let complete_reconciliation = json!({
-        "schemaVersion": 1,
-        "mergeCandidatesPath": fixture.candidates,
-        "mergeCandidatesSha256": candidate_hash,
-        "clusterIndices": component_indices,
         "outcomes": [{
             "decision": "merge",
             "clusterIndices": component_indices,
@@ -7689,10 +7659,6 @@ fn adjudicator_draft_ingestion_buffers_oversized_component() {
     fs::write(
         &component_draft,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "mergeCandidatesPath": fixture.candidates,
-            "mergeCandidatesSha256": candidate_hash,
-            "clusterIndices": [0, 1],
             "outcomes": [{
                 "decision": "merge",
                 "clusterIndices": [0, 1],
@@ -7766,7 +7732,7 @@ fn adjudicator_draft_ingestion_rejects_mixed_merge_destinations() {
                 {"path": "src/A.rs"},
                 {"path": "src/B.rs"}
             ],
-            "anchor": {"kind": "file", "path": "src/A.rs"}
+            "anchor": {"path": "src/A.rs"}
         }))
         .unwrap(),
     )
@@ -7775,10 +7741,6 @@ fn adjudicator_draft_ingestion_rejects_mixed_merge_destinations() {
     fs::write(
         &draft_path,
         serde_json::to_vec(&json!({
-            "schemaVersion": 1,
-            "mergeCandidatesPath": fixture.candidates,
-            "mergeCandidatesSha256": bytes_hash(&fs::read(&fixture.candidates).unwrap()),
-            "clusterIndices": [0],
             "outcomes": [{
                 "decision": "merge",
                 "clusterIndices": [0],

@@ -19,20 +19,14 @@ cluster at any destination boundary and keep the resulting concerns separate.
 
 # Stage 2: write a private outcome draft
 
-Write one UTF-8 JSON `MergeClusterOutcomeFile` v1 draft to
-`OUTCOME_DRAFT_PATH` with the native file-writing tool. Never edit
-`merge-plan.json` and never invoke a plan writer. Copy the authoritative
-`CANDIDATES_PATH` and `MERGE_CANDIDATES_SHA256` bindings exactly, and bind the
-assigned cluster through `clusterIndices`.
+Write one UTF-8 JSON adjudication draft to `OUTCOME_DRAFT_PATH` with the native
+file-writing tool. Never edit `merge-plan.json` and never invoke a plan writer.
+The immutable assignment binds the candidate plan and authorized clusters.
 
 The complete envelope has this shape:
 
 ```json
 {
-  "schemaVersion": 1,
-  "mergeCandidatesPath": "<CANDIDATES_PATH>",
-  "mergeCandidatesSha256": "<MERGE_CANDIDATES_SHA256>",
-  "clusterIndices": [<CLUSTER_INDICES>],
   "outcomes": [
     {
       "decision": "merge or keep-separate",
@@ -53,8 +47,10 @@ unit. This private draft may contain an `outcomes` array when an assigned unit
 requires more than one outcome.
 
 For findings that remain distinct, create one `keep-separate` outcome with the
-single applicable `clusterIndices` value, that cluster's exact `findingIds`, and a
-nonempty reason. When a multi-cluster unit keeps every cluster separate, emit
+single applicable `clusterIndices` value and a nonempty reason. Native
+ingestion derives the exact `findingIds` from the
+candidate plan, so omit them from the draft. When a multi-cluster unit keeps
+every cluster separate, emit
 one `keep-separate` entry for each assigned cluster index.
 
 Claim the complete authorized `CLUSTER_INDICES` set across the `outcomes`
@@ -69,9 +65,7 @@ reconciles all drafts carrying the same scalar component identifier.
 
 # Stage 3: return the draft
 
-Validate the complete envelope through
-`pwsh-calls/validate-workflow-input.md --kind merge-cluster-outcome` and the
-outcome contract in `data-guides/finding-plans.md`. Return
-`OUTCOME_DRAFT_PATH` and a concise diagnostic only after validation succeeds.
+Return `OUTCOME_DRAFT_PATH` and a concise diagnostic. Native draft ingestion
+validates the complete envelope and its immutable assignment in one pass.
 Do not create app sessions, delegate, advance Phase 3, consolidate findings, or
 write shared workflow state.

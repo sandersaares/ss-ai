@@ -32,10 +32,10 @@ assignment path and SHA-256 digest; the coordinator includes that digest with
 the expected audit ID, batch fingerprint, and worker authority in the trusted
 bootstrap. The worker directly deserializes the current assignment version,
 checks the digest and each identity value, and then consumes the named paths
-without JSON-schema re-validation.
-Native `revalidation-selection` files pass through `validate-workflow-input`
-before dispatch, which binds the finding bytes, capture, selection identity,
-and distinct finding IDs to one freshness pass.
+without JSON-schema re-validation. Source-keyed follow-up selections use
+immutable free-form Markdown or text handoffs in session state; they describe
+the affected source and reason for follow-up without a native pre-validation
+schema.
 The worker rejects inline collections when those paths define the input and
 enforces `evidenceOnly` or `semanticClassification` from the assignment.
 Classification submission remains unavailable to evidence-only workers, and
