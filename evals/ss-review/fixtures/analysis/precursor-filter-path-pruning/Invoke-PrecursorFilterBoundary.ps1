@@ -11,6 +11,41 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+# Resolves the skill independently of fixture placement because Waza may copy this
+# script outside the repository while ss-ai still runs from the checkout or installation.
+function Resolve-ReviewSkillRoot {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $SsAiPath
+    )
+
+    $searchRoots = @(
+        $PSScriptRoot
+        Split-Path -Parent $SsAiPath
+    )
+    foreach ($searchRoot in $searchRoots) {
+        $directory = [IO.DirectoryInfo]::new([IO.Path]::GetFullPath($searchRoot))
+        while ($null -ne $directory) {
+            $skillRoot = Join-Path $directory.FullName 'skills\ss-review'
+            $skillMarker = Join-Path $skillRoot 'SKILL.md'
+            if (Test-Path -LiteralPath $skillMarker -PathType Leaf) {
+                return (Resolve-Path -LiteralPath $skillRoot).Path
+            }
+
+            $directory = $directory.Parent
+        }
+    }
+
+    $installedSkillRoot = Join-Path $HOME '.copilot\skills\ss-review'
+    $installedSkillMarker = Join-Path $installedSkillRoot 'SKILL.md'
+    if (Test-Path -LiteralPath $installedSkillMarker -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $installedSkillRoot).Path
+    }
+
+    throw 'Could not locate the ss-review skill root from the fixture, ss-ai executable, or $HOME installation.'
+}
+
 # Builds a validated focus-area source with evaluator-owned applicability metadata.
 function New-FocusArea {
     [CmdletBinding(PositionalBinding = $false)]
@@ -105,6 +140,7 @@ if (Test-Path -LiteralPath $filterOutput) {
 }
 $ssAi = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
     Select-Object -First 1
+$skillRoot = Resolve-ReviewSkillRoot -SsAiPath $ssAi.Source
 $sourceText = & $ssAi.Source workflow prepare-source `
     --session-state $PSScriptRoot `
     --kind directorySnapshot `
@@ -120,11 +156,10 @@ $createdText = & $ssAi.Source workflow create-review-filter `
     --output-directory $filterOutput `
     --session-state $PSScriptRoot
 $created = ($createdText -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\..')).Path
 $preparedText = & $ssAi.Source workflow prepare-filter-workers `
     --manifest-path $created.manifestPath `
     --session-state $PSScriptRoot `
-    --skill-root (Join-Path $repoRoot 'skills\ss-review') `
+    --skill-root $skillRoot `
     --count 1
 $prepared = ($preparedText -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
 $item = @($prepared.items)[0]
