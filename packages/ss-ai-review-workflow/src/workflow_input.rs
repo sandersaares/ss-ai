@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 use ss_ai_runtime::{Clock, caused_by, fail, read_bytes};
@@ -17,7 +18,7 @@ use crate::findings;
 use crate::workflow_plan::{Merge, PlanItem, PlanKind};
 
 /// Carries one agent-authored merge adjudication without deterministic bindings.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MergeClusterOutcomeFile {
     /// Positive merges found in the assigned component unit.
@@ -25,14 +26,17 @@ pub struct MergeClusterOutcomeFile {
 }
 
 /// Carries the agent-owned fields for a merge decision.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MergeDraft {
     /// Candidate clusters covered by this merge.
+    #[schemars(length(min = 1), extend("uniqueItems" = true))]
     pub cluster_indices: Vec<usize>,
     /// Identifiers replaced by the merged finding.
+    #[schemars(length(min = 2), extend("uniqueItems" = true))]
     pub source_finding_ids: Vec<String>,
     /// Path to authored finding content.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub finding_path: String,
 }
 

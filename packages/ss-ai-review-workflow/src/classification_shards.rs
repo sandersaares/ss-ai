@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, parse_capture_bytes};
@@ -20,18 +21,21 @@ use crate::source_checkout::{ReviewSourceRecord, SourceCheckoutKind, verify_sour
 use crate::workflow_plan::{DecisionValue, Plan, PlanItem};
 
 /// Binds one immutable input to its exact bytes.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InputDigest {
     /// Canonical input path retained for commit-time verification.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub(crate) path: String,
     /// SHA-256 digest of the exact bytes parsed during preparation.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub(crate) sha256: String,
 }
 
 /// Records all immutable review inputs consumed by classification.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = ClassificationInputsSchema)]
 pub(crate) struct ClassificationInputs {
     /// Consolidated finding artifact.
     pub(crate) artifact: InputDigest,
@@ -49,48 +53,62 @@ pub(crate) struct ClassificationInputs {
 }
 
 /// Binds a classification pass to the active review source generation.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = ClassificationSourceBindingSchema)]
 pub(crate) struct ClassificationSourceBinding {
     /// Checkout kind that produced the immutable source.
     pub(crate) kind: SourceCheckoutKind,
     /// Canonical source directory authorized for review reads.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub(crate) source_root: String,
     /// Source authority generation retained through preparation.
+    #[schemars(range(min = 1))]
     pub(crate) source_generation: u64,
     /// Exact commit retained by a pinned source.
+    #[serde(deserialize_with = "required_nullable")]
+    #[schemars(pattern(r"\S"))]
     pub(crate) pinned_commit: Option<String>,
 }
 
 /// Describes one prepared classification work item.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClassificationShard {
     /// Stable identifier within the pass.
+    #[schemars(pattern("^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"))]
     pub(crate) shard_id: String,
     /// Findings assigned to this shard.
+    #[schemars(length(min = 1), extend("uniqueItems" = true))]
     pub(crate) finding_ids: Vec<String>,
     /// Pretty-printed payload size in bytes.
+    #[schemars(range(min = 1))]
     pub(crate) byte_size: usize,
     /// Longest pretty-printed line in bytes.
+    #[schemars(range(min = 1))]
     pub(crate) max_line_bytes: usize,
     /// Digest of the exact payload bytes.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub(crate) sha256: String,
     /// Whether one over-budget finding had to be emitted alone.
     pub(crate) oversized_singleton: bool,
     /// Immutable shard input path.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub(crate) shard_input_path: String,
     /// Private per-shard output directory owned by competing retry attempts.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub(crate) output_directory: String,
 }
 
 /// Binds a pass to every input, partition, and destination used by its workers.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClassificationShardManifest {
     /// Closed manifest schema version.
+    #[schemars(extend("const" = 3))]
     pub(crate) schema_version: u64,
     /// Fresh pass reserved by preparation.
+    #[schemars(pattern("^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"))]
     pub(crate) pass_id: String,
     /// Active-pass record that retires this pass when replaced.
     pub(crate) active_pass_path: String,
@@ -103,12 +121,15 @@ pub(crate) struct ClassificationShardManifest {
     /// Immutable inputs and their exact-byte digests.
     pub(crate) inputs: ClassificationInputs,
     /// Digest of the sealed upstream findings artifact consumed by the pass.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub(crate) upstream_artifact_digest: String,
     /// Unique reviewed focus-area paths in manifest order.
     pub(crate) used_focus_area_paths: Vec<String>,
     /// Item-count limit applied during preparation.
+    #[schemars(range(min = 1))]
     pub(crate) max_items: usize,
     /// Serialized-byte target applied during preparation.
+    #[schemars(range(min = 1))]
     pub(crate) max_bytes: usize,
     /// Whether no findings remain eligible for policy classification.
     pub(crate) is_complete: bool,
@@ -123,21 +144,43 @@ pub(crate) struct ClassificationShardManifest {
 }
 
 /// Publishes the currently authorized classification pass.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClassificationActivePass {
     /// Closed active-pass schema version.
+    #[schemars(extend("const" = 3))]
     pub(crate) schema_version: u64,
     /// Numeric component used to reserve the next interrupted-safe directory.
+    #[schemars(range(min = 1))]
     pub(crate) pass_number: u64,
     /// Human-readable pass identifier.
+    #[schemars(pattern("^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"))]
     pub(crate) pass_id: String,
     /// Canonical manifest location for the active pass.
     pub(crate) manifest_path: String,
     /// Digest of the complete manifest bytes.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub(crate) manifest_sha256: String,
     /// Canonical journal location selected by the pass.
     pub(crate) decisions_path: String,
+}
+
+/// Carries one bounded set of complete findings to a classification worker.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClassificationShardInput {
+    /// Current shard-input schema.
+    #[schemars(extend("const" = 1))]
+    schema_version: u32,
+    /// Stable identity shared by the assignment and prepared shard.
+    #[schemars(pattern("^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"))]
+    shard_id: String,
+    /// Finding identities in the same order as `findings`.
+    #[schemars(length(min = 1), extend("uniqueItems" = true))]
+    finding_ids: Vec<String>,
+    /// Complete consolidated finding objects assigned to this shard.
+    #[schemars(length(min = 1))]
+    findings: Vec<Value>,
 }
 
 /// Selects one prepared shard for plan or journal validation.
@@ -314,12 +357,12 @@ pub fn prepare(
                     error,
                 )
             })?;
-            let envelope = json!({
-                "schemaVersion": 1,
-                "shardId": shard_id,
-                "findingIds": &partition.finding_ids,
-                "findings": &partition.findings
-            });
+            let envelope = ClassificationShardInput {
+                schema_version: 1,
+                shard_id: shard_id.clone(),
+                finding_ids: partition.finding_ids.clone(),
+                findings: partition.findings.clone(),
+            };
             let bytes = serde_json::to_vec_pretty(&envelope)?;
             let shard_input = crate::audit::resolve_write_path(&shard_input)?;
             let transaction = FileTransaction::open(&shard_input, clock)?;
@@ -1668,6 +1711,48 @@ where
     D: serde::Deserializer<'de>,
 {
     Option::<InputDigest>::deserialize(deserializer)
+}
+
+/// Requires a schema-present nullable value without accepting field omission.
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// Marks the nullable classification context as schema-present.
+#[derive(Clone, Copy, Debug)]
+struct ClassificationInputsSchema;
+
+impl schemars::transform::Transform for ClassificationInputsSchema {
+    fn transform(&mut self, schema: &mut schemars::Schema) {
+        require_schema_fields(schema, &["context"]);
+    }
+}
+
+/// Marks the nullable pinned commit as schema-present.
+#[derive(Clone, Copy, Debug)]
+struct ClassificationSourceBindingSchema;
+
+impl schemars::transform::Transform for ClassificationSourceBindingSchema {
+    fn transform(&mut self, schema: &mut schemars::Schema) {
+        require_schema_fields(schema, &["pinnedCommit"]);
+    }
+}
+
+/// Marks nullable properties as required without removing their null variants.
+fn require_schema_fields(schema: &mut schemars::Schema, fields: &[&'static str]) {
+    let required = schema
+        .ensure_object()
+        .entry("required".to_owned())
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .expect("Schemars emits an array for required properties");
+    for field in fields {
+        required.push(serde_json::json!(field));
+    }
 }
 
 fn read_required_bytes(path: &Path, clock: &dyn Clock) -> Result<Vec<u8>, AppError> {

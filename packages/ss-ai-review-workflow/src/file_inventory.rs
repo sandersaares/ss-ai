@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_git::{GitFileChangeStatus, diff_name_status_with_sizes};
@@ -18,7 +19,7 @@ pub const MAX_GROUP_FILES: usize = 20;
 pub const MAX_GROUP_BYTES: u64 = 100_000;
 
 /// Identifies how one inventory entry changed.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub enum FileChangeKind {
@@ -31,7 +32,7 @@ pub enum FileChangeKind {
 }
 
 /// Describes one exact path and its size at the review endpoint.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct InventoryEntry {
@@ -44,7 +45,7 @@ pub struct InventoryEntry {
 }
 
 /// Assigns one deterministic review work group.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct FileGroup {

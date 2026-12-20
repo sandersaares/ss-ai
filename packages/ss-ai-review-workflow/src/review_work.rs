@@ -17,7 +17,7 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 #[cfg(windows)]
@@ -27,6 +27,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
+use crate::contracts::{ReviewDisposition, ReviewerAttempt, WriteupAttempt};
 use crate::findings;
 use crate::focus_area_generation;
 use crate::review_filter;
@@ -1252,37 +1253,31 @@ pub fn validate_writeup_attempt_for_item_for_test(
 }
 
 pub(crate) fn validate_reviewer_attempt(value: &Value, reviewer_id: &str) -> Result<(), AppError> {
-    let object = object(
-        value,
-        &[
-            "schemaVersion",
-            "reviewerId",
-            "excludedFiles",
-            "assessments",
-        ],
-    )?;
-    if object.get("schemaVersion") != Some(&json!(1))
-        || object.get("reviewerId").and_then(Value::as_str) != Some(reviewer_id)
-    {
+    let attempt: ReviewerAttempt = serde_json::from_value(value.clone())
+        .map_err(|_error| invalid("Invalid reviewer attempt envelope"))?;
+    if attempt.schema_version != 1 || attempt.reviewer_id != reviewer_id {
         return Err(invalid("Invalid reviewer attempt envelope"));
     }
-    _ = array(object.get("excludedFiles"), "excludedFiles")?;
-    _ = array(object.get("assessments"), "assessments")?;
+    for assessment in attempt.assessments {
+        if matches!(assessment.disposition, ReviewDisposition::Excluded)
+            && (assessment.scope.trim().is_empty() || assessment.reason.trim().is_empty())
+        {
+            return Err(invalid(
+                "Excluded review assessment requires scope and reason",
+            ));
+        }
+    }
     Ok(())
 }
 
 pub(crate) fn validate_writeup_attempt(value: &Value) -> Result<Value, AppError> {
-    let envelope = object(value, &["schemaVersion", "finding"])?;
-    if envelope.get("schemaVersion") != Some(&json!(1)) {
+    let envelope: WriteupAttempt = serde_json::from_value(value.clone())
+        .map_err(|_error| invalid("Invalid writeup attempt envelope"))?;
+    if envelope.schema_version != 1 {
         return Err(invalid("Invalid writeup attempt envelope"));
     }
 
-    findings::validate_authored_content(
-        envelope
-            .get("finding")
-            .cloned()
-            .ok_or_else(|| invalid("Writeup attempt lacks finding"))?,
-    )
+    findings::validate_authored_content(envelope.finding)
 }
 
 /// Validates one Phase 2C attempt against immutable reviewed inventory.
@@ -1610,15 +1605,6 @@ fn read_text(path: &Path, clock: &dyn Clock) -> Result<String, AppError> {
     decode_text(&bytes)
 }
 
-/// Requires an object and rejects properties outside its schema.
-fn object<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a Map<String, Value>, AppError> {
-    let value = value
-        .as_object()
-        .ok_or_else(|| invalid("Expected an object"))?;
-    allowed_fields(value, fields)?;
-    Ok(value)
-}
-
 /// Requires an array instead of coercing missing data into an empty collection.
 fn array<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a Vec<Value>, AppError> {
     value
@@ -1871,14 +1857,6 @@ fn load_bound_filter(
     let sealed = parse_json(decode_text(&filter_bytes)?.as_bytes())?;
     review_filter::check_sealed_schema(&sealed)?;
     review_filter::check_sealed_schema(&sealed)
-}
-
-/// Keeps unknown properties from silently changing the assignment contract.
-fn allowed_fields(object: &Map<String, Value>, fields: &[&str]) -> Result<(), AppError> {
-    if object.keys().any(|key| !fields.contains(&key.as_str())) {
-        return Err(invalid("Unexpected manifest property"));
-    }
-    Ok(())
 }
 
 /// Validates the shared identifier vocabulary without interpreting case.

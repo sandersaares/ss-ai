@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf, is_separator};
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{
@@ -59,7 +60,7 @@ pub struct RepositoryInstructionSources<'a> {
 }
 
 /// Snapshot provenance in the format consumed by focus-area preparation.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -67,6 +68,7 @@ pub struct RepositoryInstructionSources<'a> {
 )]
 pub struct InstructionSourceSnapshot {
     /// Version of the snapshot result record.
+    #[schemars(extend("const" = 2))]
     pub schema_version: u32,
     /// Opaque identity binding this mapping to the published source tree.
     pub snapshot_identity: String,
@@ -90,7 +92,7 @@ pub struct InstructionSourceSnapshot {
 }
 
 /// Identifies which instruction classes one immutable snapshot contains.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "This application-internal wire mode has one exact set of supported values"
@@ -103,7 +105,7 @@ pub enum InstructionSourceMode {
 }
 
 /// Maps one configured root to its namespace in the snapshot.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,

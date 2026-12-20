@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf, absolute};
 
 use jiff::Timestamp;
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 use ss_ai_git::{
     WorktreeInfo, commit_has_gitlinks, is_partial_clone, is_working_tree_clean,
@@ -28,7 +29,7 @@ const OWNER_SCHEMA_VERSION: u32 = 1;
 const SOURCE_SCHEMA_VERSION: u32 = 2;
 
 /// Selects how the review coordinator acquired its immutable source root.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[expect(
@@ -45,7 +46,7 @@ pub enum SourceCheckoutKind {
 }
 
 /// Records the durable lifecycle of a coordinator-owned source root.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 #[expect(
@@ -66,7 +67,7 @@ pub enum SourceCheckoutState {
 }
 
 /// Complete schema-v2 authority record for review source selection.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -74,6 +75,7 @@ pub enum SourceCheckoutState {
 )]
 pub struct ReviewSourceRecord {
     /// Schema version; callers reject every version except the current value.
+    #[schemars(extend("const" = 2))]
     pub schema_version: u32,
     /// Acquisition mode that determines which Git and filesystem checks apply.
     pub kind: SourceCheckoutKind,
@@ -106,7 +108,7 @@ pub struct ReviewSourceRecord {
 }
 
 /// Identifies the single session permitted to remove an external worktree.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WorktreeOwner {
     /// Persisted schema version accepted by the current implementation.
@@ -126,7 +128,7 @@ struct WorktreeOwner {
 }
 
 /// Summarizes external worktree pruning without hiding uncertain cleanup.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct PruneWorktreesReceipt {

@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -18,23 +19,27 @@ use crate::{Assessment, Content, Disposition, Judgment, SelfAuthoredExemption, S
 pub const FOCUS_AREA_BATCH_SIZE: usize = 4;
 
 /// Identifies one immutable focus-area document bound to an assessment.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaRef {
     /// Stable identifier derived from the focus-area file.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub focus_area_id: String,
     /// Human-readable title used for worker assignment.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub title: String,
     /// Path relative to the prepared focus-area session.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub file_path: String,
     /// Digest of the complete focus-area file, including its applicability header.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub file_sha256: String,
     /// Stable chapter identifiers native verdict overrides may cite.
     pub chapter_ids: Vec<String>,
 }
 
 /// Binds prepared source identity and the applicable sequential focus-area queue.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaBinding {
     /// Digest of the verified user-instruction source snapshot.
@@ -46,26 +51,31 @@ pub struct FocusAreaBinding {
 }
 
 /// Identifies one mandatory guideline violation found in a change.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaViolation {
     /// Chapter that contains the violated guideline.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub chapter_id: String,
     /// Concise description of the mandatory guideline.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub guideline_summary: String,
     /// Native inventory change implicated by the violation.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub change_id: String,
 }
 
 /// Captures one worker's semantic focus-area verdict before native binding.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaVerdictInput {
     /// Focus area whose examination produced this verdict.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub focus_area_id: String,
     /// Focus-area outcome with the same fail-closed precedence as core judgments.
     pub disposition: Disposition,
     /// Explanation of the guideline result or uncertainty.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub rationale: String,
     /// Strong violations found by this examination.
     #[serde(default)]
@@ -79,18 +89,22 @@ pub struct FocusAreaVerdictInput {
 }
 
 /// Records one focus area's complete examination of the captured comparison.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaVerdict {
     /// Assessment snapshot that the worker examined.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub snapshot_digest: String,
     /// Focus area whose examination produced this verdict.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub focus_area_id: String,
     /// Complete-file digest matching the bound focus-area reference.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub focus_area_digest: String,
     /// Focus-area outcome with the same fail-closed precedence as core judgments.
     pub disposition: Disposition,
     /// Explanation of the guideline result or uncertainty.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub rationale: String,
     /// Strong violations found by this examination.
     #[serde(default)]
@@ -104,7 +118,7 @@ pub struct FocusAreaVerdict {
 }
 
 /// Captures worker verdicts for one bounded focus-area assignment.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaBatchVerdictInput {
     /// Verdicts in the same stable order as the immutable batch assignment.
@@ -112,11 +126,28 @@ pub struct FocusAreaBatchVerdictInput {
 }
 
 /// Preserves worker output for one bounded focus-area batch until queue-order acceptance.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaBatchVerdict {
     /// Verdicts in the same stable order as the immutable batch assignment.
     pub verdicts: Vec<FocusAreaVerdict>,
+}
+
+/// Generates assessment-owned Draft 2020-12 focus-area contract schemas.
+#[must_use]
+pub fn generated_focus_area_contract_schemas() -> std::collections::BTreeMap<&'static str, Value> {
+    [
+        (
+            "focusAreaVerdicts",
+            schemars::schema_for!(FocusAreaBatchVerdictInput).to_value(),
+        ),
+        (
+            "focusAreaBatchVerdicts",
+            schemars::schema_for!(FocusAreaBatchVerdict).to_value(),
+        ),
+    ]
+    .into_iter()
+    .collect()
 }
 
 impl From<&FocusAreaVerdict> for FocusAreaVerdictInput {
@@ -141,7 +172,7 @@ impl From<FocusAreaVerdict> for FocusAreaVerdictInput {
 }
 
 /// Preserves core synthesis while sequential focus-area workers examine the diff.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PendingSynthesis {
     /// Core disposition covering behavior, regressions, and review comments.

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 
+use schemars::transform::Transform;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
 use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -65,9 +67,10 @@ pub(crate) fn is_undecidable_review_reason(reason: &str) -> bool {
 }
 
 /// Identifies the immutable inventory snapshot and its repository provenance.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AuditState {
+    #[schemars(extend("const" = AUDIT_STATE_SCHEMA_VERSION))]
     pub(crate) schema_version: u32,
     pub(crate) audit_id: String,
     /// Identifies the exact persisted `inventory.json` bytes for byte-level freshness checks.
@@ -90,7 +93,7 @@ pub(crate) struct AuditState {
 }
 
 /// Explains whether the stored source revision is a Git object or local content.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum RevisionKind {
     Git,
@@ -98,9 +101,10 @@ pub(crate) enum RevisionKind {
 }
 
 /// Contains deterministic source inventory and all observed coverage diagnostics.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Inventory {
+    #[schemars(extend("const" = AUDIT_STATE_SCHEMA_VERSION))]
     pub(crate) schema_version: u32,
     pub(crate) audit_id: String,
     pub(crate) repository_root: String,
@@ -133,7 +137,7 @@ impl Inventory {
 }
 
 /// Binds one readable file to its snapshot identity and scan outcome.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct IndexedFile {
     pub(crate) path: String,
@@ -148,7 +152,7 @@ pub(crate) struct IndexedFile {
 }
 
 /// Represents one executable test or test-owned compile-time assertion owner.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TestCase {
     pub(crate) id: String,
@@ -163,7 +167,7 @@ pub(crate) struct TestCase {
 }
 
 /// Binds a Git-diff audit to exact endpoints and its authoritative live inventory.
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DiffSelection {
     pub(crate) base_ref: Option<String>,
@@ -188,7 +192,7 @@ pub(crate) struct DiffEndpoints<'a> {
 }
 
 /// Records exact edited lines for one file in the pinned comparison.
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ChangedFileSelection {
     pub(crate) path: String,
@@ -198,7 +202,7 @@ pub(crate) struct ChangedFileSelection {
 }
 
 /// Identifies one live head test admitted into a diff-scoped denominator.
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SelectedTest {
     pub(crate) id: String,
@@ -210,7 +214,7 @@ pub(crate) struct SelectedTest {
 }
 
 /// Identifies one test that existed only on the old side of the comparison.
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct DeletedTest {
     pub(crate) name: String,
@@ -221,7 +225,7 @@ pub(crate) struct DeletedTest {
 }
 
 /// Records one source predicate rather than a runtime iteration of that predicate.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AssertionSite {
     pub(crate) id: String,
@@ -296,7 +300,7 @@ pub(crate) fn valid_clarification_group_id(id: &str) -> bool {
 ///
 /// The containing field determines whether that relationship is accepted
 /// attribution or an unresolved candidate.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CallerEvidence {
     pub(crate) kind: String,
@@ -309,7 +313,7 @@ pub(crate) struct CallerEvidence {
 }
 
 /// Preserves unsupported syntax and completeness observations for the reviewer.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ScanDiagnostic {
     pub(crate) kind: String,
@@ -319,14 +323,14 @@ pub(crate) struct ScanDiagnostic {
 }
 
 /// Supplies one exact source-site exclusion when AST detection is ambiguous.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InventoryCorrectionRequest {
     pub(crate) corrections: Vec<InventoryCorrectionDraft>,
 }
 
 /// Names the immutable source predicate removed from one initialized audit.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InventoryCorrectionDraft {
     pub(crate) path: String,
@@ -339,7 +343,7 @@ pub(crate) struct InventoryCorrectionDraft {
 }
 
 /// Retains exact provenance for one agent-supplied inventory correction.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct InventoryCorrection {
     /// Preserves the scanner's source-local ID even when the site is omitted.
@@ -359,7 +363,7 @@ pub(crate) struct InventoryCorrection {
 }
 
 /// Distinguishes a counted observation from candidate stimulus and setup sites.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum CandidateRole {
     Observation,
@@ -370,7 +374,7 @@ pub(crate) enum CandidateRole {
 }
 
 /// Records whether a candidate entered or left the active assertion denominator.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum CandidateDisposition {
     Included,
@@ -378,10 +382,11 @@ pub(crate) enum CandidateDisposition {
 }
 
 /// Establishes one interface's audience and admissible promise sources.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ContractProfile {
     /// Identifies the profile record grammar independently from the audit schema.
+    #[schemars(extend("const" = CONTRACT_PROFILE_SCHEMA_VERSION))]
     pub(crate) schema_version: u32,
     /// Names the policy so comparison receipts remain interpretable.
     pub(crate) name: String,
@@ -404,7 +409,7 @@ pub(crate) struct ContractProfile {
 }
 
 /// Defines one governed subject independently from the path of its evidence.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ContractSubjectScope {
     /// Identifies the subject in classifications and authority bindings.
@@ -414,7 +419,7 @@ pub(crate) struct ContractSubjectScope {
 }
 
 /// Names one admitted or rejected evidence source for a contract profile.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ContractAuthority {
     /// Binds citations to one stable authority rule.
@@ -440,7 +445,7 @@ pub(crate) struct ContractAuthority {
 }
 
 /// Describes reviewed CLI help evidence captured outside the audited process.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CliHelpEvidence {
     /// Names the indexed snapshot file containing the help text.
@@ -456,7 +461,7 @@ pub(crate) struct CliHelpEvidence {
 }
 
 /// Carries one searchable line with immutable source provenance.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct IndexEntry {
     pub(crate) path: String,
@@ -474,9 +479,10 @@ pub(crate) struct IndexEntry {
 }
 
 /// Holds one bounded group of assertions exported for agent judgment.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Batch {
+    #[schemars(extend("const" = AUDIT_STATE_SCHEMA_VERSION))]
     pub(crate) schema_version: u32,
     pub(crate) audit_id: String,
     pub(crate) snapshot_sha256: String,
@@ -493,7 +499,7 @@ pub(crate) struct Batch {
 }
 
 /// Adds local test and source context to an assertion selected for judgment.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BatchAssertion {
     #[serde(flatten)]
@@ -532,6 +538,46 @@ pub(crate) enum TestPerspectiveHints {
     OmittedForLimit,
 }
 
+impl JsonSchema for TestPerspectiveHints {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TestPerspectiveHints".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let hints = generator
+            .subschema_for::<Vec<TestPerspectiveHint>>()
+            .to_value();
+        json_schema!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+                "testPerspectiveHints",
+                "testPerspectiveHintsTruncated"
+            ],
+            "properties": {
+                "testPerspectiveHints": hints,
+                "testPerspectiveHintsTruncated": {
+                    "type": "boolean"
+                }
+            },
+            "allOf": [
+                {
+                    "if": {
+                        "properties": {
+                            "testPerspectiveHintsTruncated": { "const": true }
+                        }
+                    },
+                    "then": {
+                        "properties": {
+                            "testPerspectiveHints": { "maxItems": 0 }
+                        }
+                    }
+                }
+            ]
+        })
+    }
+}
+
 impl TestPerspectiveHints {
     /// Returns hints only when native generation supplied them.
     pub(crate) fn available(&self) -> &[TestPerspectiveHint] {
@@ -566,7 +612,7 @@ impl<'de> Deserialize<'de> for TestPerspectiveHints {
     where
         D: Deserializer<'de>,
     {
-        #[derive(Deserialize)]
+        #[derive(Deserialize, JsonSchema)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Wire {
             test_perspective_hints: Vec<TestPerspectiveHint>,
@@ -590,7 +636,7 @@ impl<'de> Deserialize<'de> for TestPerspectiveHints {
 }
 
 /// States the conservative native perspective hint for one caller-subject pair.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TestPerspectiveHint {
     pub(crate) test_id: String,
@@ -600,7 +646,7 @@ pub(crate) struct TestPerspectiveHint {
 }
 
 /// Supplies one bounded prior rejection fact so later labels start after it.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PrecedingRejectionObservation {
     pub(crate) path: String,
@@ -611,7 +657,7 @@ pub(crate) struct PrecedingRejectionObservation {
 }
 
 /// Bounds exported context to presentation metadata while retaining its handle-capable identity.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct BatchContextEntry {
     pub(crate) path: String,
@@ -628,9 +674,10 @@ pub(crate) struct BatchContextEntry {
 }
 
 /// Validates the caller's batch envelope before recording semantic judgments.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClassificationBatch {
+    #[schemars(extend("const" = CLASSIFICATION_SCHEMA_VERSION))]
     pub(crate) schema_version: u32,
     pub(crate) audit_id: String,
     pub(crate) snapshot_sha256: String,
@@ -638,7 +685,9 @@ pub(crate) struct ClassificationBatch {
 }
 
 /// Distinguishes one observed evidence relationship applied to an assertion.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd, JsonSchema,
+)]
 pub(crate) enum ClassificationKind {
     Documented,
     Implicit,
@@ -647,14 +696,16 @@ pub(crate) enum ClassificationKind {
 }
 
 /// Distinguishes confirmed evidence from an intentionally ambiguous inference.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 pub(crate) enum EvidenceStatus {
     Confirmed,
     Ambiguous,
 }
 
 /// Records whether a judgment came from predicate evidence or a shortcut.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Debug, Clone, Copy, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum JudgmentBasis {
     PredicateEvidence,
@@ -663,7 +714,7 @@ pub(crate) enum JudgmentBasis {
 }
 
 /// Records one agent-owned semantic judgment and its exact evidence.
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Classification {
     pub(crate) assertion_id: String,
@@ -692,7 +743,9 @@ pub(crate) struct Classification {
 }
 
 /// Identifies the relationship between a test caller and one governed subject.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd, JsonSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum TestPerspective {
     Internal,
@@ -701,7 +754,7 @@ pub(crate) enum TestPerspective {
 }
 
 /// Records the reviewer's perspective decision for one caller-subject pair.
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TestPerspectiveRecord {
     pub(crate) test_id: String,
@@ -710,7 +763,7 @@ pub(crate) struct TestPerspectiveRecord {
 }
 
 /// Distinguishes evidence intended for consumers from internal-maintainer evidence.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum DocumentationScope {
     External,
@@ -718,7 +771,7 @@ pub(crate) enum DocumentationScope {
 }
 
 /// Identifies one agent-authored governing question shared by audited sites.
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClarificationGroup {
     pub(crate) id: String,
@@ -727,7 +780,7 @@ pub(crate) struct ClarificationGroup {
 }
 
 /// Explains one independently observed relationship for a source predicate.
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClassificationLabel {
     #[serde(rename = "classification")]
@@ -762,7 +815,7 @@ pub(crate) struct ClassificationLabel {
 }
 
 /// Anchors agent evidence to an exact indexed source range.
-#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Citation {
     pub(crate) path: String,
@@ -804,14 +857,14 @@ mod tests {
 }
 
 /// Compact agent-authored rows bound to the exact exported batch bytes.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CompactSubmission {
     pub(crate) rows: Vec<CompactSubmissionRow>,
 }
 
 /// Either supplies one complete judgment or explicitly reuses an accepted one.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CompactSubmissionRow {
     pub(crate) assertion_id: String,
@@ -840,7 +893,7 @@ pub(crate) struct CompactSubmissionRow {
 }
 
 /// Supplies one label's semantic fields or exact replacement evidence handles.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CompactClassificationLabel {
     pub(crate) classification: ClassificationKind,
@@ -869,9 +922,10 @@ pub(crate) struct CompactClassificationLabel {
 }
 
 /// Binds legacy viewer-only grouping to one exact completed audit snapshot.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClarificationGroupOverlay {
+    #[schemars(extend("const" = 1))]
     pub(crate) schema_version: u32,
     pub(crate) audit_id: String,
     pub(crate) snapshot_sha256: String,
@@ -879,7 +933,7 @@ pub(crate) struct ClarificationGroupOverlay {
 }
 
 /// Supplies agent-authored grouping decisions before audit identity is stamped.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClarificationGroupOverlayInput {
     pub(crate) groups: Vec<ClarificationGroupOverlayRow>,
@@ -898,7 +952,7 @@ impl fmt::Debug for ClarificationGroupOverlay {
 }
 
 /// Names the exact member set and governing decision for one legacy group.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClarificationGroupOverlayRow {
     pub(crate) id: String,
@@ -908,9 +962,10 @@ pub(crate) struct ClarificationGroupOverlayRow {
 }
 
 /// Persists accepted classifications separately from the immutable inventory.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ClassificationJournal {
+    #[schemars(extend("const" = AUDIT_STATE_SCHEMA_VERSION))]
     pub(crate) schema_version: u32,
     pub(crate) audit_id: String,
     pub(crate) snapshot_sha256: String,
@@ -923,16 +978,16 @@ pub(crate) struct ClassificationJournal {
 }
 
 /// Joins inventory and semantic judgment for one final trace row.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct TraceRow<'a> {
     pub(crate) assertion: &'a AssertionSite,
     pub(crate) classification: &'a Classification,
 }
 
 /// Summarizes one module without treating rates as a quality score.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ModuleSummary {
     pub(crate) module: String,
     pub(crate) assertion_count: usize,
@@ -943,9 +998,11 @@ pub(crate) struct ModuleSummary {
 }
 
 /// Standard machine-readable final summary for one completed audit.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = AuditSummarySchema)]
 pub(crate) struct AuditSummary {
+    #[schemars(extend("const" = REPORT_SCHEMA_VERSION))]
     pub(crate) schema_version: u32,
     pub(crate) status: String,
     pub(crate) next_action: String,
@@ -990,11 +1047,27 @@ pub(crate) struct AuditSummary {
 }
 
 /// Explains a review warning without changing accepted classifications.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ConsistencyDiagnostic {
     pub(crate) priority: String,
     pub(crate) kind: String,
     pub(crate) assertion_ids: Vec<String>,
     pub(crate) detail: String,
+}
+
+/// Marks report selection as present while retaining its nullable value.
+#[derive(Clone, Copy, Debug)]
+struct AuditSummarySchema;
+
+impl Transform for AuditSummarySchema {
+    fn transform(&mut self, schema: &mut Schema) {
+        let required = schema
+            .ensure_object()
+            .entry("required".to_owned())
+            .or_insert_with(|| serde_json::json!([]))
+            .as_array_mut()
+            .expect("Schemars emits an array for required properties");
+        required.push(serde_json::json!("selection"));
+    }
 }

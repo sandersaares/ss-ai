@@ -29,6 +29,7 @@ ss-ai-runtime = { workspace = true }
 ss-ai-test-audit = { workspace = true }
 
 [dev-dependencies]
+jsonschema = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 url = { workspace = true }

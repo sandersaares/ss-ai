@@ -7,6 +7,7 @@ pub mod approved;
 pub mod audit;
 pub mod classification_shards;
 pub mod completion;
+pub mod contracts;
 pub mod file_inventory;
 pub mod findings;
 pub mod focus_area_consumer;

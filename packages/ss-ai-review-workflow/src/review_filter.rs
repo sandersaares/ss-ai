@@ -24,6 +24,9 @@ use ss_ai_runtime::{
 };
 
 use crate::classification_shards;
+use crate::contracts::{
+    FilterDecision, REVIEW_FILTER_SCHEMA_VERSION, ReviewFilterManifest, SealedFilterDecisions,
+};
 use crate::focus_area_generation;
 use crate::focus_area_index::decode_text;
 use crate::focus_area_render::{FocusAreaCatalog, catalog_area};
@@ -733,8 +736,15 @@ fn validate_sealed_report(
 }
 
 fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
-    if manifest.get("schemaVersion") != Some(&json!(3)) {
-        return Err(invalid("Invalid review-filter schema version"));
+    let manifest: ReviewFilterManifest = serde_json::from_value(manifest.clone())
+        .map_err(|error| invalid(format!("Invalid review-filter manifest: {error}")))?;
+    if manifest.schema_version != REVIEW_FILTER_SCHEMA_VERSION
+        || manifest
+            .groups
+            .iter()
+            .any(|group| group.file_count != group.files.len())
+    {
+        return Err(invalid("Invalid review-filter manifest"));
     }
     Ok(())
 }
@@ -744,22 +754,9 @@ pub(crate) fn validate_decision(
     manifest: &Value,
     group_id: &str,
 ) -> Result<(), AppError> {
-    let decision = object(
-        decision,
-        &[
-            "schemaVersion",
-            "groupId",
-            "inspectedFileContents",
-            "decisions",
-        ],
-    )?;
-    if decision.get("schemaVersion") != Some(&json!(3))
-        || decision.get("groupId").and_then(Value::as_str) != Some(group_id)
-        || decision
-            .get("inspectedFileContents")
-            .and_then(Value::as_bool)
-            .is_none()
-    {
+    let decision: FilterDecision = serde_json::from_value(decision.clone())
+        .map_err(|_error| invalid("Invalid filter decision envelope"))?;
+    if decision.schema_version != REVIEW_FILTER_SCHEMA_VERSION || decision.group_id != group_id {
         return Err(invalid("Invalid filter decision envelope"));
     }
     let expected: HashSet<_> = array(manifest.get("focusAreas"), "focusAreas")?
@@ -767,16 +764,12 @@ pub(crate) fn validate_decision(
         .filter_map(|focus| focus["focusAreaId"].as_str())
         .collect();
     let mut actual = HashSet::new();
-    for item in array(decision.get("decisions"), "decisions")? {
-        let item = object(item, &["focusAreaId", "relevant", "reason"])?;
-        let id = field(item, "focusAreaId")?;
+    for item in &decision.decisions {
+        let id = item.focus_area_id.as_str();
         if !expected.contains(id) || !actual.insert(id) {
             return Err(invalid("Invalid or duplicate decision focus area"));
         }
-        if item.get("relevant").and_then(Value::as_bool).is_none() {
-            return Err(invalid("Decision relevance must be boolean"));
-        }
-        if field(item, "reason")?.trim().is_empty() {
+        if item.reason.trim().is_empty() {
             return Err(invalid("Decision reason is blank"));
         }
     }
@@ -812,7 +805,9 @@ fn validate_assignment(
 
 /// Rejects sealed matrices emitted by an incompatible utility version.
 pub(crate) fn check_sealed_schema(sealed: &Value) -> Result<(), AppError> {
-    if sealed.get("schemaVersion") != Some(&json!(3)) {
+    let typed: SealedFilterDecisions = serde_json::from_value(sealed.clone())
+        .map_err(|_error| invalid("Invalid sealed filter schema"))?;
+    if typed.schema_version != REVIEW_FILTER_SCHEMA_VERSION {
         return Err(invalid("Invalid sealed filter schema"));
     }
     Ok(())
@@ -1110,16 +1105,6 @@ fn publish(transaction: &FileTransaction<'_>, value: &Value) -> Result<(), AppEr
 
 fn required_bytes(path: &Path, clock: &dyn Clock) -> Result<Vec<u8>, AppError> {
     read_bytes(path, clock)?.ok_or_else(|| invalid(format!("File not found: {}", path.display())))
-}
-
-fn object<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Value>, AppError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| invalid("Expected an object"))?;
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid("Unexpected filter record property"));
-    }
-    Ok(object)
 }
 
 fn array<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a Vec<Value>, AppError> {

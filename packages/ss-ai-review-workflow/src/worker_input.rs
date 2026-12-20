@@ -18,11 +18,12 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf, absolute};
 
 use ohno::AppError;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use ss_ai_review_context::{
-    bytes_hash, increment_diagnostic, increment_diagnostic_with_activity, parse_workflow_json,
-    read_capture,
+    WORKER_ASSIGNMENT_SCHEMA_VERSION, WorkerAssignment as Assignment, WorkerDocument as Document,
+    WorkerPhase, bytes_hash, increment_diagnostic, increment_diagnostic_with_activity,
+    parse_workflow_json, read_capture,
 };
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, emit_bounded_json,
@@ -70,7 +71,7 @@ impl BootstrapShell {
 }
 
 /// Version of the immutable worker assignment record.
-pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = 6;
+pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = WORKER_ASSIGNMENT_SCHEMA_VERSION;
 
 /// Accommodates both the native CLI and PowerShell's platform-specific newline.
 const OUTPUT_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
@@ -429,67 +430,6 @@ impl fmt::Debug for AssignmentOptions<'_> {
     }
 }
 
-/// Immutable record binding a phase to its exact shared guidance.
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Assignment {
-    schema_version: u32,
-    phase: String,
-    resume: bool,
-    #[serde(deserialize_with = "present_nullable")]
-    source_root: Option<String>,
-    #[serde(deserialize_with = "present_nullable")]
-    source_generation: Option<u64>,
-    #[serde(deserialize_with = "present_nullable")]
-    pinned_commit: Option<String>,
-    output_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    input_path: Option<String>,
-    diagnostics_path: String,
-    #[serde(deserialize_with = "present_nullable")]
-    context_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    group_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    manifest_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shard_manifest_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shard_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reviewer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    progress_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    writeup_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    candidates_path: Option<String>,
-    /// Complete candidate cluster authorization for an adjudication assignment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cluster_indices: Option<Vec<usize>>,
-    /// Stable connected-component identity used by reconciliation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    component_id: Option<String>,
-    /// Whether the assignment adjudicates multiple connected clusters.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    grouped: Option<bool>,
-    /// Whether the connected component exceeded a grouping cap.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    oversized_component: Option<bool>,
-    /// Number of clusters in the connected component.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    component_cluster_count: Option<usize>,
-    /// Number of distinct findings in the connected component.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    component_finding_count: Option<usize>,
-    /// Immutable reviewer artifact path for each authorized adjudication finding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    finding_artifact_paths: Option<BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_snapshot_path: Option<String>,
-    documents: Vec<Document>,
-}
-
 /// Groups candidate clusters that one adjudicator can authorize together.
 struct AdjudicationUnit {
     /// Complete candidate authorization carried by this assignment.
@@ -520,17 +460,6 @@ struct MaterializeAdjudicationInput<'a> {
     manifest: Option<&'a Value>,
 }
 
-/// Identity and integrity metadata for an assigned Markdown document.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Document {
-    id: String,
-    path: String,
-    sha256: String,
-    size_bytes: usize,
-    line_count: usize,
-}
-
 /// Shares already validated batch inputs without retaining queue ownership.
 struct PreparedBatchAssignment {
     manifest: Value,
@@ -557,13 +486,6 @@ struct ValidatedDocument<'a> {
     raw: &'a Document,
     size_bytes: NonZeroUsize,
     line_count: NonZeroUsize,
-}
-
-/// Requires a nullable field to be present in persisted assignments.
-fn present_nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    Option::<T>::deserialize(deserializer)
 }
 
 /// Observes one live file without treating access failures as absence.
@@ -1211,7 +1133,7 @@ fn create_assignment_inner(
     }
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
-        phase: phase.to_owned(),
+        phase: WorkerPhase::try_from(phase).map_err(invalid)?,
         resume,
         source_root: source.map(|source| source.source_root.clone()),
         source_generation: source.map(|source| source.generation),
@@ -1553,7 +1475,7 @@ fn create_filter_assignment(
     }
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
-        phase: "filter".to_owned(),
+        phase: WorkerPhase::Filter,
         resume: false,
         source_root: Some(source.source_root.clone()),
         source_generation: Some(source.generation),
@@ -1778,7 +1700,7 @@ fn materialize_writeup_assignment(
     }
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
-        phase: "writeup".to_owned(),
+        phase: WorkerPhase::Writeup,
         resume: false,
         source_root: Some(source.source_root.clone()),
         source_generation: Some(source.generation),
@@ -2207,7 +2129,7 @@ fn materialize_adjudicate_assignment(
     }
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
-        phase: "adjudicate".to_owned(),
+        phase: WorkerPhase::Adjudicate,
         resume: false,
         source_root: Some(source.source_root.clone()),
         source_generation: Some(source.generation),
@@ -3315,7 +3237,7 @@ impl AttemptDiagnosticsOwnership<'_> {
                 artifact,
                 writeup_id,
             } => {
-                require_assignment_value(&assignment.phase, "writeup", "phase")?;
+                require_assignment_value(assignment.phase.as_str(), "writeup", "phase")?;
                 require_assignment_value(
                     assignment.writeup_id.as_deref().unwrap_or_default(),
                     writeup_id,
@@ -4003,9 +3925,7 @@ fn validate<'a>(
     assignment: &'a Assignment,
     _clock: &dyn Clock,
 ) -> Result<ValidatedAssignment<'a>, AppError> {
-    if assignment.schema_version != ASSIGNMENT_SCHEMA_VERSION {
-        return Err(invalid("Invalid worker assignment schema version"));
-    }
+    assignment.validate_contract().map_err(invalid)?;
     if !Path::new(&assignment.output_path).is_absolute()
         || !assignment
             .output_path
@@ -4017,7 +3937,7 @@ fn validate<'a>(
             "Worker assignment requires an absolute JSON output path",
         ));
     }
-    _ = phase_files(&assignment.phase)?;
+    _ = phase_files(assignment.phase.as_str())?;
 
     let mut documents = Vec::with_capacity(assignment.documents.len());
     for document in &assignment.documents {
@@ -4082,7 +4002,7 @@ pub(crate) fn adjudication_outcome_authority(
         serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
             .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
     _ = validate(&assignment, clock)?;
-    if assignment.phase != "adjudicate"
+    if assignment.phase != WorkerPhase::Adjudicate
         || assignment.candidates_path.as_deref().is_none_or(|path| {
             fs::canonicalize(path).map_or(true, |assigned| assigned != candidates_path)
         })

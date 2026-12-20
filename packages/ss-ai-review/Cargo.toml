@@ -23,6 +23,7 @@ jiff = { workspace = true }
 ohno = { workspace = true, features = ["app-err"] }
 regex = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "rustls", "system-proxy"] }
+schemars = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -35,6 +36,7 @@ url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+jsonschema = { workspace = true }
 static_assertions = { workspace = true }
 
 [lints]

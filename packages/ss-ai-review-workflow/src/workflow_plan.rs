@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
@@ -54,7 +55,7 @@ impl PlanKind {
 }
 
 /// A candidate group whose members may overlap other candidate groups.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -62,6 +63,7 @@ impl PlanKind {
 )]
 pub struct Cluster {
     /// Identifiers considered together.
+    #[schemars(length(min = 1), extend("uniqueItems" = true))]
     pub finding_ids: Vec<String>,
 }
 
@@ -74,7 +76,7 @@ impl fmt::Debug for Cluster {
 }
 
 /// Supplies the candidates and authored content for a positive merge.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -83,10 +85,17 @@ impl fmt::Debug for Cluster {
 pub struct Merge {
     /// Candidate clusters covered by this merge.
     #[serde(deserialize_with = "cluster_indices")]
+    #[schemars(
+        length(min = 1),
+        extend("uniqueItems" = true),
+        inner(range(min = 0, max = 4_294_967_295_u64))
+    )]
     pub cluster_indices: Vec<usize>,
     /// Identifiers replaced by the merged finding.
+    #[schemars(length(min = 2), extend("uniqueItems" = true))]
     pub source_finding_ids: Vec<String>,
     /// Path to authored finding content.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub finding_path: String,
 }
 
@@ -101,7 +110,7 @@ impl fmt::Debug for Merge {
 }
 
 /// One replacement finding.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -109,13 +118,15 @@ impl fmt::Debug for Merge {
 )]
 pub struct Update {
     /// Identifier to replace.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub finding_id: String,
     /// Path to authored finding content.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub finding_path: String,
 }
 
 /// One finding to remove.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -123,13 +134,15 @@ pub struct Update {
 )]
 pub struct Removal {
     /// Identifier to remove.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub finding_id: String,
     /// Explanation retained in the artifact.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub reason: String,
 }
 
 /// One audit decision.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -137,6 +150,7 @@ pub struct Removal {
 )]
 pub struct Decision {
     /// Identifier being decided.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub finding_id: String,
     /// Decision in the workflow vocabulary.
     pub decision: DecisionValue,
@@ -157,7 +171,7 @@ pub struct Decision {
 }
 
 /// Agent-authored classification decisions before native journal stamping.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ShardDecisionsInput {
     /// Decisions produced for the assigned classification shard.
@@ -165,19 +179,22 @@ pub(crate) struct ShardDecisionsInput {
 }
 
 /// One policy classification decision supplied by an agent.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ShardDecisionInput {
     /// Finding selected by the immutable shard assignment.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub(crate) finding_id: String,
     /// Policy verdict for the selected finding.
+    #[schemars(extend("enum" = ["auto-approved", "needs-audit"]))]
     pub(crate) decision: DecisionValue,
     /// Free-form rationale for the policy verdict.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub(crate) reason: String,
 }
 
 /// Audit decision vocabulary.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 #[expect(
     clippy::exhaustive_enums,

@@ -9,6 +9,7 @@ mod inventory;
 mod model;
 mod report;
 mod scan;
+mod schema;
 mod state;
 mod submission;
 mod viewer;
@@ -24,5 +25,6 @@ pub use inventory::{
     review_candidates,
 };
 pub use report::report;
+pub use schema::generated_contract_schemas;
 pub use state::{inspect_assertion, inspect_evidence, search_many};
 pub use viewer::rerender_viewer;

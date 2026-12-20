@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ohno::AppError;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_runtime::{Clock, FileTransaction, read_bytes};
 
@@ -21,6 +23,78 @@ use crate::error::{
 };
 use crate::request::{full_path, path_string};
 use crate::{document_hash, powershell_json};
+
+/// Identifies the semantic authorship assigned to one captured comment.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "The persisted authorship kind vocabulary is intentionally closed"
+)]
+pub enum CommentAuthorshipKind {
+    /// The comment was authored through an automated agent.
+    Agent,
+    /// The comment was authored directly by a human.
+    Human,
+}
+
+/// Identifies whether a decision was freshly classified or reused by policy identity.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "The persisted authorship origin vocabulary is intentionally closed"
+)]
+pub enum CommentAuthorshipOrigin {
+    /// The current batch classified this exact evidence for the first time.
+    Classified,
+    /// A previous batch decision remained valid for the same evidence.
+    Reused,
+}
+
+/// Records one immutable semantic authorship decision.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The persisted authorship decision fixes every field"
+)]
+pub struct CommentAuthorshipDecision {
+    /// Captured provider thread identity.
+    #[schemars(length(min = 1))]
+    pub thread_id: String,
+    /// Captured provider comment identity.
+    #[schemars(length(min = 1))]
+    pub comment_id: String,
+    /// Uppercase digest of the exact comment evidence classified by this decision.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
+    pub input_hash: String,
+    /// Semantic author classification.
+    pub kind: CommentAuthorshipKind,
+    /// Provenance of this sidecar entry.
+    pub origin: CommentAuthorshipOrigin,
+}
+
+/// Canonical sidecar schema for semantic comment authorship.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "The persisted authorship sidecar fixes every field"
+)]
+pub struct CommentAuthorship {
+    /// Current sidecar schema.
+    #[schemars(extend("const" = 1))]
+    pub schema_version: u32,
+    /// Policy version that authored the classifications.
+    #[schemars(length(min = 1))]
+    pub policy_version: String,
+    /// Digest binding the sidecar to its exact capture.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
+    pub capture_hash: String,
+    /// Stable classifications retained in provider order.
+    pub decisions: Vec<CommentAuthorshipDecision>,
+}
 
 /// Records a supplied classification batch against the current effective capture.
 ///
@@ -79,6 +153,11 @@ fn write_comment_authorship_inner(
             "decisions": []
         }),
     };
+    let existing_typed: CommentAuthorship = serde_json::from_value(existing.clone())
+        .map_err(|_error| InvalidClassificationShape::classified())?;
+    if existing_typed.schema_version != 1 {
+        return Err(InvalidClassificationShape::classified().into());
+    }
     let (sidecar, applied, unchanged, indeterminate) = classify(&raw, &existing, classification)?;
     transaction.write_bytes(powershell_json(&sidecar)?.as_bytes())?;
     Ok(json!({
