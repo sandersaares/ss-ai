@@ -367,13 +367,15 @@ Native assignment-backed dispatches remain verbatim: the assignment's
 `workflow worker-document --all` contract carries these paths and must not be
 rewritten or augmented.
 
-Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 assignments,
-single-item replacements or retries, and Phase 5 auto-approval assignments.
+Use `pwsh-calls/prepare-worker-assignment.md` for explicit single-item
+assignments or retries across every phase, including a selected Phase 5 shard.
 Use `prepare-review-workers.md`, `prepare-filter-workers.md`,
 `prepare-writeup-workers.md`, `prepare-writeup-assignments.md`, and
 `prepare-adjudicator-assignments.md` for native batch preparation in their
-respective phases. Build each assignment in its own attempt directory and
-retain its returned `dispatchPrompt` as a separate result. Treat every
+respective phases. Use `prepare-classification-shards.md` for the two-step
+Phase 5 pass and assignment preparation. Build each assignment in its own
+attempt directory and retain its returned `dispatchPrompt` as a separate
+result. Treat every
 `dispatchPrompt` as an opaque bootstrap: pass it verbatim and separately as
 the worker's sole task prompt. Never summarize, truncate, rewrite paths,
 concatenate generated prompts, or merge their instructions in response text.
@@ -575,8 +577,9 @@ ignores late worker files.
 
 Run `create-review-work` from the sealed filter. Prepare direct reviewer
 assignments with `prepare-review-workers`. Each reviewer reads its immutable
-input and writes only `excludedFiles` and `assessments`. An empty assessment list
-is a completed review, not a missing response.
+input and writes one `reviewerAttempt`: `schemaVersion: 1`, the assigned
+`reviewerId`, `excludedFiles`, and `assessments`. An empty assessment list is a
+completed review, not a missing response.
 
 Run `review-status --phase detection`. Aggregate with `aggregate-review-phase
 --phase detection` only when every reviewer has a valid private attempt. This
@@ -651,8 +654,9 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    merge drafts and do not write the shared `merge-plan.json`; the
    orchestrator owns overlap reconciliation.
 
-   Each worker writes one merges-only adjudication draft to its bound private
-   output. Pass the completed draft paths to
+   Each worker writes one merges-only adjudication draft to the assignment's
+   `outcome.json` (not its manifest-bound `outputPath`). Pass the completed
+   `outcome.json` paths to
    `pwsh-calls/ingest-adjudicator-drafts.md`, or directly to consolidation.
    Native ingestion validates the
    sibling assignment, candidate digest, authorized cluster indices, and
@@ -836,8 +840,11 @@ Report reused classifications, newly classified comments (the classification com
 
 # Phase 5: auto-approval
 
-Prepare one immutable classification pass with `prepare-classification-shards`,
-then dispatch its shard inputs directly. Each worker writes a private
+Prepare one immutable classification pass and then prepare its worker
+assignments with both stages in `prepare-classification-shards.md`.
+The pass-creation command emits schema-v3 `classificationActivePass` and
+`classificationShardManifest` records; the assignment command emits schema-v6
+worker assignments. Each worker writes a private
 `outputs/<shard-id>/attempt-<n>.json`. `review-status --phase classification`
 reports valid, missing, and invalid shard outputs.
 

@@ -38,11 +38,34 @@ pub fn publish_attempt(
     _clock: &dyn Clock,
 ) -> Result<PathBuf, AppError> {
     let directory = output_directory.join(item_id);
-    fs::create_dir_all(&directory).map_err(io_error)?;
     let path = directory.join(format!("attempt-{attempt_number}.json"));
+    publish_reserved_attempt(&path, value, _clock)
+}
+
+/// Publishes validated bytes to one exact ordinal reserved by an assignment.
+///
+/// The hard link makes final publication exclusive, while syncing the completed
+/// file and its directory entry makes the attempt durable before reporting it.
+///
+/// # Errors
+///
+/// Returns an error when serialization, exclusive publication, or durability
+/// synchronization fails.
+pub fn publish_reserved_attempt(
+    path: &Path,
+    value: &Value,
+    _clock: &dyn Clock,
+) -> Result<PathBuf, AppError> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io_invalid_path("Attempt path requires a parent"))?;
+    fs::create_dir_all(directory).map_err(io_error)?;
     let bytes = powershell_json(value)?;
     let temporary = directory.join(format!(
-        ".attempt-{attempt_number}-{}.tmp",
+        ".{}-{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| io_invalid_path("Attempt path requires a Unicode filename"))?,
         uuid::Uuid::new_v4()
     ));
     let mut file = OpenOptions::new()
@@ -54,14 +77,17 @@ pub fn publish_attempt(
         file.write_all(bytes.as_bytes())?;
         file.sync_all()?;
         drop(file);
-        fs::hard_link(&temporary, &path)?;
-        fs::remove_file(&temporary)
+        fs::hard_link(&temporary, path)?;
+        fs::remove_file(&temporary)?;
+        #[cfg(unix)]
+        std::fs::File::open(directory)?.sync_all()?;
+        Ok(())
     })();
     if publish.is_err() {
         _ = fs::remove_file(&temporary);
         publish.map_err(io_error)?;
     }
-    Ok(path)
+    Ok(path.to_owned())
 }
 
 /// Allocates the next ordinal after every existing attempt filename.
@@ -224,4 +250,9 @@ fn io_error(error: std::io::Error) -> AppError {
         "Cannot access private workflow output",
         error,
     ))
+}
+
+/// Converts invalid destination paths into an application input error.
+fn io_invalid_path(message: &'static str) -> AppError {
+    ss_ai_runtime::fail(ss_ai_runtime::ErrorKind::InvalidInput, message)
 }

@@ -91,7 +91,7 @@ For a pull-request URL, run [Resolve a pull request](commands.md#resolve-a-pull-
 
 Author the strict contract profile using [contract profile and authority rules](evidence-and-classification.md#contract-profile-and-authority-rules). Run [Initialize](commands.md#initialize) with `--contract-profile-path` and every resolved `--scope-path`. Retain unsupported-language and parse-fallback diagnostics as coverage limits. Record `auditId`, source and contract-profile digests, counts including `candidateCount`, correction count, state paths, and diagnostics, then follow `nextAction`.
 
-Persisted audit and inventory state use schema version 16, rubric version 5, contract profile version 3, candidate review version 2, submission version 4, report version 10, and comparison version 7. Use one utility version throughout an audit.
+Persisted audit and inventory state use schema version 16, rubric version 5, contract profile version 3, candidate review version 2, submission version 4, report version 11, and comparison version 7. Use one utility version throughout an audit.
 
 When `nextAction: "review-candidates"`, paginate [Review inventory candidates and corrections](commands.md#review-inventory-candidates-and-corrections) from `--offset 0`, advancing by `nextOffset` until `remaining == 0`. Review fallible, control-flow, and test-trait callback candidates. For confirmed `fixtureSetup`, `faultInjection`, or `cleanup` exclusions, write strict [inventory-corrections.schema.json](schemas/inventory-corrections.schema.json) and run `reinitialize` into a new state directory. Corrections are exclusion-only: never add missing tests or hide fixtures as `Incidental`. `reinitialize` replays only source-identical accepted work and returns another directive.
 

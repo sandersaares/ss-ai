@@ -100,11 +100,10 @@ When invoked for analysis (before user approval):
        {
          "proposalId": "skill-review-instructions",
          "targetRepository": "C:\\src\\ss-ai",
-         "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md",
+         "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\data-guides\\review-coverage.md",
          "sourceKind": "skill",
          "causalRationale": "Reviewers omitted chapter provenance because the existing guidance did not require it in the handoff.",
-         "minimalEdit": "Require every chapter handoff to retain complete source provenance.",
-         "sourcePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md"
+         "minimalEdit": "Require every chapter handoff to retain complete source provenance."
        }
      ]
    }
@@ -129,7 +128,7 @@ When resumed or dispatched after the orchestrator obtains the user's explicit ap
          "proposalId": "skill-review-instructions",
          "proposalSha256": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
          "targetRepository": "C:\\src\\ss-ai",
-         "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md",
+         "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\data-guides\\review-coverage.md",
          "approvedEdit": "Require every chapter handoff to retain complete source provenance.",
          "userAdjusted": false,
          "userAdjustmentSummary": null

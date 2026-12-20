@@ -609,7 +609,7 @@ fn create_assignment_inner(
     };
     let mut assignment_output_path = None;
     let output = normalize_output_directory(options.output_directory)?;
-    let worker_output_path = worker_output_path(&output)?;
+    let mut worker_output_path = worker_output_path(&output)?;
     if phase == "autoApprove" {
         assignment_output_path = Some(path_text(&worker_output_path)?);
     }
@@ -842,6 +842,9 @@ fn create_assignment_inner(
         })
         .transpose()?;
     assignment_source_snapshot.clone_from(&source_snapshot_path);
+    if let Some(binding) = &focus_generation {
+        worker_output_path = binding.preparation_state.join("focus-area-groups.json");
+    }
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     let assignment_attempt_name = output
@@ -969,10 +972,7 @@ fn create_assignment_inner(
                     .join("instruction-set-source/focus-area-index.json"),
             )?,
         );
-        bindings.insert(
-            "FOCUS_AREA_GROUPS_PATH",
-            path_text(&binding.preparation_state.join("focus-area-groups.json"))?,
-        );
+        bindings.insert("FOCUS_AREA_GROUPS_PATH", path_text(&worker_output_path)?);
         bindings.insert(
             "SOURCE_DIRECTORY",
             path_text(&binding.preparation_state.join("instruction-set-source"))?,
@@ -1331,7 +1331,7 @@ fn create_filter_assignment(
     }
 
     let output = normalize_output_directory(options.output_directory)?;
-    let worker_output_path = worker_output_path(&output)?;
+    let draft_path = output.join("draft.json");
     let diagnostics = output.join("input-diagnostics.json");
     let assignment_path = output.join("assignment.json");
     if !options.skill_root.is_absolute() {
@@ -1340,7 +1340,7 @@ fn create_filter_assignment(
     let skill = absolute(options.skill_root)?;
     require_existing_directory(&skill)?;
     let executable = absolute(options.executable)?;
-    let draft_path = worker_output_path.clone();
+    let executable_text = path_text(&executable)?;
     let prompt_path = output.join("prompt.md");
     let files = group["files"]
         .as_array()
@@ -1397,7 +1397,7 @@ fn create_filter_assignment(
          Assigned files:\n{files}\n\n\
          Read ordinary files with native view tools (use view_range for large files), grep, or glob. Write JSON with native create or apply_patch using file paths and --*-path arguments; never use shell file I/O or inline JSON escaping.\n\n\
          If a command returns {{\"delivery\":\"file\",\"path\":...}}, read bounded ranges with view. For an oversized single line, run the resolved ss-ai executable with `read-spill --path <descriptor.path> --offset <offset>`, beginning at zero and advancing until complete is true; do not rerun the original command or shell-read the spill file.\n\n\
-         Write the complete decision draft to `{}` and persist it with `ss-ai workflow record-filter-decision --manifest-path '{}' --assignment-path '{}' --decision-path '{}'`.\n\n\
+         Write the complete decision draft to `{}` and persist it with `{}`.\n\n\
          # Recovery policy\n\n{prompt_recovery}\n",
         path_text(&skill)?,
         source.source_root,
@@ -1415,9 +1415,12 @@ fn create_filter_assignment(
             .map(|commit| format!("PINNED_COMMIT: {commit}"))
             .unwrap_or_default(),
         path_text(&draft_path)?,
-        path_text(&manifest_path)?,
-        path_text(&assignment_path)?,
-        path_text(&draft_path)?
+        filter_record_decision_command(
+            &executable_text,
+            &path_text(&manifest_path)?,
+            &path_text(&assignment_path)?,
+            &path_text(&draft_path)?
+        )
     );
     prompt.push_str(
         "Read repository source files exclusively from SOURCE_ROOT. Never run git worktree add, git checkout, or mutate checkout state. If SOURCE_ROOT is missing or disagrees with scope.md, stop immediately and report the blocker to the orchestrator.\n",
@@ -1480,7 +1483,7 @@ fn create_filter_assignment(
         source_root: Some(source.source_root.clone()),
         source_generation: Some(source.generation),
         pinned_commit: source.pinned_commit.clone(),
-        output_path: path_text(&worker_output_path)?,
+        output_path: path_text(&draft_path)?,
         input_path: Some(field(group, "inputPath")?.to_owned()),
         diagnostics_path: path_text(&diagnostics)?,
         context_path: context.as_ref().map(|path| path_text(path)).transpose()?,
@@ -1504,7 +1507,6 @@ fn create_filter_assignment(
     };
     validate(&assignment, clock)?;
     let assignment_bytes = serde_json::to_vec(&assignment)?;
-    let executable_text = path_text(&executable)?;
     let assignment_path_text = path_text(&assignment_path)?;
     let dispatch =
         compact_dispatch_prompt("filter", options, &executable_text, &assignment_path_text);
@@ -2922,23 +2924,8 @@ pub fn prepare_filter_workers(
         {
             continue;
         }
-        let ordinal = crate::private_outputs::next_attempt_number(output_directory, "")?;
-        let assignment_directory = output_directory.join(format!(".attempt-{ordinal}-assignment"));
-        if let Some(assignment) =
-            existing_assignment_result(&assignment_directory, "filter", id, options.executable)?
-        {
-            items.push(json!({
-                "itemId": id,
-                "groupId": id,
-                "inputPath": group["inputPath"],
-                "outputDirectory": group["outputDirectory"],
-                "attemptPath": output_directory.join(format!("attempt-{ordinal}.json")),
-                "assignmentPath": assignment["assignmentPath"],
-                "dispatchPrompt": assignment["dispatchPrompt"]
-            }));
-            continue;
-        }
-        fs::create_dir_all(&assignment_directory)?;
+        let (ordinal, assignment_directory) =
+            crate::private_outputs::reserve_attempt(output_directory, "")?;
         let assignment = create_assignment_inner(
             &AssignmentOptions {
                 phase: "filter",
@@ -3153,6 +3140,22 @@ fn reader_bootstrap_command(
         BootstrapShell::Posix => quote_bash_literal(assignment_path),
     };
     format!("{prefix} workflow worker-document --assignment-path {assignment} --all")
+}
+
+/// Builds the PowerShell command that publishes one filter assignment draft.
+fn filter_record_decision_command(
+    executable: &str,
+    manifest_path: &str,
+    assignment_path: &str,
+    decision_path: &str,
+) -> String {
+    format!(
+        "& {} workflow record-filter-decision --manifest-path {} --assignment-path {} --decision-path {}",
+        quote_powershell_literal(executable),
+        quote_powershell_literal(manifest_path),
+        quote_powershell_literal(assignment_path),
+        quote_powershell_literal(decision_path),
+    )
 }
 
 /// Quotes one literal for PowerShell without allowing expression interpolation.
@@ -4211,8 +4214,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        BootstrapShell, OUTPUT_LIMIT, compact_dispatch_prompt_for_target, line_count,
-        reader_bootstrap_command, render, select_page,
+        BootstrapShell, OUTPUT_LIMIT, compact_dispatch_prompt_for_target,
+        filter_record_decision_command, line_count, reader_bootstrap_command, render, select_page,
     };
 
     #[test]
@@ -4234,6 +4237,19 @@ mod tests {
         assert_eq!(
             posix,
             "'/opt/O'\\''Brien/ss-ai' workflow worker-document --assignment-path '/work/attempt O'\\''Brien/assignment.json' --all"
+        );
+    }
+
+    #[test]
+    fn filter_record_command_escapes_spaces_and_apostrophes() {
+        assert_eq!(
+            filter_record_decision_command(
+                "C:\\Program Files\\O'Brien\\ss-ai.exe",
+                "C:\\Review Data\\O'Brien\\manifest.json",
+                "C:\\Review Data\\O'Brien\\.attempt-1-assignment\\assignment.json",
+                "C:\\Review Data\\O'Brien\\.attempt-1-assignment\\draft.json",
+            ),
+            "& 'C:\\Program Files\\O''Brien\\ss-ai.exe' workflow record-filter-decision --manifest-path 'C:\\Review Data\\O''Brien\\manifest.json' --assignment-path 'C:\\Review Data\\O''Brien\\.attempt-1-assignment\\assignment.json' --decision-path 'C:\\Review Data\\O''Brien\\.attempt-1-assignment\\draft.json'"
         );
     }
 

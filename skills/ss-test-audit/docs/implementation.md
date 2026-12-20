@@ -60,7 +60,7 @@ The inventory, source file digests, and search index bind each batch to one audi
 
 Audit state and inventory use schema version 16 and judgment rubric version 5.
 Classification inputs use schema version 4, while reports and comparisons use
-schema versions 10 and 7. Contract profiles use schema version 3. A
+schema versions 11 and 7. Contract profiles use schema version 3. A
 contract profile is part of snapshot identity but not the source evidence
 content digest. Native citation resolution chooses the most specific matching
 authority rule from that profile and binds its identifier into each citation.

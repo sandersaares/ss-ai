@@ -434,15 +434,9 @@ enum ReviewPreparationCommand {
         /// Path for decision path.
         #[arg(long)]
         decision_path: PathBuf,
-        /// Optional path for assignment path.
+        /// Path for the immutable assignment that owns the reserved attempt.
         #[arg(long)]
-        assignment_path: Option<PathBuf>,
-        /// Enables replace behavior.
-        #[arg(long)]
-        replace: bool,
-        /// Optional group id value.
-        #[arg(long)]
-        group_id: Option<String>,
+        assignment_path: PathBuf,
     },
     /// Validate every semantic-filter pair and optionally seal the handoff.
     ValidateReviewFilter {
@@ -2629,19 +2623,12 @@ fn run_review_preparation(
             manifest_path,
             decision_path,
             assignment_path,
-            replace,
-            group_id,
-        } => {
-            let assignment_path = assignment_path.map(absolute).transpose()?;
-            Ok(serde_json::to_string(&review_filter::record_decision(
-                &absolute(manifest_path)?,
-                &absolute(decision_path)?,
-                assignment_path.as_deref(),
-                replace,
-                group_id.as_deref(),
-                clock,
-            )?)?)
-        }
+        } => Ok(serde_json::to_string(&review_filter::record_decision(
+            &absolute(manifest_path)?,
+            &absolute(decision_path)?,
+            &absolute(assignment_path)?,
+            clock,
+        )?)?),
         ReviewPreparationCommand::ValidateReviewFilter {
             manifest_path,
             seal,

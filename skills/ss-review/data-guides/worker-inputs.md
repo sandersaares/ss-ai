@@ -9,9 +9,12 @@ Assignments reference immutable `inputs/<item-id>.json` files and one private
 absolute `ss-ai` executable. Workers do not read shared queue claims or mutate a
 runtime dispatch ledger.
 
-A worker writes exactly one `outputs/<item-id>/attempt-<n>.json`. The ordinal is
-unique for that launch. Exclusive publication rejects a duplicate path instead
-of overwriting an earlier attempt.
+A normal phase worker writes exactly one private manifest-bound
+`outputs/<item-id>/attempt-<n>.json`. An adjudication worker writes its
+merge-only draft to the assignment's `outcome.json`, then the coordinator
+passes that exact draft path to ingestion or consolidation. Ordinals are unique
+for each launch. Exclusive publication rejects a duplicate path instead of
+overwriting an earlier attempt.
 
 The coordinator runs the phase status command and then the aggregate command.
 Status reports completed, missing, and invalid item IDs. Aggregation selects the

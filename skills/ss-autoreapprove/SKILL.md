@@ -147,16 +147,20 @@ PR requires assessment, skip focus-area preparation. Otherwise prepare one
 user-scoped focus-area session for the invocation:
 
 1. Resolve the sibling `ss-review` skill directory beside this skill and retain
-   its absolute path as `SKILL_ROOT`.
+   its absolute path as `REVIEW_SKILL_ROOT`. Retain this skill's absolute
+   installed directory as `AUTOREAPPROVE_SKILL_ROOT`.
 2. Create a fresh empty directory in session state and retain it as
    `FOCUS_AREAS_SESSION`. Run `snapshot-instructions` from the shared workflow
    with `--user-instructions-only`. Retain the returned persisted
    `snapshotPath` for `instruction-source-snapshot.json` as the snapshot
    authority. If `externalFileCount` is `0`, stop preparation with a verified
    empty set; do not restore a cache or start generation.
-3. Do not copy source roots or `workflowData` into a prompt. The file-backed
-   worker assignment binds the persisted source snapshot and materializes the
-   required focus-area guide.
+3. Do not copy source roots or `workflowData` into a prompt. This
+   user-instructions-only assignment deliberately has `null` `sourceRoot`,
+   `sourceGeneration`, and `pinnedCommit`; its non-null `sourceSnapshotPath`
+   binds the persisted source snapshot, and its file-backed documents
+   materialize the required focus-area guide. Do not create or require a
+   repository checkout for this preparation.
 4. Restore from `~/.copilot/cache/ss-review/focus-areas/v1` and retain the
    returned `preparationIdentity`. Accept only a complete cache hit. A degraded
    entry is a miss and cannot authorize autoreapproval.
@@ -297,7 +301,9 @@ Workers record auditable exemptions only for exact eligible request IDs and
 canonical changes.
 
 When `synthesize` returns `status: "awaitingFocusAreaChecks"`, atomically call
-`advance-focus-areas` with `--max-concurrent 16`. Native code partitions the
+`advance-focus-areas` with
+`--skill-root "{{AUTOREAPPROVE_SKILL_ROOT}}"` and `--max-concurrent 16`.
+Native code partitions the
 deterministic queue into batches of at most four focus areas, with a `48 KiB`
 combined-document cap, and returns every ready assignment, digest, and absolute
 artifact path in one response. Each assignment binds the same request count and

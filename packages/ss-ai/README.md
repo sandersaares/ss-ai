@@ -450,21 +450,25 @@ filter` reports valid, missing, and invalid items. `aggregate-review-phase
 
 `create-review-work` consumes the sealed filter and creates one immutable input
 and private output directory per reviewer shard. `prepare-review-workers` lists
-the direct assignments. Each reviewer writes only `excludedFiles` and
-`assessments`; an empty assessment list is a valid completed review. The
+the direct assignments. Each reviewer writes the schema-version-1
+`reviewerAttempt` envelope with `schemaVersion`, `reviewerId`, `excludedFiles`,
+and `assessments`; an empty assessment list is a valid completed review. The
 coordinator runs `review-status --phase detection` and then
 `aggregate-review-phase --phase detection`, which publishes
 `review-detection.json` and `writeup-manifest.json`.
 
 `prepare-writeup-workers` lists one assignment per candidate. A writeup worker
-publishes one formatted finding as an exclusive attempt file. The coordinator
+publishes one schema-version-1 `writeupAttempt` containing a bare authored
+finding as an exclusive attempt file. The coordinator
 runs `review-status --phase writeups` and `aggregate-review-phase --phase
 writeups`, which publishes `findings-index.json` once. Reviewer artifacts use
 schema version 4 and contain findings plus removal history without replay
 receipts.
 
-Phase 5 uses the same model. `prepare-classification-shards` returns immutable
-shard inputs and private output directories. `review-status --phase
+Phase 5 uses the same model. `audit-prepare-classification-shards` creates one
+immutable schema-version-3 pass, then `prepare-classification-shards` prepares
+schema-version-6 worker assignments for its immutable shard inputs and private
+output directories. `review-status --phase
 classification` reports progress, and `aggregate-review-phase --phase
 classification` publishes `pass-commit.json`. Commit safety rechecks source
 authority, active-pass identity, and the decision journal under the journal
@@ -730,7 +734,7 @@ consumers.
 `ss-ai workflow worker-assignment` prepares an immutable schema-version-6
 assignment using the active skill directory supplied with `--skill-root`.
 The supported phases are `references`, `focusAreas`, `overview`, `filter`,
-`review`, `writeup`, and `adjudicate`. The result contains the
+`review`, `writeup`, `autoApprove`, and `adjudicate`. The result contains the
 assignment path and an opaque `dispatchPrompt` that the coordinator forwards
 verbatim. The prompt contains a compact task boundary and one OS-native
 `workflow worker-document --all` command; the materialized prompt document and
@@ -753,15 +757,15 @@ deduplicated union with cluster membership metadata. Both preparation commands
 accept `--max-bytes` and `--context-path`.
 `ingest-adjudicator-drafts` accepts the authoritative candidate and merge
 plans and every assigned `--draft-path`. Each draft retains its sibling
-assignment and contains `{ "merges": [...] }`; an empty array explicitly keeps
+assignment and is read from the assignment preparation result's
+`outcomeDraftPath` (`outcome.json`). It contains `{ "merges": [...] }`; an empty array explicitly keeps
 all assigned findings separate. The command rejects missing, corrupt, invalid,
 or incomplete assignments. It appends all positive merges atomically to an
 empty schema-version-3 merge plan and reports exact source finding ID conflicts
 across split components. `consolidate-findings` accepts the same repeated
 `--draft-path` values and validates them before publication.
-For a replacement `focusAreas` assignment, `--continuation-path` must identify
-the active generation's preparation identity, generation ID, and canonical
-preparation directory.
+`autoApprove` requires `--manifest-path`, `--shard-manifest-path`, and
+`--shard-id`, binding the assignment to one active classification shard.
 Use `worker-document --all` for initial reads and compaction reloads. Continue
 from `nextDocumentId` and `nextOffset` until `complete` is true.
 

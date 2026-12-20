@@ -171,6 +171,7 @@ Initialization stamps the persisted schema version and rejects profile fields ou
 
 ```json
 {
+  "schemaVersion": 3,
   "name": "product-cli",
   "interface": "product-cli",
   "audience": "CLI users and script callers",
@@ -606,7 +607,7 @@ from a prior `report` directive.
 ## Refresh an existing viewer
 
 Use this read-only recipe when the existing `index.html` embeds a compatible
-schema-10 audit report and only the viewer presentation needs the current UI:
+schema-11 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
 ss-ai test-audit render-viewer `

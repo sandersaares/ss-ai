@@ -25,7 +25,7 @@ Complete example:
       "proposalId": "skill-review-instructions",
       "proposalSha256": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "targetRepository": "C:\\src\\ss-ai",
-      "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md",
+      "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\data-guides\\review-coverage.md",
       "approvedEdit": "Require every chapter handoff to retain complete source provenance.",
       "userAdjusted": false,
       "userAdjustmentSummary": null
