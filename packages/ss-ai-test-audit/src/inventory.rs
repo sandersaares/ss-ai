@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json, to_vec_pretty, to_writer};
 use ss_ai_runtime::{Clock, FileTransaction, Process, caused_by, fail};
@@ -45,9 +46,9 @@ struct InitializationReplay<'a> {
 }
 
 /// Preserves the profile JSON grammar without implying that subject bindings were validated.
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RawContractProfile {
+pub(crate) struct RawContractProfile {
     name: String,
     interface: String,
     audience: String,

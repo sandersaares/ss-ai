@@ -31,6 +31,9 @@ struct Coverage {
     json_blocks: usize,
     path_references: usize,
     cli_invocations: usize,
+    cli_argument_variants: usize,
+    text_fenced_cli_invocations: usize,
+    text_fenced_cli_files: usize,
 }
 
 /// Retains one fenced block with its language and source coordinates.
@@ -60,11 +63,14 @@ fn skill_markdown_matches_generated_contracts_and_production_cli() {
 
     validate_shard_semantics();
     eprintln!(
-        "Validated {} Markdown files, {} JSON blocks, {} paths, and {} CLI invocations.",
+        "Validated {} Markdown files, {} JSON blocks, {} paths, {} CLI invocations ({} across {} text-fenced files), and {} CLI argument variants.",
         coverage.markdown_files,
         coverage.json_blocks,
         coverage.path_references,
-        coverage.cli_invocations
+        coverage.cli_invocations,
+        coverage.text_fenced_cli_invocations,
+        coverage.text_fenced_cli_files,
+        coverage.cli_argument_variants
     );
 }
 
@@ -86,27 +92,34 @@ fn validate_markdown(repository_root: &Path, path: &Path, coverage: &mut Coverag
     validate_paths(repository_root, path, &contents, coverage);
 
     let skill_root = skill_root(repository_root, path);
+    let mut has_text_fenced_cli = false;
     for fence in fences(&contents) {
         if fence.language == "json" {
             coverage.json_blocks += 1;
             validate_json_block(&skill_root, path, &fence);
         }
-        if matches!(
-            fence.language.as_str(),
-            "powershell" | "pwsh" | "sh" | "bash"
-        ) {
+        if !matches!(fence.language.as_str(), "json" | "yaml" | "mermaid") {
             for command in cli_commands(&fence.body) {
                 coverage.cli_invocations += 1;
-                let arguments = command.iter().map(String::from).collect::<Vec<String>>();
-                parse_command_args(arguments).unwrap_or_else(|error| {
-                    panic!(
-                        "{}:{} contains an invalid CLI command {command:?}: {error}",
-                        path.display(),
-                        fence.start_line
-                    )
-                });
+                if fence.language == "text" {
+                    coverage.text_fenced_cli_invocations += 1;
+                    has_text_fenced_cli = true;
+                }
+                for arguments in cli_argument_variants(&command) {
+                    coverage.cli_argument_variants += 1;
+                    parse_command_args(&arguments).unwrap_or_else(|error| {
+                        panic!(
+                            "{}:{} contains an invalid CLI command {arguments:?}: {error}",
+                            path.display(),
+                            fence.start_line
+                        )
+                    });
+                }
             }
         }
+    }
+    if has_text_fenced_cli {
+        coverage.text_fenced_cli_files += 1;
     }
 }
 
@@ -424,8 +437,8 @@ fn assert_deserialized<T>(result: Result<T, serde_json::Error>) {
     });
 }
 
-/// Extracts each ss-ai invocation from a shell fence into a parseable token list.
-fn cli_commands(fence: &str) -> Vec<Vec<String>> {
+/// Extracts each ss-ai invocation from a fence for argument-contract validation.
+fn cli_commands(fence: &str) -> Vec<String> {
     let logical_lines = logical_lines(fence);
     let mut commands = Vec::new();
     for line in logical_lines {
@@ -445,15 +458,80 @@ fn cli_commands(fence: &str) -> Vec<Vec<String>> {
                 .or_else(|| command_text.find(';').map(|start| (start, 1)));
             let (end, separator_length) = separator.unwrap_or((command_text.len(), 0));
             let invocation = &command_text[..end];
-            commands.push(shell_tokens(&normalize_command(invocation)));
+            if shell_tokens(invocation)
+                .first()
+                .is_some_and(|token| token == "ss-ai")
+            {
+                commands.push(invocation.to_owned());
+            }
             if end == command_text.len() {
                 break;
             }
             remainder = &command_text[end + separator_length..];
         }
     }
-    commands.retain(|tokens| tokens.first().is_some_and(|token| token == "ss-ai"));
     commands
+}
+
+/// Parses both the abbreviated form and the form containing optional groups.
+fn cli_argument_variants(command: &str) -> Vec<Vec<String>> {
+    let groups = optional_groups(command);
+    if command.contains(" workflow worker-assignment ") {
+        return worker_assignment_argument_variants(command, &groups);
+    }
+
+    let mut commands = vec![render_optional_groups(command, &BTreeSet::new())];
+    for optional_group in 0..groups.len() {
+        let candidate = render_optional_groups(command, &BTreeSet::from([optional_group]));
+        if !commands.contains(&candidate) {
+            commands.push(candidate);
+        }
+    }
+    commands
+        .into_iter()
+        .map(|command| shell_tokens(&normalize_command(&command)))
+        .collect()
+}
+
+/// Builds valid phase-specific combinations for the phase-switched assignment recipe.
+fn worker_assignment_argument_variants(command: &str, groups: &[String]) -> Vec<Vec<String>> {
+    let phase_groups = [
+        ("references", &["--reviewer-directory"][..]),
+        ("references", &["--scope-path"][..]),
+        ("references", &["--expected-commit"][..]),
+        ("filter", &["--filter-manifest-path", "--group-id"][..]),
+        ("review", &["--manifest-path", "--reviewer-id"][..]),
+        (
+            "writeup",
+            &["--manifest-path", "--reviewer-id", "--writeup-id"][..],
+        ),
+        (
+            "autoApprove",
+            &["--manifest-path", "--shard-manifest-path", "--shard-id"][..],
+        ),
+        ("adjudicate", &["--candidates-path", "--cluster-index"][..]),
+    ];
+    let mut commands = vec![render_optional_groups(command, &BTreeSet::new())];
+    for (phase, flags) in phase_groups {
+        let selected = groups
+            .iter()
+            .enumerate()
+            .filter_map(|(index, group)| {
+                flags
+                    .iter()
+                    .any(|flag| group.contains(flag))
+                    .then_some(index)
+            })
+            .collect();
+        let candidate = render_optional_groups(command, &selected).replace("{{PHASE}}", phase);
+        if !commands.contains(&candidate) {
+            commands.push(candidate);
+        }
+    }
+    commands
+        .into_iter()
+        .map(|command| shell_tokens(&normalize_command(&command)))
+        .collect()
 }
 
 /// Joins PowerShell and shell continuation lines into one command.
@@ -487,7 +565,7 @@ fn logical_lines(fence: &str) -> Vec<String> {
 
 /// Expands presentation-only command syntax into deterministic parser fixtures.
 fn normalize_command(command: &str) -> String {
-    let mut command = remove_optional_groups(command);
+    let mut command = command.to_owned();
     command = command.replace("@scope", "--state-path fixture --pull-request-id 1");
     while let Some(start) = command.find("(Join-Path") {
         let Some(end) = command[start..].find(')') else {
@@ -497,6 +575,11 @@ fn normalize_command(command: &str) -> String {
     }
     if command.contains("aggregate-review-phase") || command.contains("review-status") {
         command = command.replace("{{PHASE}}", "filter");
+    } else if command.contains("validate-review-work") {
+        command = command.replace("{{PHASE}}", "detection");
+    }
+    if command.contains(" review select ") {
+        command = command.replace("{{SELECTION_MODE}}", "available");
     }
     for (placeholder, replacement) in [
         ("{{REPOSITORY_ARGUMENTS}}", "--repository owner/repository"),
@@ -509,7 +592,7 @@ fn normalize_command(command: &str) -> String {
         ("{{AFTER_PR}}", "1"),
         ("{{PULL_REQUEST_ID}}", "1"),
         ("{{SELECTION_MODE}}", "fifo"),
-        ("{{LOOP_MODE}}", "once"),
+        ("{{LOOP_MODE}}", "one-shot"),
         ("{{SHARD_ID}}", "shard-001"),
         ("{{OFFSET}}", "0"),
         ("{{LIMIT}}", "25"),
@@ -532,7 +615,10 @@ fn normalize_command(command: &str) -> String {
         ("{{REFERENCE}}", "discussion"),
         ("{{SIDE}}", "new"),
         ("{{PHASE}}", "references"),
-        ("{{MODE}}", "exact"),
+        ("{{MODE}}", "change"),
+        ("{{NOW_UTC}}", "2025-01-01T00:00:00Z"),
+        ("{{EXPECTED_STATE}}", "completed"),
+        ("{{KIND}}", "decisions"),
         ("{{APPROVE_FLAG}}", ""),
         ("{{WORKER_AUTHORITY}}", "semantic-classification"),
     ] {
@@ -542,15 +628,56 @@ fn normalize_command(command: &str) -> String {
     command
 }
 
-/// Removes bracketed optional argument groups from abbreviated command recipes.
-fn remove_optional_groups(command: &str) -> String {
-    let mut result = String::new();
+/// Extracts root-level bracketed optional argument groups.
+fn optional_groups(command: &str) -> Vec<String> {
+    let mut groups = Vec::new();
+    let mut group = String::new();
     let mut depth = 0;
     for ch in command.chars() {
         match ch {
-            '[' => depth += 1,
-            ']' if depth > 0 => depth -= 1,
-            _ if depth == 0 => result.push(ch),
+            '[' => {
+                if depth > 0 {
+                    group.push(ch);
+                }
+                depth += 1;
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    groups.push(std::mem::take(&mut group));
+                } else {
+                    group.push(ch);
+                }
+            }
+            _ if depth > 0 => group.push(ch),
+            _ => {}
+        }
+    }
+    groups
+}
+
+/// Renders a recipe with the selected optional groups.
+fn render_optional_groups(command: &str, included_groups: &BTreeSet<usize>) -> String {
+    let mut result = String::new();
+    let mut depth = 0;
+    let mut group = 0;
+    let mut include = false;
+    for ch in command.chars() {
+        match ch {
+            '[' => {
+                if depth == 0 {
+                    include = included_groups.contains(&group);
+                    group += 1;
+                }
+                depth += 1;
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    include = false;
+                }
+            }
+            _ if depth == 0 || include => result.push(ch),
             _ => {}
         }
     }

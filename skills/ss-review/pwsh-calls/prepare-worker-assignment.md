@@ -9,7 +9,7 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 | `PHASE` | `references`, `focusAreas`, `overview`, `filter`, `review`, `writeup`, `autoApprove`, or `adjudicate`. |
 | `SESSION_STATE` | Absolute existing session-state directory. |
 | `SKILL_ROOT` | Absolute installed `ss-review` skill directory. |
-| `ATTEMPT_DIRECTORY` | Fresh private attempt directory for this assignment. |
+| `ATTEMPT_DIRECTORY` | Fresh private attempt directory for this assignment. For `filter`, pass the selected group's `outputDirectory`; native preparation reserves the next `.attempt-<ordinal>-assignment` beneath it. |
 | `MANIFEST_PATH` | Required for `review`, `writeup`, and `autoApprove`; identifies the authoritative phase manifest. |
 | `FILTER_MANIFEST_PATH` / `GROUP_ID` | Both required for `filter`. |
 | `REVIEWER_ID` | Required for `review` and `writeup`. |
@@ -24,5 +24,6 @@ ss-ai workflow worker-assignment --phase "{{PHASE}}" --session-state "{{SESSION_
 Use phase prepare commands for normal dispatch. Use this single-item command only
 for an explicit assignment or retry. `autoApprove` requires both shard options;
 omitting either one cannot be repaired by a later command. Each launch receives
-a unique private attempt directory. Require a successful result, retain its
+a unique private attempt directory. Direct `filter` retries repeat the same
+group `outputDirectory` and receive a new reserved ordinal. Require a successful result, retain its
 `assignmentPath` and opaque `dispatchPrompt`, and forward the prompt verbatim.

@@ -8,6 +8,7 @@ use schemars::{Schema, schema_for};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::inventory::RawContractProfile;
 use crate::model::{
     AssertionSite, AuditSummary, Batch, COMPARISON_SCHEMA_VERSION, ClarificationGroupOverlayInput,
     Classification, ClassificationBatch, CompactSubmission, ContractProfile, DiffSelection,
@@ -18,7 +19,10 @@ use crate::model::{
 #[must_use]
 pub fn generated_contract_schemas() -> BTreeMap<&'static str, Value> {
     [
-        ("contract-profile", schema_for!(ContractProfile).to_value()),
+        (
+            "contract-profile",
+            schema_for!(RawContractProfile).to_value(),
+        ),
         ("candidate-review", schema_for!(Batch).to_value()),
         (
             "inventory-corrections",

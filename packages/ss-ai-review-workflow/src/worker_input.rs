@@ -550,7 +550,7 @@ pub fn create_assignment_with_expectations(
             expected_generation,
             &NativeProcess::new(&session),
         )?;
-        return create_assignment_inner(options, clock, None, None, source.as_ref());
+        return create_assignment_inner(options, clock, None, None, source.as_ref(), true);
     }
     let source = verify_source(
         &session,
@@ -559,7 +559,7 @@ pub fn create_assignment_with_expectations(
         &NativeProcess::new(&session),
         clock,
     )?;
-    create_assignment_inner(options, clock, None, None, Some(source.record()))
+    create_assignment_inner(options, clock, None, None, Some(source.record()), true)
 }
 #[expect(
     clippy::cognitive_complexity,
@@ -571,6 +571,7 @@ fn create_assignment_inner(
     prepared: Option<&PreparedBatchAssignment>,
     outer_lock: Option<&ResourceLock>,
     source: Option<&ReviewSourceRecord>,
+    allocate_direct_filter_output: bool,
 ) -> Result<Value, AppError> {
     let phase = canonical_phase(options.phase)?;
     let required_source = || source.ok_or_else(|| invalid("Review source record is missing"));
@@ -590,6 +591,7 @@ fn create_assignment_inner(
             outer_lock,
             required_source()?,
             false,
+            allocate_direct_filter_output,
         );
     }
     if phase == "writeup" {
@@ -1274,6 +1276,7 @@ fn create_filter_assignment(
     outer_lock: Option<&ResourceLock>,
     source: &ReviewSourceRecord,
     seal_already_held: bool,
+    allocate_direct_output: bool,
 ) -> Result<Value, AppError> {
     if options.resume || options.manifest_path.is_some() || options.reviewer_id.is_some() {
         return Err(invalid("Filter assignments reject review-specific options"));
@@ -1330,7 +1333,32 @@ fn create_filter_assignment(
         ));
     }
 
-    let output = normalize_output_directory(options.output_directory)?;
+    let requested_output = normalize_output_directory(options.output_directory)?;
+    let manifest_output = absolute(Path::new(field(group, "outputDirectory")?))?;
+    let output = if !allocate_direct_output
+        && requested_output
+            .parent()
+            .map(absolute)
+            .transpose()?
+            .as_deref()
+            == Some(manifest_output.as_path())
+        && requested_output
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".attempt-"))
+            .and_then(|name| name.strip_suffix("-assignment"))
+            .is_some_and(|ordinal| {
+                !ordinal.is_empty() && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+            }) {
+        requested_output
+    } else if allocate_direct_output && requested_output == manifest_output {
+        let (_, reserved) = crate::private_outputs::reserve_attempt(&manifest_output, "")?;
+        reserved
+    } else {
+        return Err(invalid(
+            "Direct filter assignment output must be the manifest group output directory; retry preparation allocates its next ordinal",
+        ));
+    };
     let draft_path = output.join("draft.json");
     let diagnostics = output.join("input-diagnostics.json");
     let assignment_path = output.join("assignment.json");
@@ -2370,6 +2398,7 @@ pub fn prepare_writeup_assignments(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         prepared.push(json!({
             "itemId": writeup_id,
@@ -2658,6 +2687,7 @@ pub fn prepare_classification_shards(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         items.push(json!({"itemId":shard.shard_id,"inputPath":shard.shard_input_path,"outputDirectory":shard.output_directory,"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }
@@ -2771,6 +2801,7 @@ pub fn prepare_review_workers(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         items.push(json!({"itemId":id,"reviewerId":id,"inputPath":reviewer["inputPath"],"outputDirectory":reviewer["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }
@@ -2879,6 +2910,7 @@ pub fn prepare_writeup_workers(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         items.push(json!({"itemId":writeup_id,"writeupId":writeup_id,"inputPath":item["inputPath"],"outputDirectory":item["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }
@@ -2953,6 +2985,7 @@ pub fn prepare_filter_workers(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         items.push(json!({"itemId":id,"groupId":id,"inputPath":group["inputPath"],"outputDirectory":group["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }

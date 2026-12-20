@@ -1302,6 +1302,14 @@
             ]
           },
           "then": {
+            "properties": {
+              "groupId": {
+                "type": "string"
+              },
+              "manifestPath": {
+                "type": "string"
+              }
+            },
             "required": [
               "groupId",
               "manifestPath"
@@ -1320,6 +1328,17 @@
             ]
           },
           "then": {
+            "properties": {
+              "manifestPath": {
+                "type": "string"
+              },
+              "reviewerId": {
+                "type": "string"
+              },
+              "progressPath": {
+                "type": "string"
+              }
+            },
             "required": [
               "manifestPath",
               "reviewerId",
@@ -1339,6 +1358,17 @@
             ]
           },
           "then": {
+            "properties": {
+              "manifestPath": {
+                "type": "string"
+              },
+              "reviewerId": {
+                "type": "string"
+              },
+              "writeupId": {
+                "type": "string"
+              }
+            },
             "required": [
               "manifestPath",
               "reviewerId",
@@ -1358,6 +1388,17 @@
             ]
           },
           "then": {
+            "properties": {
+              "manifestPath": {
+                "type": "string"
+              },
+              "shardManifestPath": {
+                "type": "string"
+              },
+              "shardId": {
+                "type": "string"
+              }
+            },
             "required": [
               "manifestPath",
               "shardManifestPath",
@@ -1377,6 +1418,44 @@
             ]
           },
           "then": {
+            "properties": {
+              "candidatesPath": {
+                "type": "string"
+              },
+              "clusterIndices": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "componentId": {
+                "type": "string"
+              },
+              "grouped": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "oversizedComponent": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "componentClusterCount": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "componentFindingCount": {
+                "not": {
+                  "type": "null"
+                }
+              },
+              "findingArtifactPaths": {
+                "not": {
+                  "type": "null"
+                }
+              }
+            },
             "required": [
               "candidatesPath",
               "clusterIndices",
@@ -1701,6 +1780,11 @@
             ]
           },
           "then": {
+            "properties": {
+              "sourceSnapshotPath": {
+                "type": "string"
+              }
+            },
             "required": [
               "sourceSnapshotPath"
             ]
@@ -2644,6 +2728,294 @@
       "description": "Carries one worker's complete filter decisions for an assigned file group.",
       "title": "FilterDecision"
     },
+    "PersistedFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current persisted finding schema.",
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "description": "Stable tooling-assigned finding identity.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceFindingIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "description": "Stable source identities retained for consolidation provenance."
+        },
+        "origin": {
+          "$ref": "#/$defs/FindingOrigin",
+          "description": "Actor that authored the persisted finding."
+        },
+        "title": {
+          "type": "string",
+          "description": "Concise issue title.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of the observed issue.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "reasoning": {
+          "type": "string",
+          "description": "Evidence-backed explanation of the issue.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "consequence": {
+          "type": "string",
+          "description": "Consequence of leaving the issue unchanged.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "recommendedAction": {
+          "type": "string",
+          "description": "Action that resolves the issue.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FindingReference"
+          },
+          "description": "Supporting source references, when present."
+        },
+        "impactedLocations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FindingLocation"
+          },
+          "description": "Additional affected locations, when present."
+        },
+        "anchor": {
+          "$ref": "#/$defs/PersistedFindingAnchor",
+          "description": "Primary evidence location with its normalized kind."
+        },
+        "followUp": {
+          "$ref": "#/$defs/FindingFollowUp",
+          "description": "Provider follow-up identity, when present."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "id",
+        "sourceFindingIds",
+        "origin",
+        "title",
+        "description",
+        "reasoning",
+        "consequence",
+        "recommendedAction",
+        "anchor"
+      ],
+      "description": "Carries complete validated finding prose and tool-owned provenance."
+    },
+    "FindingOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "reviewer",
+          "description": "A reviewer authored the finding."
+        },
+        {
+          "type": "string",
+          "const": "synthesis",
+          "description": "The consolidation operation authored the finding."
+        }
+      ],
+      "description": "Identifies the actor that assigned a persisted finding's provenance."
+    },
+    "FindingReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Human-readable reason the reference supports the finding.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "url": {
+          "type": "string",
+          "description": "Optional external URL retained with the reference.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "description": "Describes one source reference attached to finding prose."
+    },
+    "FindingLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Repository-relative affected path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "startLine": {
+          "type": "integer",
+          "format": "int64",
+          "description": "First affected line, when the location identifies a range.",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Last affected line, when the location identifies a range.",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "side": {
+          "$ref": "#/$defs/FindingDiffSide",
+          "description": "Diff side, when the affected range belongs to one side."
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "Locates a file or bounded range impacted by a finding."
+    },
+    "FindingDiffSide": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "right",
+          "description": "The location belongs to the changed revision."
+        },
+        {
+          "type": "string",
+          "const": "left",
+          "description": "The location belongs to the base revision."
+        }
+      ],
+      "description": "Identifies the side of a diff used by a finding location."
+    },
+    "PersistedFindingAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Locates the primary evidence of a persisted finding.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Repository-relative affected path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "startLine": {
+          "type": "integer",
+          "format": "int64",
+          "description": "First affected line, when the location identifies a range.",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Last affected line, when the location identifies a range.",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "side": {
+          "$ref": "#/$defs/FindingDiffSide",
+          "description": "Diff side, when the affected range belongs to one side."
+        },
+        "kind": {
+          "$ref": "#/$defs/FindingAnchorKind",
+          "description": "Stable location kind assigned by normalization."
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ]
+    },
+    "FindingAnchorKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "file",
+          "description": "The anchor identifies one file without a line range."
+        },
+        {
+          "type": "string",
+          "const": "line",
+          "description": "The anchor identifies a bounded line range."
+        }
+      ],
+      "description": "Identifies the persisted kind derived from one finding anchor's range."
+    },
+    "FindingFollowUp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "description": "Provider thread identity receiving the follow-up.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "commentId": {
+          "type": "string",
+          "description": "Provider comment identity receiving the follow-up.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "threadId",
+        "commentId"
+      ],
+      "description": "Carries a provider follow-up thread and comment identity."
+    },
+    "RemovedFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "finding": {
+          "$ref": "#/$defs/PersistedFinding",
+          "description": "Persisted finding retained in removal history."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason the tooling removed the finding from the active set.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "removedUtc": {
+          "type": "string",
+          "description": "UTC timestamp that records the removal.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "finding",
+        "reason",
+        "removedUtc"
+      ],
+      "description": "Records one removed persisted finding and its immutable removal reason."
+    },
     "findingArtifact": {
       "type": "object",
       "additionalProperties": false,
@@ -2674,15 +3046,16 @@
         },
         "findings": {
           "type": "array",
-          "items": true,
+          "items": {
+            "$ref": "#/$defs/PersistedFinding"
+          },
           "description": "Complete authored reviewer findings."
         },
         "removed": {
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": true,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RemovedFinding"
+          },
           "description": "Findings removed from a prior aggregate, when applicable."
         }
       },
@@ -4458,6 +4831,111 @@
       "description": "Defines a complete finding-replacement plan.",
       "title": "Updates"
     },
+    "AuthoredFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Concise issue title.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of the observed issue.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "reasoning": {
+          "type": "string",
+          "description": "Evidence-backed explanation of the issue.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "consequence": {
+          "type": "string",
+          "description": "Consequence of leaving the issue unchanged.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "recommendedAction": {
+          "type": "string",
+          "description": "Action that resolves the issue.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FindingReference"
+          },
+          "description": "Supporting source references, when present."
+        },
+        "impactedLocations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FindingLocation"
+          },
+          "description": "Additional affected locations, when present."
+        },
+        "anchor": {
+          "$ref": "#/$defs/AuthoredFindingAnchor",
+          "description": "Primary evidence location."
+        },
+        "followUp": {
+          "$ref": "#/$defs/FindingFollowUp",
+          "description": "Provider follow-up identity, when retained from an earlier publication."
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "reasoning",
+        "consequence",
+        "recommendedAction",
+        "anchor"
+      ],
+      "description": "Carries complete worker-authored prose before tooling assigns provenance."
+    },
+    "AuthoredFindingAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Locates the primary evidence for an authored finding.",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Repository-relative affected path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "startLine": {
+          "type": "integer",
+          "format": "int64",
+          "description": "First affected line, when the location identifies a range.",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Last affected line, when the location identifies a range.",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "side": {
+          "$ref": "#/$defs/FindingDiffSide",
+          "description": "Diff side, when the affected range belongs to one side."
+        },
+        "kind": {
+          "$ref": "#/$defs/FindingAnchorKind",
+          "description": "Optional redundant kind accepted at the authored boundary."
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
     "writeupAttempt": {
       "type": "object",
       "additionalProperties": false,
@@ -4470,6 +4948,7 @@
           "const": 1
         },
         "finding": {
+          "$ref": "#/$defs/AuthoredFinding",
           "description": "Complete authored reviewer finding."
         }
       },

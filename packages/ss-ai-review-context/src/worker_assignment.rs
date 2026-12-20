@@ -461,7 +461,12 @@ impl Transform for WorkerAssignmentSchema {
                             }
                         ]
                     },
-                    "then": { "required": ["sourceSnapshotPath"] }
+                    "then": {
+                        "properties": {
+                            "sourceSnapshotPath": { "type": "string" }
+                        },
+                        "required": ["sourceSnapshotPath"]
+                    }
                 },
                 {
                     "if": {
@@ -497,7 +502,28 @@ fn phase_requirement(phase: &'static str, required: &[&'static str]) -> serde_js
             "properties": { "phase": { "const": phase } },
             "required": ["phase"]
         },
-        "then": { "required": required }
+        "then": {
+            "properties": required.iter().map(|field| {
+                let constraint = if matches!(
+                    *field,
+                    "groupId"
+                        | "manifestPath"
+                        | "reviewerId"
+                        | "progressPath"
+                        | "writeupId"
+                        | "shardManifestPath"
+                        | "shardId"
+                        | "candidatesPath"
+                        | "componentId"
+                ) {
+                    serde_json::json!({ "type": "string" })
+                } else {
+                    serde_json::json!({ "not": { "type": "null" } })
+                };
+                ((*field).to_owned(), constraint)
+            }).collect::<serde_json::Map<_, _>>(),
+            "required": required
+        }
     })
 }
 

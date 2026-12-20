@@ -93,6 +93,116 @@ fn worker_assignment_schema_and_parser_reject_the_same_invalid_payloads() {
 }
 
 #[test]
+fn worker_assignment_schema_and_parser_reject_null_phase_authority_fields() {
+    let schema = workflow_definition_schema("workerAssignment");
+    let validator =
+        draft202012::new(&schema).expect("worker-assignment schema is valid JSON Schema");
+    let base = json!({
+        "schemaVersion": 6,
+        "phase": "references",
+        "resume": false,
+        "sourceRoot": "C:/review/source",
+        "sourceGeneration": 1,
+        "pinnedCommit": null,
+        "outputPath": "C:/review/answer.json",
+        "diagnosticsPath": "C:/review/diagnostics.json",
+        "contextPath": null,
+        "documents": [{
+            "id": "prompt",
+            "path": "C:/review/prompt.md",
+            "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "sizeBytes": 1,
+            "lineCount": 1
+        }]
+    });
+    let valid_cases = [
+        json!({
+            "phase": "filter",
+            "groupId": "group-1",
+            "manifestPath": "C:/review/filter.json"
+        }),
+        json!({
+            "phase": "review",
+            "manifestPath": "C:/review/review.json",
+            "reviewerId": "reviewer-1",
+            "progressPath": "C:/review/progress.md"
+        }),
+        json!({
+            "phase": "writeup",
+            "manifestPath": "C:/review/review.json",
+            "reviewerId": "reviewer-1",
+            "writeupId": "reviewer-1-W001"
+        }),
+        json!({
+            "phase": "autoApprove",
+            "manifestPath": "C:/review/review.json",
+            "shardManifestPath": "C:/review/shards.json",
+            "shardId": "shard-001"
+        }),
+        json!({
+            "phase": "adjudicate",
+            "candidatesPath": "C:/review/candidates.json",
+            "clusterIndices": [0],
+            "componentId": "component-001",
+            "grouped": false,
+            "oversizedComponent": false,
+            "componentClusterCount": 1,
+            "componentFindingCount": 1,
+            "findingArtifactPaths": { "finding-1": "C:/review/finding.json" }
+        }),
+    ];
+
+    for authority in valid_cases {
+        let mut payload = base.clone();
+        for (name, value) in authority.as_object().expect("authority case is an object") {
+            payload
+                .as_object_mut()
+                .expect("base assignment is an object")
+                .insert(name.clone(), value.clone());
+        }
+        assert!(
+            validator.is_valid(&payload),
+            "test case is valid: {payload}"
+        );
+        assert!(parse_assignment(&payload), "Rust parser accepts {payload}");
+
+        for name in authority
+            .as_object()
+            .expect("authority case is an object")
+            .keys()
+            .filter(|name| *name != "phase")
+        {
+            let null_authority = add_property(&payload, name, Value::Null);
+            assert!(
+                !validator.is_valid(&null_authority),
+                "JSON Schema unexpectedly accepted null {name}: {null_authority}"
+            );
+            assert!(
+                !parse_assignment(&null_authority),
+                "Rust parser unexpectedly accepted null {name}: {null_authority}"
+            );
+        }
+    }
+
+    let user_only_focus = add_property(
+        &mutate(&base, "/sourceRoot", Value::Null),
+        "phase",
+        json!("focusAreas"),
+    );
+    let user_only_focus = mutate(&user_only_focus, "/sourceGeneration", Value::Null);
+    let user_only_focus = add_property(
+        &user_only_focus,
+        "sourceSnapshotPath",
+        json!("C:/review/instructions.json"),
+    );
+    assert!(validator.is_valid(&user_only_focus));
+    assert!(parse_assignment(&user_only_focus));
+    let null_snapshot = add_property(&user_only_focus, "sourceSnapshotPath", Value::Null);
+    assert!(!validator.is_valid(&null_snapshot));
+    assert!(!parse_assignment(&null_snapshot));
+}
+
+#[test]
 fn generated_workflow_schema_prunes_retired_definitions() {
     let schema = generated_schema_artifacts()
         .remove("skills/ss-review/schemas/workflow-data.schema.json")

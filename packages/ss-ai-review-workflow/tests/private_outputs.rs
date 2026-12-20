@@ -15,7 +15,8 @@ use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, SourceCheckoutKind, prepare_source,
 };
 use ss_ai_review_workflow::worker_input::{
-    PrepareWriteupAssignmentsOptions, prepare_writeup_assignments,
+    AssignmentOptions, PrepareWriteupAssignmentsOptions, create_assignment_with_expectations,
+    prepare_writeup_assignments,
 };
 use ss_ai_review_workflow::{review_filter, review_work};
 use ss_ai_runtime::{Clock, NativeProcess};
@@ -326,6 +327,106 @@ fn filter_attempts_publish_to_assignment_reserved_ordinals_in_reverse_order() {
             .map(|attempt| attempt.number)
             .collect::<Vec<_>>(),
         vec![first_ordinal, second_ordinal]
+    );
+}
+
+#[test]
+fn direct_filter_assignment_reserves_a_recordable_draft_path() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let session = temporary.path();
+    std::fs::create_dir_all(session.join("src")).expect("source directory");
+    std::fs::write(session.join("src/lib.rs"), "pub fn run() {}\n").expect("source file");
+    let source = prepare_source(
+        &PrepareSourceOptions {
+            session_state: session,
+            worktree_root_override: None,
+            kind: SourceCheckoutKind::DirectorySnapshot,
+            origin_repository_root: None,
+            source_root: Some(session),
+            pinned_commit: None,
+            base_commit: None,
+            head_commit: None,
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &NativeProcess::new(session),
+        &FixedClock,
+    )
+    .expect("source authority");
+    let (manifest_path, output_directory) = write_filter_manifest(session);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest bytes"))
+            .expect("manifest JSON");
+    manifest["repositoryRoot"] = json!(source.source_root);
+    manifest["sourceRoot"] = json!(source.source_root);
+    manifest["sourceGeneration"] = json!(source.generation);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("updated manifest bytes"),
+    )
+    .expect("updated manifest");
+    for (name, contents) in [
+        ("scope.md", "# Scope\n"),
+        ("overview.md", "# Overview\n"),
+        ("focus-area-catalog.md", "# Focus areas\n"),
+    ] {
+        std::fs::write(session.join(name), contents).expect("required filter input");
+    }
+    let skill_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = create_assignment_with_expectations(
+        &AssignmentOptions {
+            phase: "filter",
+            session_state: session,
+            scope_path: Some(&session.join("scope.md")),
+            output_directory: &output_directory,
+            skill_root: &skill_root,
+            executable: &std::env::current_exe().expect("test executable"),
+            manifest_path: None,
+            shard_manifest_path: None,
+            shard_id: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: Some(&manifest_path),
+            group_id: Some("group-1"),
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        None,
+        Some(source.generation),
+        &FixedClock,
+    )
+    .expect("direct filter assignment");
+    let assignment_path =
+        PathBuf::from(result["assignmentPath"].as_str().expect("assignment path"));
+    let assignment_directory = assignment_path.parent().expect("assignment directory");
+    assert_eq!(
+        assignment_directory
+            .file_name()
+            .and_then(|name| name.to_str()),
+        Some(".attempt-1-assignment")
+    );
+    assert_eq!(
+        assignment_directory.parent(),
+        Some(output_directory.as_path())
+    );
+    let draft_path = assignment_directory.join("draft.json");
+    std::fs::write(
+        &draft_path,
+        serde_json::to_vec(&filter_decision("Applicable.")).expect("decision bytes"),
+    )
+    .expect("decision draft");
+    let receipt =
+        review_filter::record_decision(&manifest_path, &draft_path, &assignment_path, &FixedClock)
+            .expect("reserved draft records");
+    assert_eq!(
+        Path::new(&receipt.decision_path),
+        output_directory.join("attempt-1.json")
     );
 }
 

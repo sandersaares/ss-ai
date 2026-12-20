@@ -1277,7 +1277,7 @@ pub(crate) fn validate_writeup_attempt(value: &Value) -> Result<Value, AppError>
         return Err(invalid("Invalid writeup attempt envelope"));
     }
 
-    findings::validate_authored_content(envelope.finding)
+    findings::validate_authored_content(serde_json::to_value(envelope.finding)?)
 }
 
 /// Validates one Phase 2C attempt against immutable reviewed inventory.

@@ -111,7 +111,58 @@
         "assertionId",
         "judgmentBasis"
       ],
-      "description": "Either supplies one complete judgment or explicitly reuses an accepted one."
+      "description": "Either supplies one complete judgment or explicitly reuses an accepted one.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "reuseFrom": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "reuseFrom"
+            ]
+          },
+          "then": {
+            "properties": {
+              "labels": {
+                "type": "array"
+              },
+              "testPerspectives": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "labels",
+              "testPerspectives"
+            ],
+            "not": {
+              "required": [
+                "actualOutcome"
+              ]
+            }
+          },
+          "else": {
+            "properties": {
+              "labels": {
+                "type": "array"
+              },
+              "actualOutcome": {
+                "type": "string"
+              },
+              "testPerspectives": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "labels",
+              "actualOutcome",
+              "testPerspectives"
+            ]
+          }
+        }
+      ]
     },
     "CompactClassificationLabel": {
       "type": "object",

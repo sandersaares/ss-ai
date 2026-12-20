@@ -605,6 +605,7 @@ fn resolve_citation_handles(
                 format!("Evidence reference '{handle}' must not be empty"),
             ));
         }
+
         let index_offset = evidence.get(handle).copied().ok_or_else(|| {
             submission_error(
                 assertion_id,
@@ -642,4 +643,147 @@ fn submission_error(assertion_id: &str, field: &str, detail: impl Into<String>) 
             detail.into()
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
+
+    use jsonschema::draft202012;
+    use serde_json::{Value, json};
+
+    use super::resolve_submission_row;
+    use crate::model::{AssertionSite, CompactSubmission};
+
+    #[test]
+    fn compact_submission_schema_and_parser_enforce_fresh_and_reuse_authority() {
+        let schema = crate::schema::generated_contract_schemas()
+            .remove("compact-submission")
+            .expect("compact-submission schema is generated");
+        let validator =
+            draft202012::new(&schema).expect("compact-submission schema is valid JSON Schema");
+        let fresh = json!({
+            "rows": [{
+                "assertionId": "A000001",
+                "labels": [],
+                "actualOutcome": "The predicate observes readiness.",
+                "judgmentBasis": "predicateEvidence",
+                "testPerspectives": []
+            }]
+        });
+        assert!(validator.is_valid(&fresh));
+        assert_native_valid(&fresh);
+
+        for missing in ["labels", "actualOutcome", "testPerspectives"] {
+            let payload = remove_row_property(&fresh, missing);
+            assert!(
+                !validator.is_valid(&payload),
+                "JSON Schema unexpectedly accepted fresh row without {missing}: {payload}"
+            );
+            assert_native_invalid(&payload, &format!("native row without {missing}"));
+        }
+
+        let reuse = json!({
+            "rows": [{
+                "assertionId": "A000001",
+                "labels": [],
+                "judgmentBasis": "predicateEvidence",
+                "testPerspectives": [],
+                "reuseFrom": "A000000"
+            }]
+        });
+        assert!(validator.is_valid(&reuse));
+        let with_actual_outcome =
+            add_row_property(&reuse, "actualOutcome", json!("Reuse inherits this value."));
+        assert!(
+            !validator.is_valid(&with_actual_outcome),
+            "JSON Schema unexpectedly accepted actualOutcome on a reused row"
+        );
+        assert_native_invalid(&with_actual_outcome, "native reused row with actualOutcome");
+    }
+
+    fn assertion() -> AssertionSite {
+        AssertionSite {
+            id: "A000001".to_owned(),
+            kind: "assert_eq".to_owned(),
+            language: "rust".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            line: NonZeroUsize::MIN,
+            end_line: 1,
+            column: NonZeroUsize::MIN,
+            expression: "assert_eq!(value(), 1)".to_owned(),
+            file_sha256: "A".repeat(64),
+            owner_line: NonZeroUsize::MIN,
+            owner_end_line: 1,
+            test_code: true,
+            fixture_exclusion_reason: None,
+            containing_test_id: Some("T000001".to_owned()),
+            helper_name: None,
+            test_trait_callback: false,
+            calling_test_ids: Vec::new(),
+            caller_evidence: Vec::new(),
+            unresolved_caller_candidates: Vec::new(),
+        }
+    }
+
+    fn assert_native_valid(value: &Value) {
+        let row = parse_row(value);
+        resolve_submission_row(
+            row,
+            &assertion(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            None,
+        )
+        .expect("native production validator accepts the fresh row");
+    }
+
+    fn assert_native_invalid(value: &Value, reason: &str) {
+        let row = parse_row(value);
+        assert!(
+            resolve_submission_row(
+                row,
+                &assertion(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &[],
+                None,
+            )
+            .is_err(),
+            "{reason}"
+        );
+    }
+
+    fn parse_row(value: &Value) -> crate::model::CompactSubmissionRow {
+        serde_json::from_value::<CompactSubmission>(value.clone())
+            .expect("malformed semantic authority still parses to the raw input boundary")
+            .rows
+            .into_iter()
+            .next()
+            .expect("test submission has one row")
+    }
+
+    fn remove_row_property(value: &Value, name: &str) -> Value {
+        let mut value = value.clone();
+        _ = value
+            .pointer_mut("/rows/0")
+            .expect("submission has one row")
+            .as_object_mut()
+            .expect("row is an object")
+            .remove(name);
+        value
+    }
+
+    fn add_row_property(value: &Value, name: &str, property: Value) -> Value {
+        let mut value = value.clone();
+        _ = value
+            .pointer_mut("/rows/0")
+            .expect("submission has one row")
+            .as_object_mut()
+            .expect("row is an object")
+            .insert(name.to_owned(), property);
+        value
+    }
 }

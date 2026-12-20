@@ -866,6 +866,7 @@ pub(crate) struct CompactSubmission {
 /// Either supplies one complete judgment or explicitly reuses an accepted one.
 #[derive(Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = CompactSubmissionRowSchema)]
 pub(crate) struct CompactSubmissionRow {
     pub(crate) assertion_id: String,
     #[serde(default)]
@@ -890,6 +891,42 @@ pub(crate) struct CompactSubmissionRow {
     #[serde(default)]
     /// Records the eligibility decision separately from the semantic category.
     pub(crate) reuse_from: Option<String>,
+}
+
+/// Enforces fresh and reused compact-submission authorities in the generated schema.
+#[derive(Clone, Copy, Debug)]
+struct CompactSubmissionRowSchema;
+
+impl Transform for CompactSubmissionRowSchema {
+    fn transform(&mut self, schema: &mut Schema) {
+        schema.insert(
+            "allOf".into(),
+            serde_json::json!([
+                {
+                    "if": {
+                        "properties": { "reuseFrom": { "type": "string" } },
+                        "required": ["reuseFrom"]
+                    },
+                    "then": {
+                        "properties": {
+                            "labels": { "type": "array" },
+                            "testPerspectives": { "type": "array" }
+                        },
+                        "required": ["labels", "testPerspectives"],
+                        "not": { "required": ["actualOutcome"] }
+                    },
+                    "else": {
+                        "properties": {
+                            "labels": { "type": "array" },
+                            "actualOutcome": { "type": "string" },
+                            "testPerspectives": { "type": "array" }
+                        },
+                        "required": ["labels", "actualOutcome", "testPerspectives"]
+                    }
+                }
+            ]),
+        );
+    }
 }
 
 /// Supplies one label's semantic fields or exact replacement evidence handles.

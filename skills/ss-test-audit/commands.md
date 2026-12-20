@@ -172,7 +172,6 @@ Initialization stamps the persisted schema version and rejects profile fields ou
 <!-- contract: schemas/contract-profile.schema.json -->
 ```json
 {
-  "schemaVersion": 3,
   "name": "product-cli",
   "interface": "product-cli",
   "audience": "CLI users and script callers",

@@ -270,6 +270,245 @@ pub struct ReviewerAttempt {
     pub assessments: Vec<ReviewAssessment>,
 }
 
+/// Identifies the side of a diff used by a finding location.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FindingDiffSide {
+    /// The location belongs to the changed revision.
+    Right,
+    /// The location belongs to the base revision.
+    Left,
+}
+
+/// Identifies the persisted kind derived from one finding anchor's range.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FindingAnchorKind {
+    /// The anchor identifies one file without a line range.
+    File,
+    /// The anchor identifies a bounded line range.
+    Line,
+}
+
+/// Identifies the actor that assigned a persisted finding's provenance.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FindingOrigin {
+    /// A reviewer authored the finding.
+    Reviewer,
+    /// The consolidation operation authored the finding.
+    Synthesis,
+}
+
+/// Describes one source reference attached to finding prose.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FindingReference {
+    /// Human-readable reason the reference supports the finding.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub text: String,
+    /// Optional external URL retained with the reference.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "String", length(min = 1), pattern(r"\S"))]
+    pub url: Option<String>,
+}
+
+/// Carries a provider follow-up thread and comment identity.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FindingFollowUp {
+    /// Provider thread identity receiving the follow-up.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub thread_id: String,
+    /// Provider comment identity receiving the follow-up.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub comment_id: String,
+}
+
+/// Locates a file or bounded range impacted by a finding.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FindingLocation {
+    /// Repository-relative affected path.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub path: String,
+    /// First affected line, when the location identifies a range.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "i64", range(min = 1, max = 2_147_483_647))]
+    pub start_line: Option<i64>,
+    /// Last affected line, when the location identifies a range.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "i64", range(min = 1, max = 2_147_483_647))]
+    pub end_line: Option<i64>,
+    /// Diff side, when the affected range belongs to one side.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "FindingDiffSide")]
+    pub side: Option<FindingDiffSide>,
+}
+
+/// Locates the primary evidence for an authored finding.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthoredFindingAnchor {
+    /// Location represented by the anchor.
+    #[serde(flatten)]
+    pub location: FindingLocation,
+    /// Optional redundant kind accepted at the authored boundary.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "FindingAnchorKind")]
+    pub kind: Option<FindingAnchorKind>,
+}
+
+/// Carries complete worker-authored prose before tooling assigns provenance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthoredFinding {
+    /// Concise issue title.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub title: String,
+    /// Description of the observed issue.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub description: String,
+    /// Evidence-backed explanation of the issue.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub reasoning: String,
+    /// Consequence of leaving the issue unchanged.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub consequence: String,
+    /// Action that resolves the issue.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub recommended_action: String,
+    /// Supporting source references, when present.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "Vec<FindingReference>")]
+    pub references: Option<Vec<FindingReference>>,
+    /// Additional affected locations, when present.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "Vec<FindingLocation>")]
+    pub impacted_locations: Option<Vec<FindingLocation>>,
+    /// Primary evidence location.
+    pub anchor: AuthoredFindingAnchor,
+    /// Provider follow-up identity, when retained from an earlier publication.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "FindingFollowUp")]
+    pub follow_up: Option<FindingFollowUp>,
+}
+
+/// Locates the primary evidence of a persisted finding.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersistedFindingAnchor {
+    /// Location represented by the anchor.
+    #[serde(flatten)]
+    pub location: FindingLocation,
+    /// Stable location kind assigned by normalization.
+    pub kind: FindingAnchorKind,
+}
+
+/// Carries complete validated finding prose and tool-owned provenance.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersistedFinding {
+    /// Current persisted finding schema.
+    #[schemars(extend("const" = 1))]
+    pub schema_version: u32,
+    /// Stable tooling-assigned finding identity.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub id: String,
+    /// Stable source identities retained for consolidation provenance.
+    #[schemars(inner(length(min = 1), pattern(r"\S")))]
+    pub source_finding_ids: Vec<String>,
+    /// Actor that authored the persisted finding.
+    pub origin: FindingOrigin,
+    /// Concise issue title.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub title: String,
+    /// Description of the observed issue.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub description: String,
+    /// Evidence-backed explanation of the issue.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub reasoning: String,
+    /// Consequence of leaving the issue unchanged.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub consequence: String,
+    /// Action that resolves the issue.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub recommended_action: String,
+    /// Supporting source references, when present.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "Vec<FindingReference>")]
+    pub references: Option<Vec<FindingReference>>,
+    /// Additional affected locations, when present.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "Vec<FindingLocation>")]
+    pub impacted_locations: Option<Vec<FindingLocation>>,
+    /// Primary evidence location with its normalized kind.
+    pub anchor: PersistedFindingAnchor,
+    /// Provider follow-up identity, when present.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "FindingFollowUp")]
+    pub follow_up: Option<FindingFollowUp>,
+}
+
+/// Records one removed persisted finding and its immutable removal reason.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemovedFinding {
+    /// Persisted finding retained in removal history.
+    pub finding: PersistedFinding,
+    /// Reason the tooling removed the finding from the active set.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub reason: String,
+    /// UTC timestamp that records the removal.
+    #[schemars(length(min = 1), pattern(r"\S"))]
+    pub removed_utc: String,
+}
+
 /// Carries one Phase 2C writeup attempt.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -278,7 +517,7 @@ pub struct WriteupAttempt {
     #[schemars(extend("const" = 1))]
     pub schema_version: u32,
     /// Complete authored reviewer finding.
-    pub finding: Value,
+    pub finding: AuthoredFinding,
 }
 
 /// Carries the final reviewer artifact used by adjudication and consolidation.
@@ -298,10 +537,24 @@ pub struct ReviewerFindingArtifact {
     #[schemars(length(min = 1), pattern(r"\S"))]
     pub focus_area: String,
     /// Complete authored reviewer findings.
-    pub findings: Vec<Value>,
+    pub findings: Vec<PersistedFinding>,
     /// Findings removed from a prior aggregate, when applicable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removed: Option<Vec<Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "required_if_present"
+    )]
+    #[schemars(with = "Vec<RemovedFinding>")]
+    pub removed: Option<Vec<RemovedFinding>>,
+}
+
+/// Deserializes an optional field as absent or present, never explicit null.
+fn required_if_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// Maps finding identity to its immutable reviewer artifact path.
@@ -431,7 +684,10 @@ fn require_field(schema: &mut Schema, field: &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use super::FilterDecision;
+    use jsonschema::draft202012;
+    use serde_json::{Value, json};
+
+    use super::{FilterDecision, ReviewerFindingArtifact, WriteupAttempt};
     use schemars::schema_for;
 
     #[test]
@@ -446,5 +702,130 @@ mod tests {
             schema.pointer("/additionalProperties"),
             Some(&serde_json::json!(false))
         );
+    }
+
+    #[test]
+    fn writeup_schema_and_validator_reject_malformed_authored_findings() {
+        let schema = schema_for!(WriteupAttempt).to_value();
+        let validator =
+            draft202012::new(&schema).expect("writeup-attempt schema is valid JSON Schema");
+        let valid = json!({
+            "schemaVersion": 1,
+            "finding": {
+                "title": "Fix the retry loop",
+                "description": "The retry loop is unbounded.",
+                "reasoning": "A failed request advances no state.",
+                "consequence": "The request can run indefinitely.",
+                "recommendedAction": "Bound retries by a fixed ceiling.",
+                "anchor": { "path": "src/lib.rs", "startLine": 1, "endLine": 1 }
+            }
+        });
+        assert!(validator.is_valid(&valid));
+        crate::review_work::validate_writeup_attempt(&valid).unwrap();
+
+        let invalid = [
+            json!({
+                "schemaVersion": 1,
+                "finding": null
+            }),
+            remove_property(&valid, "/finding/title"),
+            add_property(&valid, "/finding/unexpected", json!(true)),
+            add_property(&valid, "/finding/references", Value::Null),
+        ];
+        for payload in invalid {
+            assert!(
+                !validator.is_valid(&payload),
+                "JSON Schema unexpectedly accepted {payload}"
+            );
+            assert!(
+                crate::review_work::validate_writeup_attempt(&payload).is_err(),
+                "native validator unexpectedly accepted {payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn finding_artifact_schema_and_validator_reject_malformed_persisted_findings() {
+        let schema = schema_for!(ReviewerFindingArtifact).to_value();
+        let validator =
+            draft202012::new(&schema).expect("finding-artifact schema is valid JSON Schema");
+        let valid = json!({
+            "schemaVersion": 4,
+            "kind": "reviewer",
+            "reviewerId": "reviewer-1",
+            "focusArea": "focus.md",
+            "findings": [{
+                "schemaVersion": 1,
+                "id": "finding-1",
+                "sourceFindingIds": ["finding-1"],
+                "origin": "reviewer",
+                "title": "Fix the retry loop",
+                "description": "The retry loop is unbounded.",
+                "reasoning": "A failed request advances no state.",
+                "consequence": "The request can run indefinitely.",
+                "recommendedAction": "Bound retries by a fixed ceiling.",
+                "anchor": {
+                    "kind": "line",
+                    "path": "src/lib.rs",
+                    "startLine": 1,
+                    "endLine": 1
+                }
+            }]
+        });
+        assert!(validator.is_valid(&valid));
+        crate::findings::validate_artifact(&valid).unwrap();
+
+        let invalid = [
+            mutate_property(&valid, "/findings/0", Value::Null),
+            remove_property(&valid, "/findings/0/reasoning"),
+            add_property(&valid, "/findings/0/unexpected", json!(true)),
+            add_property(&valid, "/findings/0/references", Value::Null),
+        ];
+        for payload in invalid {
+            assert!(
+                !validator.is_valid(&payload),
+                "JSON Schema unexpectedly accepted {payload}"
+            );
+            assert!(
+                crate::findings::validate_artifact(&payload).is_err(),
+                "native validator unexpectedly accepted {payload}"
+            );
+        }
+    }
+
+    fn mutate_property(value: &Value, pointer: &str, replacement: Value) -> Value {
+        let mut value = value.clone();
+        *value
+            .pointer_mut(pointer)
+            .expect("mutation target exists in the test payload") = replacement;
+        value
+    }
+
+    fn add_property(value: &Value, pointer: &str, property: Value) -> Value {
+        let path = pointer
+            .rsplit_once('/')
+            .expect("property pointer has a parent and name");
+        let mut value = value.clone();
+        value
+            .pointer_mut(path.0)
+            .expect("property parent exists in the test payload")
+            .as_object_mut()
+            .expect("property parent is an object")
+            .insert(path.1.to_owned(), property);
+        value
+    }
+
+    fn remove_property(value: &Value, pointer: &str) -> Value {
+        let path = pointer
+            .rsplit_once('/')
+            .expect("property pointer has a parent and name");
+        let mut value = value.clone();
+        value
+            .pointer_mut(path.0)
+            .expect("property parent exists in the test payload")
+            .as_object_mut()
+            .expect("property parent is an object")
+            .remove(path.1);
+        value
     }
 }

@@ -2,52 +2,38 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "schemaVersion": {
-      "type": "integer",
-      "format": "uint32",
-      "minimum": 0,
-      "description": "Identifies the profile record grammar independently from the audit schema.",
-      "const": 3
-    },
     "name": {
-      "type": "string",
-      "description": "Names the policy so comparison receipts remain interpretable."
+      "type": "string"
     },
     "interface": {
-      "type": "string",
-      "description": "Identifies the product-facing interface governed by the profile."
+      "type": "string"
     },
     "audience": {
-      "type": "string",
-      "description": "Identifies the users to whom the interface promises behavior."
+      "type": "string"
     },
     "entryPoints": {
       "type": "array",
       "items": {
         "type": "string"
-      },
-      "description": "Lists supported public invocation or construction surfaces."
+      }
     },
     "internalSurfaces": {
       "type": "array",
       "items": {
         "type": "string"
-      },
-      "description": "Lists explicitly internal surfaces that must not create public promises."
+      }
     },
     "subjectScopes": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/ContractSubjectScope"
-      },
-      "description": "Defines the governed project or package subjects and their hierarchy."
+      }
     },
     "authorities": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/ContractAuthority"
-      },
-      "description": "Resolves indexed source provenance to admitted or contextual authority."
+      }
     },
     "cliHelp": {
       "anyOf": [
@@ -57,19 +43,16 @@
         {
           "type": "null"
         }
-      ],
-      "description": "Supplies snapshot-bound CLI help evidence without executing audited code."
+      ]
     },
     "unresolved": {
       "type": "array",
       "items": {
         "type": "string"
-      },
-      "description": "Retains unresolved source-policy questions for reviewer follow-up."
+      }
     }
   },
   "required": [
-    "schemaVersion",
     "name",
     "interface",
     "audience",
@@ -79,8 +62,8 @@
     "authorities",
     "unresolved"
   ],
-  "description": "Establishes one interface's audience and admissible promise sources.",
-  "title": "ContractProfile",
+  "description": "Preserves the profile JSON grammar without implying that subject bindings were validated.",
+  "title": "RawContractProfile",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "ContractSubjectScope": {

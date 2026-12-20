@@ -24,7 +24,10 @@ use jsonschema::{Validator, draft202012};
 use ohno::AppError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use ss_ai::{Http, HttpError, HttpResponse, Process, ProcessOutput, generated_schema_artifacts};
+use ss_ai::{
+    Http, HttpError, HttpResponse, Process, ProcessOutput, generated_schema_artifacts,
+    parse_command_args, run_workflow as run_workflow_handler,
+};
 use ss_ai_assessment::{
     Assessment, Change, ConclusionGroup, Content, Disposition, FinalSynthesis,
     FocusAreaBatchVerdictInput, FocusAreaBinding, FocusAreaRef, GroupedConclusions, Inventory,
@@ -451,6 +454,147 @@ fn assert_success(output: &Output) {
     );
 }
 
+/// Extracts the one PowerShell command generated for a filter assignment.
+fn prompted_filter_command(prompt: &str) -> Vec<OsString> {
+    let commands = prompt
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.contains("workflow record-filter-decision"))
+        .map(|line| {
+            let command_start = line
+                .find("& '")
+                .expect("generated command is introduced by the PowerShell call operator");
+            powershell_tokens(
+                line.get(command_start..)
+                    .expect("command start is a UTF-8 boundary")
+                    .trim_end_matches(['`', '.'])
+                    .trim_end(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        commands.len(),
+        1,
+        "filter prompt should contain exactly one record-filter-decision command"
+    );
+    commands.into_iter().next().expect("filter command")
+}
+
+/// Tokenizes the generated PowerShell invocation without launching a shell.
+fn powershell_tokens(command: &str) -> Vec<OsString> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut single_quoted = false;
+    let mut characters = command.chars().peekable();
+    while let Some(ch) = characters.next() {
+        if single_quoted && ch == '\'' {
+            if characters.next_if_eq(&'\'').is_some() {
+                token.push('\'');
+            } else {
+                single_quoted = false;
+            }
+        } else if single_quoted {
+            token.push(ch);
+        } else if ch == '\'' {
+            single_quoted = true;
+        } else if ch.is_whitespace() {
+            if !token.is_empty() {
+                tokens.push(OsString::from(std::mem::take(&mut token)));
+            }
+        } else if ch != '&' {
+            token.push(ch);
+        }
+    }
+    assert!(
+        !single_quoted,
+        "generated PowerShell command has closed quotes: {command}"
+    );
+    if !token.is_empty() {
+        tokens.push(OsString::from(token));
+    }
+    tokens
+}
+
+/// Instantiates the bundled semantic-filter example for one concrete assignment.
+fn bundled_filter_decision(group_id: &str, focus_id: &str, relevant: bool) -> Value {
+    let example = include_str!("../../../skills/ss-review/data-guides/review-filter.md");
+    let body = example
+        .split_once("```json")
+        .and_then(|(_, remainder)| remainder.split_once("```"))
+        .map(|(body, _)| body)
+        .expect("bundled review-filter decision example");
+    let mut decision: Value =
+        serde_json::from_str(body).expect("bundled review-filter decision JSON");
+    decision["groupId"] = json!(group_id);
+    decision["decisions"][0]["focusAreaId"] = json!(focus_id);
+    decision["decisions"][0]["relevant"] = json!(relevant);
+    decision["decisions"][0]["reason"] = json!(format!(
+        "The changed path is {} for this focus area.",
+        if relevant { "relevant" } else { "excluded" }
+    ));
+    decision
+}
+
+/// Validates and executes the command copied from the generated worker prompt.
+fn run_prompted_filter_command(
+    arguments: &[OsString],
+    directory: &Path,
+    expected_manifest: &Path,
+    expected_assignment: &Path,
+    expected_draft: &Path,
+) -> Result<String, AppError> {
+    parse_command_args(arguments.iter().cloned()).expect("prompted command parses");
+    assert_eq!(arguments.get(1), Some(&OsString::from("workflow")));
+    assert_eq!(
+        arguments.get(2),
+        Some(&OsString::from("record-filter-decision"))
+    );
+    assert_option_path(arguments, "--manifest-path", expected_manifest);
+    assert_option_path(arguments, "--assignment-path", expected_assignment);
+    assert_option_path(arguments, "--decision-path", expected_draft);
+    let expected_assignment_parent = expected_assignment
+        .parent()
+        .expect("assignment has an attempt directory");
+    assert!(
+        expected_assignment_parent
+            .file_name()
+            .expect("attempt directory has a name")
+            .to_string_lossy()
+            .starts_with(".attempt-")
+            && expected_assignment_parent
+                .file_name()
+                .expect("attempt directory has a name")
+                .to_string_lossy()
+                .ends_with("-assignment"),
+        "assignment does not belong to an attempt assignment directory"
+    );
+    assert_eq!(
+        expected_draft,
+        expected_assignment_parent.join("draft.json")
+    );
+
+    let workflow_arguments = arguments
+        .first()
+        .into_iter()
+        .chain(arguments.iter().skip(2))
+        .cloned();
+    run_workflow_handler(
+        workflow_arguments,
+        &NativeProcess::new(directory),
+        &FixedClock,
+    )
+}
+
+/// Verifies one generated command option names the assignment-owned path.
+fn assert_option_path(arguments: &[OsString], option: &str, expected: &Path) {
+    let value = arguments
+        .windows(2)
+        .find(|pair| pair[0] == OsStr::new(option))
+        .map(|pair| &pair[1])
+        .expect("prompted command contains required path option");
+    assert_eq!(Path::new(value), expected);
+}
+
 /// Creates a real source snapshot, generation, index, worker assignment, and publication.
 fn prepare_focus(workspace: &Workspace, label: &str, repository_backed: bool) -> FocusPreparation {
     let session = workspace.path(&format!("{label}/session with spaces"));
@@ -820,17 +964,13 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
                 .expect("prompt path"),
         )
         .expect("prompt");
-        assert!(prompt.contains(draft_path.to_string_lossy().as_ref()));
-        let invalid = json!({
-            "schemaVersion": 2,
-            "groupId": group_id,
-            "inspectedFileContents": true,
-            "decisions": [{
-                "focusAreaId": focus_id,
-                "relevant": relevant,
-                "reason": format!("Applicability for {group_id}.")
-            }]
-        });
+        let prompted_command = prompted_filter_command(&prompt);
+        assert_eq!(
+            prompted_command.first().map(OsString::as_os_str),
+            Some(executable().as_os_str())
+        );
+        let mut invalid = bundled_filter_decision(group_id, focus_id, relevant);
+        invalid["schemaVersion"] = json!(2);
         assert!(
             !workflow_validator("filterDecision").is_valid(&invalid),
             "v2 filter draft unexpectedly validates"
@@ -849,71 +989,79 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
                 serde_json::from_slice(&unpublished.stdout).expect("unpublished draft status");
             assert_eq!(unpublished["completedGroupIds"], json!([]));
         }
-        let invalid_result = run_workflow(&[
-            OsStr::new("record-filter-decision"),
-            OsStr::new("--manifest-path"),
-            manifest_path.as_os_str(),
-            OsStr::new("--decision-path"),
-            draft_path.as_os_str(),
-            OsStr::new("--assignment-path"),
-            assignment_path.as_os_str(),
-        ]);
-        assert!(!invalid_result.status.success(), "v2 draft was recorded");
+        assert!(
+            run_prompted_filter_command(
+                &prompted_command,
+                &session,
+                &manifest_path,
+                &assignment_path,
+                &draft_path,
+            )
+            .is_err(),
+            "v2 draft was recorded"
+        );
 
         let mut stale_assignment = assignment.clone();
         stale_assignment["sourceGeneration"] = json!(source.generation.saturating_add(1));
         let original_assignment = fs::read(&assignment_path).expect("assignment bytes");
         write_json(&assignment_path, &stale_assignment);
-        let stale_result = run_workflow(&[
-            OsStr::new("record-filter-decision"),
-            OsStr::new("--manifest-path"),
-            manifest_path.as_os_str(),
-            OsStr::new("--decision-path"),
-            draft_path.as_os_str(),
-            OsStr::new("--assignment-path"),
-            assignment_path.as_os_str(),
-        ]);
         assert!(
-            !stale_result.status.success(),
+            run_prompted_filter_command(
+                &prompted_command,
+                &session,
+                &manifest_path,
+                &assignment_path,
+                &draft_path,
+            )
+            .is_err(),
             "stale assignment was accepted"
         );
         fs::write(&assignment_path, original_assignment).expect("restore assignment");
 
-        let decision = json!({
-            "schemaVersion": 3,
-            "groupId": group_id,
-            "inspectedFileContents": true,
-            "decisions": [{
-                "focusAreaId": focus_id,
-                "relevant": relevant,
-                "reason": format!("The changed path is {} for this focus area.", if relevant { "relevant" } else { "excluded" })
-            }]
-        });
+        let decision = bundled_filter_decision(group_id, focus_id, relevant);
         assert_schema(
             &workflow_validator("filterDecision"),
             &decision,
             "worker filter decision",
         );
         write_json(&draft_path, &decision);
-        let args = [
-            OsStr::new("record-filter-decision"),
-            OsStr::new("--manifest-path"),
-            manifest_path.as_os_str(),
-            OsStr::new("--decision-path"),
-            draft_path.as_os_str(),
-            OsStr::new("--assignment-path"),
-            assignment_path.as_os_str(),
-        ];
-        assert_success(&run_workflow(&args));
-        let replay: Value = serde_json::from_slice(&run_workflow(&args).stdout)
-            .expect("record-filter-decision receipt");
+        let recorded = run_prompted_filter_command(
+            &prompted_command,
+            &session,
+            &manifest_path,
+            &assignment_path,
+            &draft_path,
+        )
+        .expect("prompted command records decision");
+        assert!(
+            serde_json::from_str::<Value>(&recorded).is_ok(),
+            "recorded command returns JSON"
+        );
+        let replay: Value = serde_json::from_str(
+            &run_prompted_filter_command(
+                &prompted_command,
+                &session,
+                &manifest_path,
+                &assignment_path,
+                &draft_path,
+            )
+            .expect("prompted replay"),
+        )
+        .expect("record-filter-decision receipt");
         assert_eq!(replay["alreadyRecorded"], true);
 
         let mut conflict = decision;
         conflict["decisions"][0]["reason"] = json!("A conflicting retry.");
         write_json(&draft_path, &conflict);
         assert!(
-            !run_workflow(&args).status.success(),
+            run_prompted_filter_command(
+                &prompted_command,
+                &session,
+                &manifest_path,
+                &assignment_path,
+                &draft_path,
+            )
+            .is_err(),
             "conflicting retry was accepted"
         );
     }

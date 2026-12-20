@@ -117,6 +117,15 @@ impl Fixture {
 }
 
 #[test]
+fn documented_contract_profile_without_schema_version_initializes() {
+    let fixture = Fixture::new();
+    let profile: Value = from_slice(&fs::read(&fixture.profile).unwrap()).unwrap();
+
+    assert!(profile.get("schemaVersion").is_none());
+    assert!(fixture.state.join("audit-state.json").is_file());
+}
+
+#[test]
 fn prepare_assignment_semantic_classification_writes_bound_envelope() {
     let fixture = Fixture::new();
     let submission = fixture.state.join("submission.json");
