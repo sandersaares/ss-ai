@@ -4,6 +4,7 @@
 assigned `groupId`, records whether it inspected reviewed file contents, and
 includes exactly one decision for every focus area in the manifest:
 
+<!-- contract: schemas/workflow-data.schema.json#/$defs/filterDecision -->
 ```json
 {
   "schemaVersion": 3,

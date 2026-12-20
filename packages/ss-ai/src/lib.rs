@@ -14,7 +14,7 @@ mod validation;
 mod workflow;
 
 pub use cargo::run as run_cargo;
-pub use command::{run, run_in};
+pub use command::{parse_command_args, run, run_in};
 pub use context::run as run_context;
 pub use read_spill::run as run_read_spill;
 pub use schemas::{

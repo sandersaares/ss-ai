@@ -867,7 +867,7 @@ Use `auditFindingIds` from phase 5 as the findings the user must decide. These
 are normally incidental findings that could not be directly traced to an
 applicable focus-area guideline. On resumption or a direct return to this
 phase, refresh the list using
-`pwsh-calls/get-next-auto-approval-finding.md`, including spill handling. Its
+`pwsh-calls/poll-classification.md`, including spill handling. Its
 list also includes new findings with no recorded decision. Do not rerun policy
 classification here or replace a user's existing decision. A freshness or
 destination change that requires renewed approval returns directly to this
@@ -989,7 +989,7 @@ an inline finding-ID list.
 
 Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, with the reason approval must be renewed. If `record-auto-approval-decision.md` rejects a malformed or invalid decisions plan, nothing is appended: repair the plan and rerun the command. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
 
-The merge approval follows the same audit boundary, not commit movement alone. After recording revalidation decisions, execute `pwsh-calls/get-next-auto-approval-finding.md` to refresh `auditFindingIds`. If that list is nonempty, return to phase 6 and require a fresh merge decision alongside the new audit, even if only discussion changed. Before that return, advance the checked capture to the fully revalidated refresh so the new presentation and merge decision bind to it. Do not carry an earlier merge approval in that case; tell the user it did not carry.
+The merge approval follows the same audit boundary, not commit movement alone. After recording revalidation decisions, execute `pwsh-calls/poll-classification.md` to refresh `auditFindingIds`. If that list is nonempty, return to phase 6 and require a fresh merge decision alongside the new audit, even if only discussion changed. Before that return, advance the checked capture to the fully revalidated refresh so the new presentation and merge decision bind to it. Do not carry an earlier merge approval in that case; tell the user it did not carry.
 
 If `auditFindingIds` is empty, retain the prior merge decision and do not return to phase 6 or ask for merge approval again merely because the source commit or merge base moved. This also applies when revalidation drops every finding. When the source commit moved, use the carry-forward command in `pwsh-calls/record-merge-approval.md`, supplying the capture to which the existing decision is bound and the refreshed capture. The command can advance only an existing true approval; missing or false state never becomes approval. When the source commit is unchanged, leave the merge-decision record unchanged. Continue with rendering and rebuilding below without another human approval gate.
 

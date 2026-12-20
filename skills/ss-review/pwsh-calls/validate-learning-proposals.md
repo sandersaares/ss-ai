@@ -15,6 +15,7 @@ ss-ai workflow validate-learning-proposals --path "{{PROPOSALS_PATH}}"
 
 Complete example:
 
+<!-- contract: schemas/learning-workflow.schema.json#/$defs/learningProposals -->
 ```json
 {
   "schemaVersion": 1,

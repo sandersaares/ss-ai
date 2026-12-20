@@ -43,6 +43,13 @@ struct OverviewCli {
     tenant: Option<String>,
 }
 
+/// Validates overview arguments without opening publication inputs.
+pub(crate) fn parse_command_args(arguments: &[OsString]) -> Result<(), String> {
+    let arguments = std::iter::once(OsString::from("ss-ai review publish-overview"))
+        .chain(arguments.iter().skip(3).cloned());
+    crate::command::parsed_command(OverviewCli::try_parse_from(arguments))
+}
+
 /// Validates capture input before composing the provider transaction.
 pub(crate) fn run(
     arguments: &[OsString],

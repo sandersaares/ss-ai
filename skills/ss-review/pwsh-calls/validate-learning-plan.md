@@ -15,6 +15,7 @@ ss-ai workflow validate-learning-plan --path "{{APPROVED_PLAN_PATH}}"
 
 Complete example:
 
+<!-- contract: schemas/learning-workflow.schema.json#/$defs/approvedLearningPlan -->
 ```json
 {
   "schemaVersion": 1,

@@ -7,6 +7,7 @@ documents or one fragment subtree, never unrelated sibling chapters.
 
 `focus-area-groups.json` is the only worker-authored Phase 1 record:
 
+<!-- contract: schemas/workflow-data.schema.json#/$defs/focusAreaGroups -->
 ```json
 {
   "schemaVersion": 1,
@@ -45,6 +46,7 @@ omit both `alternativeChain` and `necessaryPathScope`. If present,
 
 When a path-specific override selects one inherited alternative, encode it as:
 
+<!-- contract: none (illustrative fragment) -->
 ```json
 {
   "sectionId": "s19",

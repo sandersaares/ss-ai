@@ -84,6 +84,13 @@ struct FinalReviewCli {
     now_utc: Option<Timestamp>,
 }
 
+/// Validates final-review arguments without loading publication inputs.
+pub(crate) fn parse_command_args(arguments: &[OsString]) -> Result<(), String> {
+    let arguments = std::iter::once(OsString::from("ss-ai review publish-final-review"))
+        .chain(arguments.iter().skip(3).cloned());
+    crate::command::parsed_command(FinalReviewCli::try_parse_from(arguments))
+}
+
 /// Retains the result lock across preflight, provider effects, and final output.
 pub(crate) fn run(
     arguments: &[OsString],

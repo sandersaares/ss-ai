@@ -96,6 +96,7 @@ The draft is the closed
 [`focus-area-verdicts.schema.json`](schemas/focus-area-verdicts.schema.json)
 `FocusAreaBatchVerdictInput` contract:
 
+<!-- contract: schemas/focus-area-verdicts.schema.json -->
 ```json
 {
   "verdicts": [
@@ -140,6 +141,7 @@ For a `significant` verdict, include a `violations` item containing
 `chapterId`, `guidelineSummary`, and the exact native `changeId`, plus an exact
 native evidence reference. For example:
 
+<!-- contract: schemas/focus-area-verdicts.schema.json -->
 ```json
 {
   "verdicts": [
@@ -163,6 +165,7 @@ native evidence reference. For example:
 
 For a qualifying override, use the complete exemption shape:
 
+<!-- contract: schemas/focus-area-verdicts.schema.json -->
 ```json
 {
   "verdicts": [

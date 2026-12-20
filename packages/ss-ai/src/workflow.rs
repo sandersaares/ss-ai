@@ -28,6 +28,17 @@ use ss_ai_runtime::{
 
 use crate::validation::require_directory_arg;
 
+/// Validates workflow arguments without reading or changing workflow state.
+pub(crate) fn parse_command_args<I, T>(arguments: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    crate::command::parsed_command(WorkflowCli::try_parse_from(
+        crate::command::namespace_arguments(arguments, "workflow"),
+    ))
+}
+
 /// Exposes local workflow operations without provider access.
 #[derive(Debug, Parser)]
 #[command(name = "ss-ai workflow", about = "Manage local review workflow data")]

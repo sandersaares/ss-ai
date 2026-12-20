@@ -59,6 +59,7 @@ synthesis findings receive the same trace requirement.
 
 Create one sibling draft envelope with `create` or `apply_patch`:
 
+<!-- contract: schemas/workflow-data.schema.json#/$defs/shardDecisionsInput -->
 ```json
 {
   "decisions": [

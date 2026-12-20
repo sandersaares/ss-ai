@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use clap::error::ErrorKind as ClapErrorKind;
 use ohno::AppError;
 
 use crate::{
@@ -28,6 +29,71 @@ pub fn run_in(
     directory: &Path,
 ) -> Result<String, AppError> {
     dispatch(arguments, process, http, clock, Some(directory))
+}
+
+/// Validates command syntax through the production clap parsers without effects.
+///
+/// The dispatcher mirrors execution routing, so contract tests reject retired
+/// namespaces and flags while never touching providers or workflow state.
+///
+/// # Errors
+///
+/// Returns a diagnostic when the command is unknown or clap rejects an argument.
+pub fn parse_command_args<I, T>(arguments: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let arguments = arguments.into_iter().map(Into::into).collect::<Vec<_>>();
+    match arguments.get(1).and_then(|argument| argument.to_str()) {
+        Some("cargo") => cargo::parse_command_args(local_arguments(&arguments)),
+        Some("read-spill") => crate::read_spill::parse_command_args(local_arguments(&arguments)),
+        Some("context") => context::parse_command_args(local_arguments(&arguments)),
+        Some("workflow") => workflow::parse_command_args(local_arguments(&arguments)),
+        Some("test-audit") => crate::test_audit::parse_command_args(local_arguments(&arguments)),
+        Some("review")
+            if arguments
+                .get(2)
+                .is_some_and(|argument| argument == "publish-final-review") =>
+        {
+            final_review::parse_command_args(&arguments)
+        }
+        Some("review")
+            if arguments
+                .get(2)
+                .is_some_and(|argument| argument == "publish-tracker-items") =>
+        {
+            tracker::parse_command_args(&arguments)
+        }
+        Some("review")
+            if arguments
+                .get(2)
+                .is_some_and(|argument| argument == "publish-overview") =>
+        {
+            overview::parse_command_args(&arguments)
+        }
+        Some("review" | "reviewer" | "autoreapprove") => {
+            ss_ai_review::parse_command_args(&arguments).map_err(|error| error.to_string())
+        }
+        Some(namespace) => Err(format!("Unknown ss-ai command namespace: {namespace}")),
+        None => Err("The command line is missing an ss-ai namespace".to_owned()),
+    }
+}
+
+/// Converts clap parsing output into the side-effect-free dispatcher contract.
+pub(crate) fn parsed_command<T>(result: Result<T, clap::Error>) -> Result<(), String> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ClapErrorKind::DisplayHelp | ClapErrorKind::DisplayVersion
+            ) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Routes local commands independently of the provider-backed workflows.

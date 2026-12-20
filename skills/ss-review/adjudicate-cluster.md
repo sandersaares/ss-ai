@@ -15,6 +15,7 @@ target different threads or opening comments.
 Write one UTF-8 JSON file to `OUTCOME_DRAFT_PATH` with the native file-writing
 tool:
 
+<!-- contract: schemas/workflow-data.schema.json#/$defs/mergeClusterOutcomeFile -->
 ```json
 {
   "merges": []
@@ -28,6 +29,7 @@ record.
 For each actual merge, append one record with `clusterIndices`,
 `sourceFindingIds`, and `findingPath`:
 
+<!-- contract: schemas/workflow-data.schema.json#/$defs/mergeClusterOutcomeFile -->
 ```json
 {
   "merges": [

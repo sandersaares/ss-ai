@@ -6,6 +6,7 @@ focus-area authority without requesting mutable queue state.
 
 Return one private attempt document:
 
+<!-- contract: schemas/workflow-data.schema.json#/$defs/reviewerAttempt -->
 ```json
 {
   "schemaVersion": 1,

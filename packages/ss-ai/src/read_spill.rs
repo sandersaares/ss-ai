@@ -23,6 +23,17 @@ struct ReadSpillCli {
     max_bytes: usize,
 }
 
+/// Validates spill-reader arguments without opening a file.
+pub(crate) fn parse_command_args<I, T>(arguments: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    crate::command::parsed_command(ReadSpillCli::try_parse_from(
+        crate::command::namespace_arguments(arguments, "read-spill"),
+    ))
+}
+
 /// Runs the read-only spill command with native argument handling.
 pub fn run<I, T>(arguments: I) -> Result<String, AppError>
 where

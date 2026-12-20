@@ -19,6 +19,17 @@ use ss_ai_review_context::{
 };
 use ss_ai_runtime::{Clock, caused_by, fail};
 
+/// Validates context arguments without provider or filesystem effects.
+pub(crate) fn parse_command_args<I, T>(arguments: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    crate::command::parsed_command(ContextCli::try_parse_from(
+        crate::command::namespace_arguments(arguments, "context"),
+    ))
+}
+
 /// Keeps local evidence operations independent of provider initialization.
 #[derive(Parser)]
 #[command(name = "ss-ai context", about = "Inspect captured review evidence")]

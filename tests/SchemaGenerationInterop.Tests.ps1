@@ -4,6 +4,76 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+BeforeDiscovery {
+    $schemaCases = @(
+        @{
+            Name = 'workflow data'
+            Path = 'skills\ss-review\schemas\workflow-data.schema.json'
+            Selector = '#/$defs/workerAssignment'
+        }
+        @{
+            Name = 'learning workflow'
+            Path = 'skills\ss-review\schemas\learning-workflow.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'comment authorship'
+            Path = 'skills\ss-review\schemas\comment-authorship.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'focus-area verdicts'
+            Path = 'skills\ss-autoreapprove\schemas\focus-area-verdicts.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'candidate review'
+            Path = 'skills\ss-test-audit\schemas\candidate-review.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'clarification group overlay'
+            Path = 'skills\ss-test-audit\schemas\clarification-group-overlay.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'classification batch'
+            Path = 'skills\ss-test-audit\schemas\classification-batch.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'compact submission'
+            Path = 'skills\ss-test-audit\schemas\compact-submission.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'comparison'
+            Path = 'skills\ss-test-audit\schemas\comparison.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'contract profile'
+            Path = 'skills\ss-test-audit\schemas\contract-profile.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'details'
+            Path = 'skills\ss-test-audit\schemas\details.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'inventory corrections'
+            Path = 'skills\ss-test-audit\schemas\inventory-corrections.schema.json'
+            Selector = $null
+        }
+        @{
+            Name = 'summary'
+            Path = 'skills\ss-test-audit\schemas\summary.schema.json'
+            Selector = $null
+        }
+    )
+}
+
 BeforeAll {
     $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 
@@ -205,61 +275,6 @@ BeforeAll {
         }
     }
 
-    $schemaCases = @(
-        @{
-            Name = 'workflow data'
-            Path = 'skills\ss-review\schemas\workflow-data.schema.json'
-            Selector = '#/$defs/workerAssignment'
-        }
-        @{
-            Name = 'learning workflow'
-            Path = 'skills\ss-review\schemas\learning-workflow.schema.json'
-        }
-        @{
-            Name = 'comment authorship'
-            Path = 'skills\ss-review\schemas\comment-authorship.schema.json'
-        }
-        @{
-            Name = 'focus-area verdicts'
-            Path = 'skills\ss-autoreapprove\schemas\focus-area-verdicts.schema.json'
-        }
-        @{
-            Name = 'candidate review'
-            Path = 'skills\ss-test-audit\schemas\candidate-review.schema.json'
-        }
-        @{
-            Name = 'clarification group overlay'
-            Path = 'skills\ss-test-audit\schemas\clarification-group-overlay.schema.json'
-        }
-        @{
-            Name = 'classification batch'
-            Path = 'skills\ss-test-audit\schemas\classification-batch.schema.json'
-        }
-        @{
-            Name = 'compact submission'
-            Path = 'skills\ss-test-audit\schemas\compact-submission.schema.json'
-        }
-        @{
-            Name = 'comparison'
-            Path = 'skills\ss-test-audit\schemas\comparison.schema.json'
-        }
-        @{
-            Name = 'contract profile'
-            Path = 'skills\ss-test-audit\schemas\contract-profile.schema.json'
-        }
-        @{
-            Name = 'details'
-            Path = 'skills\ss-test-audit\schemas\details.schema.json'
-        }
-        @{
-            Name = 'inventory corrections'
-            Path = 'skills\ss-test-audit\schemas\inventory-corrections.schema.json'
-        }
-        @{
-            Name = 'summary'
-            Path = 'skills\ss-test-audit\schemas\summary.schema.json'
-        }
-    )
 }
 
 Describe 'Generated schema PowerShell interop' {

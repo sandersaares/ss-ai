@@ -88,6 +88,7 @@ When invoked for analysis (before user approval):
 
    Complete `learning-proposals.json` v1 example:
 
+   <!-- contract: schemas/learning-workflow.schema.json#/$defs/learningProposals -->
    ```json
    {
      "schemaVersion": 1,
@@ -118,6 +119,7 @@ When resumed or dispatched after the orchestrator obtains the user's explicit ap
    [`schemas/learning-workflow.schema.json`](schemas/learning-workflow.schema.json).
    Complete `approved-learning-plan.json` v1 example:
 
+   <!-- contract: schemas/learning-workflow.schema.json#/$defs/approvedLearningPlan -->
    ```json
    {
      "schemaVersion": 1,

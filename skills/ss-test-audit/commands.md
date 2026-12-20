@@ -169,6 +169,7 @@ Write profiles according to
 [Contract profile and authority rules](evidence-and-classification.md#contract-profile-and-authority-rules).
 Initialization stamps the persisted schema version and rejects profile fields outside that contract:
 
+<!-- contract: schemas/contract-profile.schema.json -->
 ```json
 {
   "schemaVersion": 3,
@@ -441,6 +442,7 @@ exact applicable promise quoted in `decisiveClause`.
 
 Fresh rows:
 
+<!-- contract: schemas/compact-submission.schema.json -->
 ```json
 {
   "rows": [
@@ -476,6 +478,7 @@ Fresh rows:
 
 Reuse rows explicitly name the accepted source and replace both evidence and caller attribution:
 
+<!-- contract: schemas/compact-submission.schema.json -->
 ```json
 {
   "rows": [

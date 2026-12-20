@@ -12,7 +12,7 @@ Show `content-overview.md` in ordinary session text once before the findings, re
 
 # Stage 2: decide each finding
 
-Execute `pwsh-calls/get-next-auto-approval-finding.md` before each iteration and on resumption. Use only its `auditFindingIds`, in their returned order, to select the next undecided finding. The `finding`, `remainingCount`, and `isComplete` fields describe policy classification, not human-audit completion. Do not rerun classification or create a separate queue. Recorded verdicts remain authoritative, so settled and policy-approved findings are not presented again.
+Execute `pwsh-calls/poll-classification.md` before each iteration and on resumption. Use only its `auditFindingIds`, in their returned order, to select the next undecided finding. The `finding`, `remainingCount`, and `isComplete` fields describe policy classification, not human-audit completion. Do not rerun classification or create a separate queue. Recorded verdicts remain authoritative, so settled and policy-approved findings are not presented again.
 
 For the next identifier:
 
