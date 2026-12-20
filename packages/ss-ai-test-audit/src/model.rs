@@ -338,7 +338,7 @@ pub(crate) struct InventoryCorrectionDraft {
     pub(crate) end_line: usize,
     pub(crate) expression: String,
     /// Explains whether the excluded source site arranges, injects, or cleans up.
-    pub(crate) candidate_role: CandidateRole,
+    pub(crate) candidate_role: InventoryCorrectionRole,
     pub(crate) reason: String,
 }
 
@@ -371,6 +371,25 @@ pub(crate) enum CandidateRole {
     FaultInjection,
     Cleanup,
     Unresolved,
+}
+
+/// Names the source roles that may exclude a candidate from the inventory.
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum InventoryCorrectionRole {
+    FixtureSetup,
+    FaultInjection,
+    Cleanup,
+}
+
+impl From<InventoryCorrectionRole> for CandidateRole {
+    fn from(role: InventoryCorrectionRole) -> Self {
+        match role {
+            InventoryCorrectionRole::FixtureSetup => Self::FixtureSetup,
+            InventoryCorrectionRole::FaultInjection => Self::FaultInjection,
+            InventoryCorrectionRole::Cleanup => Self::Cleanup,
+        }
+    }
 }
 
 /// Records whether a candidate entered or left the active assertion denominator.
@@ -995,6 +1014,7 @@ pub(crate) struct ClarificationGroupOverlayRow {
     pub(crate) id: String,
     pub(crate) question: String,
     pub(crate) rationale: String,
+    #[schemars(length(min = 2), extend("uniqueItems" = true))]
     pub(crate) assertion_ids: Vec<String>,
 }
 

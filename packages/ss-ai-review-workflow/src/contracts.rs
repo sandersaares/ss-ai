@@ -8,12 +8,14 @@
     reason = "Every public struct is an exact persisted workflow record"
 )]
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use schemars::transform::Transform;
-use schemars::{JsonSchema, Schema};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 use crate::file_inventory::InventoryEntry;
 use crate::focus_area_render::ApplicabilityAlternative;
@@ -225,33 +227,36 @@ pub struct SealedFilterDecisions {
     pub groups: Vec<SealedFilterGroup>,
 }
 
-/// Identifies whether a worker reviewed or excluded one file group.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum ReviewDisposition {
-    /// The worker reviewed every authorized focus-area pair.
-    Reviewed,
-    /// The worker excluded the group from focused review.
-    Excluded,
+/// Preserves one free-form candidate issue while rejecting retired reviewed rows.
+#[derive(Clone, Debug, Serialize)]
+#[serde(transparent)]
+pub struct ReviewAssessment(Map<String, Value>);
+
+impl<'de> Deserialize<'de> for ReviewAssessment {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = Map::<String, Value>::deserialize(deserializer)?;
+        if fields.contains_key("reviewed") {
+            return Err(D::Error::custom(
+                "reviewer assessments must be candidate issues, not reviewed rows",
+            ));
+        }
+        Ok(Self(fields))
+    }
 }
 
-/// Records one reviewer assessment for an assigned group.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(transform = ReviewAssessmentSchema)]
-pub struct ReviewAssessment {
-    /// Stable group identity.
-    #[schemars(length(min = 1), pattern(r"\S"))]
-    pub group_id: String,
-    /// Reviewer-authored artifact path or a stable excluded marker.
-    #[schemars(length(min = 1), pattern(r"\S"))]
-    pub path: String,
-    /// Reviewer disposition for the group.
-    pub disposition: ReviewDisposition,
-    /// Scope rationale, nonblank for excluded groups.
-    pub scope: String,
-    /// Disposition rationale, nonblank for excluded groups.
-    pub reason: String,
+impl JsonSchema for ReviewAssessment {
+    fn schema_name() -> Cow<'static, str> {
+        "ReviewAssessment".into()
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "not": {
+                "required": ["reviewed"]
+            }
+        })
+    }
 }
 
 /// Carries one reviewer's complete Phase 2B attempt.
@@ -266,7 +271,7 @@ pub struct ReviewerAttempt {
     pub reviewer_id: String,
     /// Excluded file paths retained for complete coverage.
     pub excluded_files: Vec<String>,
-    /// Assessment for every assigned group.
+    /// Free-form candidate issues found during the assigned review.
     pub assessments: Vec<ReviewAssessment>,
 }
 
@@ -551,7 +556,7 @@ pub struct ReviewerFindingArtifact {
 /// Deserializes an optional field as absent or present, never explicit null.
 fn required_if_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
-    D: serde::Deserializer<'de>,
+    D: Deserializer<'de>,
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
@@ -629,32 +634,9 @@ pub fn generated_contract_schemas() -> BTreeMap<&'static str, Value> {
     schemas
 }
 
-/// Adds nonblank requirements for reviewer exclusions.
-#[derive(Clone, Copy, Debug)]
-struct ReviewAssessmentSchema;
-
 /// Marks filter source identity as present while retaining its null variant.
 #[derive(Clone, Copy, Debug)]
 struct ReviewFilterManifestSchema;
-
-impl Transform for ReviewAssessmentSchema {
-    fn transform(&mut self, schema: &mut Schema) {
-        schema.insert(
-            "allOf".into(),
-            serde_json::json!([{
-                "if": {
-                    "properties": { "disposition": { "const": "excluded" } }
-                },
-                "then": {
-                    "properties": {
-                        "scope": { "minLength": 1, "pattern": "\\S" },
-                        "reason": { "minLength": 1, "pattern": "\\S" }
-                    }
-                }
-            }]),
-        );
-    }
-}
 
 impl Transform for ReviewFilterManifestSchema {
     fn transform(&mut self, schema: &mut Schema) {
@@ -665,7 +647,7 @@ impl Transform for ReviewFilterManifestSchema {
 /// Deserializes a nullable field that the persisted contract requires to be present.
 fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
-    D: serde::Deserializer<'de>,
+    D: Deserializer<'de>,
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer)

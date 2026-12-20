@@ -15,7 +15,8 @@ an authenticated `az` OAuth session. Test audits of Git working trees require a
 local `git` executable resolvable where `ss-ai` runs; non-Git directories do not
 require Git.
 
-Setup runs `cargo install --path` with `--locked` from the repository root.
+Setup runs `cargo install --path` with `--bin ss-ai` and `--locked` from the
+repository root.
 Cargo uses its configured per-user installation location. Setup verifies
 that the executable found through `PATH` matches the Cargo build's bytes, then
 invokes `ss-ai --version` before changing skill links.

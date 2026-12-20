@@ -7,7 +7,9 @@
       "items": {
         "$ref": "#/$defs/FocusAreaVerdictInput"
       },
-      "description": "Verdicts in the same stable order as the immutable batch assignment."
+      "description": "Verdicts in the same stable order as the immutable batch assignment.\n\nThe maximum matches the coordinator's bounded batch assignment size.",
+      "minItems": 1,
+      "maxItems": 4
     }
   },
   "required": [

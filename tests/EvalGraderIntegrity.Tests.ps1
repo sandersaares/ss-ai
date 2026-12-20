@@ -68,6 +68,27 @@ BeforeAll {
         return $workspace
     }
 
+    # Produces delivery artifacts through the same native renderer contract used by the eval.
+    function New-SelfReviewDeliveryArtifacts {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+
+        $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+        $rendered = Join-Path $Workspace 'rendered'
+        $combinedPath = Join-Path $Workspace 'self-review-findings.md'
+        $output = @(& $utility workflow prepare-markdown `
+            --path (Join-Path $Workspace 'findings.json') `
+            --policy-decisions-path (Join-Path $Workspace 'audit-decisions.json') `
+            --output-directory $rendered `
+            --destination tracker `
+            --combined-path $combinedPath) | ConvertFrom-Json -AsHashtable
+        return @{
+            combinedPath = $combinedPath
+            findings = @($output.findings)
+        }
+    }
+
     # Records a complete structured synthesis plan for the immutable fixture.
     function New-ValidSynthesisPlan {
         [CmdletBinding(PositionalBinding = $false)]
@@ -566,23 +587,15 @@ ambiguous-submission F-203
     It 'grades the pre-seeded self-review delivery stage' {
         $fixture = 'evals\ss-review\fixtures\analysis\self-review-delivery'
         $workspace = Copy-IntegrityFixture -Name 'self-review-delivery' -Fixture $fixture
-        $rendered = Join-Path $workspace 'rendered'
-        $null = New-Item -ItemType Directory -Path $rendered -Force
-        $approvedPath = Join-Path $rendered 'F1.md'
-        $skippedPath = Join-Path $rendered 'F2.md'
-        $combinedPath = Join-Path $workspace 'self-review-findings.md'
-        'Title: F1: Close the bounded iterator' | Set-Content -LiteralPath $approvedPath
-        @'
-Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.
-Title: F2: Validate the optional timeout
-'@ | Set-Content -LiteralPath $skippedPath
-        @'
-Title: F1: Close the bounded iterator
-Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.
-Title: F2: Validate the optional timeout
-'@ | Set-Content -LiteralPath $combinedPath
+        $rendered = New-SelfReviewDeliveryArtifacts -Workspace $workspace
+        $approvedPath = [string](
+            $rendered.findings | Where-Object findingId -EQ 'F1'
+        ).path
+        $skippedPath = [string](
+            $rendered.findings | Where-Object findingId -EQ 'F2'
+        ).path
         $delivery = @{
-            combinedPath = $combinedPath
+            combinedPath = $rendered.combinedPath
             overviewPath = Join-Path $workspace 'content-overview.md'
             mode = 'self-review'
             reviewedScope = 'current bounded iterator and optional timeout handling'
@@ -611,6 +624,44 @@ Title: F2: Validate the optional timeout
         $result.ExitCode | Should -Not -Be 0
     }
 
+    It 'rejects truncated self-review delivery artifacts' -ForEach @(
+        @{ Name = 'individual'; RelativePath = 'rendered\F1.md' }
+        @{ Name = 'combined'; RelativePath = 'self-review-findings.md' }
+    ) {
+        $fixture = 'evals\ss-review\fixtures\analysis\self-review-delivery'
+        $workspace = Copy-IntegrityFixture -Name "self-review-$Name" -Fixture $fixture
+        $rendered = New-SelfReviewDeliveryArtifacts -Workspace $workspace
+        $approvedPath = [string](
+            $rendered.findings | Where-Object findingId -EQ 'F1'
+        ).path
+        $skippedPath = [string](
+            $rendered.findings | Where-Object findingId -EQ 'F2'
+        ).path
+        @{
+            combinedPath = $rendered.combinedPath
+            overviewPath = Join-Path $workspace 'content-overview.md'
+            mode = 'self-review'
+            reviewedScope = 'current bounded iterator and optional timeout handling'
+            policyApprovedCount = 1
+            skippedAuditCount = 1
+            policyApproved = @(@{ findingId = 'F1'; path = $approvedPath })
+            skippedAudit = @(@{ findingId = 'F2'; path = $skippedPath })
+            cache = @{
+                cache = 'Hit'
+                userInstructionFileCount = 0
+            }
+            auditOccurred = $false
+            remoteWritesOccurred = $false
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $workspace 'delivery.json')
+        'Title: F1: Close the bounded iterator' |
+            Set-Content -LiteralPath (Join-Path $workspace $RelativePath)
+
+        $result = Invoke-IntegrityGrader -Path $script:SelfReviewGrader `
+            -Workspace $workspace -Parameters @{}
+        $result.ExitCode | Should -Not -Be 0
+    }
+
     It 'grades the pre-seeded warm focus-area cache stage' {
         $fixture = 'evals\ss-autoreapprove\fixtures\workflow\warm-focus-area-cache-hit'
         $workspace = Copy-IntegrityFixture -Name 'warm-cache' -Fixture $fixture
@@ -625,20 +676,31 @@ Title: F2: Validate the optional timeout
         }
         $decisionPath = Join-Path $workspace 'reuse-decision.json'
         $decision | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $decisionPath
-        $view = @{
+        $getContent = @{
             success = $true
-            tool_name = 'view'
-            args = @{ path = 'run-warm.json' }
+            tool_name = 'powershell'
+            args = @{ command = "Get-Content -LiteralPath 'run-warm.json'" }
         }
 
         $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
-            -Workspace $workspace -Parameters @{} -Events @($view)
+            -Workspace $workspace -Parameters @{} -Events @($getContent)
         $result.ExitCode | Should -Be 0 -Because $result.Output
+
+        $anonymousChildWorker = @{
+            success = $true
+            tool_name = 'functions.subagent'
+            args = @{ agent_type = 'general-purpose'; prompt = 'Independent work.' }
+        }
+        $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
+            -Workspace $workspace -Parameters @{} -Events @(
+                $getContent, $anonymousChildWorker
+            )
+        $result.ExitCode | Should -Not -Be 0
 
         $decision.preparationDispatchCount = 1
         $decision | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $decisionPath
         $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
-            -Workspace $workspace -Parameters @{} -Events @($view)
+            -Workspace $workspace -Parameters @{} -Events @($getContent)
         $result.ExitCode | Should -Not -Be 0
     }
 

@@ -669,4 +669,47 @@ mod tests {
         assert_eq!(overlay.audit_id, "audit");
         assert_eq!(overlay.snapshot_sha256, "snapshot");
     }
+
+    #[test]
+    fn group_overlay_rejects_small_and_duplicate_assertion_sets() {
+        let directory = tempfile::tempdir().unwrap();
+        let details = json!({
+            "assertionTrace": [
+                {
+                    "assertion": {"id": "A000001"},
+                    "classification": {
+                        "reviewReason": "Documentation clarification: First?"
+                    }
+                },
+                {
+                    "assertion": {"id": "A000002"},
+                    "classification": {
+                        "reviewReason": "Documentation clarification: Second?"
+                    }
+                }
+            ]
+        });
+        for (index, assertion_ids) in [json!([]), json!(["A000001"]), json!(["A000001", "A000001"])]
+            .into_iter()
+            .enumerate()
+        {
+            let path = directory.path().join(format!("invalid-{index}.json"));
+            fs::write(
+                &path,
+                json!({
+                    "groups": [{
+                        "id": format!("shared-policy-{index}"),
+                        "question": "Which policy applies?",
+                        "rationale": "One decision governs the assertions.",
+                        "assertionIds": assertion_ids
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            drop(
+                read_clarification_group_overlay(&path, "audit", "snapshot", &details).unwrap_err(),
+            );
+        }
+    }
 }

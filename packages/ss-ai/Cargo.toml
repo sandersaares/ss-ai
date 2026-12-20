@@ -13,6 +13,18 @@ include.workspace = true
 [package.metadata.docs.rs]
 all-features = true
 
+[[bin]]
+name = "ss-ai"
+path = "src/main.rs"
+
+[[bin]]
+name = "ss-ai-generate-schemas"
+path = "src/bin/ss-ai-generate-schemas.rs"
+required-features = ["schema-generator"]
+
+[features]
+schema-generator = []
+
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
 jiff = { workspace = true }

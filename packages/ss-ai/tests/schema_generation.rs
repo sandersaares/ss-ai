@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use jsonschema::draft202012;
 use serde_json::{Value, json};
 use ss_ai::{generated_schema_artifacts, render_schema};
+use ss_ai_assessment::FocusAreaBatchVerdictInput;
 use ss_ai_review_context::WorkerAssignment;
+use ss_ai_review_workflow::contracts::ReviewerAttempt;
 
 #[test]
 fn generated_schemas_match_every_checked_in_artifact() {
@@ -225,6 +227,131 @@ fn generated_workflow_schema_prunes_retired_definitions() {
 }
 
 #[test]
+fn reviewer_attempt_preserves_free_form_candidate_issue_evidence() {
+    let schema = workflow_definition_schema("reviewerAttempt");
+    let validator = draft202012::new(&schema).expect("reviewer-attempt schema is valid");
+    let candidate = json!({
+        "findingId": "candidate-001",
+        "title": "Preserve the original evidence",
+        "evidence": [{
+            "path": "src/lib.rs",
+            "line": 42,
+            "excerpt": "let value = parsed.unwrap();"
+        }],
+        "prose": "The fallback accepts malformed input.",
+        "confidence": "high"
+    });
+    let payload = json!({
+        "schemaVersion": 1,
+        "reviewerId": "reviewer-001",
+        "excludedFiles": [],
+        "assessments": [&candidate]
+    });
+
+    assert!(validator.is_valid(&payload));
+    let attempt: ReviewerAttempt =
+        serde_json::from_value(payload).expect("candidate issue deserializes");
+    assert_eq!(
+        serde_json::to_value(attempt.assessments.first().unwrap()).unwrap(),
+        candidate
+    );
+
+    let mut reviewed_row = candidate;
+    reviewed_row
+        .as_object_mut()
+        .unwrap()
+        .insert("reviewed".to_owned(), json!(true));
+    let reviewed_payload = json!({
+        "schemaVersion": 1,
+        "reviewerId": "reviewer-001",
+        "excludedFiles": [],
+        "assessments": [reviewed_row]
+    });
+    assert!(!validator.is_valid(&reviewed_payload));
+    drop(serde_json::from_value::<ReviewerAttempt>(reviewed_payload).unwrap_err());
+}
+
+#[test]
+fn generated_schemas_reject_values_native_workflows_reject() {
+    let clarification =
+        schema_for("skills/ss-test-audit/schemas/clarification-group-overlay.schema.json");
+    let clarification_validator =
+        draft202012::new(&clarification).expect("clarification schema is valid");
+    let clarification_base = json!({
+        "groups": [{
+            "id": "shared-policy",
+            "question": "Which policy applies?",
+            "rationale": "One decision governs both assertions.",
+            "assertionIds": ["A000001", "A000002"]
+        }]
+    });
+    assert!(clarification_validator.is_valid(&clarification_base));
+    for assertion_ids in [json!([]), json!(["A000001"]), json!(["A000001", "A000001"])] {
+        let invalid = mutate(&clarification_base, "/groups/0/assertionIds", assertion_ids);
+        assert!(
+            !clarification_validator.is_valid(&invalid),
+            "clarification schema accepted {invalid}"
+        );
+    }
+
+    let corrections = schema_for("skills/ss-test-audit/schemas/inventory-corrections.schema.json");
+    let corrections_validator =
+        draft202012::new(&corrections).expect("inventory-corrections schema is valid");
+    let correction_base = json!({
+        "corrections": [{
+            "path": "src/lib.rs",
+            "line": 1,
+            "endLine": 1,
+            "expression": "fixture()",
+            "candidateRole": "fixtureSetup",
+            "reason": "The call only arranges the fixture."
+        }]
+    });
+    assert!(corrections_validator.is_valid(&correction_base));
+    for role in ["observation", "unresolved"] {
+        let invalid = mutate(
+            &correction_base,
+            "/corrections/0/candidateRole",
+            json!(role),
+        );
+        assert!(
+            !corrections_validator.is_valid(&invalid),
+            "inventory-corrections schema accepted {role}"
+        );
+    }
+
+    let focus_areas = schema_for("skills/ss-autoreapprove/schemas/focus-area-verdicts.schema.json");
+    let focus_area_validator =
+        draft202012::new(&focus_areas).expect("focus-area-verdicts schema is valid");
+    for verdict_count in [0, 5] {
+        let payload = json!({
+            "verdicts": (0..verdict_count)
+                .map(|index| {
+                    json!({
+                        "focusAreaId": format!("focus-{index}"),
+                        "disposition": "insignificant",
+                        "rationale": "No qualifying violation was found."
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            !focus_area_validator.is_valid(&payload),
+            "focus-area schema accepted {verdict_count} verdicts"
+        );
+    }
+    let valid_focus_area = json!({
+        "verdicts": [{
+            "focusAreaId": "focus-1",
+            "disposition": "insignificant",
+            "rationale": "No qualifying violation was found."
+        }]
+    });
+    assert!(focus_area_validator.is_valid(&valid_focus_area));
+    drop(serde_json::from_value::<FocusAreaBatchVerdictInput>(valid_focus_area).unwrap());
+}
+
+#[test]
 fn generated_workflow_root_selects_only_complete_documents() {
     let schema = generated_schema_artifacts()
         .remove("skills/ss-review/schemas/workflow-data.schema.json")
@@ -269,6 +396,13 @@ fn workflow_definition_schema(definition: &str) -> Value {
         .expect("workflow schema is an object")
         .insert("$ref".to_owned(), json!(format!("#/$defs/{definition}")));
     schema
+}
+
+fn schema_for(path: &str) -> Value {
+    generated_schema_artifacts()
+        .remove(path)
+        .expect("schema artifact is generated")
+        .schema
 }
 
 fn parse_assignment(value: &Value) -> bool {

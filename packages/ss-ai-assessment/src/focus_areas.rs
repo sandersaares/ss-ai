@@ -122,6 +122,9 @@ pub struct FocusAreaVerdict {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusAreaBatchVerdictInput {
     /// Verdicts in the same stable order as the immutable batch assignment.
+    ///
+    /// The maximum matches the coordinator's bounded batch assignment size.
+    #[schemars(length(min = 1, max = 4))]
     pub verdicts: Vec<FocusAreaVerdictInput>,
 }
 

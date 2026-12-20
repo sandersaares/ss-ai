@@ -1270,8 +1270,8 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         "reviewerId": reviewer_id,
         "excludedFiles": [excluded_path],
         "assessments": [
-            {"groupId":"group-1","path":first_path,"disposition":"reviewed","scope":"Reviewed the group.","reason":"A focused review is applicable."},
-            {"groupId":"group-2","path":second_path,"disposition":"reviewed","scope":"Reviewed the group.","reason":"A focused review is applicable."}
+            {"findingId":"candidate-1","path":first_path,"title":"First candidate","evidence":[{"path":first_path,"line":4}],"prose":"The first path violates the contract."},
+            {"findingId":"candidate-2","path":second_path,"title":"Second candidate","evidence":[{"path":second_path,"line":8}],"prose":"The second path violates the contract."}
         ]
     });
     assert_schema(
@@ -1289,8 +1289,12 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         &FixedClock,
     )
     .expect("publish reviewer attempt");
-    review_work::aggregate_detection(&review_manifest_path, &FixedClock)
+    let detection = review_work::aggregate_detection(&review_manifest_path, &FixedClock)
         .expect("aggregate reviewer assessments");
+    assert_eq!(
+        detection["reviewers"][0]["assessments"],
+        reviewer_attempt["assessments"]
+    );
 
     let prepared_writeups = prepare_writeup_workers(
         &PrepareWriteupWorkersOptions {

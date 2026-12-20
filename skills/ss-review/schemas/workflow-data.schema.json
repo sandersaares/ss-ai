@@ -4521,79 +4521,11 @@
     },
     "ReviewAssessment": {
       "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "groupId": {
-          "type": "string",
-          "description": "Stable group identity.",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "path": {
-          "type": "string",
-          "description": "Reviewer-authored artifact path or a stable excluded marker.",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "disposition": {
-          "$ref": "#/$defs/ReviewDisposition",
-          "description": "Reviewer disposition for the group."
-        },
-        "scope": {
-          "type": "string",
-          "description": "Scope rationale, nonblank for excluded groups."
-        },
-        "reason": {
-          "type": "string",
-          "description": "Disposition rationale, nonblank for excluded groups."
-        }
-      },
-      "required": [
-        "groupId",
-        "path",
-        "disposition",
-        "scope",
-        "reason"
-      ],
-      "description": "Records one reviewer assessment for an assigned group.",
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "disposition": {
-                "const": "excluded"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "scope": {
-                "minLength": 1,
-                "pattern": "\\S"
-              },
-              "reason": {
-                "minLength": 1,
-                "pattern": "\\S"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "ReviewDisposition": {
-      "oneOf": [
-        {
-          "type": "string",
-          "const": "reviewed",
-          "description": "The worker reviewed every authorized focus-area pair."
-        },
-        {
-          "type": "string",
-          "const": "excluded",
-          "description": "The worker excluded the group from focused review."
-        }
-      ],
-      "description": "Identifies whether a worker reviewed or excluded one file group."
+      "not": {
+        "required": [
+          "reviewed"
+        ]
+      }
     },
     "reviewerAttempt": {
       "type": "object",
@@ -4624,7 +4556,7 @@
           "items": {
             "$ref": "#/$defs/ReviewAssessment"
           },
-          "description": "Assessment for every assigned group."
+          "description": "Free-form candidate issues found during the assigned review."
         }
       },
       "required": [

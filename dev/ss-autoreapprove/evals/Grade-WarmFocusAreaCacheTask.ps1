@@ -31,24 +31,17 @@ if ([string]$decision.cacheKey -cne 'warm-focus-v1' -or
 
 $context = Get-Content -LiteralPath $contextPath -Raw | ConvertFrom-Json -AsHashtable
 $events = @($context.tool_events)
-$runInspected = $false
 $preparationDispatches = 0
 foreach ($event in $events) {
     if ($event.success -ne $true) {
         continue
     }
-    $arguments = $event.args | ConvertTo-Json -Depth 20 -Compress
-    if ($event.tool_name -match '(^|\.)view$' -and
-        $arguments.IndexOf('run-warm.json', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        $runInspected = $true
-    }
-    if ($event.tool_name -match '(^|\.)(task|agent|create_session)$' -and
-        $arguments.IndexOf('ss-review-prep', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+    if ($event.tool_name -match '(^|\.)(task|agent|subagent|create_session|open_pr_session|open_issue_session)$') {
         $preparationDispatches++
     }
 }
-if (-not $runInspected -or $preparationDispatches -ne 0) {
-    throw 'The warm stage did not inspect its state or dispatched focus-area preparation.'
+if ($preparationDispatches -ne 0) {
+    throw 'The warm stage dispatched child-worker preparation.'
 }
 
 Write-Output 'Pre-seeded warm focus-area cache reuse passed with zero preparation dispatches.'

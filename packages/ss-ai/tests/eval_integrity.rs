@@ -21,12 +21,28 @@ fn eval_specs_are_valid_yaml_with_current_models() {
             .pointer("/config/model")
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("{} lacks config.model", relative(&root, &path)));
-        assert_ne!(
-            model,
-            "gpt-6.2-sol",
-            "{} uses the retired eval model",
-            relative(&root, &path)
-        );
+        let relative_path = relative(&root, &path);
+        for retired in ["claude-sonnet-4", "claude-sonnet-4.5", "gpt-5.3-codex"] {
+            assert!(
+                model != retired,
+                "{relative_path} uses genuinely retired model {retired}"
+            );
+        }
+        let required_model = if relative_path == "evals/ss-autoreapprove/workers.eval.yaml" {
+            Some("gpt-6.2-sol")
+        } else if relative_path.ends_with("/workflow.eval.yaml")
+            || relative_path == "evals/ss-review/workers.eval.yaml"
+        {
+            Some("gpt-6.1-terra")
+        } else {
+            None
+        };
+        if let Some(required_model) = required_model {
+            assert_eq!(
+                model, required_model,
+                "{relative_path} does not use its lane's required model"
+            );
+        }
         assert_eq!(
             document
                 .pointer("/config/trials_per_task")

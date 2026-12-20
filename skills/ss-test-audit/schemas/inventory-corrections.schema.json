@@ -37,7 +37,7 @@
           "type": "string"
         },
         "candidateRole": {
-          "$ref": "#/$defs/CandidateRole",
+          "$ref": "#/$defs/InventoryCorrectionRole",
           "description": "Explains whether the excluded source site arranges, injects, or cleans up."
         },
         "reason": {
@@ -54,16 +54,14 @@
       ],
       "description": "Names the immutable source predicate removed from one initialized audit."
     },
-    "CandidateRole": {
+    "InventoryCorrectionRole": {
       "type": "string",
       "enum": [
-        "observation",
         "fixtureSetup",
         "faultInjection",
-        "cleanup",
-        "unresolved"
+        "cleanup"
       ],
-      "description": "Distinguishes a counted observation from candidate stimulus and setup sites."
+      "description": "Names the source roles that may exclude a candidate from the inventory."
     }
   }
 }

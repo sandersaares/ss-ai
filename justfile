@@ -10,7 +10,7 @@ _default:
 
 # Regenerate canonical JSON Schemas from native workflow contracts.
 generate-schemas:
-    cargo run --quiet --package ss-ai --bin ss-ai-generate-schemas
+    cargo run --quiet --package ss-ai --features schema-generator --bin ss-ai-generate-schemas
 
 # Run every Pester test through the canonical runner.
 #   just test

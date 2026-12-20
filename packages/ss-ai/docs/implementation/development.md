@@ -47,8 +47,8 @@ target the installing machine's CPU and are not portable across CPUs. Ordinary
 build and CI commands do not receive this installation-only flag.
 
 `tests/NativeInstallation.Tests.ps1` exercises our installer boundary without
-running `cargo install`. Command construction tests assert locked local-source
-arguments, caller flag precedence, native CPU optimization and child-only
+running `cargo install`. Command construction tests assert locked local-source,
+single-binary install arguments, caller flag precedence, native CPU optimization and child-only
 environment changes. Simulated Cargo output covers process failures, JSON
 parsing, exact executable selection and incomplete evidence. Existing PowerShell
 executables drive test-owned launchers and version responses; isolated child

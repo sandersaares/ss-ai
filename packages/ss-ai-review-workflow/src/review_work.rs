@@ -27,7 +27,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
-use crate::contracts::{ReviewDisposition, ReviewerAttempt, WriteupAttempt};
+use crate::contracts::{ReviewerAttempt, WriteupAttempt};
 use crate::findings;
 use crate::focus_area_generation;
 use crate::review_filter;
@@ -1257,15 +1257,6 @@ pub(crate) fn validate_reviewer_attempt(value: &Value, reviewer_id: &str) -> Res
         .map_err(|_error| invalid("Invalid reviewer attempt envelope"))?;
     if attempt.schema_version != 1 || attempt.reviewer_id != reviewer_id {
         return Err(invalid("Invalid reviewer attempt envelope"));
-    }
-    for assessment in attempt.assessments {
-        if matches!(assessment.disposition, ReviewDisposition::Excluded)
-            && (assessment.scope.trim().is_empty() || assessment.reason.trim().is_empty())
-        {
-            return Err(invalid(
-                "Excluded review assessment requires scope and reason",
-            ));
-        }
     }
     Ok(())
 }

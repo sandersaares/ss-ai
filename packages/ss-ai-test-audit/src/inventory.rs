@@ -17,10 +17,10 @@ use crate::batch::{
 };
 use crate::model::{
     AUDIT_STATE_SCHEMA_VERSION, AssertionSite, AuditState, CONTRACT_PROFILE_SCHEMA_VERSION,
-    CandidateDisposition, CandidateKind, CandidateRole, Classification, ClassificationJournal,
-    CliHelpEvidence, ContractAuthority, ContractProfile, ContractSubjectScope, DiffEndpoints,
-    DocumentationScope, IndexEntry, Inventory, InventoryCorrection, InventoryCorrectionRequest,
-    JudgmentBasis, RUBRIC_VERSION, RevisionKind, ScanDiagnostic, TestCase,
+    CandidateDisposition, CandidateKind, Classification, ClassificationJournal, CliHelpEvidence,
+    ContractAuthority, ContractProfile, ContractSubjectScope, DiffEndpoints, DocumentationScope,
+    IndexEntry, Inventory, InventoryCorrection, InventoryCorrectionRequest, JudgmentBasis,
+    RUBRIC_VERSION, RevisionKind, ScanDiagnostic, TestCase,
 };
 use crate::scan::{SOURCE_ROLES, digest, inventory, inventory_from_commits};
 use crate::state::{
@@ -1690,15 +1690,6 @@ fn apply_corrections(inventory: &mut Inventory, path: &Path) -> Result<(), AppEr
                 "Inventory correction fields path, expression, and reason must be nonempty",
             ));
         }
-        if matches!(
-            draft.candidate_role,
-            CandidateRole::Observation | CandidateRole::Unresolved
-        ) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Inventory corrections must identify fixtureSetup, faultInjection, or cleanup and exclude the candidate",
-            ));
-        }
         let matching = inventory
             .assertions
             .iter()
@@ -1732,7 +1723,7 @@ fn apply_corrections(inventory: &mut Inventory, path: &Path) -> Result<(), AppEr
             column: assertion.column,
             expression: assertion.expression.clone(),
             file_sha256: assertion.file_sha256.clone(),
-            candidate_role: draft.candidate_role,
+            candidate_role: draft.candidate_role.into(),
             candidate_disposition: CandidateDisposition::Excluded,
             reason: draft.reason,
         });
@@ -1967,7 +1958,7 @@ mod tests {
 
     use super::{normalized_repository_relative_path, validate_contract_profile_batch_budget};
     use crate::batch::MAX_SERIALIZED_PROFILE_BYTES;
-    use crate::model::ContractProfile;
+    use crate::model::{ContractProfile, InventoryCorrectionRequest};
 
     #[test]
     fn repository_root_subject_spellings_share_one_inheritance_identity() {
@@ -2007,5 +1998,25 @@ mod tests {
 
         profile.audience.push('a');
         assert!(validate_contract_profile_batch_budget(&profile).is_err());
+    }
+
+    #[test]
+    fn inventory_correction_roles_reject_non_exclusion_candidates() {
+        for role in ["observation", "unresolved"] {
+            let payload = json!({
+                "corrections": [{
+                    "path": "src/lib.rs",
+                    "line": 1,
+                    "endLine": 1,
+                    "expression": "fixture()",
+                    "candidateRole": role,
+                    "reason": "The call only arranges the fixture."
+                }]
+            });
+            assert!(
+                serde_json::from_value::<InventoryCorrectionRequest>(payload).is_err(),
+                "native correction parser accepted {role}"
+            );
+        }
     }
 }
