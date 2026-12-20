@@ -347,7 +347,7 @@ fn publish_snapshot(
     let roots = record.roots.clone();
     let repository_root = record.repository_root.clone();
     let revision_id = record.revision_id.clone();
-    let (_, source_digest) = focus_area_generation::bind_snapshot_with_digest_locked(
+    let binding = focus_area_generation::bind_snapshot_with_digest_locked(
         session,
         &revision_id,
         &source_relative_dir,
@@ -358,7 +358,15 @@ fn publish_snapshot(
             identity.clone_into(&mut record.snapshot_identity);
             Ok(serde_json::to_vec(&record)?)
         },
-    )?;
+    );
+    let (_, source_digest) = match binding {
+        Ok(binding) => binding,
+        Err(error) => {
+            // The allocated revision is incomplete and must not survive a failed identity binding.
+            _ = fs::remove_dir_all(&destination);
+            return Err(error);
+        }
+    };
     Ok((record, source_digest))
 }
 

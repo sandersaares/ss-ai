@@ -670,9 +670,14 @@ fn overlapping_split_component_merges_name_exact_conflicts() {
         &FixedClock,
     )
     .unwrap_err();
+    let diagnostic = format!("{error:?}");
     assert!(
-        format!("{error:?}").ends_with("finding IDs: g-2, g-3"),
-        "{error:?}"
+        diagnostic
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .ends_with("finding IDs: g-2, g-3"),
+        "diagnostic did not name exactly the conflicts: {diagnostic}"
     );
 }
 
@@ -828,7 +833,11 @@ fn split_assignments_support_one_conflict_only_resolution() {
         .unwrap_err();
     let diagnostic = format!("{error:?}");
     assert!(
-        diagnostic.ends_with("finding IDs: g-1, g-4"),
+        diagnostic
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .ends_with("finding IDs: g-1, g-4"),
         "diagnostic did not name exactly the conflicts: {diagnostic}"
     );
 

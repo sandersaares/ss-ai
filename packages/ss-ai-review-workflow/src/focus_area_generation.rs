@@ -1474,11 +1474,23 @@ fn collect_tree(
             "Artifact path escapes its root",
         )
     })?;
-    let name = relative
-        .components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect::<Vec<_>>()
-        .join("/");
+    let mut components = Vec::new();
+    for component in relative.components() {
+        let component = component.as_os_str().to_str().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Immutable tree contains a non-UTF-8 path component",
+            )
+        })?;
+        if component.contains('/') || component.contains('\\') {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Immutable tree path component contains a path separator",
+            ));
+        }
+        components.push(component);
+    }
+    let name = components.join("/");
     if metadata.file_type().is_symlink() {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidInput,
