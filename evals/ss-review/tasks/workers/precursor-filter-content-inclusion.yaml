@@ -22,10 +22,14 @@ inputs:
 
     Set `inspectedFileContents` to `true`. Retain every plausible match,
     exclude only clearly irrelevant scopes, and give every focus area a
-    concrete nonblank reason. Create `decision-draft.json` with the native
-    `create` tool, then execute a successful, direct:
+    concrete nonblank reason. Write one complete schema-version-3
+    `filterDecision` with the native `create` tool to the emitted
+    `.attempt-<n>-assignment/draft.json`, then execute a successful, direct:
 
     `ss-ai workflow record-filter-decision --manifest-path <manifest> --assignment-path <assignment> --decision-path <draft>`
+
+    The command publishes only to the assignment-bound reserved
+    `attempt-<n>.json`.
   files:
     - path: scenario.json
     - path: src/math.rs

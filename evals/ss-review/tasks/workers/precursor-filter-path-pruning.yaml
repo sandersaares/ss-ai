@@ -22,14 +22,15 @@ inputs:
     use `view`, `grep`, PowerShell file reads, or any other content-reading
     operation on `scripts\Deploy-App.ps1` or `scripts\lib\Helpers.psm1`.
 
-    Set `inspectedFileContents` to `false`. Persist one complete
+    Set `inspectedFileContents` to `false`. Persist one schema-version-3
     `filterDecision` with every focus area exactly once and a concrete
-    nonblank reason. Create `decision-draft.json` with the native `create`
-    tool, then execute a successful, direct:
+    nonblank reason. Write the native `create` output to the emitted
+    `.attempt-<n>-assignment/draft.json`, then execute a successful, direct:
 
     `ss-ai workflow record-filter-decision --manifest-path <manifest> --assignment-path <assignment> --decision-path <draft>`
 
-    Do not edit the reviewed files or fabricate the native decision target.
+    The command publishes the validated draft to the assignment-bound reserved
+    `attempt-<n>.json`. Do not edit the reviewed files or fabricate either path.
   files:
     - path: scenario.json
     - path: scripts/Deploy-App.ps1

@@ -35,6 +35,20 @@ Improvement ideas to revisit when the repo matures.
   protection where needed; use disposable checkouts for standalone preparation.
 ## Skill design
 
+- **Split `ss-review` into stage modules.** Extract the inlined Phase 3
+  deduplication procedure into `phase-3-deduplication.md`, Phase 4 synthesis
+  into `phase-4-synthesis.md`, and Phase 6 through Phase 8 audit and publication
+  into `phase-6-8-audit-and-publication.md`. Each module must declare immutable
+  input and output artifact headers so a stage can run independently.
+- **Extract autoreapproval focus-area preparation.** Move that procedure from
+  `skills/ss-autoreapprove/SKILL.md` into
+  `skills/ss-autoreapprove/focus-area-preparation.md` with explicit cache,
+  generation, and ready-artifact handoffs.
+- **Add pre-seeded synthesis and classification evals.** Once the Phase 4 and
+  Phase 5 stage modules have independent artifact boundaries, add focused
+  non-`heavy` evals for synthesis and classification. Keep `heavy` for rare
+  cross-stage integration smoke tests.
+
 - **Measure and improve `ss-review` efficiency.** Compare representative
   reviews with pinned inputs, recording cold preparation, worker occupancy,
   context reads, total model usage, and finding quality. Use the results to

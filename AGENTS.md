@@ -175,6 +175,45 @@ Follow the [evaluation design principles](docs/waza-graders.md#evaluation-design
 - Do not assert specific emitted PowerShell variable names, cmdlet names,
   pipeline shapes, or script syntax.
 
+## Workflow contract integrity
+
+Rust structs are the single source of truth for every checked-in JSON Schema.
+Run `just generate-schemas` after changing a serialized workflow contract. CI
+regenerates the schemas in memory, compares them byte-for-byte with every
+checked-in artifact, and runs negative-parity cases through both JSON Schema and
+the production Rust parser.
+
+Every skill Markdown `json` fence has a contract boundary immediately before the
+fence: `<!-- contract: <schema-path> -->`, a schema `$defs` selector, or
+`<!-- contract: non-contract (<reason>) -->`. CI instantiates placeholders,
+validates each bound example against the generated schema and production Rust
+parser, checks that Markdown and generated-prompt paths exist, parses CLI recipes
+with the production `clap` command tree, exercises semantic handler requirements,
+and round-trips worker prompts through the real assignment contracts. Do not
+weaken these gates with prose matching or test-only parser variants.
+
+## Evaluation accuracy and pre-PR execution
+
+CI does not receive paid agent-model credits. Before opening or finalizing a
+pull request, contributors and agents run the relevant `trigger` eval and every
+affected non-`heavy` `workflow` or `workers` spec locally. Use the active
+checkout root and the exact commands in `DEVELOPMENT.md`; an unavailable Waza
+prerequisite or rejected paid-model authorization is a reported blocker, not a
+reason to reinterpret the eval contract.
+
+Evals match the runtime they exercise. Coordinator workflows use
+`gpt-6.1-terra` with long context wherever the installed Waza or Copilot SDK
+supports it; worker evaluations use each worker's configured model and context.
+Keep tasks cheap enough to run before every pull request: one trial per task,
+parallel execution, focused fixtures, short stage timeouts, and no unrelated
+provider or build setup.
+
+Decompose workflows into bounded, independently evaluable stage modules or
+subagents with explicit immutable file handoffs. Pre-seed each fast stage eval
+with the prior stage's deterministic artifact so meaningful behavior remains in
+non-`heavy` specs. Reserve `heavy` for rare cross-stage integration smoke tests,
+not for the only coverage of an individual stage.
+
 - Upstream Waza docs:
   - [Writing eval specs](https://microsoft.github.io/waza/guides/eval-yaml/)
   - [Validators & graders](https://microsoft.github.io/waza/guides/graders/)

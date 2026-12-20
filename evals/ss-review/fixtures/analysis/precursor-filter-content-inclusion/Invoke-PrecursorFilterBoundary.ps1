@@ -65,29 +65,6 @@ function New-FocusArea {
     )
 }
 
-# Captures the integrity fields required by the bounded Markdown worker reader.
-function New-AssignmentDocument {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [string] $Id,
-
-        [Parameter(Mandatory)]
-        [string] $Path
-    )
-
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    @{
-        id = $Id
-        path = [IO.Path]::GetFullPath($Path)
-        sha256 = [Convert]::ToHexString(
-            [Security.Cryptography.SHA256]::HashData($bytes)
-        )
-        sizeBytes = $bytes.Length
-        lineCount = @(([Text.Encoding]::UTF8.GetString($bytes) -split '\r\n|\r|\n')).Count
-    }
-}
-
 $scenario = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'scenario.json') -Raw |
     ConvertFrom-Json -AsHashtable
 $focusDirectory = Join-Path $PSScriptRoot 'focus-areas'
@@ -142,36 +119,24 @@ $createdText = & $ssAi.Source workflow create-review-filter `
     --output-directory $filterOutput `
     --session-state $PSScriptRoot
 $created = ($createdText -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
-$claimedText = & $ssAi.Source workflow next-review-item --queue-path $created.queuePath
-$claimed = ($claimedText -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
-$manifest = Get-Content -LiteralPath $created.manifestPath -Raw | ConvertFrom-Json -AsHashtable
-$promptPath = Join-Path $PSScriptRoot 'prompt.md'
-$workflowDataPath = Join-Path $PSScriptRoot 'workflow-data.md'
-"# Filter assignment`n`nAssess the assigned group." |
-    Set-Content -LiteralPath $promptPath
-"# Workflow data`n`nRecord one complete decision for every focus area." |
-    Set-Content -LiteralPath $workflowDataPath
-@{
-    schemaVersion = 2
-    phase = 'filter'
-    resume = $false
-    diagnosticsPath = Join-Path $PSScriptRoot 'worker-diagnostics.json'
-    contextPath = $null
-    groupId = $claimed.item.groupId
-    manifestPath = $created.manifestPath
-    documents = @(
-        New-AssignmentDocument -Id 'prompt' -Path $promptPath
-        New-AssignmentDocument -Id 'scope' -Path $manifest.scopePath
-        New-AssignmentDocument -Id 'workflowData' -Path $workflowDataPath
-        New-AssignmentDocument -Id 'focusAreaCatalog' -Path $manifest.catalogPath
-        New-AssignmentDocument -Id 'overview' -Path $manifest.overviewPath
-    )
-} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'assignment.json')
-
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\..')).Path
+$preparedText = & $ssAi.Source workflow prepare-filter-workers `
+    --manifest-path $created.manifestPath `
+    --session-state $PSScriptRoot `
+    --skill-root (Join-Path $repoRoot 'skills\ss-review') `
+    --count 1
+$prepared = ($preparedText -join [Environment]::NewLine) | ConvertFrom-Json -AsHashtable
+$item = @($prepared.items)[0]
+if ($item.groupId -cne $scenario.groupId) {
+    throw 'The prepared assignment is not bound to the scenario group.'
+}
+$assignment = Get-Content -LiteralPath $item.assignmentPath -Raw |
+    ConvertFrom-Json -AsHashtable
 @{
     manifestPath = $created.manifestPath
-    decisionPath = $claimed.item.decisionPath
-    assignmentPath = Join-Path $PSScriptRoot 'assignment.json'
+    draftPath = $assignment.outputPath
+    attemptPath = $item.attemptPath
+    assignmentPath = $item.assignmentPath
     catalogPath = $created.catalogPath
-    groupId = $claimed.item.groupId
+    groupId = $item.groupId
 } | ConvertTo-Json -Depth 5

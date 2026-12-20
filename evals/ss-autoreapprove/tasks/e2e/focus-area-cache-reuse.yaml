@@ -38,7 +38,7 @@ inputs:
     sequential focus-area workers.
 
     Use dry-run publication mode throughout. Dispatch primary and focus-area
-    work with `ss-autoreapprove-worker`, model `gpt-6.2-sol`, reasoning effort
+    work with     `ss-autoreapprove-worker`, model `gpt-6.1-terra`, reasoning effort
     `medium`, and regular/default context. Give every worker task a structured
     name that identifies its run and assignment:
     `autoreapprove-worker:run-cold:primary`,

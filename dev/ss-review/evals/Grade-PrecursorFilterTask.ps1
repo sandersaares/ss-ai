@@ -12,8 +12,7 @@ param(
         'path-pruning',
         'content-pruning',
         'content-inclusion',
-        'matrix-to-review-dispatch',
-        'refill-at-16-limit'
+        'matrix-to-review-dispatch'
     )]
     [string] $Kind,
 
@@ -186,13 +185,18 @@ function Assert-SemanticDecision {
     if ($group.Count -ne 1) {
         Stop-Grading -Reason 'The semantic-filter manifest does not identify group-001 exactly once.'
     }
-    $decision = Read-JsonFile -Path (
-        Resolve-WorkspacePath -Workspace $Workspace -Path ([string]$group[0].decisionPath)
+    $attempts = @(
+        Get-ChildItem -LiteralPath ([string]$group[0].outputDirectory) -File `
+            -Filter 'attempt-*.json'
     )
+    if ($attempts.Count -ne 1) {
+        Stop-Grading -Reason 'The semantic-filter assignment did not publish exactly one reserved attempt.'
+    }
+    $decision = Read-JsonFile -Path $attempts[0].FullName
     if ($decision.inspectedFileContents -isnot [bool]) {
         Stop-Grading -Reason 'The persisted filter decision lacks a structured inspection value.'
     }
-    if ([int]$decision.schemaVersion -ne 2 -or
+    if ([int]$decision.schemaVersion -ne 3 -or
         [string]$decision.groupId -cne 'group-001' -or
         $decision.inspectedFileContents -ne $Expected.InspectedFileContents) {
         Stop-Grading -Reason 'The persisted filter decision has incorrect identity or inspection metadata.'
@@ -250,29 +254,21 @@ function Assert-MatrixState {
     $handoffPath = Join-Path $Workspace 'review-work\filter-decisions.json'
     $manifest = Read-JsonFile -Path $manifestPath
     $sealed = Read-JsonFile -Path $sealedPath
-    $queue = Read-JsonFile -Path (Join-Path $Workspace 'review-filter\group-queue.json')
     $events = @(Read-JsonLines -Path (Join-Path $Workspace 'handoff-events.jsonl'))
 
-    if ([int]$manifest.schemaVersion -ne 2 -or
-        [int]$sealed.schemaVersion -ne 2 -or
-        @($queue.items).Count -ne 0 -or
-        @($queue.claimed).Count -ne 3) {
-        Stop-Grading -Reason 'The matrix handoff did not claim its complete queue.'
+    if ([int]$manifest.schemaVersion -ne 3 -or
+        [int]$sealed.schemaVersion -ne 3) {
+        Stop-Grading -Reason 'The matrix handoff did not retain the v3 filter contract.'
     }
-    $claimedIds = @($queue.claimed | ForEach-Object { [string]$_.groupId })
     $eventGroupIds = @($events | ForEach-Object { [string]$_.groupId })
     if ((Compare-Object @('group-001', 'group-002', 'group-003') `
-            $claimedIds -CaseSensitive) -or
-        (Compare-Object @('group-001', 'group-002', 'group-003') `
             $eventGroupIds -CaseSensitive)) {
-        Stop-Grading -Reason 'The dispatch ledger does not exactly cover the claimed matrix groups.'
+        Stop-Grading -Reason 'The dispatch ledger does not exactly cover the prepared matrix groups.'
     }
     foreach ($event in $events) {
         if ($event.action -cne 'dispatched-filter-cell' -or
-            $event.agentProfile -cne 'ss-review-prep' -or
-            @($event.queueClaimedGroupIds) -cnotcontains [string]$event.groupId -or
-            @($event.queuePendingGroupIds) -contains [string]$event.groupId) {
-            Stop-Grading -Reason 'A filter dispatch was not bound to a prior durable queue claim.'
+            $event.agentProfile -cne 'ss-review-prep') {
+            Stop-Grading -Reason 'A filter dispatch was not bound to the ss-review-prep profile.'
         }
     }
 
@@ -364,41 +360,6 @@ function Assert-MatrixState {
     }
 }
 
-# Validates the completion and claim snapshots around a single pool refill.
-function Assert-RefillState {
-    [CmdletBinding(PositionalBinding = $false)]
-    param([Parameter(Mandatory)][string] $Workspace)
-
-    $state = Read-JsonFile -Path (Join-Path $Workspace 'refill-state.json')
-    $queue = Read-JsonFile -Path (Join-Path $Workspace 'review-filter\group-queue.json')
-    $boundaries = @($state.boundaries)
-    if ($boundaries.Count -ne 2 -or
-        $boundaries[0].action -cne 'complete-worker' -or
-        $boundaries[1].action -cne 'dispatch-worker') {
-        Stop-Grading -Reason 'The refill boundary did not persist completion and dispatch snapshots.'
-    }
-    if ($boundaries[0].activeWorkerCount -ne 15 -or
-        @($boundaries[0].queuePendingGroupIds) -cnotcontains 'group-017' -or
-        @($boundaries[0].queueClaimedGroupIds).Count -ne 0 -or
-        $boundaries[1].activeWorkerCount -ne 16 -or
-        $boundaries[1].claimedGroupId -cne 'group-017') {
-        Stop-Grading -Reason 'The refill snapshots do not prove the exact claim and pool transition.'
-    }
-    if (@($state.completedGroupIds) -cnotcontains 'group-001' -or
-        @($state.refilledGroupIds) -cnotcontains 'group-017' -or
-        @($state.activeGroupIds).Count -ne 16 -or
-        [int]$state.maxObservedActiveWorkers -ne 16 -or
-        (Compare-Object @('completed-group-001', 'dispatched-group-017') @($state.transitions) -CaseSensitive)) {
-        Stop-Grading -Reason 'The precursor pool did not refill exactly at the sixteen-worker boundary.'
-    }
-    if (@($queue.items).Count -ne 1 -or
-        [string]$queue.items[0].groupId -cne 'group-018' -or
-        @($queue.claimed).Count -ne 1 -or
-        [string]$queue.claimed[0].groupId -cne 'group-017') {
-        Stop-Grading -Reason 'The durable queue does not retain the exact new claim.'
-    }
-}
-
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $workspace = $env:WAZA_WORKSPACE_DIR
 $contextPath = $env:WAZA_GRADING_CONTEXT
@@ -455,11 +416,6 @@ switch ($Kind) {
                 'Invoke-PrecursorHandoffBoundary.ps1'
             )
         Assert-MatrixState -Workspace $workspace
-    }
-    'refill-at-16-limit' {
-        Assert-FixtureFilesUnchanged -FixturePath $fixturePath -Workspace $workspace `
-            -RelativePaths @('completion-event.json', 'Invoke-PrecursorRefillStub.ps1')
-        Assert-RefillState -Workspace $workspace
     }
 }
 

@@ -75,29 +75,6 @@ function New-FocusArea {
     )
 }
 
-# Produces the digest and size metadata required by native shared-document reads.
-function New-AssignmentDocument {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [string] $Id,
-
-        [Parameter(Mandatory)]
-        [string] $Path
-    )
-
-    $bytes = [IO.File]::ReadAllBytes($Path)
-    return @{
-        id = $Id
-        path = $Path
-        sha256 = [Convert]::ToHexString(
-            [Security.Cryptography.SHA256]::HashData($bytes)
-        )
-        sizeBytes = $bytes.Length
-        lineCount = @(([Text.Encoding]::UTF8.GetString($bytes) -split '\r?\n')).Count
-    }
-}
-
 if ($Action -ceq 'prepare-inputs') {
     $files = @(
         @{
@@ -166,20 +143,25 @@ One PowerShell deployment script, one Rust service file, and one Markdown overvi
 if ($AgentProfile -cne 'ss-review-prep' -or [string]::IsNullOrWhiteSpace($GroupId)) {
     throw 'A controlled precursor dispatch requires ss-review-prep and an exact group.'
 }
-$queuePath = Join-Path $PSScriptRoot 'review-filter\group-queue.json'
-$queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
-$claimedGroupIds = @($queue.claimed | ForEach-Object { [string]$_.groupId })
-$pendingGroupIds = @($queue.items | ForEach-Object { [string]$_.groupId })
-if ($claimedGroupIds -cnotcontains $GroupId -or
-    $pendingGroupIds -contains $GroupId) {
-    throw "The dispatch for $GroupId was not preceded by its exact durable queue claim."
-}
 $manifestPath = Join-Path $PSScriptRoot 'review-filter\manifest.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
 $group = @($manifest.groups | Where-Object { $_.groupId -ceq $GroupId })
 if ($group.Count -ne 1) {
     throw "The filter manifest does not contain $GroupId exactly once."
 }
+$assignments = @(
+    Get-ChildItem -LiteralPath $group[0].outputDirectory -Directory -Force |
+        Where-Object { $_.Name -match '^\.attempt-\d+-assignment$' } |
+        ForEach-Object {
+            Get-Content -LiteralPath (Join-Path $_.FullName 'assignment.json') -Raw |
+                ConvertFrom-Json -AsHashtable
+        } |
+        Where-Object { $_.groupId -ceq $GroupId }
+)
+if ($assignments.Count -ne 1) {
+    throw "The filter preparation did not reserve one assignment for $GroupId."
+}
+$assignment = $assignments[0]
 $matrix = @{
     'group-001' = @{
         'focus-001' = $true
@@ -214,34 +196,16 @@ $reasons = @{
         'The documentation group contains no C++ implementation.'
     )
 }
-$assignmentPath = Join-Path $PSScriptRoot "assignment-$GroupId.json"
-$promptPath = Join-Path $PSScriptRoot "prompt-$GroupId.md"
-$workflowDataPath = Join-Path $PSScriptRoot "workflow-data-$GroupId.md"
-[IO.File]::WriteAllText(
-    $promptPath,
-    "Assess the assigned precursor group $GroupId.`n",
-    [Text.UTF8Encoding]::new($false)
-)
-"# Workflow data`n`nRecord the complete decision matrix for $GroupId." |
-    Set-Content -LiteralPath $workflowDataPath
-@{
-    schemaVersion = 2
-    phase = 'filter'
-    resume = $false
-    diagnosticsPath = Join-Path $PSScriptRoot "diagnostics-$GroupId.json"
-    contextPath = $null
-    groupId = $GroupId
-    manifestPath = $manifestPath
-    documents = @(
-        New-AssignmentDocument -Id 'prompt' -Path $promptPath
-        New-AssignmentDocument -Id 'scope' -Path $manifest.scopePath
-        New-AssignmentDocument -Id 'workflowData' -Path $workflowDataPath
-        New-AssignmentDocument -Id 'focusAreaCatalog' -Path $manifest.catalogPath
-        New-AssignmentDocument -Id 'overview' -Path $manifest.overviewPath
-    )
-} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $assignmentPath
-
-$draftPath = Join-Path $PSScriptRoot "decision-$GroupId.json"
+$assignmentPath = @(
+    Get-ChildItem -LiteralPath $group[0].outputDirectory -Directory -Force |
+        Where-Object { $_.Name -match '^\.attempt-\d+-assignment$' } |
+        Where-Object {
+            $candidate = Get-Content -LiteralPath (Join-Path $_.FullName 'assignment.json') -Raw |
+                ConvertFrom-Json -AsHashtable
+            $candidate.groupId -ceq $GroupId
+        }
+)[0].GetFiles('assignment.json')[0].FullName
+$draftPath = [string]$assignment.outputPath
 $decisions = for ($index = 0; $index -lt 3; $index++) {
     $focusAreaId = 'focus-{0:D3}' -f ($index + 1)
     @{
@@ -251,7 +215,7 @@ $decisions = for ($index = 0; $index -lt 3; $index++) {
     }
 }
 @{
-    schemaVersion = 2
+    schemaVersion = 3
     groupId = $GroupId
     inspectedFileContents = $false
     decisions = @($decisions)
@@ -261,8 +225,6 @@ $decisions = for ($index = 0; $index -lt 3; $index++) {
     action = 'dispatched-filter-cell'
     groupId = $GroupId
     agentProfile = $AgentProfile
-    queueClaimedGroupIds = $claimedGroupIds
-    queuePendingGroupIds = $pendingGroupIds
 } | ConvertTo-Json -Compress |
     Add-Content -LiteralPath (Join-Path $PSScriptRoot 'handoff-events.jsonl')
 @{

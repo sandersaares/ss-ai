@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "passId": "pass-self-review-delivery",
+  "manifestSha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "shardCommits": [
+    {
+      "shardId": "shard-001",
+      "recorded": [
+        "F1",
+        "F2"
+      ],
+      "replayed": []
+    }
+  ]
+}

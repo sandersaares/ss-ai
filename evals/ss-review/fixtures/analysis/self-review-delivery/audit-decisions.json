@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "decisions": [
+    {
+      "findingId": "F1",
+      "decision": "auto-approved",
+      "reason": "The impact is established directly from the bounded read.",
+      "recordedUtc": "2026-12-20T00:00:00Z"
+    },
+    {
+      "findingId": "F2",
+      "decision": "needs-audit",
+      "reason": "The policy boundary requires manual audit.",
+      "recordedUtc": "2026-12-20T00:00:00Z"
+    }
+  ]
+}
