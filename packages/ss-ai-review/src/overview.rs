@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use ss_ai_runtime::FileTransaction;
 
 use crate::error::{caused_by, fail};
-use crate::overview_snapshot::{self, ContextInput, FrozenSnapshot};
+use crate::overview_snapshot::{self, FrozenSnapshot};
 use crate::overview_transaction::{self, EffectError, OverviewEffects};
 use crate::target::{Platform, Target};
 use crate::transport::Transport;
@@ -177,7 +177,7 @@ impl OverviewEffects for Effects<'_, '_> {
         )
         .map_err(effect_error)?;
         let snapshot = overview_snapshot::freeze_overview(
-            ContextInput::Json(self.input.capture),
+            self.input.capture,
             self.input.overview_path,
             self.input.output_directory,
             self.input.skill_root,

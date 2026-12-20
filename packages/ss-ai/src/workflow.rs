@@ -16,8 +16,8 @@ use ohno::AppError;
 use serde_json::json;
 use ss_ai_review_workflow::focus_area_generation::active_preparation_identity;
 use ss_ai_review_workflow::{
-    anchors, approved, audit, classification_shards, completion, file_inventory, findings,
-    focus_area_generation, focus_cache, instruction_sources, learning, learning_summary, markdown,
+    approved, audit, classification_shards, completion, file_inventory, findings,
+    focus_area_generation, focus_cache, instruction_sources, learning, learning_summary,
     markdown_preparation, proactor, report_html, report_tools, review_filter, review_work,
     source_checkout, worker_input, workflow_plan,
 };
@@ -99,8 +99,6 @@ enum ProactorCommand {
         selection_mode: SelectionMode,
         #[arg(long, value_enum)]
         loop_mode: LoopMode,
-        #[arg(long)]
-        loop_instruction_path: Option<PathBuf>,
         #[arg(long)]
         output_path: PathBuf,
     },
@@ -247,18 +245,6 @@ enum FocusCacheCommand {
         /// Active generation identifier, when supplied.
         #[arg(long)]
         generation_id: Option<String>,
-        /// Maximum imported documents before declaring truncation.
-        #[arg(
-            long,
-            default_value_t = ss_ai_review_workflow::focus_area_index::DEFAULT_MAX_DOCUMENTS
-        )]
-        max_documents: usize,
-        /// Maximum reference depth before declaring truncation.
-        #[arg(
-            long,
-            default_value_t = ss_ai_review_workflow::focus_area_index::DEFAULT_MAX_DEPTH
-        )]
-        max_depth: usize,
     },
     /// Validate grouping and publish complete verbatim focus-area artifacts.
     PublishFocusAreas {
@@ -399,8 +385,6 @@ enum ReviewPreparationCommand {
         inventory_path: PathBuf,
         #[arg(long)]
         output_path: Option<PathBuf>,
-        #[arg(long, default_value_t = file_inventory::MAX_GROUP_FILES)]
-        max_files: usize,
         #[arg(long, default_value_t = file_inventory::MAX_GROUP_BYTES)]
         max_bytes: u64,
         #[arg(long)]
@@ -653,8 +637,6 @@ enum WorkerPreparationCommand {
         session_state: PathBuf,
         #[arg(long)]
         manifest_path: Option<PathBuf>,
-        #[arg(long)]
-        audit_decisions_path: Option<PathBuf>,
         #[arg(long)]
         audit_feedback_path: Option<PathBuf>,
         #[arg(long)]
@@ -917,18 +899,6 @@ enum WorkerUtilitiesCommand {
         #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
         max_bytes: usize,
     },
-    /// Render shared finding prose from a file-based request.
-    Render {
-        /// Path for request path.
-        #[arg(long)]
-        request_path: PathBuf,
-    },
-    /// Render finding files from a file-based request.
-    RenderMarkdownFiles {
-        /// Path for request path.
-        #[arg(long)]
-        request_path: PathBuf,
-    },
     /// Render a validated finding artifact or approved set for audit and delivery.
     #[command(
         after_help = "--context-path is valid only with --destination tracker. --overview-path requires --audit-document-path. --policy-decisions-path requires complete policy-only coverage of a consolidated findings.json, before --finding-id filtering, and rejects any human decision history."
@@ -961,12 +931,6 @@ enum WorkerUtilitiesCommand {
         /// Overview Markdown prepended to --audit-document-path.
         #[arg(long, requires = "audit_document_path")]
         overview_path: Option<PathBuf>,
-    },
-    /// Resolve an anchor against captured diff evidence.
-    ResolveAnchor {
-        /// Path for request path.
-        #[arg(long)]
-        request_path: PathBuf,
     },
 }
 
@@ -1054,10 +1018,7 @@ impl Debug for WorkerUtilitiesCommand {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let variant = match self {
             Self::WorkerDocument { .. } => "WorkerDocument",
-            Self::Render { .. } => "Render",
-            Self::RenderMarkdownFiles { .. } => "RenderMarkdownFiles",
             Self::PrepareMarkdown { .. } => "PrepareMarkdown",
-            Self::ResolveAnchor { .. } => "ResolveAnchor",
         };
         let mut debug = f.debug_struct(type_name::<Self>());
         debug.field("variant", &variant);
@@ -1112,9 +1073,6 @@ enum AuditCommand {
         /// Identifier selecting one shard from the supplied manifest.
         #[arg(long, requires = "shard_manifest_path")]
         shard_id: Option<String>,
-        /// Accept a non-empty valid subset from a confirmed stopped worker.
-        #[arg(long, requires = "shard_manifest_path")]
-        allow_partial_subset: bool,
     },
     /// Prepare immutable bounded work items for policy classification.
     AuditPrepareClassificationShards {
@@ -1173,47 +1131,8 @@ enum AuditCommand {
         #[arg(long)]
         text_path: PathBuf,
     },
-    /// Read human feedback for a finding.
-    AuditGetFeedback {
-        /// Path for path.
-        #[arg(long)]
-        path: PathBuf,
-        /// Finding id value.
-        #[arg(long)]
-        finding_id: String,
-    },
-    /// Check a merge decision against its pull request and source.
-    AuditTestMergeApproval {
-        /// Path for path.
-        #[arg(long)]
-        path: PathBuf,
-        /// Pull request url value.
-        #[arg(long)]
-        pull_request_url: String,
-        /// Source commit value.
-        #[arg(long)]
-        source_commit: String,
-    },
     /// Record or carry forward a merge decision.
     AuditSetMergeApproval {
-        /// Path for path.
-        #[arg(long)]
-        path: PathBuf,
-        /// Path for context path.
-        #[arg(long)]
-        context_path: PathBuf,
-        /// Enables approve behavior.
-        #[arg(long, conflicts_with = "carry_forward")]
-        approve: bool,
-        /// Enables carry forward behavior.
-        #[arg(long, conflicts_with = "approve", requires = "previous_context_path")]
-        carry_forward: bool,
-        /// Optional path for previous context path.
-        #[arg(long, requires = "carry_forward")]
-        previous_context_path: Option<PathBuf>,
-    },
-    /// Record a merge decision using already loaded capture values.
-    AuditSetMergeApprovalValues {
         /// Path for path.
         #[arg(long)]
         path: PathBuf,
@@ -1265,9 +1184,7 @@ enum FindingCommand {
         replace_index: Option<usize>,
     },
     /// Validate and atomically publish a complete workflow plan.
-    #[command(
-        after_help = "--shard-manifest-path requires --shard-id. --allow-partial-subset is valid only with both shard arguments and permits a non-empty valid subset."
-    )]
+    #[command(after_help = "--shard-manifest-path requires --shard-id.")]
     PlanWrite {
         /// Workflow plan kind to validate and publish.
         #[arg(long, value_enum)]
@@ -1284,9 +1201,6 @@ enum FindingCommand {
         /// Identifier selecting the shard covered by the draft.
         #[arg(long, requires = "shard_manifest_path")]
         shard_id: Option<String>,
-        /// Accept a non-empty valid subset from a confirmed stopped worker.
-        #[arg(long, requires = "shard_manifest_path")]
-        allow_partial_subset: bool,
     },
     /// Create or resume a reviewer's finding artifact.
     InitializeFinding {
@@ -1365,18 +1279,6 @@ enum FindingCommand {
             conflicts_with_all = ["candidates_path", "cluster_indices"]
         )]
         finding_id: Vec<String>,
-    },
-    /// Validate artifacts against explicitly named reviewers.
-    ValidateFindings {
-        /// Path for path.
-        #[arg(long)]
-        path: PathBuf,
-        /// One or more reviewer id values.
-        #[arg(long)]
-        reviewer_id: Vec<String>,
-        /// Enables fail on invalid behavior.
-        #[arg(long)]
-        fail_on_invalid: bool,
     },
     /// Build an index of all reviewer findings.
     FindingIndex {
@@ -1565,21 +1467,6 @@ enum ApprovedCommand {
         #[arg(long, requires = "context_path")]
         repository_path: Option<PathBuf>,
     },
-    /// Validate a projection against its capture.
-    Check {
-        /// Path for path.
-        #[arg(long)]
-        path: PathBuf,
-        /// Optional path for context path.
-        #[arg(long)]
-        context_path: Option<PathBuf>,
-    },
-    /// Validate already loaded projection and capture values.
-    CheckRequest {
-        /// Path for request path.
-        #[arg(long)]
-        request_path: PathBuf,
-    },
 }
 
 impl Debug for AuditCommand {
@@ -1595,7 +1482,6 @@ impl Debug for AuditCommand {
                 recorded_utc,
                 shard_manifest_path,
                 shard_id,
-                allow_partial_subset,
             } => {
                 debug
                     .field("operation", &"AuditAddDecisions")
@@ -1606,8 +1492,7 @@ impl Debug for AuditCommand {
                     .field("policy_classification", policy_classification)
                     .field("recorded_utc", recorded_utc)
                     .field("shard_manifest_path", shard_manifest_path)
-                    .field("shard_id", shard_id)
-                    .field("allow_partial_subset", allow_partial_subset);
+                    .field("shard_id", shard_id);
             }
             Self::AuditPrepareClassificationShards {
                 session_state,
@@ -1656,23 +1541,6 @@ impl Debug for AuditCommand {
                     .field("finding_id", finding_id)
                     .field("text_path", text_path);
             }
-            Self::AuditGetFeedback { path, finding_id } => {
-                debug
-                    .field("operation", &"AuditGetFeedback")
-                    .field("path", path)
-                    .field("finding_id", finding_id);
-            }
-            Self::AuditTestMergeApproval {
-                path,
-                pull_request_url,
-                source_commit,
-            } => {
-                debug
-                    .field("operation", &"AuditTestMergeApproval")
-                    .field("path", path)
-                    .field("pull_request_url", pull_request_url)
-                    .field("source_commit", source_commit);
-            }
             Self::AuditSetMergeApproval {
                 path,
                 context_path,
@@ -1682,21 +1550,6 @@ impl Debug for AuditCommand {
             } => {
                 debug
                     .field("operation", &"AuditSetMergeApproval")
-                    .field("path", path)
-                    .field("context_path", context_path)
-                    .field("approve", approve)
-                    .field("carry_forward", carry_forward)
-                    .field("previous_context_path", previous_context_path);
-            }
-            Self::AuditSetMergeApprovalValues {
-                path,
-                context_path,
-                approve,
-                carry_forward,
-                previous_context_path,
-            } => {
-                debug
-                    .field("operation", &"AuditSetMergeApprovalValues")
                     .field("path", path)
                     .field("context_path", context_path)
                     .field("approve", approve)
@@ -1742,7 +1595,6 @@ impl Debug for FindingCommand {
                 draft_path,
                 shard_manifest_path,
                 shard_id,
-                allow_partial_subset,
             } => {
                 debug
                     .field("operation", &"PlanWrite")
@@ -1750,8 +1602,7 @@ impl Debug for FindingCommand {
                     .field("path", path)
                     .field("draft_path", draft_path)
                     .field("shard_manifest_path", shard_manifest_path)
-                    .field("shard_id", shard_id)
-                    .field("allow_partial_subset", allow_partial_subset);
+                    .field("shard_id", shard_id);
             }
             Self::InitializeFinding {
                 output_directory,
@@ -1803,17 +1654,6 @@ impl Debug for FindingCommand {
                     .field("reviewer_directory", reviewer_directory)
                     .field("cluster_indices", cluster_indices)
                     .field("finding_id_count", &finding_id.len());
-            }
-            Self::ValidateFindings {
-                path,
-                reviewer_id,
-                fail_on_invalid,
-            } => {
-                debug
-                    .field("operation", &"ValidateFindings")
-                    .field("path", path)
-                    .field("reviewer_id_count", &reviewer_id.len())
-                    .field("fail_on_invalid", fail_on_invalid);
             }
             Self::FindingIndex {
                 reviewer_directory,
@@ -2115,18 +1955,12 @@ fn run_proactor(command: ProactorCommand, clock: &dyn Clock) -> Result<String, A
             claim_message_path,
             selection_mode,
             loop_mode,
-            loop_instruction_path,
             output_path,
         } => {
             let journal_path = absolute(journal_path)?;
             let checkout_path = absolute(checkout_path)?;
             let review_state_path = absolute(review_state_path)?;
             let claim_message_path = absolute(claim_message_path)?;
-            let loop_instruction_path = loop_instruction_path
-                .as_deref()
-                .map(Path::to_path_buf)
-                .map(absolute)
-                .transpose()?;
             let output_path = absolute(output_path)?;
             let result = proactor::prepare_proactor_handoff(
                 &proactor::PrepareProactorHandoffOptions {
@@ -2137,7 +1971,7 @@ fn run_proactor(command: ProactorCommand, clock: &dyn Clock) -> Result<String, A
                     claim_message_path: &claim_message_path,
                     selection_mode: selection_mode.into(),
                     loop_mode: loop_mode.into(),
-                    loop_instruction_path: loop_instruction_path.as_deref(),
+                    loop_instruction_path: None,
                     output_path: &output_path,
                 },
                 clock,
@@ -2169,12 +2003,14 @@ fn run_proactor(command: ProactorCommand, clock: &dyn Clock) -> Result<String, A
             )?;
             emit_bounded_json(
                 &serde_json::to_value(&result)?,
-                Path::new(&result.pending_question_path).parent().ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Pending question path requires a parent",
-                    )
-                })?,
+                Path::new(&result.pending_question_path)
+                    .parent()
+                    .ok_or_else(|| {
+                        fail(
+                            ss_ai_runtime::ErrorKind::InvalidInput,
+                            "Pending question path requires a parent",
+                        )
+                    })?,
                 "prepare-pending-question",
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
@@ -2461,13 +2297,14 @@ fn run_focus_cache(command: FocusCacheCommand, clock: &dyn Clock) -> Result<Stri
         FocusCacheCommand::IndexFocusAreaSources {
             session_state,
             generation_id,
-            max_documents,
-            max_depth,
         } => Ok(serde_json::to_string(
             &focus_area_generation::index_active(
                 &absolute(session_state)?,
                 generation_id.as_deref(),
-                ss_ai_review_workflow::focus_area_index::IndexLimits::new(max_documents, max_depth),
+                ss_ai_review_workflow::focus_area_index::IndexLimits::new(
+                    ss_ai_review_workflow::focus_area_index::DEFAULT_MAX_DOCUMENTS,
+                    ss_ai_review_workflow::focus_area_index::DEFAULT_MAX_DEPTH,
+                ),
                 clock,
             )?,
         )?),
@@ -2690,7 +2527,6 @@ fn run_review_preparation(
         ReviewPreparationCommand::GroupFileInventory {
             inventory_path,
             output_path,
-            max_files,
             max_bytes,
             replace,
         } => {
@@ -2706,7 +2542,7 @@ fn run_review_preparation(
                     &file_inventory::GroupFileInventoryOptions {
                         inventory_path: &inventory_path,
                         output_path: &output_path,
-                        max_files,
+                        max_files: file_inventory::MAX_GROUP_FILES,
                         max_bytes,
                         replace,
                     },
@@ -3021,7 +2857,6 @@ fn run_worker_preparation(
         WorkerPreparationCommand::LearningSummary {
             session_state,
             manifest_path,
-            audit_decisions_path,
             audit_feedback_path,
             findings_path,
             output_path,
@@ -3035,11 +2870,7 @@ fn run_worker_preparation(
                         .map(absolute)
                         .transpose()?
                         .as_deref(),
-                    audit_decisions_path: audit_decisions_path
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
+                    audit_decisions_path: None,
                     audit_feedback_path: audit_feedback_path
                         .as_deref()
                         .map(absolute)
@@ -3142,7 +2973,6 @@ fn run_worker_preparation(
                     skill_root: &absolute(skill_root)?,
                     executable: &absolute(std::env::current_exe()?)?,
                     count,
-                    cursor: None,
                     context_path: None,
                     max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),
@@ -3429,26 +3259,6 @@ fn run_worker_utilities(
             };
             Ok(serde_json::to_string(&result)?)
         }
-        WorkerUtilitiesCommand::Render { request_path } => {
-            let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Rendering request is missing",
-                )
-            })?;
-            Ok(serde_json::to_string(&markdown::render_json(&bytes)?)?)
-        }
-        WorkerUtilitiesCommand::RenderMarkdownFiles { request_path } => {
-            let bytes = read_bytes(&absolute(request_path)?, clock)?.ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Rendering request is missing",
-                )
-            })?;
-            Ok(serde_json::to_string(&markdown::render_files_json(
-                &bytes, clock,
-            )?)?)
-        }
         WorkerUtilitiesCommand::PrepareMarkdown {
             path,
             output_directory,
@@ -3473,9 +3283,6 @@ fn run_worker_utilities(
             },
             clock,
         )?)?),
-        WorkerUtilitiesCommand::ResolveAnchor { request_path } => Ok(serde_json::to_string(
-            &anchors::resolve_request_path(&absolute(request_path)?, clock)?,
-        )?),
     }
 }
 
@@ -3499,7 +3306,6 @@ fn run_audit(
             recorded_utc,
             shard_manifest_path,
             shard_id,
-            allow_partial_subset,
         } => {
             let audit_feedback_path = audit_feedback_path.map(absolute).transpose()?;
             let path = absolute(path)?;
@@ -3514,7 +3320,7 @@ fn run_audit(
                             &plan,
                             &absolute(shard_manifest_path)?,
                             &shard_id,
-                            allow_partial_subset,
+                            false,
                             &recorded_utc,
                             clock,
                         )?
@@ -3615,19 +3421,6 @@ fn run_audit(
                 "status": "Recorded", "findingId": finding_id, "responseId": response_id
             }))?)
         }
-        AuditCommand::AuditGetFeedback { path, finding_id } => Ok(serde_json::to_string(
-            &audit::get_feedback(&absolute(path)?, &finding_id, clock)?,
-        )?),
-        AuditCommand::AuditTestMergeApproval {
-            path,
-            pull_request_url,
-            source_commit,
-        } => Ok(serde_json::to_string(&audit::test_merge_approval(
-            &absolute(path)?,
-            &pull_request_url,
-            &source_commit,
-            clock,
-        )?)?),
         AuditCommand::AuditSetMergeApproval {
             path,
             context_path,
@@ -3640,24 +3433,6 @@ fn run_audit(
             let result = audit::set_merge_approval(
                 &absolute(path)?,
                 &context_path,
-                approve,
-                previous_context_path.as_deref(),
-                carry_forward,
-                clock,
-            )?;
-            Ok(serde_json::to_string(&result)?)
-        }
-        AuditCommand::AuditSetMergeApprovalValues {
-            path,
-            context_path,
-            approve,
-            carry_forward,
-            previous_context_path,
-        } => {
-            let previous_context_path = previous_context_path.map(absolute).transpose()?;
-            let result = audit::set_merge_approval_from_files(
-                &absolute(path)?,
-                &absolute(context_path)?,
                 approve,
                 previous_context_path.as_deref(),
                 carry_forward,
@@ -3687,15 +3462,6 @@ fn run_audit(
                     clock,
                     process,
                 )?)?)
-            }
-            ApprovedCommand::Check { path, context_path } => {
-                let context_path = context_path.map(absolute).transpose()?;
-                approved::check_approved(&absolute(path)?, context_path.as_deref(), clock)?;
-                Ok(serde_json::to_string(&json!({"status": "Valid"}))?)
-            }
-            ApprovedCommand::CheckRequest { request_path } => {
-                approved::check_approved_request_path(&absolute(request_path)?, clock)?;
-                Ok(serde_json::to_string(&json!({"status": "Valid"}))?)
             }
         },
     }
@@ -3734,7 +3500,6 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             draft_path,
             shard_manifest_path,
             shard_id,
-            allow_partial_subset,
         } => {
             let path = absolute(path)?;
             let shard_manifest_path = shard_manifest_path.map(absolute).transpose()?;
@@ -3744,7 +3509,7 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
                 &absolute(draft_path)?,
                 shard_manifest_path.as_deref(),
                 shard_id.as_deref(),
-                allow_partial_subset,
+                false,
                 clock,
             )?;
             Ok(serde_json::to_string(&json!({
@@ -3947,12 +3712,6 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
                 "read-cluster-findings",
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
-        }
-        FindingCommand::ValidateFindings {
-            path, reviewer_id, ..
-        } => {
-            let result = findings::validate_artifacts(&absolute(path)?, &reviewer_id, clock)?;
-            Ok(serde_json::to_string(&result)?)
         }
         FindingCommand::FindingIndex {
             reviewer_directory,
@@ -4220,16 +3979,6 @@ mod tests {
                 "--source-id",
                 "first",
                 "--source-id",
-                "second",
-            ],
-            vec![
-                "ss-ai workflow",
-                "validate-findings",
-                "--path",
-                "reviewers",
-                "--reviewer-id",
-                "first",
-                "--reviewer-id",
                 "second",
             ],
             vec![

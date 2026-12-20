@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use ohno::AppError;
 use ss_ai::{
-    NativeHttp, NativeProcess, SystemClock, classification, run, run_cargo, run_context, run_git,
+    NativeHttp, NativeProcess, SystemClock, classification, run, run_cargo, run_context,
     run_read_spill, run_test_audit, run_workflow,
 };
 use ss_ai_runtime::fail;
@@ -47,13 +47,6 @@ fn execute() -> Result<ExitCode, AppError> {
             .into_iter()
             .chain(arguments.iter().skip(2));
         run_cargo(cargo_arguments, &SystemClock::default())?
-    } else if arguments.get(1).is_some_and(|argument| argument == "git") {
-        let git_arguments = arguments
-            .first()
-            .into_iter()
-            .chain(arguments.iter().skip(2));
-        let process = NativeProcess::new(&env::current_dir()?);
-        run_git(git_arguments, &process)?
     } else if arguments
         .get(1)
         .is_some_and(|argument| argument == "context")
@@ -100,28 +93,6 @@ fn execute() -> Result<ExitCode, AppError> {
         run(&arguments, &process, &http, &SystemClock::default())?
     };
     write_output(&output)?;
-    // Validation diagnostics must remain readable even when the gate fails.
-    if arguments.get(1).is_some_and(|arg| arg == "workflow")
-        && arguments
-            .get(2)
-            .is_some_and(|arg| arg == "validate-findings")
-        && arguments.iter().any(|arg| arg == "--fail-on-invalid")
-        && !arguments.iter().any(|arg| arg == "--help" || arg == "-h")
-    {
-        let value: serde_json::Value = serde_json::from_str(&output)?;
-        let is_valid = value
-            .get("isValid")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Finding validation outcome has no status",
-                )
-            })?;
-        if !is_valid {
-            return Ok(ExitCode::FAILURE);
-        }
-    }
     // Publication outcomes must remain available on stdout even when the
     // durable result requires intervention.
     if arguments.get(1).is_some_and(|arg| arg == "review")

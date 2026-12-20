@@ -18,7 +18,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, to_value};
 
 use crate::api::Api;
-use crate::assessment::{Disposition, Judgment};
 use crate::discovery::{self, DiscoveryInput, ReadOnlyWorkAction, WorkAction};
 use crate::error::fail;
 use crate::journal::FileJournal;
@@ -28,8 +27,7 @@ use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
-    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions,
-    Note, SourceSide,
+    BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions, SourceSide,
 };
 
 /// Named-input command hierarchy used by the installed skills.
@@ -42,7 +40,7 @@ use ss_ai_assessment::{
     version,
     about = "Shared native operations for ss-ai skills",
     long_about = None,
-    after_help = "Local commands: ss-ai git --help; ss-ai cargo --help; ss-ai context --help; ss-ai workflow --help; ss-ai test-audit --help; ss-ai read-spill --help"
+    after_help = "Local commands: ss-ai cargo --help; ss-ai context --help; ss-ai workflow --help; ss-ai test-audit --help; ss-ai read-spill --help"
 )]
 struct Cli {
     /// Selects the functional area without exposing provider request details.
@@ -186,45 +184,8 @@ enum Autoreapprove {
         #[arg(long, default_value = "12288")]
         limit: NonZeroUsize,
     },
-    /// Reserve one assessment worker or focus-area subtask before dispatch.
-    StartWorker {
-        #[command(flatten)]
-        input: WorkInput,
-        /// Reserve a sequential focus-area subtask instead of a primary worker slot.
-        #[arg(long, requires = "focus_area_id")]
-        focus_area_subtask: bool,
-        /// Bound focus-area ID for `--focus-area-subtask` reservations.
-        #[arg(long, requires = "focus_area_subtask")]
-        focus_area_id: Option<String>,
-    },
-    /// Page bound focus areas and recording status.
-    FocusAreas {
-        #[command(flatten)]
-        input: WorkInput,
-        /// After value used by this command.
-        #[arg(long, default_value = "0")]
-        after: usize,
-        /// Limit value used by this command.
-        #[arg(long, default_value = "100")]
-        limit: NonZeroUsize,
-        /// Return only focus areas that have not yet recorded a verdict.
-        #[arg(long)]
-        pending_only: bool,
-    },
-    /// Verify and deliver a bounded page of one bound focus-area document.
-    ReadFocusArea {
-        #[command(flatten)]
-        input: WorkInput,
-        /// Focus area id value.
-        #[arg(long)]
-        focus_area_id: String,
-        /// Offset value used by this command.
-        #[arg(long, default_value = "0")]
-        offset: usize,
-        /// Limit value used by this command.
-        #[arg(long, default_value = "12288")]
-        limit: NonZeroUsize,
-    },
+    /// Reserve one assessment worker before dispatch.
+    StartWorker(WorkInput),
     /// Read immutable patch and registered context text for selected changes without mutating reads.
     ReadChangeEvidence {
         #[command(flatten)]
@@ -261,25 +222,6 @@ enum Autoreapprove {
         /// Limit value used by this command.
         #[arg(long, default_value = "12288")]
         limit: NonZeroUsize,
-    },
-    /// Record one focus-area verdict atomically.
-    RecordFocusArea {
-        #[command(flatten)]
-        input: WorkInput,
-        /// Optional path for verdict path.
-        #[arg(
-            long,
-            required_unless_present = "verdict_json",
-            conflicts_with = "verdict_json"
-        )]
-        verdict_path: Option<PathBuf>,
-        /// Optional verdict json value.
-        #[arg(
-            long,
-            required_unless_present = "verdict_path",
-            conflicts_with = "verdict_path"
-        )]
-        verdict_json: Option<String>,
     },
     /// Record one complete batch verdict atomically with its attempt binding.
     RecordFocusAreaBatch {
@@ -360,74 +302,6 @@ enum Autoreapprove {
         #[arg(long)]
         read_token: String,
     },
-    /// Page recorded concern and interaction references.
-    Checks {
-        #[command(flatten)]
-        input: WorkInput,
-        /// After value used by this command.
-        #[arg(long, default_value = "0")]
-        after: usize,
-        /// Limit value used by this command.
-        #[arg(long, default_value = "10")]
-        limit: NonZeroUsize,
-    },
-    /// Record unit observations or the discussion aggregate, never approval authority.
-    Note {
-        #[command(flatten)]
-        input: WorkInput,
-        /// Unit id value.
-        #[arg(long)]
-        unit_id: String,
-        /// Observations value.
-        #[arg(long)]
-        observations: String,
-        /// Interfaces value.
-        #[arg(long)]
-        interfaces: String,
-        /// One or more concern values.
-        #[arg(long)]
-        concern: Vec<String>,
-        /// One or more interaction values.
-        #[arg(long)]
-        interaction: Vec<String>,
-        /// One or more evidence values.
-        #[arg(long, required = true)]
-        evidence: Vec<String>,
-        /// Optional previous digest value.
-        #[arg(long)]
-        previous_digest: Option<String>,
-    },
-    /// Give an evidence-backed disposition to a recorded concern or interaction.
-    Resolve {
-        #[command(flatten)]
-        input: WorkInput,
-        /// Check id value.
-        #[arg(long)]
-        check_id: String,
-        /// Disposition value used by this command.
-        #[arg(long)]
-        disposition: Disposition,
-        /// Optional rationale value.
-        #[arg(
-            long,
-            required_unless_present = "rationale_path",
-            conflicts_with = "rationale_path"
-        )]
-        rationale: Option<String>,
-        /// Optional path for rationale path.
-        #[arg(
-            long,
-            required_unless_present = "rationale",
-            conflicts_with = "rationale"
-        )]
-        rationale_path: Option<PathBuf>,
-        /// One or more evidence values.
-        #[arg(long, required = true)]
-        evidence: Vec<String>,
-        /// Optional previous digest value.
-        #[arg(long)]
-        previous_digest: Option<String>,
-    },
     /// Accept a planned handoff only after newly completed immutable work.
     Checkpoint(WorkInput),
     /// Read contiguous bounded policy, discussion, or changed-source text.
@@ -485,14 +359,6 @@ enum Autoreapprove {
         #[arg(long)]
         synthesis_path: PathBuf,
     },
-    /// Record multiple changed-path judgments in one conditional transaction.
-    JudgeBatch {
-        #[command(flatten)]
-        input: WorkInput,
-        /// Path for batch path.
-        #[arg(long)]
-        batch_path: PathBuf,
-    },
     /// Register required captured-source context and return its first bounded page.
     SourceContext {
         #[command(flatten)]
@@ -520,43 +386,6 @@ enum Autoreapprove {
         /// Path for batch path.
         #[arg(long)]
         batch_path: PathBuf,
-    },
-    /// Record one change judgment, or the cumulative judgment.
-    Judge {
-        #[command(flatten)]
-        input: WorkInput,
-        /// Change id value.
-        #[arg(long)]
-        change_id: String,
-        /// Disposition value used by this command.
-        #[arg(long)]
-        disposition: Disposition,
-        /// Optional rationale value.
-        #[arg(
-            long,
-            required_unless_present = "rationale_path",
-            conflicts_with = "rationale_path"
-        )]
-        rationale: Option<String>,
-        /// Optional path for rationale path.
-        #[arg(
-            long,
-            required_unless_present = "rationale",
-            conflicts_with = "rationale"
-        )]
-        rationale_path: Option<PathBuf>,
-        /// One or more evidence values.
-        #[arg(long, required = true)]
-        evidence: Vec<String>,
-        /// One or more concern values.
-        #[arg(long)]
-        concern: Vec<String>,
-        /// One or more interaction values.
-        #[arg(long)]
-        interaction: Vec<String>,
-        /// Optional previous digest value.
-        #[arg(long)]
-        previous_digest: Option<String>,
     },
     /// Require exact coverage and freeze the assessment.
     Complete(WorkInput),
@@ -950,30 +779,22 @@ fn execute(
             | Autoreapprove::AdvanceFocusAreas { .. }
             | Autoreapprove::ReadFocusAreaBatch { .. }
             | Autoreapprove::ReadSelfAuthoredRequests { .. }
-            | Autoreapprove::StartWorker { .. }
-            | Autoreapprove::FocusAreas { .. }
-            | Autoreapprove::ReadFocusArea { .. }
+            | Autoreapprove::StartWorker(_)
             | Autoreapprove::ReadChangeEvidence { .. }
             | Autoreapprove::ReadSourceRange { .. }
-            | Autoreapprove::RecordFocusArea { .. }
             | Autoreapprove::RecordFocusAreaBatch { .. }
             | Autoreapprove::Assessment { .. }
             | Autoreapprove::Units { .. }
             | Autoreapprove::UnitReadPlan { .. }
             | Autoreapprove::ReadUnits { .. }
-            | Autoreapprove::Checks { .. }
-            | Autoreapprove::Note { .. }
-            | Autoreapprove::Resolve { .. }
             | Autoreapprove::Checkpoint(_)
             | Autoreapprove::Read { .. }
             | Autoreapprove::ReadBatch { .. }
-            | Autoreapprove::JudgeBatch { .. }
             | Autoreapprove::ReadNext { .. }
             | Autoreapprove::Conclude { .. }
             | Autoreapprove::Synthesize { .. }
             | Autoreapprove::SourceContext { .. }
             | Autoreapprove::SourceContextBatch { .. }
-            | Autoreapprove::Judge { .. }
             | Autoreapprove::Complete(_)
             | Autoreapprove::CompletePartial { .. }) => work(action, process, clock)?,
             Autoreapprove::Discover {
@@ -1353,61 +1174,7 @@ fn work(
                 limit,
             },
         ),
-        Autoreapprove::StartWorker {
-            input,
-            focus_area_subtask,
-            focus_area_id,
-        } => {
-            if focus_area_subtask
-                && focus_area_id
-                    .as_deref()
-                    .is_none_or(|id| id.trim().is_empty())
-            {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Focus-area subtask reservation requires --focus-area-id",
-                ));
-            }
-            if !focus_area_subtask && focus_area_id.is_some() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "--focus-area-id is only valid with --focus-area-subtask",
-                ));
-            }
-            (
-                input,
-                WorkAction::StartWorker {
-                    focus_area_subtask,
-                    focus_area_id,
-                },
-            )
-        }
-        Autoreapprove::FocusAreas {
-            input,
-            after,
-            limit,
-            pending_only,
-        } => (
-            input,
-            WorkAction::ReadOnly(ReadOnlyWorkAction::FocusAreas {
-                after,
-                limit,
-                pending_only,
-            }),
-        ),
-        Autoreapprove::ReadFocusArea {
-            input,
-            focus_area_id,
-            offset,
-            limit,
-        } => (
-            input,
-            WorkAction::ReadOnly(ReadOnlyWorkAction::ReadFocusArea {
-                focus_area_id,
-                offset,
-                limit,
-            }),
-        ),
+        Autoreapprove::StartWorker(input) => (input, WorkAction::StartWorker),
         Autoreapprove::ReadChangeEvidence {
             input,
             changes,
@@ -1440,12 +1207,6 @@ fn work(
                 limit,
             }),
         ),
-        Autoreapprove::RecordFocusArea { .. } => {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Unowned focus-area verdicts are unsupported; use record-focus-area-batch",
-            ));
-        }
         Autoreapprove::RecordFocusAreaBatch {
             input,
             batch_id,
@@ -1517,61 +1278,7 @@ fn work(
                 read_token,
             },
         ),
-        Autoreapprove::Checks {
-            input,
-            after,
-            limit,
-        } => (input, WorkAction::Checks { after, limit }),
         Autoreapprove::Checkpoint(input) => (input, WorkAction::Checkpoint),
-        Autoreapprove::Note {
-            input,
-            unit_id,
-            observations,
-            interfaces,
-            concern,
-            interaction,
-            evidence,
-            previous_digest,
-        } => (
-            input,
-            WorkAction::Note {
-                id: unit_id,
-                note: Note {
-                    observations,
-                    interfaces,
-                    concerns: concern,
-                    interactions: interaction,
-                    evidence,
-                },
-                previous_digest,
-            },
-        ),
-        Autoreapprove::Resolve {
-            input,
-            check_id,
-            disposition,
-            rationale,
-            rationale_path,
-            evidence,
-            previous_digest,
-        } => {
-            let rationale = choose_text(rationale, rationale_path, "Resolve requires rationale")?;
-            (
-                input,
-                WorkAction::Resolve {
-                    id: check_id,
-                    judgment: Judgment {
-                        disposition,
-                        rationale,
-                        evidence,
-                        concerns: Vec::new(),
-                        interactions: Vec::new(),
-                        self_authored_exemptions: Vec::new(),
-                    },
-                    previous_digest,
-                },
-            )
-        }
         Autoreapprove::Read {
             input,
             reference,
@@ -1630,18 +1337,6 @@ fn work(
                 synthesis: parse_json_path::<FinalSynthesis>(&synthesis_path)?,
             },
         ),
-        Autoreapprove::JudgeBatch { input, batch_path } => (
-            input,
-            WorkAction::JudgeBatch {
-                request: parse_json_path::<BatchJudgmentRequest>(&batch_path).map_err(|error| {
-                    crate::error::caused_by(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Malformed judgment batch".to_owned(),
-                        error,
-                    )
-                })?,
-            },
-        ),
         Autoreapprove::SourceContext {
             input,
             change_id,
@@ -1673,34 +1368,6 @@ fn work(
                 })?,
             },
         ),
-        Autoreapprove::Judge {
-            input,
-            change_id,
-            disposition,
-            rationale,
-            rationale_path,
-            evidence,
-            concern,
-            interaction,
-            previous_digest,
-        } => {
-            let rationale = choose_text(rationale, rationale_path, "Judge requires rationale")?;
-            (
-                input,
-                WorkAction::Judge {
-                    id: change_id,
-                    previous_digest,
-                    judgment: Judgment {
-                        disposition,
-                        rationale,
-                        evidence,
-                        concerns: concern,
-                        interactions: interaction,
-                        self_authored_exemptions: Vec::new(),
-                    },
-                },
-            )
-        }
         Autoreapprove::Complete(input) => (input, WorkAction::Complete),
         Autoreapprove::CompletePartial {
             input,

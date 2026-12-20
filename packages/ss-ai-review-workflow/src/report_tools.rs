@@ -80,21 +80,6 @@ impl ReportTools {
     }
 }
 
-/// Resolves the user-local storage shared by skill checkouts.
-pub fn tools_directory() -> Result<PathBuf, AppError> {
-    let root = env::var_os("LOCALAPPDATA")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| nonempty_env("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Cannot determine user-local report tool storage",
-            )
-        })?;
-    Ok(root.join("ss-review").join("tools"))
-}
-
 /// Holds the shared installation resource throughout discovery and rendering.
 pub fn tools_lock(
     tools_dir: &Path,

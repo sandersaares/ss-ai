@@ -492,8 +492,10 @@ pub fn prepare_pending_question(
         "proactor handoff",
     )?;
     validate_handoff_journal(&handoff, &handoff_path, clock)?;
-    let review_state_path =
-        canonical_directory(Path::new(&handoff.review_state_path), "Proactor review state")?;
+    let review_state_path = canonical_directory(
+        Path::new(&handoff.review_state_path),
+        "Proactor review state",
+    )?;
     let presentation_path = canonical_file(options.presentation_path, "Proactor presentation")?;
     if presentation_path.parent() != Some(review_state_path.as_path()) {
         return Err(invalid("Proactor presentation must be inside review state"));
@@ -536,10 +538,7 @@ pub fn consume_pending_question(
     options: &ConsumePendingQuestionOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<ConsumedQuestionResult, AppError> {
-    let pending_path = canonical_file(
-        options.pending_question_path,
-        "Proactor pending question",
-    )?;
+    let pending_path = canonical_file(options.pending_question_path, "Proactor pending question")?;
     let transaction = FileTransaction::open_existing_parent(&pending_path, clock)?;
     let pending_bytes = transaction
         .read_bytes()?
@@ -585,10 +584,7 @@ pub fn retire_pending_question(
     options: &RetirePendingQuestionOptions<'_>,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    let path = canonical_file(
-        options.pending_question_path,
-        "Proactor pending question",
-    )?;
+    let path = canonical_file(options.pending_question_path, "Proactor pending question")?;
     let transaction = FileTransaction::open_existing_parent(&path, clock)?;
     let Some(bytes) = transaction.read_bytes()? else {
         return Ok(());

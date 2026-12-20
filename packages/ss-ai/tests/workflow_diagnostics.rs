@@ -106,27 +106,6 @@ fn invalid_prose_reports_source_field_control_and_title_bound() {
     assert!(error.starts_with("invalidInput: "), "{error}");
     assert_eq!(fs::read(&artifact).unwrap(), before);
 
-    finding["schemaVersion"] = json!(1);
-    finding["id"] = json!("reviewer-1");
-    finding["origin"] = json!("reviewer");
-    finding["sourceFindingIds"] = json!([]);
-    workspace.write(
-        "reviewer.json",
-        &json!({
-            "schemaVersion":4,"kind":"reviewer","reviewerId":"reviewer",
-            "focusArea":"correctness","findings":[finding]
-        }),
-    );
-    let result = run(&[
-        "validate-findings",
-        "--path",
-        text(&artifact),
-        "--fail-on-invalid",
-    ]);
-    assert!(!result.status.success());
-    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(report["isValid"], false);
-    assert!(!report["errors"].as_array().unwrap().is_empty());
     let before = fs::read(&artifact).unwrap();
     let source = workspace.write(
         "valid-input.json",

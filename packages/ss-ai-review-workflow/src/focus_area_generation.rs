@@ -49,32 +49,12 @@ impl std::fmt::Debug for OperationLock {
 }
 
 impl OperationLock {
-    /// Acquires a shared operation lock after canonicalizing the session.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for a redirected, missing, or contended session path.
-    pub fn shared(session: &Path, clock: &dyn Clock) -> Result<Self, AppError> {
-        Self::acquire(session, LockMode::Shared, clock)
-    }
-
     /// Acquires an exclusive operation lock after canonicalizing the session.
     ///
     /// # Errors
     ///
     /// Returns an error for a redirected, missing, or contended session path.
     pub fn exclusive(session: &Path, clock: &dyn Clock) -> Result<Self, AppError> {
-        Self::acquire(session, LockMode::Exclusive, clock)
-    }
-
-    /// Returns the canonical session path protected by the lock.
-    #[must_use]
-    pub fn session(&self) -> &Path {
-        &self.session
-    }
-
-    /// Acquires the requested retained lock.
-    fn acquire(session: &Path, mode: LockMode, clock: &dyn Clock) -> Result<Self, AppError> {
         if !session.is_absolute() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
@@ -83,11 +63,21 @@ impl OperationLock {
         }
         require_existing_directory(session)?;
         let session = fs::canonicalize(session)?;
-        let guard = ResourceLock::open_existing_parent(&session.join(OPERATION_LOCK), mode, clock)?;
+        let guard = ResourceLock::open_existing_parent(
+            &session.join(OPERATION_LOCK),
+            LockMode::Exclusive,
+            clock,
+        )?;
         Ok(Self {
             session,
             _guard: guard,
         })
+    }
+
+    /// Returns the canonical session path protected by the lock.
+    #[must_use]
+    pub fn session(&self) -> &Path {
+        &self.session
     }
 }
 
@@ -196,20 +186,6 @@ struct Publication {
     degraded: bool,
 }
 
-/// Verified Stage 1 inputs needed to start direct focus-area grouping.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct FocusAreasMissBinding {
-    /// Restore identity authorizing the generation.
-    pub preparation_identity: String,
-    /// Absolute immutable source snapshot.
-    pub source_directory: String,
-    /// Configured external roots.
-    pub roots: Vec<InstructionSourceRoot>,
-    /// Selected repository root, when present.
-    pub repository_root: Option<InstructionSourceRoot>,
-}
-
 /// Validates persisted state records while holding the operation lock.
 ///
 /// # Errors
@@ -272,32 +248,6 @@ pub fn invalidate_snapshot_locked(session: &Path, clock: &dyn Clock) -> Result<(
         roots: Vec::new(),
         repository_root: None,
     })?)
-}
-
-/// Commits one immutable source snapshot identity.
-///
-/// # Errors
-///
-/// Returns an error for an invalid source revision or changed snapshot.
-pub fn bind_snapshot_locked(
-    session: &Path,
-    revision_id: &str,
-    source_relative_dir: &str,
-    roots: &[InstructionSourceRoot],
-    repository_root: Option<&InstructionSourceRoot>,
-    clock: &dyn Clock,
-    record: impl FnOnce(&str) -> Result<Vec<u8>, AppError>,
-) -> Result<String, AppError> {
-    bind_snapshot_with_digest_locked(
-        session,
-        revision_id,
-        source_relative_dir,
-        roots,
-        repository_root,
-        clock,
-        record,
-    )
-    .map(|(identity, _)| identity)
 }
 
 /// Commits a source snapshot and returns both identity and exact tree digest.
@@ -849,22 +799,6 @@ pub fn read_active_generation_locked(
     })
 }
 
-/// Validates that a supplied generation directory is currently active.
-pub fn validate_active_generation_locked(
-    lock: &OperationLock,
-    preparation_state: &Path,
-    clock: &dyn Clock,
-) -> Result<ActiveGenerationBinding, AppError> {
-    let active = read_active_generation_locked(lock, clock)?;
-    if fs::canonicalize(preparation_state)? != active.preparation_state {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Preparation state is not the active generation",
-        ));
-    }
-    Ok(active)
-}
-
 /// Validates a generation-local copy of the active source snapshot record.
 pub fn validate_generation_snapshot_locked(
     lock: &OperationLock,
@@ -1035,52 +969,6 @@ pub fn staged_hit_digest(staged_root: &Path, clock: &dyn Clock) -> Result<String
     publication_receipt(staged_root, &catalog, clock)
 }
 
-/// Reads a confirmed cache miss and its exact immutable source binding.
-pub fn read_confirmed_miss_binding_locked(
-    lock: &OperationLock,
-    clock: &dyn Clock,
-) -> Result<FocusAreasMissBinding, AppError> {
-    let active = required_active(lock.session(), clock)?;
-    if !matches!(
-        active.work,
-        ActiveWork::Restore {
-            status: RestoreStatus::ConfirmedMiss
-        }
-    ) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Focus-area restore has not confirmed a miss",
-        ));
-    }
-    let identity = required_source_identity(lock.session(), clock)?;
-    if identity.source_digest.as_deref() != Some(active.source_digest.as_str())
-        || !source_matches_identity(lock.session(), &identity, clock)?
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleGeneration,
-            "Instruction source snapshot changed",
-        ));
-    }
-    Ok(FocusAreasMissBinding {
-        preparation_identity: active.preparation_identity,
-        source_directory: path_text(&source_directory(lock.session(), &identity)?)?.to_owned(),
-        roots: identity.roots,
-        repository_root: identity.repository_root,
-    })
-}
-
-/// Returns whether an operation is still a restore.
-pub fn is_restore_locked(
-    session: &Path,
-    expected_identity: &str,
-    clock: &dyn Clock,
-) -> Result<bool, AppError> {
-    Ok(read_active(session, clock)?.is_some_and(|active| {
-        active.preparation_identity == expected_identity
-            && matches!(active.work, ActiveWork::Restore { .. })
-    }))
-}
-
 /// Reports whether a managed focus state record exists.
 pub fn is_managed_locked(session: &Path, clock: &dyn Clock) -> Result<bool, AppError> {
     Ok(read_active(session, clock)?.is_some())
@@ -1105,29 +993,6 @@ pub fn allocate_focus_revision(
 /// Validates the managed focus-area root shape.
 pub fn validate_focus_area_root(session: &Path) -> Result<(), AppError> {
     validate_managed_root(session)
-}
-
-/// Builds an exact machine-readable cache lookup key from session identity.
-pub fn read_generation_key_locked(
-    session: &Path,
-    clock: &dyn Clock,
-) -> Result<Option<String>, AppError> {
-    Ok(read_active(session, clock)?.and_then(|active| active.cache_key))
-}
-
-/// Reads the active publication's degraded marker.
-pub fn active_publication_is_degraded(session: &Path, clock: &dyn Clock) -> Result<bool, AppError> {
-    let active = required_active(session, clock)?;
-    match active.work {
-        ActiveWork::Generation {
-            publication: Some(publication),
-            ..
-        } => Ok(publication.degraded),
-        _ => Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Focus-area publication is not committed",
-        )),
-    }
 }
 
 /// Computes a content receipt for a complete publication directory.

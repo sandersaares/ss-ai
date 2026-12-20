@@ -18,8 +18,7 @@ use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::proactor::{
     ConsumePendingQuestionOptions, LoopMode, PreparePendingQuestionOptions,
     PrepareProactorHandoffOptions, PrepareRepositoryScheduleOptions, RetirePendingQuestionOptions,
-    SelectionMode,
-    consume_pending_question, prepare_pending_question, prepare_proactor_handoff,
+    SelectionMode, consume_pending_question, prepare_pending_question, prepare_proactor_handoff,
     prepare_repository_schedule, retire_pending_question,
 };
 use ss_ai_runtime::{SystemClock, classification};
@@ -289,16 +288,19 @@ fn pending_question_is_single_use_and_bound_to_request_cycle_and_presentation() 
     .unwrap();
     assert_eq!(consumed.answer, "  Approve  ");
     assert!(!pending_path.exists());
-    assert!(consume_pending_question(
-        &ConsumePendingQuestionOptions {
-            pending_question_path: pending_path,
-            request_id: &pending.request_id,
-            cycle_id: &pending.cycle_id,
-            presentation_sha256: &pending.presentation_sha256,
-            answer: "Approve",
-        },
-        &clock,
-    ).is_err());
+    assert!(
+        consume_pending_question(
+            &ConsumePendingQuestionOptions {
+                pending_question_path: pending_path,
+                request_id: &pending.request_id,
+                cycle_id: &pending.cycle_id,
+                presentation_sha256: &pending.presentation_sha256,
+                answer: "Approve",
+            },
+            &clock,
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -316,16 +318,19 @@ fn pending_question_mismatch_retires_before_fresh_request() {
         &clock,
     )
     .unwrap();
-    assert!(consume_pending_question(
-        &ConsumePendingQuestionOptions {
-            pending_question_path: Path::new(&first.pending_question_path),
-            request_id: &first.request_id,
-            cycle_id: &first.cycle_id,
-            presentation_sha256: "stale-presentation",
-            answer: "Yes",
-        },
-        &clock,
-    ).is_err());
+    assert!(
+        consume_pending_question(
+            &ConsumePendingQuestionOptions {
+                pending_question_path: Path::new(&first.pending_question_path),
+                request_id: &first.request_id,
+                cycle_id: &first.cycle_id,
+                presentation_sha256: "stale-presentation",
+                answer: "Yes",
+            },
+            &clock,
+        )
+        .is_err()
+    );
     assert!(!Path::new(&first.pending_question_path).exists());
 
     let second = prepare_pending_question(
@@ -389,10 +394,7 @@ fn concurrent_consumption_has_exactly_one_winner() {
     let first = spawn();
     let second = spawn();
     let results = [first.join().unwrap(), second.join().unwrap()];
-    let successes = results
-        .into_iter()
-        .flatten()
-        .count();
+    let successes = results.into_iter().flatten().count();
     assert_eq!(successes, 1);
 }
 
@@ -430,17 +432,19 @@ fn stale_replay_does_not_retire_a_newer_question() {
     )
     .unwrap();
 
-    assert!(consume_pending_question(
-        &ConsumePendingQuestionOptions {
-            pending_question_path: Path::new(&second.pending_question_path),
-            request_id: &first.request_id,
-            cycle_id: &first.cycle_id,
-            presentation_sha256: &first.presentation_sha256,
-            answer: "No",
-        },
-        &clock,
-    )
-    .is_err());
+    assert!(
+        consume_pending_question(
+            &ConsumePendingQuestionOptions {
+                pending_question_path: Path::new(&second.pending_question_path),
+                request_id: &first.request_id,
+                cycle_id: &first.cycle_id,
+                presentation_sha256: &first.presentation_sha256,
+                answer: "No",
+            },
+            &clock,
+        )
+        .is_err()
+    );
     assert!(Path::new(&second.pending_question_path).exists());
 }
 
@@ -450,15 +454,17 @@ fn retirement_rejects_an_arbitrary_regular_file_without_deleting_it() {
     let path = root.path().join("pending-question.json");
     fs::write(&path, b"not a pending question").unwrap();
 
-    assert!(retire_pending_question(
-        &RetirePendingQuestionOptions {
-            pending_question_path: &path,
-            request_id: "request",
-            cycle_id: "cycle",
-            presentation_sha256: "digest",
-        },
-        &SystemClock::default(),
-    )
-    .is_err());
+    assert!(
+        retire_pending_question(
+            &RetirePendingQuestionOptions {
+                pending_question_path: &path,
+                request_id: "request",
+                cycle_id: "cycle",
+                presentation_sha256: "digest",
+            },
+            &SystemClock::default(),
+        )
+        .is_err()
+    );
     assert_eq!(fs::read(&path).unwrap(), b"not a pending question");
 }

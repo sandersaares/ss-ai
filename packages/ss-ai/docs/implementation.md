@@ -25,6 +25,10 @@ The nonpublished workspace packages implement the utility-wide [design](design.m
   trace/test/report aggregation plus the self-contained source viewer for
   `ss-test-audit`.
 
+The executable exposes only command paths used by installed skills. Internal
+comparison, assessment, and context APIs remain available to sibling Rust
+crates without creating standalone CLI surfaces for every library operation.
+
 Dependencies flow from command composition toward focused operations and shared
 runtime boundaries, never back to the executable. Review selection, provider
 evidence, approval authority, and publication stay together because they share

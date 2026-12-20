@@ -13,7 +13,8 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{
-    SavedRequestAction, prepare, read_diagnostics, read_saved, write_comment_authorship,
+    SavedRequestAction, prepare, read_diagnostics, read_saved,
+    write_comment_authorship_current as persist_comment_authorship,
 };
 use ss_ai_runtime::{Clock, classification};
 use tempfile::{Builder, TempDir};
@@ -210,9 +211,8 @@ fn changed_semantic_authorship_requires_restart_without_changing_capture() {
     let snapshot = request["snapshotId"].as_str().unwrap();
     let before = fs::read(&files.capture).unwrap();
     let clock = NoWait;
-    write_comment_authorship(
+    persist_comment_authorship(
         &files.capture,
-        snapshot,
         &json!([{"threadId":"T","commentId":"C","kind":"human"}]),
         &clock,
     )

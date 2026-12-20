@@ -26,7 +26,7 @@ use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceMode, InstructionSourceOptions, InstructionSourceSnapshot,
     RepositoryInstructionSources, SNAPSHOT_RECORD_FILE, read_instruction_source_snapshot,
-    snapshot_instruction_sources,
+    snapshot_instruction_sources_with_digest,
 };
 use ss_ai_review_workflow::learning::{
     self, ApprovedLearningChange, ApprovedLearningPlan, LearningProposal, LearningProposals,
@@ -83,7 +83,7 @@ impl Workspace {
     }
 
     fn snapshot(&self, list: Option<&str>) -> Result<InstructionSourceSnapshot, AppError> {
-        snapshot_instruction_sources(
+        snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &self.0.join("session"),
                 skill_root: &self.0.join("skill"),
@@ -94,6 +94,7 @@ impl Workspace {
             },
             &NoWait,
         )
+        .map(|(snapshot, _)| snapshot)
     }
 }
 
@@ -104,7 +105,7 @@ fn user_only_snapshot_omits_builtin_and_repository_sources() {
     workspace.put("repo/AGENTS.md", b"repository\n");
     fs::remove_file(workspace.0.join("skill/focus-areas.md")).unwrap();
 
-    let snapshot = snapshot_instruction_sources(
+    let snapshot = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("user-session"),
             skill_root: &workspace.0.join("skill"),
@@ -115,6 +116,7 @@ fn user_only_snapshot_omits_builtin_and_repository_sources() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
 
     assert_eq!(snapshot.mode, InstructionSourceMode::UserInstructionsOnly);
@@ -134,7 +136,7 @@ fn user_only_snapshot_records_verified_empty_input() {
     let workspace = Workspace::new("user-only-empty");
     fs::remove_file(workspace.0.join("skill/focus-areas.md")).unwrap();
     let session = workspace.0.join("session");
-    let snapshot = snapshot_instruction_sources(
+    let snapshot = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &workspace.0.join("skill"),
@@ -145,6 +147,7 @@ fn user_only_snapshot_records_verified_empty_input() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
 
     assert_eq!(snapshot.external_file_count, 0);
@@ -160,7 +163,7 @@ fn user_only_snapshot_rejects_repository_sources() {
     let workspace = Workspace::new("user-only-repository");
     workspace.put("repo/AGENTS.md", b"repository\n");
     let paths = [PathBuf::from("AGENTS.md")];
-    let error = snapshot_instruction_sources(
+    let error = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
@@ -174,6 +177,7 @@ fn user_only_snapshot_rejects_repository_sources() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
 
     assert_eq!(
@@ -402,7 +406,7 @@ fn incompatible_review_source_preserves_preparation_state() {
     .unwrap();
     let paths = [PathBuf::from("AGENTS.md")];
 
-    let error = snapshot_instruction_sources(
+    let error = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &workspace.0.join("skill"),
@@ -416,6 +420,7 @@ fn incompatible_review_source_preserves_preparation_state() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
 
     assert_eq!(
@@ -459,7 +464,7 @@ fn missing_review_source_checkout_retires_previous_snapshot() {
     fs::remove_dir_all(&repository).unwrap();
     let paths = [PathBuf::from("AGENTS.md")];
 
-    snapshot_instruction_sources(
+    snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &workspace.0.join("skill"),
@@ -473,6 +478,7 @@ fn missing_review_source_checkout_retires_previous_snapshot() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
 
     assert!(snapshot_path.is_file());
@@ -592,7 +598,7 @@ fn invalid_base_and_skill_paths_cannot_replace_the_previous_snapshot() {
         (relative, skill.as_path()),
         (workspace.0.as_path(), relative),
     ] {
-        let error = snapshot_instruction_sources(
+        let error = snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &session,
                 skill_root,
@@ -602,7 +608,8 @@ fn invalid_base_and_skill_paths_cannot_replace_the_previous_snapshot() {
                 repository_sources: None,
             },
             &NoWait,
-        );
+        )
+        .map(|(snapshot, _)| snapshot);
         assert!(error.is_err());
     }
     let published = Path::new(&before.source_directory)
@@ -667,10 +674,6 @@ fn snapshot_record_without_committed_identity_cannot_resurrect_a_revision() {
     assert!(source.is_dir());
     assert!(!snapshot_is_current(&session, &previous.snapshot_identity));
     assert!(!snapshot_is_current(&session, "epoch-orphan"));
-    assert!(
-        ss_ai_review_workflow::instruction_sources::resolve_active_source_dir(&session, &NoWait)
-            .is_err()
-    );
     assert!(read_instruction_source_snapshot(&session, &NoWait).is_err());
 }
 
@@ -739,7 +742,7 @@ fn stages_explicit_repository_files_without_discovering_other_sources() {
     );
     workspace.put("repository/AGENTS.md", b"not selected");
     let paths = [PathBuf::from(".github/instructions/custom.instructions.md")];
-    let result = snapshot_instruction_sources(
+    let result = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
@@ -753,6 +756,7 @@ fn stages_explicit_repository_files_without_discovering_other_sources() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
     let snapshot = Path::new(&result.source_directory);
     let repository = result.repository_root.as_ref().unwrap();
@@ -787,7 +791,7 @@ fn repository_selection_order_does_not_change_source_provenance() {
     workspace.put("repository/nested/AGENTS.md", b"second");
     let root = workspace.0.join("repository");
     let snapshot = |paths: &[PathBuf]| {
-        snapshot_instruction_sources(
+        snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &workspace.0.join("session"),
                 skill_root: &workspace.0.join("skill"),
@@ -798,6 +802,7 @@ fn repository_selection_order_does_not_change_source_provenance() {
             },
             &NoWait,
         )
+        .map(|(snapshot, _)| snapshot)
         .unwrap()
     };
     let paths = [
@@ -823,7 +828,7 @@ fn repository_provenance_normalizes_nested_relative_path_separators() {
     let repository = workspace.0.join("repository");
     let relative = PathBuf::from(".github/instructions/custom.instructions.md");
     let paths = [relative];
-    let snapshot = snapshot_instruction_sources(
+    let snapshot = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
@@ -837,6 +842,7 @@ fn repository_provenance_normalizes_nested_relative_path_separators() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
     let proposals_path = workspace.0.join("session/learning-proposals.json");
     let proposals = LearningProposals {
@@ -888,7 +894,7 @@ fn rejects_ambiguous_and_escaping_repository_paths() {
         &absolute[..],
     ] {
         let previous = workspace.snapshot(None).unwrap();
-        snapshot_instruction_sources(
+        snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &session,
                 skill_root: &workspace.0.join("skill"),
@@ -899,6 +905,7 @@ fn rejects_ambiguous_and_escaping_repository_paths() {
             },
             &NoWait,
         )
+        .map(|(snapshot, _)| snapshot)
         .unwrap_err();
         assert!(!snapshot_is_current(&session, &previous.snapshot_identity));
     }
@@ -915,7 +922,7 @@ fn rejects_repository_symlinks_outside_the_root() {
     )
     .unwrap();
     let paths = [PathBuf::from("escape.md")];
-    snapshot_instruction_sources(
+    snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
@@ -929,6 +936,7 @@ fn rejects_repository_symlinks_outside_the_root() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
 }
 
@@ -961,7 +969,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
     let generation = begin_preparation(&session);
     workspace.put("repo/AGENTS.md", b"repository");
     let paths = [PathBuf::from("AGENTS.md")];
-    let error = snapshot_instruction_sources(
+    let error = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &workspace.0.join("skill"),
@@ -975,6 +983,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
     assert_eq!(
         classification(&error),
@@ -990,7 +999,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
 
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
-    snapshot_instruction_sources(
+    snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &workspace.0.join("skill"),
@@ -1001,6 +1010,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
@@ -1011,7 +1021,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
 
     workspace.snapshot(Some("instructions")).unwrap();
     let generation = begin_preparation(&session);
-    snapshot_instruction_sources(
+    snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: Path::new("relative"),
@@ -1022,6 +1032,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
     let error =
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
@@ -1112,7 +1123,7 @@ fn learning_authorizes_linked_instruction_repository_from_persisted_snapshot() {
         &configured_root.join("linked repository"),
     );
 
-    let snapshot = snapshot_instruction_sources(
+    let snapshot = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
@@ -1123,6 +1134,7 @@ fn learning_authorizes_linked_instruction_repository_from_persisted_snapshot() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
     let proposals_path = workspace.0.join("session/learning-proposals.json");
     let proposals = LearningProposals {
@@ -1219,7 +1231,7 @@ fn learning_plan_rejects_retargeted_repository_authorizations() {
                 root: &alias,
                 paths: &selected_paths,
             });
-        let snapshot = snapshot_instruction_sources(
+        let snapshot = snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &session,
                 skill_root: &skill,
@@ -1230,6 +1242,7 @@ fn learning_plan_rejects_retargeted_repository_authorizations() {
             },
             &NoWait,
         )
+        .map(|(snapshot, _)| snapshot)
         .unwrap();
         let proposals = LearningProposals {
             schema_version: 1,
@@ -1353,7 +1366,7 @@ fn learning_rejects_a_link_retargeted_to_an_identical_repository() {
     fs::write(&second, content).unwrap();
     let link = configured_root.join("linked repository");
     link_directory(&first_repository, &link);
-    let snapshot = snapshot_instruction_sources(
+    let snapshot = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
@@ -1364,6 +1377,7 @@ fn learning_rejects_a_link_retargeted_to_an_identical_repository() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
 
     let proposals_path = workspace.0.join("session/learning-proposals.json");
@@ -1455,7 +1469,7 @@ fn nested_directory_retarget_changes_source_provenance() {
     link_directory(&root.join("first"), &alias);
     let paths = [PathBuf::from("nested/AGENTS.md")];
     let selected = || {
-        snapshot_instruction_sources(
+        snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &workspace.0.join("selected-session"),
                 skill_root: &workspace.0.join("skill"),
@@ -1469,6 +1483,7 @@ fn nested_directory_retarget_changes_source_provenance() {
             },
             &NoWait,
         )
+        .map(|(snapshot, _)| snapshot)
         .unwrap()
     };
     let external_before = workspace.snapshot(Some("root")).unwrap();
@@ -1502,7 +1517,7 @@ fn instruction_file_retarget_changes_source_provenance() {
     symlink(root.join("first/source.txt"), &alias).unwrap();
     let paths = [PathBuf::from("AGENTS.md")];
     let selected = || {
-        snapshot_instruction_sources(
+        snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &workspace.0.join("selected-session"),
                 skill_root: &workspace.0.join("skill"),
@@ -1516,6 +1531,7 @@ fn instruction_file_retarget_changes_source_provenance() {
             },
             &NoWait,
         )
+        .map(|(snapshot, _)| snapshot)
         .unwrap()
     };
     let external_before = workspace.snapshot(Some("root")).unwrap();
@@ -1546,7 +1562,7 @@ fn resolved_non_unicode_origins_preserve_unicode_source_paths() {
     let external = workspace.snapshot(Some("root/nested")).unwrap();
     assert_eq!(external.external_file_count, 1);
     let paths = [PathBuf::from("nested/AGENTS.md")];
-    let selected = snapshot_instruction_sources(
+    let selected = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("selected-session"),
             skill_root: &workspace.0.join("skill"),
@@ -1560,6 +1576,7 @@ fn resolved_non_unicode_origins_preserve_unicode_source_paths() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
     assert_eq!(selected.repository_root.unwrap().file_count, 1);
 }
@@ -1675,7 +1692,7 @@ fn locked_source_reaches_bounded_read_retry_without_replacing_snapshot() {
         .share_mode(0)
         .open(&source)
         .unwrap();
-    let error = snapshot_instruction_sources(
+    let error = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &workspace.0.join("session"),
             skill_root: &workspace.0.join("skill"),
@@ -1686,6 +1703,7 @@ fn locked_source_reaches_bounded_read_retry_without_replacing_snapshot() {
         },
         &ImmediateClock,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
     assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Contention);
     drop(locked);
@@ -1818,7 +1836,7 @@ fn holds_exclusive_cache_lock_during_snapshot() {
                 release: release_rx,
                 paused: Cell::new(false),
             };
-            snapshot_instruction_sources(
+            snapshot_instruction_sources_with_digest(
                 &InstructionSourceOptions {
                     session_state: &workspace.0.join("session"),
                     skill_root: &workspace.0.join("skill"),
@@ -1829,6 +1847,7 @@ fn holds_exclusive_cache_lock_during_snapshot() {
                 },
                 &clock,
             )
+            .map(|(snapshot, _)| snapshot)
         });
         observed_rx.recv().unwrap();
         assert!(!session.join("is").exists());

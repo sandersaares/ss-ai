@@ -111,10 +111,6 @@ fn help_documents_autoreapprove_publish_attribution_flag() {
 #[test]
 #[cfg_attr(miri, ignore = "requires a native subprocess")]
 fn help_documents_conditional_cli_constraints() {
-    let read = help(&["context", "read", "--help"]);
-    assert!(read.contains("--text"), "{read}");
-    assert!(!read.contains("--text-path"), "{read}");
-
     let prepare = help(&["context", "prepare", "--help"]);
     assert!(prepare.contains("--input-diagnostics-path"), "{prepare}");
     assert!(prepare.contains("exactly one --field"), "{prepare}");
@@ -139,7 +135,7 @@ fn help_documents_conditional_cli_constraints() {
 
     let plan = help(&["workflow", "plan-write", "--help"]);
     assert!(
-        plan.contains("--shard-manifest-path") && plan.contains("--allow-partial-subset"),
+        plan.contains("--shard-manifest-path requires --shard-id"),
         "{plan}"
     );
 

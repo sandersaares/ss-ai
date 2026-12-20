@@ -26,9 +26,10 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai::{Clock, Http, HttpResponse, NativeProcess, Process, ProcessOutput, run_in};
+use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_generation;
 use ss_ai_review_workflow::instruction_sources::{
-    InstructionSourceOptions, snapshot_instruction_sources,
+    InstructionSourceOptions, snapshot_instruction_sources_with_digest,
 };
 use ss_ai_runtime::{FileTransaction, LockMode, ResourceLock};
 use tempfile::TempDir;
@@ -1774,7 +1775,7 @@ fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
     let session = root.join("empty-focus-areas");
     let skill = root.join("empty-review-skill");
     fs::create_dir_all(&skill).unwrap();
-    snapshot_instruction_sources(
+    snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &skill,
@@ -1785,6 +1786,7 @@ fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
         },
         &FixedClock,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
     session.to_str().unwrap().to_owned()
 }
@@ -1802,7 +1804,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
     }
     fs::write(instructions.join("rules.instructions.md"), guidance).unwrap();
     let _process_launch_guard = process_launch_read();
-    let snapshot = snapshot_instruction_sources(
+    let snapshot = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &skill,
@@ -1813,6 +1815,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         },
         &FixedClock,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
     let identity = {
         let _lock = ResourceLock::open(
@@ -1913,52 +1916,74 @@ fn work(
     args: &[String],
 ) -> Result<Value, AppError> {
     if operation == "judge" {
-        let id = args
-            .windows(2)
-            .find(|pair| pair[0] == "--change-id")
-            .map(|pair| pair[1].as_str())
-            .unwrap();
-        fixture_checkpoint_inputs(root, provider, snapshot, id)?;
+        return live_judgment(root, provider, snapshot, args);
     }
     let mut all = vec!["--pull-request-id".into(), provider.number.to_string()];
     all.extend_from_slice(args);
     invoke(root, provider, operation, &all)
 }
 
-/// Publication matrices supply the direct discussion observation after evidence delivery.
-fn fixture_checkpoint_inputs(
+/// Maps retired direct-judgment syntax to the live grouped and final contracts.
+fn live_judgment(
     root: &Path,
     provider: &Provider,
     snapshot: &str,
-    id: &str,
-) -> Result<(), AppError> {
-    if id != "cumulative" {
-        return Ok(());
+    args: &[String],
+) -> Result<Value, AppError> {
+    let id = argument(args, "--change-id");
+    let disposition = argument(args, "--disposition");
+    let rationale = argument(args, "--rationale");
+    let evidence = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--evidence")
+        .map(|pair| pair[1].clone())
+        .collect::<Vec<_>>();
+    let current = work(root, provider, "assessment", snapshot, &[])?;
+    let state_token = current["stateToken"].as_str().unwrap();
+    if id == "cumulative" {
+        let synthesis = json!({
+            "stateToken": state_token,
+            "disposition": disposition,
+            "rationale": rationale,
+            "discussion": "Complete fixture discussion was examined.",
+            "unresolvedConcerns": [],
+            "evidence": evidence,
+            "selfAuthoredExemptions": []
+        });
+        return work(
+            root,
+            provider,
+            "synthesize",
+            snapshot,
+            &["--synthesis-path".into(), synthesis.to_string()],
+        );
     }
-    let page = work(root, provider, "assessment", snapshot, &[])?;
-    if page["documentReads"][0]["complete"] != true
-        || page["documentReads"][1]["complete"] != true
-        || !page["discussionNoteDigest"].is_null()
-    {
-        return Ok(());
-    }
+    let conclusions = json!({
+        "stateToken": state_token,
+        "groups": [{
+            "changes": [id],
+            "disposition": disposition,
+            "rationale": rationale,
+            "evidence": evidence,
+            "selfAuthoredExemptions": []
+        }]
+    });
     work(
         root,
         provider,
-        "note",
+        "conclude",
         snapshot,
-        &[
-            "--unit-id".into(),
-            "discussion".into(),
-            "--observations".into(),
-            "Complete synthetic discussion.".into(),
-            "--interfaces".into(),
-            "Fixture contract examined.".into(),
-            "--evidence".into(),
-            "discussion".into(),
-        ],
-    )?;
-    Ok(())
+        &["--conclusions-path".into(), conclusions.to_string()],
+    )
+}
+
+/// Extracts a required retired flag value before translating the command.
+fn argument<'a>(arguments: &'a [String], flag: &str) -> &'a str {
+    arguments
+        .windows(2)
+        .find(|pair| pair[0] == flag)
+        .map(|pair| pair[1].as_str())
+        .unwrap()
 }
 
 /// Completes the ordinary insignificant assessment used by publication fault matrices.
@@ -2008,7 +2033,7 @@ fn assess_as(
     }
 
     let current = work(root, provider, "assessment", snapshot, &[]).unwrap();
-    let mut cumulative = vec![
+    let cumulative = vec![
         "--change-id".into(),
         "cumulative".into(),
         "--disposition".into(),
@@ -2025,9 +2050,28 @@ fn assess_as(
         "discussion".into(),
     ];
     if let Some(previous) = current["cumulativeDigest"].as_str() {
-        // Missing/stale expected versions cannot silently replace a concurrent judgment.
-        work(root, provider, "judge", snapshot, &cumulative).unwrap_err();
-        cumulative.extend(["--previous-digest".into(), previous.to_owned()]);
+        let before = work(root, provider, "assessment", snapshot, &[]).unwrap();
+        let stale_synthesis = json!({
+            "stateToken": previous,
+            "disposition": disposition,
+            "rationale": "A stale transaction cannot replace the final judgment.",
+            "discussion": "The complete fixture discussion was examined.",
+            "unresolvedConcerns": [],
+            "evidence": ["policy", "discussion"],
+            "selfAuthoredExemptions": []
+        });
+        work(
+            root,
+            provider,
+            "synthesize",
+            snapshot,
+            &["--synthesis-path".into(), stale_synthesis.to_string()],
+        )
+        .unwrap_err();
+        assert_eq!(
+            work(root, provider, "assessment", snapshot, &[]).unwrap(),
+            before
+        );
     }
 
     work(root, provider, "judge", snapshot, &cumulative).unwrap();
@@ -3721,18 +3765,12 @@ fn partial_significant_result_reaches_guarded_notification_without_approval() {
             ],
         )
         .unwrap();
-        assert!(
-            batch["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| {
-                    item["reference"]
-                        .as_str()
-                        .is_some_and(|value| value.ends_with(":patch"))
-                        && item.get("text").is_some()
-                })
-        );
+        assert!(batch["items"].as_array().unwrap().iter().any(|item| {
+            item["reference"]
+                .as_str()
+                .is_some_and(|value| value.ends_with(":patch"))
+                && item.get("text").is_some()
+        }));
         let conclusions = json!({
             "stateToken": prepared["stateToken"],
             "groups": [{"changes": [reference], "disposition": "significant",
@@ -3924,7 +3962,6 @@ fn completed_assessment_metadata_does_not_consume_publication_reserve() {
             "unit-read-plan",
             vec!["--reference".into(), "discussion".into()],
         ),
-        ("checks", Vec::new()),
     ] {
         let mut metadata_arguments = arguments.to_vec();
         metadata_arguments.extend(extra);
@@ -4324,6 +4361,34 @@ fn canary_work(
     operation: &str,
     args: &[String],
 ) -> Result<Value, AppError> {
+    if operation == "judge-batch" {
+        let raw: Value = serde_json::from_str(argument(args, "--batch-path"))?;
+        let groups = raw["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let judgment = &item["judgment"];
+                json!({
+                    "changes": [item["id"]],
+                    "disposition": judgment["disposition"],
+                    "rationale": judgment["rationale"],
+                    "evidence": []
+                })
+            })
+            .collect::<Vec<_>>();
+        let conclusions = json!({
+            "stateToken": raw["stateToken"],
+            "groups": groups
+        });
+        return canary_work(
+            root,
+            provider,
+            snapshot,
+            "conclude",
+            &["--conclusions-path".into(), conclusions.to_string()],
+        );
+    }
     let _ = snapshot;
     let mut input = vec!["--pull-request-id".into(), provider.number.to_string()];
     input.extend_from_slice(args);
@@ -4786,7 +4851,15 @@ fn prepare_focus_sequence(
         "awaitingFocusAreaChecks"
     );
     assert_eq!(pending["focusAreaProgress"]["nextBatchId"], "batch-001");
-    let focus_page = work(root, provider, "focus-areas", &snapshot, &[]).unwrap();
+    let focus_areas =
+        load_verified_user_focus_areas(Path::new(focus_areas_session), &FixedClock).unwrap();
+    let focus_page = json!({
+        "items": focus_areas.focus_areas.iter().map(|area| json!({
+            "focusAreaId": area.id,
+            "title": area.title,
+            "chapterIds": area.chapter_ids
+        })).collect::<Vec<_>>()
+    });
     (snapshot, prepared, focus_page)
 }
 
@@ -4960,10 +5033,22 @@ fn sequential_focus_areas_short_circuit_refusal_and_complete_other_outcomes() {
             results["items"][0]["status"], expected_status,
             "{name}: {results}"
         );
-        let checked =
-            work(&root, &provider, "focus-areas", &snapshot, &[]).unwrap()["checkedFocusAreas"]
-                .as_u64()
-                .unwrap();
+        let progress = work(
+            &root,
+            &provider,
+            "advance-focus-areas",
+            &snapshot,
+            &[
+                "--skill-root".to_owned(),
+                root.to_str().unwrap().to_owned(),
+                "--executable".to_owned(),
+                root.join("ss-ai").to_str().unwrap().to_owned(),
+                "--max-concurrent".to_owned(),
+                "3".to_owned(),
+            ],
+        )
+        .unwrap();
+        let checked = progress["progress"]["checkedFocusAreas"].as_u64().unwrap();
         if first_disposition == "significant" || second_disposition == "significant" {
             assert_eq!(
                 checked,
@@ -6939,139 +7024,6 @@ fn measured_read(
     (bytes, responses)
 }
 
-/// Recorded resolutions survive reload and constrain publication on both providers.
-#[test]
-fn concern_resolution_survives_reload_and_vetoes_favorable_aggregate() {
-    let sources = RecordedSources::get();
-    for ado in [false, true] {
-        for disposition in ["significant", "uncertain"] {
-            let scope = TempDir::new().unwrap();
-            let provider = sources.provider(ado);
-            let (snapshot, prepared) = prepare(scope.path(), &provider, false);
-            let id = prepared["changes"][0]["id"].as_str().unwrap();
-            let patch = format!("{id}:patch");
-            for reference in ["policy", "discussion", patch.as_str()] {
-                read_evidence(scope.path(), &provider, &snapshot, reference, None, None);
-            }
-            work(
-                scope.path(),
-                &provider,
-                "judge",
-                &snapshot,
-                &[
-                    "--change-id".into(),
-                    id.into(),
-                    "--disposition".into(),
-                    "insignificant".into(),
-                    "--rationale".into(),
-                    "The source change is editorial.".into(),
-                    "--evidence".into(),
-                    patch.clone(),
-                    "--concern".into(),
-                    "Examine the recorded concern.".into(),
-                ],
-            )
-            .unwrap();
-            let checkpoint = work(scope.path(), &provider, "checkpoint", &snapshot, &[]).unwrap();
-            assert!(checkpoint["directHandoffCount"].as_u64().unwrap() > 0);
-            work(scope.path(), &provider, "checkpoint", &snapshot, &[]).unwrap_err();
-            fixture_checkpoint_inputs(scope.path(), &provider, &snapshot, "cumulative").unwrap();
-            let checks = work(scope.path(), &provider, "checks", &snapshot, &[]).unwrap();
-            let items = checks["items"].as_array().unwrap();
-            assert_eq!(items.len(), 1);
-            let check = &items[0];
-            let check_id = check["id"].as_str().unwrap();
-            let check_ref = check["reference"].as_str().unwrap();
-            let resolution_ref = check["resolutionReference"].as_str().unwrap();
-            assert_eq!(check["origin"], format!("judgment:{id}"));
-            read_evidence(
-                scope.path(),
-                &provider,
-                &snapshot,
-                &format!("judgment:{id}"),
-                None,
-                None,
-            );
-            read_evidence(scope.path(), &provider, &snapshot, check_ref, None, None);
-            let resolve = |disposition: &str| {
-                vec![
-                    "--check-id".into(),
-                    check_id.into(),
-                    "--disposition".into(),
-                    disposition.into(),
-                    "--rationale".into(),
-                    "Evidence supports this disposition.".into(),
-                    "--evidence".into(),
-                    patch.clone(),
-                ]
-            };
-            let first = work(
-                scope.path(),
-                &provider,
-                "resolve",
-                &snapshot,
-                &resolve("insignificant"),
-            )
-            .unwrap();
-            let digest = first["resolutionDigest"].as_str().unwrap();
-            read_evidence(
-                scope.path(),
-                &provider,
-                &snapshot,
-                resolution_ref,
-                None,
-                None,
-            );
-            let cumulative = [
-                "--change-id".into(),
-                "cumulative".into(),
-                "--disposition".into(),
-                "insignificant".into(),
-                "--rationale".into(),
-                "Combined source is editorial.".into(),
-                "--evidence".into(),
-                "policy".into(),
-                "--evidence".into(),
-                "discussion".into(),
-            ];
-            work(scope.path(), &provider, "judge", &snapshot, &cumulative).unwrap();
-            work(
-                scope.path(),
-                &provider,
-                "resolve",
-                &snapshot,
-                &resolve(disposition),
-            )
-            .unwrap_err();
-            let mut replacement = resolve(disposition);
-            replacement.extend(["--previous-digest".into(), digest.into()]);
-            work(scope.path(), &provider, "resolve", &snapshot, &replacement).unwrap();
-            let resumed = work(scope.path(), &provider, "assessment", &snapshot, &[]).unwrap();
-            assert!(resumed["cumulative"].is_null());
-            read_evidence(
-                scope.path(),
-                &provider,
-                &snapshot,
-                resolution_ref,
-                None,
-                None,
-            );
-            work(scope.path(), &provider, "judge", &snapshot, &cumulative).unwrap();
-            let complete = work(scope.path(), &provider, "complete", &snapshot, &[]).unwrap();
-            assert_eq!(
-                complete["status"],
-                if disposition == "significant" {
-                    "needsReview"
-                } else {
-                    "failed"
-                }
-            );
-            publish(scope.path(), &provider, &snapshot).unwrap_err();
-            assert_eq!(provider.writes.get(), 0);
-        }
-    }
-}
-
 /// A failed acquisition after favorable work remains a persisted execution failure.
 #[test]
 fn failed_context_after_favorable_judgments_cannot_authorize_effects() {
@@ -7084,30 +7036,25 @@ fn failed_context_after_favorable_judgments_cannot_authorize_effects() {
         for reference in ["policy".into(), "discussion".into(), format!("{id}:patch")] {
             read_evidence(scope.path(), &provider, &snapshot, &reference, None, None);
         }
-        for (change, evidence) in [
-            (id, format!("{id}:patch")),
-            ("cumulative", "discussion".into()),
-        ] {
-            work(
-                scope.path(),
-                &provider,
-                "judge",
-                &snapshot,
-                &[
-                    "--change-id".into(),
-                    change.into(),
-                    "--disposition".into(),
-                    "insignificant".into(),
-                    "--rationale".into(),
-                    "The examined evidence is editorial.".into(),
-                    "--evidence".into(),
-                    evidence,
-                    "--evidence".into(),
-                    "policy".into(),
-                ],
-            )
-            .unwrap();
-        }
+        work(
+            scope.path(),
+            &provider,
+            "judge",
+            &snapshot,
+            &[
+                "--change-id".into(),
+                id.into(),
+                "--disposition".into(),
+                "insignificant".into(),
+                "--rationale".into(),
+                "The examined evidence is editorial.".into(),
+                "--evidence".into(),
+                format!("{id}:patch"),
+                "--evidence".into(),
+                "policy".into(),
+            ],
+        )
+        .unwrap();
         work(
             scope.path(),
             &provider,
@@ -7179,14 +7126,7 @@ fn source_context_bundle_and_failed_acquisition_preserve_authority() {
                 assert_eq!(page["context"]["request"]["changeId"], id);
                 assert!(page["text"].as_str().is_some());
                 let reference = page["reference"].as_str().unwrap();
-                read_evidence(
-                    scope.path(),
-                    &provider,
-                    &snapshot,
-                    reference,
-                    None,
-                    None,
-                );
+                read_evidence(scope.path(), &provider, &snapshot, reference, None, None);
                 let progress = work(scope.path(), &provider, "assessment", &snapshot, &[]).unwrap();
                 assert_eq!(progress["nextContextReference"], Value::Null);
             }
@@ -7221,7 +7161,6 @@ fn newly_requested_context_requires_new_judgments_on_both_providers() {
             ]
         };
         let change_judgment = judgment(id, format!("{id}:patch"));
-        let cumulative = judgment("cumulative", "discussion".into());
         work(
             scope.path(),
             &provider,
@@ -7230,7 +7169,6 @@ fn newly_requested_context_requires_new_judgments_on_both_providers() {
             &change_judgment,
         )
         .unwrap();
-        work(scope.path(), &provider, "judge", &snapshot, &cumulative).unwrap();
         let context = work(
             scope.path(),
             &provider,
@@ -7263,6 +7201,7 @@ fn newly_requested_context_requires_new_judgments_on_both_providers() {
         )
         .unwrap();
         work(scope.path(), &provider, "complete", &snapshot, &[]).unwrap_err();
+        let cumulative = judgment("cumulative", "discussion".into());
         work(scope.path(), &provider, "judge", &snapshot, &cumulative).unwrap();
         assert_eq!(
             work(scope.path(), &provider, "complete", &snapshot, &[]).unwrap()["status"],

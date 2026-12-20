@@ -1498,14 +1498,17 @@ fn git_arguments_owned(arguments: &[String], helper: Option<&str>) -> Vec<String
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, VecDeque};
     use std::fmt::Write as _;
     use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use ss_ai_assessment::{Assessment, Content};
+    use sha2::{Digest, Sha256};
+    use ss_ai_assessment::{
+        Assessment, Content, SELF_AUTHORED_REQUEST_SCHEMA_VERSION, SelfAuthoredRequestDocument,
+    };
     use ss_ai_runtime::{NativeProcess, Process, ProcessOutput};
     use tempfile::TempDir;
     use uuid::Uuid;
@@ -1513,6 +1516,25 @@ mod tests {
     use crate::target::Target;
 
     use super::{MAX_BLOB_BYTES, fetch_endpoint_refs, parse, parse_merge_tree, prepare};
+
+    /// Supplies the empty extraction used by inventory-only assessment checks.
+    fn empty_self_authored_requests(
+        snapshot: &str,
+        discussion: &str,
+    ) -> SelfAuthoredRequestDocument {
+        SelfAuthoredRequestDocument {
+            schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+            snapshot_digest: snapshot.to_owned(),
+            discussion_digest: format!("{:x}", Sha256::digest(discussion.as_bytes())),
+            authenticated_account_id: String::new(),
+            approval_anchor_review_id: String::new(),
+            approval_anchor_timestamp: String::new(),
+            commit_timestamps: BTreeMap::new(),
+            change_commits: BTreeMap::new(),
+            requests: Vec::new(),
+            excluded_chronology_diagnostics: Vec::new(),
+        }
+    }
 
     /// Counts Git invocations while redirecting the synthetic GitHub URL to a local fixture repo.
     struct CountingGit {
@@ -1983,7 +2005,15 @@ mod tests {
         let change = inventory.changes.first().unwrap();
         assert_eq!(change.kind, "D");
         assert_eq!(change.old.as_ref().unwrap().path, "worker.rs");
-        Assessment::new_direct(inventory, &patches, "snapshot", "policy", "discussion").unwrap();
+        Assessment::new_direct_with_self_requests(
+            inventory,
+            &patches,
+            "snapshot",
+            "policy",
+            "discussion",
+            empty_self_authored_requests("snapshot", "discussion"),
+        )
+        .unwrap();
 
         run_git(
             repo.path(),
@@ -2094,7 +2124,15 @@ mod tests {
             panic!("projected conflict must remain text");
         };
         assert!(text.contains("<<<<<<<"));
-        Assessment::new_direct(inventory, &patches, "snapshot", "policy", "discussion").unwrap();
+        Assessment::new_direct_with_self_requests(
+            inventory,
+            &patches,
+            "snapshot",
+            "policy",
+            "discussion",
+            empty_self_authored_requests("snapshot", "discussion"),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2524,9 +2562,15 @@ mod tests {
             process.invocations.get()
         );
         // Validates every generated patch byte-for-byte against captured source blobs.
-        let assessment =
-            Assessment::new_direct(inventory, &patches, "snapshot", "policy", "discussion")
-                .unwrap();
+        let assessment = Assessment::new_direct_with_self_requests(
+            inventory,
+            &patches,
+            "snapshot",
+            "policy",
+            "discussion",
+            empty_self_authored_requests("snapshot", "discussion"),
+        )
+        .unwrap();
         assert_eq!(assessment.inventory.changes.len(), 100);
     }
 

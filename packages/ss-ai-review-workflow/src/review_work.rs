@@ -154,27 +154,6 @@ pub fn set_input_inventory(
     publish_input(&transaction, &output, &records, replace)
 }
 
-/// Publishes groups only after checking their complete inventory coverage.
-///
-/// # Errors
-///
-/// Returns an error when input is invalid, publication conflicts, or I/O fails.
-pub fn set_input_groups(
-    inventory: &Path,
-    groups: &Path,
-    output: &Path,
-    replace: bool,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    let output = full_path(output)?;
-    let transaction = FileTransaction::open(&output, clock)?;
-    let files = read_external_inventory(inventory, clock)?;
-    let groups = read_external_groups(groups, clock)?;
-    _ = crate::file_inventory::validate_external_inventory(files, &groups)?;
-    let groups = serde_json::to_value(groups)?;
-    publish_input(&transaction, &output, &groups, replace)
-}
-
 fn read_external_inventory(
     path: &Path,
     clock: &dyn Clock,
@@ -184,21 +163,6 @@ fn read_external_inventory(
         caused_by(
             ss_ai_runtime::ErrorKind::InvalidInput,
             "Invalid file inventory",
-            error,
-        )
-        .into()
-    })
-}
-
-fn read_external_groups(
-    path: &Path,
-    clock: &dyn Clock,
-) -> Result<Vec<crate::file_inventory::FileGroup>, AppError> {
-    let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("File groups are missing"))?;
-    serde_json::from_slice(&bytes).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid file groups",
             error,
         )
         .into()
@@ -1373,28 +1337,6 @@ pub(crate) fn select_writeup_assignment<'a>(
                 && item.get("writeupId").and_then(Value::as_str) == Some(writeup_id)
         })
         .ok_or_else(|| invalid("Explicit writeup assignment is absent from the immutable manifest"))
-}
-
-/// Rejects retired coordinator item claims.
-pub fn next(_queue: &Path, _clock: &dyn Clock) -> Result<Value, AppError> {
-    Err(invalid(
-        "Reviewers consume immutable manifest inputs instead of claiming queue items",
-    ))
-}
-
-/// Reads one item from a writeup aggregate supplied as the queue path.
-pub fn get_pending_writeup(
-    manifest_path: &Path,
-    writeup_id: &str,
-    _staging_path: Option<&Path>,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    let (_, document) = collect_pending_writeups_for_manifest(manifest_path, clock)?;
-    array(document.get("items"), "items")?
-        .iter()
-        .find(|item| item.get("writeupId").and_then(Value::as_str) == Some(writeup_id))
-        .cloned()
-        .ok_or_else(|| invalid("Writeup is absent from the immutable manifest"))
 }
 
 /// Aggregates Phase 2C formatted findings into a write-once index.

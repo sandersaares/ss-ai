@@ -34,17 +34,6 @@ const MAX_ASSERTION_CONTEXT_BYTES: usize = 128 * 1024;
 /// Keeps evidence handles compact while retaining snapshot-bound identity.
 const EVIDENCE_SNAPSHOT_PREFIX_CHARACTERS: usize = 12;
 
-/// Searches the immutable line index without loading all evidence into the agent.
-pub fn search(
-    state_directory: &Path,
-    query: &str,
-    kind: Option<&str>,
-    limit: usize,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    search_many(state_directory, &[query.to_owned()], kind, limit, clock)
-}
-
 /// Searches independently bounded queries against one immutable audit snapshot.
 pub fn search_many(
     state_directory: &Path,

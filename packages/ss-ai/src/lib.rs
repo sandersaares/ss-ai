@@ -5,7 +5,6 @@ mod cargo;
 mod command;
 mod context;
 mod final_review;
-mod git;
 mod overview;
 mod read_spill;
 mod test_audit;
@@ -16,7 +15,6 @@ mod workflow;
 pub use cargo::run as run_cargo;
 pub use command::{run, run_in};
 pub use context::run as run_context;
-pub use git::run as run_git;
 pub use read_spill::run as run_read_spill;
 pub use ss_ai_review::{
     Clock, ErrorKind, Http, HttpError, HttpResponse, NativeHttp, NativeProcess, Process,

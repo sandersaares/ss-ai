@@ -8,7 +8,7 @@ mod ado_publication;
 mod api;
 mod approval;
 mod assessment {
-    pub(crate) use ss_ai_assessment::{Assessment, Disposition, Judgment};
+    pub(crate) use ss_ai_assessment::Assessment;
 }
 mod assessment_budget;
 mod capture;
@@ -60,7 +60,7 @@ pub const MAX_GITHUB_COMMENTS_PER_REVIEW: usize =
     final_review_transaction::MAX_GITHUB_COMMENTS_PER_REVIEW;
 pub use overview::{OverviewInput, publish_overview};
 #[doc(hidden)]
-pub use overview_snapshot::{overview_text_is_publishable, validate_overview_structure};
+pub use overview_snapshot::overview_text_is_publishable;
 pub use ss_ai_review_workflow::{
     anchors::{AnchorSide, ResolvedAnchor},
     review_publication_plan::{PublicationOperation, PublicationPlan, PublicationPlanItem},

@@ -19,6 +19,7 @@ all-features = true
 [dependencies]
 libfuzzer-sys = { workspace = true, features = ["link_libfuzzer"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 ss-ai-assessment = { workspace = true }
 ss-ai-git = { workspace = true }
 

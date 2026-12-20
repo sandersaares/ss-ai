@@ -15,7 +15,7 @@ use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, Process, ProcessOutput};
 use ss_ai_test_audit::{
-    initialize, initialize_from_diff, initialize_with_corrections, next_batch, review_candidates,
+    initialize_from_diff_comparison, initialize_with_profile, next_batch, review_candidates,
 };
 use tempfile::{Builder, TempDir};
 
@@ -70,7 +70,16 @@ fn scan(populate: impl FnOnce(&Path)) -> Value {
     let state = fixture.path().join("state");
     write(&repository, ".git", "gitdir: ../fixture-git");
     populate(&repository);
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap()
 }
 
@@ -143,9 +152,11 @@ fn narrow_assertion_scope_indexes_repository_contract_evidence() {
         "unselected/check.rs",
         "#[test]\nfn outside_scope() { assert!(outside_contract()); }\n",
     );
-    initialize(
+    initialize_with_profile(
         &repository,
         &[PathBuf::from("tests")],
+        None,
+        None,
         &state,
         &FixtureGit,
         &FixedClock,
@@ -194,7 +205,16 @@ fn explicit_file_and_directory_scopes_can_include_normally_excluded_source() {
     ] {
         let state = fixture.path().join(name);
         let scopes = scope.map(PathBuf::from).into_iter().collect::<Vec<_>>();
-        initialize(&repository, &scopes, &state, &FixtureGit, &FixedClock).unwrap();
+        initialize_with_profile(
+            &repository,
+            &scopes,
+            None,
+            None,
+            &state,
+            &FixtureGit,
+            &FixedClock,
+        )
+        .unwrap();
         let inventory: Value =
             from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
         let index = fs::read_to_string(state.join("search-index.jsonl")).unwrap();
@@ -1676,10 +1696,11 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
     )
     .unwrap();
 
-    initialize_with_corrections(
+    initialize_with_profile(
         &repository,
         &[],
         Some(&correction),
+        None,
         &state,
         &FixtureGit,
         &FixedClock,
@@ -1723,10 +1744,11 @@ fn initialization_can_correct_an_exact_ambiguous_fixture_candidate() {
         .unwrap(),
     )
     .unwrap();
-    let _error = initialize_with_corrections(
+    let _error = initialize_with_profile(
         &repository,
         &[],
         Some(&invalid),
+        None,
         &invalid_state,
         &FixtureGit,
         &FixedClock,
@@ -1772,10 +1794,11 @@ fn rejects_unexpected_branch() {
     )
     .unwrap();
 
-    initialize_with_corrections(
+    initialize_with_profile(
         &repository,
         &[],
         Some(&correction),
+        None,
         &state,
         &FixtureGit,
         &FixedClock,
@@ -1851,7 +1874,16 @@ fn source_identity_is_independent_of_checkout_root() {
             "src/lib.rs",
             "/// A stable promise.\npub fn value() -> i32 { 1 }\n",
         );
-        initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+        initialize_with_profile(
+            &repository,
+            &[],
+            None,
+            None,
+            &state,
+            &FixtureGit,
+            &FixedClock,
+        )
+        .unwrap();
         let state: Value = from_slice(&fs::read(state.join("audit-state.json")).unwrap()).unwrap();
         identities.push((
             state["snapshotSha256"].as_str().unwrap().to_owned(),
@@ -1910,7 +1942,16 @@ mod tests {
 }
 "#,
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let inventory: Value = from_slice(&fs::read(state.join("inventory.json")).unwrap()).unwrap();
     assert_eq!(rows(&inventory, "tests").len(), 1);
     assert_eq!(rows(&inventory, "assertions").len(), 1);
@@ -1979,7 +2020,16 @@ fn rustdoc_index_distinguishes_public_and_private_item_authority() {
         "src/lib.rs",
         "/// Public operation contract.\npub fn public_operation() {}\n\n/// Private implementation note.\nfn private_helper() {}\n",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     assert!(entries.iter().any(|entry| {
         entry["sourceRole"] == "rustPublicItemDoc"
@@ -2016,7 +2066,16 @@ fn rustdoc_keeps_test_only_public_declarations_out_of_external_roles() {
         "src/external_test_only.rs",
         "//! Out-of-line test-only contract.\n\n/// Out-of-line test-only item.\npub fn value() {}\n",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     let role = |text: &str| search_index_role(&entries, text);
     assert_eq!(role("Ordinary public contract."), "rustPublicItemDoc");
@@ -2047,7 +2106,16 @@ fn rustdoc_reachability_respects_modules_attributes_and_public_impls() {
         "src/lib.rs",
         "//! Root API promise.\npub struct Public;\n\nimpl Public {\n    /// Public method promise.\n    #[must_use]\n    pub fn method(&self) -> bool { true }\n}\n\nmod private {\n    //! Private module promise.\n\n    /// Private nested public-looking item.\n    pub fn hidden() {}\n}\n\npub mod visible {\n    //! Visible module promise.\n\n    /// Visible function promise.\n    pub fn shown() {}\n}\n",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     let role = |excerpt: &str| search_index_role(&entries, excerpt);
     assert_eq!(role("Root API promise."), "rustModuleDoc");
@@ -2084,7 +2152,16 @@ fn rustdoc_out_of_line_and_reexport_reachability_is_conservative() {
         "src/visible.rs",
         "//! Public out-of-line module.\n\n/// Visible item.\npub fn visible() {}\n",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     let role = |text: &str| search_index_role(&entries, text);
     assert_eq!(
@@ -2131,7 +2208,16 @@ fn rustdoc_nested_paths_and_fixture_roots_stay_conservative() {
         "tests/fixture/lib.rs",
         "//! Fixture root docs.\npub fn fixture() {}\n",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     let role = |text: &str| search_index_role(&entries, text);
     assert_eq!(role("Nested public module."), "rustModuleDoc");
@@ -2199,7 +2285,16 @@ fn rustdoc_nested_crate_like_files_and_path_modules_stay_unresolved() {
         "src/test_data/lib.rs",
         "//! Nested test-data crate-like root.\n",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     for text in [
         "Wrong default-path module.",
@@ -2243,7 +2338,16 @@ fn rustdoc_marks_public_fields_and_variants_but_not_qualified_private_methods() 
         "src/lib.rs",
         "pub struct Public {\n    /// Public field contract.\n    pub value: usize,\n}\n\npub enum Kind {\n    /// Public variant contract.\n    Ready,\n}\n\nmod private {\n    pub struct Public;\n}\n\nimpl Public {\n    /// Public method contract.\n    pub fn method(&self) {}\n}\n\nimpl private::Public {\n    /// Private qualified method.\n    pub fn method(&self) {}\n}\n",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     let role = |text: &str| search_index_role(&entries, text);
     assert_eq!(role("Public field contract."), "rustPublicItemDoc");
@@ -2277,7 +2381,16 @@ fn rustdoc_requires_proven_library_targets_and_reexports() {
         "api.rs",
         "//! Selected library root.\nmod private_mod {\n    /// Re-exported type contract.\n    pub struct ExportedStruct;\n    impl ExportedStruct {\n        /// Exported inherent method.\n        pub fn method(&self) {}\n    }\n}\npub use private_mod::ExportedStruct;\n",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     let role = |text: &str| search_index_role(&entries, text);
     assert_eq!(
@@ -2321,7 +2434,16 @@ pub trait Visible {
 }
 ",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     let role = |text: &str| search_index_role(&entries, text);
     assert_eq!(role("Any test-only method."), "rustItemDoc");
@@ -2362,7 +2484,16 @@ pub trait Contract {
 }
 ",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     let role = |text: &str| search_index_role(&entries, text);
     assert_eq!(role("Private example."), "rustItemDoc");
@@ -2396,7 +2527,16 @@ pub mod still_unresolved {
 }
 ",
     );
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
     let entries = search_index(&state);
     assert_eq!(
         search_index_role(&entries, "Private orphan module."),
@@ -2449,13 +2589,14 @@ fn context_only(hook: &std::sync::Mutex<Option<usize>>) {
         },
     );
     let state = root.path().join("state");
-    initialize_from_diff(
+    initialize_from_diff_comparison(
         &repository,
         &[],
         None,
         None,
         &base,
         &head,
+        "exact",
         &state,
         &ss_ai_runtime::NativeProcess::new(&repository),
         &FixedClock,
@@ -2856,7 +2997,16 @@ Describe 'Lifecycle hook suite' {
 ",
     );
 
-    initialize(&repository, &[], &state, &FixtureGit, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &FixtureGit,
+        &FixedClock,
+    )
+    .unwrap();
 
     // Contract: an initialized audit containing Pester lifecycle-hook provenance
     // must pass state validation when loaded by downstream review and batching commands.

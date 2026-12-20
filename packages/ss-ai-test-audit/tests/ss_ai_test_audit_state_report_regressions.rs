@@ -31,8 +31,8 @@ use serde_json::{Value, from_slice, from_str, json, to_vec};
 use sha2::{Digest, Sha256};
 use ss_ai_runtime::{Clock, LockMode, Process, ProcessOutput, ResourceLock};
 use ss_ai_test_audit::{
-    advance, initialize, initialize_with_profile, next_batch, record_batch, report,
-    review_candidates, search, submit,
+    advance, initialize_with_profile, next_batch, record_batch, report, review_candidates,
+    search_many, submit,
 };
 use tempfile::{Builder, TempDir};
 
@@ -182,9 +182,11 @@ impl Audit {
             fs::write(path, source).unwrap();
         }
         let scopes = scopes.iter().map(PathBuf::from).collect::<Vec<_>>();
-        initialize(
+        initialize_with_profile(
             &repository,
             &scopes,
+            None,
+            None,
             &state,
             &FixtureGit(&repository),
             &TestClock,
@@ -403,9 +405,11 @@ fn non_utf8_output_paths_fail_before_any_publication_or_classification() {
     let uninitialized = audit._root.path().join("not-created").join(&name);
     let repository = audit._root.path().join("repository");
     for error in [
-        initialize(
+        initialize_with_profile(
             &repository,
             &[],
+            None,
+            None,
             &uninitialized,
             &FixtureGit(&repository),
             &TestClock,
@@ -843,9 +847,9 @@ fn smoke_without_assertions() {{}}
         &["src/lib.rs"],
     );
     let evidence: Value = parse(
-        search(
+        search_many(
             &audit.state,
-            "operation documented value",
+            &["operation documented value".to_owned()],
             Some("documentation"),
             20,
             &TestClock,

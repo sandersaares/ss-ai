@@ -22,7 +22,7 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai::{Clock, Http, HttpResponse, Process, ProcessOutput, run};
 use ss_ai_review_workflow::instruction_sources::{
-    InstructionSourceOptions, snapshot_instruction_sources,
+    InstructionSourceOptions, snapshot_instruction_sources_with_digest,
 };
 use tempfile::TempDir;
 use url::Url;
@@ -1676,7 +1676,7 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
     let focus_session = root.path().join("empty-focus-areas");
     let skill = root.path().join("empty-review-skill");
     fs::create_dir_all(&skill).unwrap();
-    snapshot_instruction_sources(
+    snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &focus_session,
             skill_root: &skill,
@@ -1687,6 +1687,7 @@ fn ado_assessment_fetches_exact_approval_sources_with_oauth_and_redacts_failures
         },
         &FixedClock,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap();
     let args = vec![
         "ss-ai".into(),

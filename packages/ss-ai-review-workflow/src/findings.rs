@@ -919,26 +919,6 @@ pub fn initialize(
     Ok(value.into_value())
 }
 
-/// Creates or resumes a reviewer after checking its file-group journal.
-///
-/// # Errors
-///
-/// Returns an error when the journal and artifact disagree or publication fails.
-pub fn initialize_with_queue(
-    path: &Path,
-    reviewer: &str,
-    focus_area: &str,
-    force: bool,
-    resume: bool,
-    queue_path: &Path,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    Ok(
-        initialize_with_queue_result(path, reviewer, focus_area, force, resume, queue_path, clock)?
-            .artifact,
-    )
-}
-
 /// Creates or resumes a reviewer and reports whether an artifact was resumed.
 ///
 /// # Errors
@@ -974,21 +954,6 @@ pub fn initialize_with_queue_result(
         resumed_existing: false,
     })
 }
-/// Appends authored content and assigns an identifier without reusing history.
-///
-/// # Errors
-///
-/// Returns an error for invalid content, completed work, or file failures.
-pub fn add(
-    path: &Path,
-    finding_path: &Path,
-    origin: &str,
-    source_ids: &[String],
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    add_with_context(path, finding_path, None, origin, source_ids, clock)
-}
-
 /// Appends a finding and validates its follow-up against a captured discussion.
 ///
 /// # Errors
@@ -1207,28 +1172,6 @@ fn matches_capture_id(value: Option<&Value>, expected: &str) -> bool {
         Some(Value::Number(value)) => value.to_string() == expected,
         _ => false,
     }
-}
-
-/// Builds an index from the reviewer artifacts in a directory.
-///
-/// # Errors
-///
-/// Returns an error for missing, incompatible, or ambiguous reviewer artifacts.
-pub fn build_index(directory: &Path, output: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
-    Ok(build_index_result(directory, output, clock)?.artifact)
-}
-
-/// Builds an index and reports counts from the same input snapshot.
-///
-/// # Errors
-///
-/// Returns an error for missing, incompatible, or ambiguous reviewer artifacts.
-pub fn build_index_result(
-    directory: &Path,
-    output: &Path,
-    clock: &dyn Clock,
-) -> Result<IndexResult, AppError> {
-    build_index_result_with_manifest(directory, output, None, clock)
 }
 
 /// Builds an index after an optional whole-manifest Phase 3 gate.
@@ -1568,109 +1511,6 @@ fn reviewer_sources_filtered(
         }
     }
     Ok((result, artifact_count))
-}
-
-/// Consolidates reviewer artifacts and their validated merge adjudication.
-///
-/// Unmentioned findings are carried forward. Merged findings must cover all
-/// source locations and preserve any follow-up destination.
-///
-/// # Errors
-///
-/// Returns an error when input is invalid, ambiguous, or cannot be published.
-pub fn consolidate(
-    directory: &Path,
-    candidates_path: &Path,
-    plan_path: &Path,
-    output: &Path,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    consolidate_with_context(directory, candidates_path, plan_path, output, None, clock)
-}
-
-/// Consolidates findings and validates follow-ups against optional capture context.
-///
-/// # Errors
-///
-/// Returns an error when input or capture context is invalid, adjudication is
-/// ambiguous, or publication fails.
-pub fn consolidate_with_context(
-    directory: &Path,
-    candidates_path: &Path,
-    plan_path: &Path,
-    output: &Path,
-    context_path: Option<&Path>,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    Ok(consolidate_result_with_context(
-        directory,
-        candidates_path,
-        plan_path,
-        output,
-        context_path,
-        clock,
-    )?
-    .artifact)
-}
-
-/// Consolidates findings and reports the result from the published document.
-///
-/// # Errors
-///
-/// Returns an error when input is invalid, ambiguous, or cannot be published.
-pub fn consolidate_result(
-    directory: &Path,
-    candidates_path: &Path,
-    plan_path: &Path,
-    output: &Path,
-    clock: &dyn Clock,
-) -> Result<ConsolidationResult, AppError> {
-    consolidate_result_with_context(directory, candidates_path, plan_path, output, None, clock)
-}
-
-/// Consolidates findings with optional capture validation and reports the result.
-///
-/// # Errors
-///
-/// Returns an error when input or capture context is invalid, adjudication is
-/// ambiguous, or publication fails.
-pub fn consolidate_result_with_context(
-    directory: &Path,
-    candidates_path: &Path,
-    plan_path: &Path,
-    output: &Path,
-    context_path: Option<&Path>,
-    clock: &dyn Clock,
-) -> Result<ConsolidationResult, AppError> {
-    consolidate_result_with_manifest_and_context(
-        directory,
-        candidates_path,
-        plan_path,
-        output,
-        None,
-        context_path,
-        clock,
-    )
-}
-
-/// Consolidates findings after an optional whole-manifest Phase 3 gate.
-pub fn consolidate_result_with_manifest(
-    directory: &Path,
-    candidates_path: &Path,
-    plan_path: &Path,
-    output: &Path,
-    manifest_path: Option<&Path>,
-    clock: &dyn Clock,
-) -> Result<ConsolidationResult, AppError> {
-    consolidate_result_with_manifest_and_context(
-        directory,
-        candidates_path,
-        plan_path,
-        output,
-        manifest_path,
-        None,
-        clock,
-    )
 }
 
 /// Consolidates findings after optional manifest and capture validation.

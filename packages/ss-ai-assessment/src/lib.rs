@@ -11,7 +11,6 @@ pub use assessment::{
     Assessment, AssessmentEvidence, AssessmentState, BatchJudgmentItem, BatchJudgmentRequest,
     BatchReadItem, BatchReadRequest, Disposition, Judgment, RESPONSE_BYTES,
 };
-pub use checkpoint::Note;
 pub use conclusions::{ConclusionGroup, FinalSynthesis, GroupedConclusions};
 pub use error::AssessmentError;
 pub use focus_areas::{

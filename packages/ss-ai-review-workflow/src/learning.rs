@@ -410,37 +410,6 @@ pub fn validate_learning_plan(path: &Path, clock: &dyn Clock) -> Result<Value, A
     validate_learning_plan_bytes(&bytes, &path, clock)
 }
 
-/// Atomically publishes a learning proposal document.
-///
-/// # Errors
-///
-/// Returns an error if the in-memory contract is invalid or publication fails.
-pub fn write_learning_proposals(
-    path: &Path,
-    proposals: &LearningProposals,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    let bytes = serde_json::to_vec(proposals)?;
-    validate_learning_proposal_bytes(&bytes, clock)?;
-    FileTransaction::open_existing_parent(path, clock)?.write_bytes(&bytes)
-}
-
-/// Atomically publishes a user-approved learning plan after validation.
-///
-/// # Errors
-///
-/// Returns an error if approval binding or target validation fails, or if atomic
-/// publication cannot complete.
-pub fn write_approved_learning_plan(
-    path: &Path,
-    plan: &ApprovedLearningPlan,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    let bytes = serde_json::to_vec(plan)?;
-    validate_learning_plan_bytes(&bytes, path, clock)?;
-    FileTransaction::open_existing_parent(path, clock)?.write_bytes(&bytes)
-}
-
 fn validate_learning_plan_bytes(
     bytes: &[u8],
     path: &Path,

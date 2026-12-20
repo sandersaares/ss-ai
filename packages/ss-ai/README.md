@@ -140,15 +140,14 @@ publishes the inventory and emits a summary with absolute `outputPath`,
 manifest. Readers can retain an opened complete version during replacement.
 The inventory is local and does not initialize provider authentication.
 Oversized inline inventories spill to a pretty-printed file unless callers
-publish with `--output-path`; `--spill-dir` overrides the spill directory.
+publish with `--output-path`.
 `cargo query --inventory-path PATH` filters the persisted inventory by section,
 crate, and dependency and returns byte-bounded pages.
 
 Query pages use an `items` array. Dependency rows preserve declaration `style`,
 `defaultFeatures`, and `sameWorkspace` values. Root-package dependency sections
 belong to `crate-deps`; only `workspace.dependencies` belongs to
-`workspace-deps`. Oversized query pages use the same spill behavior and accept
-`--spill-dir`.
+`workspace-deps`. Oversized query pages use the same spill behavior.
 
 ## Spill files
 
@@ -394,35 +393,6 @@ snapshot contains a scanner miscount, retain the old directory, initialize a new
 directory at the same immutable revision, and replay accepted semantic judgments
 only after fresh evidence searches against the new snapshot.
 
-## Git commands
-
-```powershell
-ss-ai git diff --repository-path "{{REPOSITORY_PATH}}" `
-  --old-commit "{{OLD_COMMIT}}" --new-commit "{{NEW_COMMIT}}"
-ss-ai git parse
-ss-ai git path --value "{{GIT_PATH}}"
-```
-
-| Input | Contract |
-| --- | --- |
-| `REPOSITORY_PATH` | Local Git repository holding the compared commits. |
-| `OLD_COMMIT`, `NEW_COMMIT` | Full Git commit object IDs, not branch names or revision expressions. |
-| `git parse` standard input | Complete UTF-8 unified Git diff, with `a/` and `b/` side prefixes. |
-| `GIT_PATH` | Git path text, optionally C-quoted; `--side-prefix` removes one `a/` or `b/` prefix. |
-
-`diff` returns `oldCommit`, `newCommit`, and `files`. `parse` returns `files`.
-Each file contains `path`, nullable `previousPath` (only for a rename),
-`status` (`added`, `modified`, `deleted`, or `renamed`), and `hunks`.
-Each hunk contains unsigned `oldStart`, `oldCount`, `newStart`, and `newCount`;
-an absent side has a zero count. Mode-only and binary changes have empty
-hunks. `path` returns a `path` string. Empty comparisons use `files: []`.
-
-Read these results only after a successful exit. Missing commits, ambiguous
-paths, invalid UTF-8, and incomplete hunk bodies fail explicitly.
-The comparison reads committed objects without changing the checkout.
-It reports commentable ranges, not an approval decision or a complete
-automatic-reapproval assessment.
-
 ## Local review context
 
 `ss-ai context create` collects a pull request from its URL or explicit
@@ -459,7 +429,7 @@ ss-ai context read-saved --request-path "{{REQUEST_PATH}}"
 
 Saved reads replay the last page unless `--next` explicitly advances it.
 `--restart` binds the same selectors to current evidence after a capture changes.
-The read and preparation commands do not contact a provider. Their pages contain at most 16 KiB of
+Saved-read and preparation commands do not contact a provider. Their pages contain at most 16 KiB of
 serialized UTF-8 output including the final newline; long text continues at
 UTF-16 code-unit offsets. Literal search compares Unicode single-character
 case equivalents without normalization or multi-character expansion. The skill's
@@ -1016,11 +986,11 @@ indeterminate decisions; obtain fresh evidence in a new run.
 
 The installed `ss-autoreapprove` command recipes cover the shared
 `workflow snapshot-instructions` preparation commands, `prepare`, `start-worker`,
-`focus-areas`, `advance-focus-areas`, `read-focus-area-batch`,
+`advance-focus-areas`, `read-focus-area-batch`,
 `record-focus-area-batch`, `assessment`,
 `read-next`, `read`, `read-batch`, `read-change-evidence`,
 `read-source-range`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
-`read-units`, `checkpoint`, `conclude`, `synthesize`, `record-focus-area`,
+`read-units`, `checkpoint`, `conclude`, `synthesize`,
 `complete-partial`, `publish`, and
 `notify`. Each PR-scoped command requires the absolute
 `--state-path` and positive `--pull-request-id`, inferring the repository URL,
@@ -1071,11 +1041,10 @@ contiguous offsets, including policy, discussion, patches, and requested ranges.
 An empty `items` list reports that required delivery is complete, not that
 semantic conclusions are complete. A stale token leaves receipts unchanged.
 Ordinary `read` accepts only the first page of
-a mutable semantic record; use `read-batch` to continue it. `judge-batch --batch-path` reads a state token and distinct changed-path
-items with `id`, a complete `judgment`, and nullable `previousDigest`. Both
-commands validate and commit atomically; stale tokens, malformed items, and
-oversized responses leave the assessment unchanged. The cumulative judgment
-uses `judge`, not `judge-batch`. Batch input is not the retained workflow record.
+a mutable semantic record; use `read-batch` to continue it. Grouped
+conclusions and the final synthesis validate and commit atomically; stale
+tokens, malformed records, and oversized responses leave the assessment
+unchanged.
 
 Every change exposes a mandatory `requiredPatch` read-progress record and
 `hunkCount`. Its patch document contains snapshot/change identity, both side
@@ -1168,60 +1137,25 @@ immediately and short-circuits later work; otherwise native code completes after
 the final batch. A core or per-change `significant` result records the
 final reasoning and completes atomically after
 validating all change conclusions, policy, discussion, patches, and requested
-context.
-There are no mandatory discussion notes, check enumeration, empty checks, or
-per-path essays. Missing evidence or member coverage leaves synthesis unrecorded.
-
-The low-level record operations remain available for focused tooling.
-`note` takes `--unit-id`, `--observations`, `--interfaces`, repeated `--evidence`,
-optional repeated `--concern` and `--interaction`, and optional
-`--previous-digest`. Notes have no disposition. A discussion observation is
-optional and cites complete discussion and relevant exact evidence.
-Notes accept at most 8,192 serialized UTF-8 bytes before dependency bindings.
-New notes return `noteDigest`; replacements require the current digest.
-
-`checks` pages every recorded concern/interaction and returns `id`, `origin`,
-`kind`, `reference`, `resolutionReference`, and nullable `resolutionDigest`.
-`resolve` takes `--check-id`, `--disposition`, `--rationale`, repeated `--evidence`,
-and optional `--previous-digest`. It requires complete reads of the check,
-its originating record, exact supporting evidence, and requested context.
-Read `judgment:CHANGE_ID`, `discussion-note`, `check:ID`, and
-`resolution:ID` through the same bounded reader.
-Metadata identifies persisted semantic records; the native evidence bundle
-remains the authority for source availability.
+context. Missing evidence or member coverage leaves synthesis unrecorded.
 
 `checkpoint` accepts planned handoff only after newly completed immutable work.
 It returns scalar progress. Replay and replacement do not increase
 `completedWorkCount`. Direct assessments permit bounded handoffs, and each
 worker dispatch must first consume a persistent `start-worker` reservation.
 Only one assessment worker runs per PR.
-Notes and checkpoints never authorize approval or a needs-review notice.
+Checkpoints never authorize approval or a needs-review notice.
 
-`judge` takes `--change-id` (an exact ID or `cumulative`), `--disposition`,
-`--rationale`, repeated `--evidence`, and optional repeated `--concern` and
-`--interaction` for change judgments. Judgments apply the installed policy's
-significant-design-change and likely-performance/correctness-regression criteria,
-without an edit-category allowlist. Replacing a judgment requires
-`--previous-digest` matching its current `decisionDigest` or `cumulativeDigest`
-from `assessment`. Identical retries are idempotent; conflicting writes fail.
-Every change judgment must cite its patch reference and requires complete policy,
-patch, and applicable requested-context reads. Cited optional evidence also
-requires complete delivery. A cumulative judgment binds all final change
-judgments, discussion observations, every check and disposition, and all
-requested-context reads. Cumulative concerns retain unresolved substantive
-uncertainty and prevent renewal.
-Completion requires every final change judgment and an independent cumulative
-judgment, plus dispositions for any explicitly recorded checks and complete policy,
-discussion, every patch, and every requested range for every disposition.
-This includes an empty changed-path inventory. Replacing a note or judgment
-invalidates dependent aggregates and resolutions through exact input digests.
-Source judgments cite raw evidence, not other final judgments, checks, or
-resolutions. Check dispositions cannot cite other resolutions. The dependency
-hierarchy is fixed rather than recursively summarized.
+Completion requires a final grouped conclusion for every change and an
+independent cumulative synthesis, plus complete policy, discussion, every patch,
+and every requested context range. This includes an empty changed-path inventory.
 Unexamined readable evidence remains incomplete work, not semantic uncertainty.
 Opaque source still permits a non-insignificant judgment. A significant
-or uncertain member or check disposition cannot be hidden by a cumulative insignificant judgment.
-Completed judgments are immutable.
+or uncertain change conclusion cannot be hidden by a cumulative insignificant
+synthesis.
+The final synthesis must record a substantive independent rationale and
+disposition and cannot hide unresolved substantive concerns. Completed
+assessments are immutable.
 `complete` returns `snapshotDigest`, `status`, `assessmentDigest`, and nullable
 `error`. An uncertain evaluation returns `failed` with a diagnostic and makes the
 run partial; only a resolved insignificant result permits publication.

@@ -6,13 +6,28 @@
 )]
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
-    Assessment, Change, Content, ContextRequest, Disposition, FocusAreaBinding, Inventory,
-    Judgment, Note, Side, SourceSide, change_id,
+    Assessment, Change, Content, Disposition, FocusAreaBinding, Inventory, Judgment,
+    SELF_AUTHORED_REQUEST_SCHEMA_VERSION, SelfAuthoredRequestDocument, Side, change_id,
 };
+
+fn empty_self_authored_requests(snapshot: &str, discussion: &str) -> SelfAuthoredRequestDocument {
+    SelfAuthoredRequestDocument {
+        schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+        snapshot_digest: snapshot.to_owned(),
+        discussion_digest: format!("{:x}", Sha256::digest(discussion.as_bytes())),
+        authenticated_account_id: String::new(),
+        approval_anchor_review_id: String::new(),
+        approval_anchor_timestamp: String::new(),
+        commit_timestamps: BTreeMap::new(),
+        change_commits: BTreeMap::new(),
+        requests: Vec::new(),
+        excluded_chronology_diagnostics: Vec::new(),
+    }
+}
 
 /// Replacements retain exact CRLF and final-newline semantics without executing source.
 fn fixture(discussion: &str, old: &str, new: &str) -> Assessment {
@@ -57,7 +72,7 @@ fn fixture(discussion: &str, old: &str, new: &str) -> Assessment {
         }
         vec![patch]
     };
-    let mut assessment = Assessment::new_direct(
+    let mut assessment = Assessment::new_direct_with_self_requests(
         Inventory {
             old_commit: "a".repeat(40),
             new_commit: "b".repeat(40),
@@ -71,6 +86,7 @@ fn fixture(discussion: &str, old: &str, new: &str) -> Assessment {
         "snapshot",
         "policy",
         discussion,
+        empty_self_authored_requests("snapshot", discussion),
     )
     .unwrap();
     assessment
@@ -119,7 +135,7 @@ fn units(assessment: &Assessment) -> Vec<Value> {
     let mut after = 0;
     let mut units = Vec::new();
     loop {
-        let page = assessment.units(after, 100).unwrap();
+        let page = assessment.units_for(None, after, 100).unwrap();
         assert!(serde_json::to_vec_pretty(&page).unwrap().len() < 16_384);
         let items = page["items"].as_array().unwrap();
         assert!(!items.is_empty());
@@ -133,16 +149,6 @@ fn units(assessment: &Assessment) -> Vec<Value> {
         after = next;
     }
     units
-}
-
-fn note() -> Note {
-    Note {
-        observations: "Observed the exact synthetic behavior.".into(),
-        interfaces: "The synthetic contract remains explicit.".into(),
-        concerns: Vec::new(),
-        interactions: Vec::new(),
-        evidence: vec!["discussion".into()],
-    }
 }
 
 fn judgment(id: &str, disposition: Disposition) -> Judgment {
@@ -323,12 +329,13 @@ fn literal_escaped_hunk_headers_do_not_split_complete_small_hunks() {
 #[test]
 fn complete_small_hunks_keep_independent_exact_units() {
     let original = fixture("", "old\nmiddle\nlast\n", "new\nmiddle\nend\n");
-    let mut assessment = Assessment::new_direct(
+    let mut assessment = Assessment::new_direct_with_self_requests(
         original.inventory,
         &["@@ -1 +1 @@\n-old\n+new\n@@ -3 +3 @@\n-last\n+end\n".into()],
         "snapshot",
         "policy",
         "",
+        empty_self_authored_requests("snapshot", ""),
     )
     .unwrap();
     assessment
@@ -386,33 +393,6 @@ fn direct_progress_distinguishes_delivery_from_semantic_work_and_replays() {
 }
 
 #[test]
-fn unit_notes_are_rejected_without_changing_direct_state() {
-    let mut assessment = fixture("discussion", "old", "new");
-    deliver_required(&mut assessment, "discussion");
-    let unit = units(&assessment).remove(0);
-    let reference = unit["reference"].as_str().unwrap();
-    read(&mut assessment, reference, "discussion");
-    read(
-        &mut assessment,
-        unit["bindingReference"].as_str().unwrap(),
-        "discussion",
-    );
-    let mut observation = note();
-    observation.evidence = vec![reference.into()];
-    let before = serde_json::to_value(&assessment).unwrap();
-    assessment
-        .note(
-            unit["unit"]["id"].as_str().unwrap(),
-            observation,
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap_err();
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), before);
-}
-
-#[test]
 fn checkpoint_replay_and_replacement_do_not_create_progress() {
     let mut assessment = fixture("discussion", "old", "new");
     assessment.checkpoint().unwrap_err();
@@ -447,546 +427,4 @@ fn checkpoint_replay_and_replacement_do_not_create_progress() {
     assessment
         .validate("snapshot", "policy", "policy", "discussion")
         .unwrap();
-}
-
-#[test]
-fn empty_inventory_still_requires_discussion_observation_and_cumulative_work() {
-    let mut assessment = fixture("", "", "");
-    read(&mut assessment, "policy", "");
-    read(&mut assessment, "discussion", "");
-    assessment.finish("policy", "").unwrap_err();
-    assessment
-        .note("discussion", note(), None, "policy", "")
-        .unwrap();
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative", Disposition::Insignificant),
-            None,
-            "policy",
-            "",
-        )
-        .unwrap();
-    assessment.finish("policy", "").unwrap();
-    assessment
-        .validate("snapshot", "policy", "policy", "")
-        .unwrap();
-    assert_eq!(assessment.status(true), "wouldReapprove");
-    let mut corrupt = serde_json::to_value(&assessment).unwrap();
-    corrupt["checkpoints"]["units"][0]["contentDigest"] = json!("changed");
-    let corrupt: Assessment = serde_json::from_value(corrupt).unwrap();
-    corrupt
-        .validate("snapshot", "policy", "policy", "")
-        .unwrap_err();
-}
-
-#[test]
-fn many_check_dependencies_remain_exact_and_reject_tampering() {
-    let mut assessment = fixture("discussion", "old", "new");
-    let id = deliver_required(&mut assessment, "discussion");
-    assessment
-        .record(
-            &id,
-            judgment(&id, Disposition::Insignificant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let mut observation = note();
-    observation.concerns = (0..32).map(|index| format!("Concern {index}")).collect();
-    assessment
-        .note("discussion", observation, None, "policy", "discussion")
-        .unwrap();
-    read(&mut assessment, "discussion-note", "discussion");
-    let checks = assessment.checks(0, 100).unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .clone();
-    assert_eq!(checks.len(), 32);
-    for check in &checks {
-        let content: Value = serde_json::from_str(&read(
-            &mut assessment,
-            check["reference"].as_str().unwrap(),
-            "discussion",
-        ))
-        .unwrap();
-        assert_eq!(content["id"], check["id"]);
-        assert_eq!(content["origin"], check["origin"]);
-    }
-    for check in &checks {
-        let mut resolution = judgment("cumulative", Disposition::Insignificant);
-        resolution
-            .evidence
-            .push(checks[0]["reference"].as_str().unwrap().into());
-        assessment
-            .resolve(
-                check["id"].as_str().unwrap(),
-                resolution,
-                None,
-                "policy",
-                "discussion",
-            )
-            .unwrap();
-    }
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative", Disposition::Insignificant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
-    let saved = serde_json::to_value(&assessment).unwrap();
-    let mut corrupt = saved;
-    let id = checks[1]["id"].as_str().unwrap();
-    let reference = checks[0]["reference"].as_str().unwrap();
-    corrupt["checkpoints"]["resolutions"][id]["dependencies"]
-        .as_object_mut()
-        .unwrap()
-        .remove(reference);
-    let corrupt: Assessment = serde_json::from_value(corrupt).unwrap();
-    corrupt
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap_err();
-}
-
-#[test]
-fn replacing_change_judgment_invalidates_resolutions_citing_its_check() {
-    let mut assessment = fixture("discussion", "old", "new");
-    let id = deliver_required(&mut assessment, "discussion");
-    let mut observation = note();
-    observation.concerns.push("Independent concern".into());
-    assessment
-        .note("discussion", observation, None, "policy", "discussion")
-        .unwrap();
-    read(&mut assessment, "discussion-note", "discussion");
-    let mut source = judgment(&id, Disposition::Significant);
-    source.concerns.push("Changed source".into());
-    let digest = assessment
-        .record(&id, source, None, "policy", "discussion")
-        .unwrap();
-    read(&mut assessment, &format!("judgment:{id}"), "discussion");
-    let checks = assessment.checks(0, 100).unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .clone();
-    let source_check = checks
-        .iter()
-        .find(|c| c["origin"] == format!("judgment:{id}"))
-        .unwrap();
-    let note_check = checks
-        .iter()
-        .find(|c| c["origin"] == "discussion-note")
-        .unwrap();
-    for check in &checks {
-        read(
-            &mut assessment,
-            check["reference"].as_str().unwrap(),
-            "discussion",
-        );
-    }
-    let mut resolution = judgment("cumulative", Disposition::Significant);
-    resolution
-        .evidence
-        .push(source_check["reference"].as_str().unwrap().into());
-    assessment
-        .resolve(
-            note_check["id"].as_str().unwrap(),
-            resolution,
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment
-        .record(
-            &id,
-            judgment(&id, Disposition::Insignificant),
-            Some(&digest),
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
-    let remaining = assessment.checks(0, 100).unwrap();
-    assert!(
-        remaining["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|c| c["id"] == note_check["id"])
-            .unwrap()["resolutionDigest"]
-            .is_null()
-    );
-}
-
-#[test]
-fn discussion_replacement_invalidates_cross_check_resolutions_and_requires_digest() {
-    let mut assessment = fixture("discussion", "old", "new");
-    let id = deliver_required(&mut assessment, "discussion");
-    let mut source = judgment(&id, Disposition::Significant);
-    source.concerns.push("Source concern".into());
-    source.concerns.push("Independent source concern".into());
-    assessment
-        .record(&id, source, None, "policy", "discussion")
-        .unwrap();
-    read(&mut assessment, &format!("judgment:{id}"), "discussion");
-    let mut observation = note();
-    observation.concerns.push("Discussion concern".into());
-    let digest = assessment
-        .note("discussion", observation, None, "policy", "discussion")
-        .unwrap();
-    read(&mut assessment, "discussion-note", "discussion");
-    let checks = assessment.checks(0, 100).unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .clone();
-    let source = checks
-        .iter()
-        .find(|check| check["origin"] == format!("judgment:{id}"))
-        .unwrap();
-    let independent = checks
-        .iter()
-        .find(|check| check["origin"] == format!("judgment:{id}") && check["id"] != source["id"])
-        .unwrap();
-    let discussion = checks
-        .iter()
-        .find(|check| check["origin"] == "discussion-note")
-        .unwrap();
-    for check in &checks {
-        read(
-            &mut assessment,
-            check["reference"].as_str().unwrap(),
-            "discussion",
-        );
-    }
-    let mut resolution = judgment("cumulative", Disposition::Significant);
-    resolution
-        .evidence
-        .push(discussion["reference"].as_str().unwrap().into());
-    assessment
-        .resolve(
-            source["id"].as_str().unwrap(),
-            resolution,
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment
-        .resolve(
-            independent["id"].as_str().unwrap(),
-            judgment("cumulative", Disposition::Significant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let before = serde_json::to_value(&assessment).unwrap();
-    let mut changed = note();
-    changed.concerns.push("Changed discussion concern".into());
-    assessment
-        .note(
-            "discussion",
-            serde_json::from_value(serde_json::to_value(&changed).unwrap()).unwrap(),
-            Some("stale"),
-            "policy",
-            "discussion",
-        )
-        .unwrap_err();
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), before);
-    assessment
-        .note("discussion", changed, Some(&digest), "policy", "discussion")
-        .unwrap();
-    let remaining = assessment.checks(0, 100).unwrap();
-    let remaining = remaining["items"].as_array().unwrap();
-    assert!(
-        remaining
-            .iter()
-            .find(|check| check["id"] == source["id"])
-            .unwrap()["resolutionDigest"]
-            .is_null()
-    );
-    assert!(
-        remaining
-            .iter()
-            .find(|check| check["id"] == independent["id"])
-            .unwrap()["resolutionDigest"]
-            .is_string()
-    );
-    assert!(
-        !remaining
-            .iter()
-            .any(|check| check["id"] == discussion["id"])
-    );
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
-}
-
-#[test]
-fn recorded_concerns_cannot_be_erased_by_a_favorable_aggregate() {
-    let discussion = "Historical objection.";
-    let mut assessment = fixture(discussion, "old", "new");
-    let id = deliver_required(&mut assessment, discussion);
-    assessment
-        .record(
-            &id,
-            judgment(&id, Disposition::Insignificant),
-            None,
-            "policy",
-            discussion,
-        )
-        .unwrap();
-    let mut observation = note();
-    observation
-        .concerns
-        .push("The historical body identifies changed behavior.".into());
-    let digest = assessment
-        .note("discussion", observation, None, "policy", discussion)
-        .unwrap();
-    read(&mut assessment, "discussion-note", discussion);
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative", Disposition::Insignificant),
-            None,
-            "policy",
-            discussion,
-        )
-        .unwrap_err();
-    let check = assessment.checks(0, 100).unwrap()["items"][0].clone();
-    read(
-        &mut assessment,
-        check["reference"].as_str().unwrap(),
-        discussion,
-    );
-    let mut invalid = judgment("cumulative", Disposition::Significant);
-    invalid.evidence = vec!["missing:reference".into()];
-    assessment
-        .resolve(
-            check["id"].as_str().unwrap(),
-            invalid,
-            None,
-            "policy",
-            discussion,
-        )
-        .unwrap_err();
-    assessment
-        .resolve(
-            check["id"].as_str().unwrap(),
-            judgment("cumulative", Disposition::Significant),
-            None,
-            "policy",
-            discussion,
-        )
-        .unwrap();
-    read(
-        &mut assessment,
-        check["resolutionReference"].as_str().unwrap(),
-        discussion,
-    );
-    let mut recursive = note();
-    recursive
-        .evidence
-        .push(check["resolutionReference"].as_str().unwrap().into());
-    let before = serde_json::to_value(&assessment).unwrap();
-    assessment
-        .note("discussion", recursive, Some(&digest), "policy", discussion)
-        .unwrap_err();
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), before);
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative", Disposition::Insignificant),
-            None,
-            "policy",
-            discussion,
-        )
-        .unwrap();
-    assessment.finish("policy", discussion).unwrap();
-    assert_eq!(assessment.status(true), "needsReview");
-}
-
-#[test]
-fn new_context_invalidates_affected_judgment_discussion_and_checks() {
-    let mut assessment = fixture("discussion", "old", "new");
-    let id = deliver_required(&mut assessment, "discussion");
-    let mut source = judgment(&id, Disposition::Insignificant);
-    source.concerns.push("Source concern".into());
-    assessment
-        .record(&id, source, None, "policy", "discussion")
-        .unwrap();
-    read(&mut assessment, &format!("judgment:{id}"), "discussion");
-    let mut observation = note();
-    observation.concerns.push("Discussion concern".into());
-    assessment
-        .note("discussion", observation, None, "policy", "discussion")
-        .unwrap();
-    read(&mut assessment, "discussion-note", "discussion");
-    let checks = assessment.checks(0, 100).unwrap()["items"]
-        .as_array()
-        .unwrap()
-        .clone();
-    assert_eq!(checks.len(), 2);
-    for check in &checks {
-        read(
-            &mut assessment,
-            check["reference"].as_str().unwrap(),
-            "discussion",
-        );
-        assessment
-            .resolve(
-                check["id"].as_str().unwrap(),
-                judgment("cumulative", Disposition::Insignificant),
-                None,
-                "policy",
-                "discussion",
-            )
-            .unwrap();
-    }
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative", Disposition::Insignificant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    _ = assessment
-        .source_context(
-            ContextRequest {
-                change_id: id.clone(),
-                side: SourceSide::New,
-                start_line: NonZeroUsize::MIN,
-                line_count: NonZeroUsize::MIN,
-            },
-            1,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
-    let remaining = assessment.checks(0, 100).unwrap();
-    assert!(remaining["items"].as_array().unwrap().is_empty());
-    let summary = assessment.summary(0, 10, "policy", "discussion").unwrap();
-    assert!(summary["changes"][0]["decision"].is_null());
-    assert!(summary["discussionNoteDigest"].is_null());
-    assert!(summary["cumulative"].is_null());
-    assessment.finish("policy", "discussion").unwrap_err();
-    assessment
-        .record(
-            &id,
-            judgment(&id, Disposition::Insignificant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-}
-
-#[test]
-fn incomplete_records_reject_tampered_checkpoint_state() {
-    let mut assessment = fixture("discussion", "old", "new");
-    let id = deliver_required(&mut assessment, "discussion");
-    assessment
-        .record(
-            &id,
-            judgment(&id, Disposition::Insignificant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment
-        .note("discussion", note(), None, "policy", "discussion")
-        .unwrap();
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative", Disposition::Insignificant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let original = serde_json::to_value(&assessment).unwrap();
-    for (pointer, value) in [
-        ("/checkpoints/manifestDigest", json!("changed")),
-        ("/checkpoints/aggregates/cumulative", json!({})),
-        ("/checkpoints/discussion/value/evidence", json!(["policy"])),
-        ("/checkpoints/discussion/dependencies", json!({})),
-    ] {
-        let mut corrupt = original.clone();
-        *corrupt.pointer_mut(pointer).unwrap() = value;
-        let corrupt: Assessment = serde_json::from_value(corrupt).unwrap();
-        corrupt
-            .validate("snapshot", "policy", "policy", "discussion")
-            .unwrap_err();
-    }
-}
-
-#[test]
-fn recursive_judgment_and_resolution_citations_fail_before_replacing_state() {
-    let mut assessment = fixture("discussion", "old", "new");
-    let id = deliver_required(&mut assessment, "discussion");
-    let mut source = judgment(&id, Disposition::Significant);
-    source.concerns.push("Synthetic changed behavior.".into());
-    let digest = assessment
-        .record(&id, source, None, "policy", "discussion")
-        .unwrap();
-    read(&mut assessment, &format!("judgment:{id}"), "discussion");
-    let mut recursive = judgment(&id, Disposition::Significant);
-    recursive.evidence.push(format!("judgment:{id}"));
-    let before = serde_json::to_value(&assessment).unwrap();
-    assessment
-        .record(&id, recursive, Some(&digest), "policy", "discussion")
-        .unwrap_err();
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), before);
-    let check = assessment.checks(0, 1).unwrap()["items"][0].clone();
-    let check_id = check["id"].as_str().unwrap();
-    read(
-        &mut assessment,
-        check["reference"].as_str().unwrap(),
-        "discussion",
-    );
-    let digest = assessment
-        .resolve(
-            check_id,
-            judgment("cumulative", Disposition::Significant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let mut corrupt = serde_json::to_value(&assessment).unwrap();
-    corrupt["checkpoints"]["resolutions"][check_id]["dependencies"] = json!({});
-    let corrupt: Assessment = serde_json::from_value(corrupt).unwrap();
-    corrupt
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap_err();
-    read(
-        &mut assessment,
-        check["resolutionReference"].as_str().unwrap(),
-        "discussion",
-    );
-    let mut recursive = judgment("cumulative", Disposition::Significant);
-    recursive
-        .evidence
-        .push(check["resolutionReference"].as_str().unwrap().to_owned());
-    let before = serde_json::to_value(&assessment).unwrap();
-    assessment
-        .resolve(check_id, recursive, Some(&digest), "policy", "discussion")
-        .unwrap_err();
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), before);
 }

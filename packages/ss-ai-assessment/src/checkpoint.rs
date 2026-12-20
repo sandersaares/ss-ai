@@ -13,17 +13,17 @@ use crate::{Assessment, Judgment, required_optional};
 /// Observations carry explicit obligations, not an approval disposition.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Note {
+pub(crate) struct Note {
     /// Behavioral effects observed in the exact evidence.
-    pub observations: String,
+    pub(crate) observations: String,
     /// Relevant contracts or invariants, including why none apply when appropriate.
-    pub interfaces: String,
+    pub(crate) interfaces: String,
     /// Cross-unit effects requiring explicit cumulative examination.
-    pub interactions: Vec<String>,
+    pub(crate) interactions: Vec<String>,
     /// Potential objections requiring explicit evidence-backed disposition.
-    pub concerns: Vec<String>,
+    pub(crate) concerns: Vec<String>,
     /// Exact native references supporting these observations and obligations.
-    pub evidence: Vec<String>,
+    pub(crate) evidence: Vec<String>,
 }
 
 /// Digests bind every semantic input so replacement cannot retain stale conclusions.
@@ -88,11 +88,6 @@ impl Checkpoints {
 }
 
 impl Assessment {
-    /// Pages immutable unit metadata without loading source or semantic notes.
-    pub fn units(&self, after: usize, limit: usize) -> Result<Value, AssessmentError> {
-        self.units_for(None, after, limit)
-    }
-
     /// Selects one original document without paging unrelated changed-path units.
     pub fn units_for(
         &self,
@@ -151,119 +146,6 @@ impl Assessment {
                 }))
             });
         page(records, after, limit, &self.snapshot_digest)
-    }
-
-    /// Records the discussion observation used by the direct assessment.
-    pub fn note(
-        &mut self,
-        id: &str,
-        note: Note,
-        previous_digest: Option<&str>,
-        policy: &str,
-        discussion: &str,
-    ) -> Result<String, AssessmentError> {
-        if id != "discussion" {
-            return Err(error::OnlyDiscussionObservation::classified());
-        }
-        if self.complete {
-            return Err(error::ImmutableAssessment::classified());
-        }
-        let dependencies = self.note_dependencies(&note, policy, discussion)?;
-        self.required_contexts(policy, discussion)?;
-        let bound = Bound {
-            value: note,
-            dependencies,
-        };
-        let previous = self.checkpoints.discussion.as_ref();
-        let digest = hash(&bound)?;
-        if previous == Some(&bound) {
-            return Ok(digest);
-        }
-        if previous.map(hash).transpose()?.as_deref() != previous_digest {
-            return Err(error::StaleJudgment::classified());
-        }
-        let reference = "discussion-note".to_owned();
-        // A newly added note also changes the dependencies of cumulative reasoning.
-        self.invalidate(&reference, policy, discussion)?;
-        self.checkpoints.discussion = Some(bound);
-        self.checkpoints.completed_work.insert(reference);
-        Ok(digest)
-    }
-
-    /// Lists every recorded obligation, including already resolved checks.
-    pub fn checks(&self, after: usize, limit: usize) -> Result<Value, AssessmentError> {
-        let checks = self.check_records()?;
-        let records = checks.iter().map(|check| Ok(json!({
-            "id": check.id, "origin": check.origin, "kind": check.kind,
-            "reference": format!("check:{}", check.id),
-            "resolutionReference": format!("resolution:{}", check.id),
-            "resolutionDigest": self.checkpoints.resolutions.get(&check.id).map(hash).transpose()?
-        })));
-        page(records, after, limit, &self.snapshot_digest)
-    }
-
-    /// Each recorded concern needs an independent evidence-backed cumulative disposition.
-    pub fn resolve(
-        &mut self,
-        id: &str,
-        judgment: Judgment,
-        previous_digest: Option<&str>,
-        policy: &str,
-        discussion: &str,
-    ) -> Result<String, AssessmentError> {
-        if self.complete {
-            return Err(error::ImmutableAssessment::classified());
-        }
-        if judgment.rationale.trim().is_empty()
-            || !judgment.concerns.is_empty()
-            || !judgment.interactions.is_empty()
-            || judgment
-                .evidence
-                .iter()
-                .any(|reference| reference.starts_with("resolution:"))
-        {
-            return Err(error::InvalidCheckpointNote::classified());
-        }
-        self.require_read("policy", policy)?;
-        let check = self
-            .check_records()?
-            .into_iter()
-            .find(|check| check.id == id)
-            .ok_or_else(error::UnknownCheck::classified)?;
-        if !judgment
-            .evidence
-            .iter()
-            .any(|reference| self.raw_reference(reference))
-        {
-            return Err(error::MissingExactEvidence::classified());
-        }
-        let mut dependencies = self.dependencies(&judgment.evidence, policy, discussion)?;
-        self.bind_read(
-            &format!("check:{id}"),
-            &mut dependencies,
-            policy,
-            discussion,
-        )?;
-        self.bind_read(&check.origin, &mut dependencies, policy, discussion)?;
-        self.required_contexts(policy, discussion)?;
-        let bound = Bound {
-            value: judgment,
-            dependencies,
-        };
-        let previous = self.checkpoints.resolutions.get(id);
-        let digest = hash(&bound)?;
-        if previous == Some(&bound) {
-            return Ok(digest);
-        }
-        if previous.map(hash).transpose()?.as_deref() != previous_digest {
-            return Err(error::StaleJudgment::classified());
-        }
-        let replacing = previous.is_some();
-        if replacing {
-            self.invalidate(&format!("resolution:{id}"), policy, discussion)?;
-        }
-        self.checkpoints.resolutions.insert(id.to_owned(), bound);
-        Ok(digest)
     }
 
     /// Counts planned handoffs without treating delivery as semantic work.
