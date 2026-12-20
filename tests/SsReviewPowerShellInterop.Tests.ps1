@@ -111,6 +111,7 @@ BeforeAll {
         $schema = Get-Content -LiteralPath (
             Join-Path $script:SkillRoot 'schemas\workflow-data.schema.json'
         ) -Raw | ConvertFrom-Json -AsHashtable
+        $schema.Remove('oneOf')
         $schema['$ref'] = "#/`$defs/$Definition"
         Test-Json -Json (Get-Content -LiteralPath $Path -Raw) `
             -Schema (ConvertTo-Json -InputObject $schema -Depth 100 -Compress) |

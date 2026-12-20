@@ -20,6 +20,7 @@ mimalloc = { workspace = true }
 ohno = { workspace = true, features = ["app-err"] }
 same-file = { workspace = true }
 serde_json = { workspace = true }
+ss-ai-assessment = { workspace = true }
 ss-ai-cargo = { workspace = true }
 ss-ai-git = { workspace = true }
 ss-ai-review = { workspace = true }

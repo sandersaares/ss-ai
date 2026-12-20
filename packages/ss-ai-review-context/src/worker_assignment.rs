@@ -215,11 +215,40 @@ impl WorkerAssignment {
         if self.schema_version != WORKER_ASSIGNMENT_SCHEMA_VERSION {
             return Err("worker assignment uses an incompatible schema version");
         }
+        if self.output_path.trim().is_empty() || self.diagnostics_path.trim().is_empty() {
+            return Err("worker assignment contains a blank required path");
+        }
         if self.documents.is_empty() {
             return Err("worker assignment requires at least one document");
         }
+        if self.documents.iter().any(|document| {
+            document.id.trim().is_empty()
+                || document.path.trim().is_empty()
+                || document.sha256.len() != 64
+                || !document
+                    .sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
+        }) {
+            return Err("worker assignment contains an invalid document identity");
+        }
         if self.source_root.is_none() != self.source_generation.is_none() {
             return Err("worker assignment source binding is incomplete");
+        }
+        if self
+            .source_root
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+            || self
+                .pinned_commit
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+            || self
+                .context_path
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+        {
+            return Err("worker assignment contains a blank source binding");
         }
         if self.source_root.is_none() && self.pinned_commit.is_some() {
             return Err("worker assignment cannot pin a user-only source");

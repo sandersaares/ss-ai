@@ -30,6 +30,7 @@ pub mod review_publication_plan;
 #[cfg(feature = "private-test-util")]
 pub mod review_test_support;
 pub mod review_work;
+mod schema_contracts;
 pub mod source_checkout;
 pub mod tracker_publication_plan;
 pub mod worker_input;

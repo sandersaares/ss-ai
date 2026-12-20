@@ -312,7 +312,7 @@ pub type FindingArtifactPaths = BTreeMap<String, String>;
 pub fn generated_contract_schemas() -> BTreeMap<&'static str, Value> {
     use schemars::schema_for;
 
-    [
+    let mut schemas = [
         ("filterDecision", schema_for!(FilterDecision).to_value()),
         ("reviewFilter", schema_for!(ReviewFilterManifest).to_value()),
         (
@@ -321,6 +321,10 @@ pub fn generated_contract_schemas() -> BTreeMap<&'static str, Value> {
         ),
         ("reviewerAttempt", schema_for!(ReviewerAttempt).to_value()),
         ("writeupAttempt", schema_for!(WriteupAttempt).to_value()),
+        (
+            "reviewSource",
+            schema_for!(crate::source_checkout::ReviewSourceRecord).to_value(),
+        ),
         (
             "findingArtifact",
             schema_for!(ReviewerFindingArtifact).to_value(),
@@ -367,7 +371,9 @@ pub fn generated_contract_schemas() -> BTreeMap<&'static str, Value> {
         ),
     ]
     .into_iter()
-    .collect()
+    .collect::<BTreeMap<_, _>>();
+    schemas.extend(crate::schema_contracts::generated_contract_schemas());
+    schemas
 }
 
 /// Adds nonblank requirements for reviewer exclusions.

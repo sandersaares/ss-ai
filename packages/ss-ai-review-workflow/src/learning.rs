@@ -55,10 +55,13 @@ pub struct LearningProposals {
     #[schemars(extend("const" = 1))]
     pub schema_version: u32,
     /// Absolute session-state directory that owns the proposal.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub session_state: String,
     /// Exact source snapshot record used to derive the proposal.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub source_snapshot_path: String,
     /// Frozen identity from the source snapshot record.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub snapshot_identity: String,
     /// Reviewed repository path when review-repository learning is possible.
     #[serde(deserialize_with = "required_nullable")]
@@ -66,6 +69,7 @@ pub struct LearningProposals {
     pub reviewed_repository_path: Option<String>,
     /// Skill repository path when skill-owned learning is possible.
     #[serde(default)]
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub skill_repository_path: Option<String>,
     /// Proposals presented to the approval authority.
     pub proposals: Vec<LearningProposal>,
@@ -85,25 +89,28 @@ pub struct LearningProposals {
 )]
 pub struct LearningProposal {
     /// Stable proposal identity, unique within one proposal document.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub proposal_id: String,
     /// Authorized repository when known before user approval.
     #[serde(deserialize_with = "required_nullable")]
     #[schemars(pattern(r"\S"))]
     pub target_repository: Option<String>,
     /// Absolute destination path for the proposed edit.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub target_file_path: String,
     /// Authority source that authorizes this target.
     pub source_kind: LearningSourceKind,
     /// Evidence connecting the review outcome to the proposed edit.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub causal_rationale: String,
     /// Minimal edit presented to the approval authority.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub minimal_edit: String,
 }
 
 /// Binds user-approved edits to the exact coordinator-presented proposal bytes.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(transform = ApprovedLearningChangeSchema)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "The public document has a fixed schema"
@@ -113,6 +120,7 @@ pub struct ApprovedLearningPlan {
     #[schemars(extend("const" = 1))]
     pub schema_version: u32,
     /// Absolute path of the presented proposal document.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub proposals_path: String,
     /// SHA-256 digest of the exact proposal document bytes.
     #[schemars(pattern("^[A-F0-9]{64}$"))]
@@ -124,21 +132,26 @@ pub struct ApprovedLearningPlan {
 /// Binds one approved edit to its original proposal and any user adjustment.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = ApprovedLearningChangeSchema)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "The public record has a fixed schema"
 )]
 pub struct ApprovedLearningChange {
     /// Proposal selected from the frozen presentation.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub proposal_id: String,
     /// SHA-256 digest of the proposal plus its resolved authorization paths.
     #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub proposal_sha256: String,
     /// Authorized repository selected for this edit.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub target_repository: String,
     /// Absolute destination selected for this edit.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub target_file_path: String,
     /// Exact edit authorized for application.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub approved_edit: String,
     /// Whether the user changed any substantive presented value.
     pub user_adjusted: bool,

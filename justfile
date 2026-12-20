@@ -8,6 +8,10 @@ set script-interpreter := ["pwsh"]
 _default:
     @just --list
 
+# Regenerate canonical JSON Schemas from native workflow contracts.
+generate-schemas:
+    cargo run --quiet --package ss-ai --bin ss-ai-generate-schemas
+
 # Run every Pester test through the canonical runner.
 #   just test
 #   just test -FullNameFilter '*Get-SectionInfo*'

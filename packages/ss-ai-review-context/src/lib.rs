@@ -10,6 +10,7 @@ mod json;
 mod producer;
 mod query;
 mod request;
+mod schema_contracts;
 mod worker_assignment;
 
 pub use authorship::{
@@ -36,7 +37,37 @@ pub use worker_assignment::{
 /// Generates the review-context-owned Draft 2020-12 contract schemas in memory.
 #[must_use]
 pub fn generated_contract_schemas() -> std::collections::BTreeMap<&'static str, serde_json::Value> {
+    use schema_contracts::{
+        InputDiagnostics, PullRequestIdentity, QueryOptions, QueryPage, QueryRequest,
+        SharedReadPackedPage, SharedReadPage,
+    };
+
     [
+        (
+            "inputDiagnostics",
+            schemars::schema_for!(InputDiagnostics).to_value(),
+        ),
+        (
+            "pullRequestIdentity",
+            schemars::schema_for!(PullRequestIdentity).to_value(),
+        ),
+        (
+            "sharedReadPage",
+            schemars::schema_for!(SharedReadPage).to_value(),
+        ),
+        (
+            "sharedReadPackedPage",
+            schemars::schema_for!(SharedReadPackedPage).to_value(),
+        ),
+        (
+            "queryOptions",
+            schemars::schema_for!(QueryOptions).to_value(),
+        ),
+        ("queryPage", schemars::schema_for!(QueryPage).to_value()),
+        (
+            "queryRequest",
+            schemars::schema_for!(QueryRequest).to_value(),
+        ),
         (
             "workerAssignment",
             schemars::schema_for!(WorkerAssignment).to_value(),

@@ -1,106 +1,1046 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Named definitions describe workflow records. Required envelopes distinguish unfinished or missing work from deliberately empty results.",
-  "$defs": {
-    "inputHash": {
-      "type": "string",
-      "pattern": "^[A-F0-9]{64}$"
+  "$comment": "Every definition is generated from one native Rust contract. Root selectors identify complete workflow documents; nested helper definitions are not standalone document alternatives.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/inputDiagnostics"
     },
-    "timestamp": {
-      "type": "string",
-      "format": "date-time"
+    {
+      "$ref": "#/$defs/sharedReadPage"
+    },
+    {
+      "$ref": "#/$defs/sharedReadPackedPage"
+    },
+    {
+      "$ref": "#/$defs/queryPage"
+    },
+    {
+      "$ref": "#/$defs/queryRequest"
+    },
+    {
+      "$ref": "#/$defs/workerAssignment"
+    },
+    {
+      "$ref": "#/$defs/commentAuthorship"
+    },
+    {
+      "$ref": "#/$defs/reviewSource"
+    },
+    {
+      "$ref": "#/$defs/inventory"
+    },
+    {
+      "$ref": "#/$defs/fileGroups"
+    },
+    {
+      "$ref": "#/$defs/mergeCandidates"
+    },
+    {
+      "$ref": "#/$defs/mergePlan"
+    },
+    {
+      "$ref": "#/$defs/updates"
+    },
+    {
+      "$ref": "#/$defs/removals"
+    },
+    {
+      "$ref": "#/$defs/decisions"
+    },
+    {
+      "$ref": "#/$defs/findingIndex"
+    },
+    {
+      "$ref": "#/$defs/mergeClusterOutcomeFile"
+    },
+    {
+      "$ref": "#/$defs/shardDecisionsInput"
+    },
+    {
+      "$ref": "#/$defs/auditFeedback"
+    },
+    {
+      "$ref": "#/$defs/mergeApproval"
+    },
+    {
+      "$ref": "#/$defs/reviewFilter"
+    },
+    {
+      "$ref": "#/$defs/filterDecision"
+    },
+    {
+      "$ref": "#/$defs/sealedFilterDecisions"
+    },
+    {
+      "$ref": "#/$defs/reviewWork"
+    },
+    {
+      "$ref": "#/$defs/reviewerAttempt"
+    },
+    {
+      "$ref": "#/$defs/writeupAttempt"
+    },
+    {
+      "$ref": "#/$defs/findingArtifact"
+    },
+    {
+      "$ref": "#/$defs/classificationActivePass"
+    },
+    {
+      "$ref": "#/$defs/classificationShardManifest"
+    },
+    {
+      "$ref": "#/$defs/classificationShardInput"
+    },
+    {
+      "$ref": "#/$defs/focusAreaGroups"
+    },
+    {
+      "$ref": "#/$defs/learningProposals"
+    },
+    {
+      "$ref": "#/$defs/approvedLearningPlan"
+    }
+  ],
+  "$defs": {
+    "CommentAuthorshipDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "description": "Captured provider thread identity.",
+          "minLength": 1
+        },
+        "commentId": {
+          "type": "string",
+          "description": "Captured provider comment identity.",
+          "minLength": 1
+        },
+        "inputHash": {
+          "type": "string",
+          "description": "Uppercase digest of the exact comment evidence classified by this decision.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "kind": {
+          "$ref": "#/$defs/CommentAuthorshipKind",
+          "description": "Semantic author classification."
+        },
+        "origin": {
+          "$ref": "#/$defs/CommentAuthorshipOrigin",
+          "description": "Provenance of this sidecar entry."
+        }
+      },
+      "required": [
+        "threadId",
+        "commentId",
+        "inputHash",
+        "kind",
+        "origin"
+      ],
+      "description": "Records one immutable semantic authorship decision."
+    },
+    "CommentAuthorshipKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "The comment was authored through an automated agent."
+        },
+        {
+          "type": "string",
+          "const": "human",
+          "description": "The comment was authored directly by a human."
+        }
+      ],
+      "description": "Identifies the semantic authorship assigned to one captured comment."
+    },
+    "CommentAuthorshipOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "classified",
+          "description": "The current batch classified this exact evidence for the first time."
+        },
+        {
+          "type": "string",
+          "const": "reused",
+          "description": "A previous batch decision remained valid for the same evidence."
+        }
+      ],
+      "description": "Identifies whether a decision was freshly classified or reused by policy identity."
+    },
+    "commentAuthorship": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current sidecar schema.",
+          "const": 1
+        },
+        "policyVersion": {
+          "type": "string",
+          "description": "Policy version that authored the classifications.",
+          "minLength": 1
+        },
+        "captureHash": {
+          "type": "string",
+          "description": "Digest binding the sidecar to its exact capture.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommentAuthorshipDecision"
+          },
+          "description": "Stable classifications retained in provider order."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "policyVersion",
+        "captureHash",
+        "decisions"
+      ],
+      "description": "Canonical sidecar schema for semantic comment authorship.",
+      "title": "CommentAuthorship"
+    },
+    "InputDiagnosticCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "setupCalls": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "repeatedSetupCalls": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "documentReadCalls": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "firstReadFailures": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "malformedQueryFailures": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "cursorRestarts": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "setupCalls",
+        "repeatedSetupCalls",
+        "documentReadCalls",
+        "firstReadFailures",
+        "malformedQueryFailures",
+        "cursorRestarts"
+      ],
+      "description": "Names every supported input-diagnostic counter."
     },
     "inputDiagnostics": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "firstActivityAtUtc": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "completedAtUtc": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "counts": {
+          "$ref": "#/$defs/InputDiagnosticCounts"
+        }
+      },
       "required": [
         "schemaVersion",
         "counts"
       ],
-      "properties": {
-        "schemaVersion": {
-          "const": 1
-        },
-        "firstActivityAtUtc": {
-          "$ref": "#/$defs/timestamp"
-        },
-        "completedAtUtc": {
-          "$ref": "#/$defs/timestamp"
-        },
-        "counts": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "setupCalls",
-            "repeatedSetupCalls",
-            "documentReadCalls",
-            "firstReadFailures",
-            "malformedQueryFailures",
-            "cursorRestarts"
-          ],
-          "properties": {
-            "setupCalls": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "repeatedSetupCalls": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "documentReadCalls": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "firstReadFailures": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "malformedQueryFailures": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "cursorRestarts": {
-              "type": "integer",
-              "minimum": 0
-            }
-          }
-        }
-      }
+      "description": "Counts diagnostic operations recorded for one immutable worker input.",
+      "title": "InputDiagnostics"
+    },
+    "PullRequestProvider": {
+      "type": "string",
+      "enum": [
+        "gitHub",
+        "azureDevOps"
+      ],
+      "description": "Lists the supported pull-request providers."
     },
     "pullRequestIdentity": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/PullRequestProvider"
+        },
+        "origin": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "repository": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "minItems": 2
+        },
+        "pullRequestId": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        }
+      },
       "required": [
         "provider",
         "repository",
         "pullRequestId"
       ],
-      "properties": {
-        "provider": {
-          "enum": [
-            "gitHub",
-            "azureDevOps"
-          ]
-        },
-        "origin": {
-          "$ref": "#/$defs/text"
-        },
-        "repository": {
-          "type": "array",
-          "minItems": 2,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "pullRequestId": {
-          "type": "integer",
-          "minimum": 1
-        }
-      }
+      "description": "Identifies a provider pull request retained in review workflow records.",
+      "title": "PullRequestIdentity"
     },
-    "sharedDocument": {
+    "QueryKind": {
+      "type": "string",
+      "enum": [
+        "metadata",
+        "threads",
+        "comments",
+        "search",
+        "changes"
+      ],
+      "description": "Lists capture projections accepted by the query command."
+    },
+    "QueryScope": {
+      "type": "string",
+      "enum": [
+        "all",
+        "files",
+        "global"
+      ],
+      "description": "Limits query file scope."
+    },
+    "queryOptions": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "query": {
+          "$ref": "#/$defs/QueryKind"
+        },
+        "field": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "scope": {
+          "$ref": "#/$defs/QueryScope"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "commentId": {
+          "type": "string"
+        },
+        "authorship": {
+          "type": "string"
+        },
+        "indexOnly": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        },
+        "pageSize": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "query",
+        "field",
+        "files",
+        "scope",
+        "kind",
+        "resolution",
+        "threadId",
+        "commentId",
+        "authorship",
+        "indexOnly",
+        "text",
+        "pageSize"
+      ],
+      "description": "Defines one normalized capture-query selector set.",
+      "title": "QueryOptions"
+    },
+    "queryPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "snapshotId": {
+          "type": "string",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "totalCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "items": true,
+          "maxItems": 50
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "query",
+        "snapshotId",
+        "totalCount",
+        "items",
+        "complete",
+        "nextCursor"
+      ],
+      "description": "Defines one bounded canonical capture-query page.",
+      "title": "QueryPage"
+    },
+    "QueryOptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "$ref": "#/$defs/QueryKind"
+        },
+        "field": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "scope": {
+          "$ref": "#/$defs/QueryScope"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "commentId": {
+          "type": "string"
+        },
+        "authorship": {
+          "type": "string"
+        },
+        "indexOnly": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        },
+        "pageSize": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "required": [
+        "query",
+        "field",
+        "files",
+        "scope",
+        "kind",
+        "resolution",
+        "threadId",
+        "commentId",
+        "authorship",
+        "indexOnly",
+        "text",
+        "pageSize"
+      ],
+      "description": "Defines one normalized capture-query selector set."
+    },
+    "QueryPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "snapshotId": {
+          "type": "string",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "totalCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "items": true,
+          "maxItems": 50
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "query",
+        "snapshotId",
+        "totalCount",
+        "items",
+        "complete",
+        "nextCursor"
+      ],
+      "description": "Defines one bounded canonical capture-query page."
+    },
+    "queryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "comparePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshotId": {
+          "type": "string",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "baselineId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "options": {
+          "$ref": "#/$defs/QueryOptions"
+        },
+        "requestId": {
+          "type": "string",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "diagnosticsPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "lastPage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QueryPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastPageCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^([A-F0-9]{64}:[0-9]+:[0-9]+)?$"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "path",
+        "snapshotId",
+        "options",
+        "requestId",
+        "diagnosticsPath",
+        "comparePath",
+        "baselineId",
+        "lastPage",
+        "lastPageCursor"
+      ],
+      "description": "Defines the resumable authority for capture-query replay.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "lastPage": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "lastPage"
+            ]
+          },
+          "then": {
+            "properties": {
+              "lastPageCursor": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "lastPageCursor": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ],
+      "title": "QueryRequest"
+    },
+    "PackedReadDocument": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "lineCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "contentOffset": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contentLength": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "documentId",
+        "sha256",
+        "path",
+        "sizeBytes",
+        "lineCount",
+        "contentOffset",
+        "content",
+        "contentLength",
+        "complete"
+      ],
+      "description": "Defines one packed document segment in a shared-read response."
+    },
+    "PackedDocumentManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "lineCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[A-F0-9]{64}$"
+        }
+      },
+      "required": [
+        "documentId",
+        "path",
+        "sizeBytes",
+        "lineCount",
+        "sha256"
+      ],
+      "description": "Defines document metadata retained by packed shared reads."
+    },
+    "PackedReadFileStatus": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProgressFileStatus"
+        },
+        {
+          "$ref": "#/$defs/OutputFileStatus"
+        }
+      ],
+      "description": "Distinguishes progress and output status in packed responses."
+    },
+    "ProgressFileStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "progressPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "progressExists": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "progressPath",
+        "progressExists"
+      ],
+      "description": "Defines filesystem state for an in-progress packed read."
+    },
+    "OutputFileStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "outputPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "outputExists": {
+          "type": "boolean"
+        },
+        "outputValidJson": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "outputPath",
+        "outputExists",
+        "outputValidJson"
+      ],
+      "description": "Defines filesystem state for a completed packed read."
+    },
+    "sharedReadPackedPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "documents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PackedReadDocument"
+          },
+          "minItems": 1
+        },
+        "nextDocumentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextOffset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "documentManifest": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PackedDocumentManifest"
+          }
+        },
+        "fileStatus": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackedReadFileStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "documents",
+        "complete",
+        "nextDocumentId",
+        "nextOffset"
+      ],
+      "description": "Defines the bounded multi-document response used by packed reads.",
+      "title": "SharedReadPackedPage"
+    },
+    "sharedReadPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "lineCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "contentOffset": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contentLength": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "nextOffset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "documentId",
+        "sha256",
+        "path",
+        "sizeBytes",
+        "lineCount",
+        "contentOffset",
+        "content",
+        "contentLength",
+        "complete",
+        "nextOffset"
+      ],
+      "description": "Defines the bounded page returned by shared-document reads.",
+      "title": "SharedReadPage"
+    },
+    "WorkerPhase": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "references",
+          "description": "Prepares immutable reference documents."
+        },
+        {
+          "type": "string",
+          "const": "focusAreas",
+          "description": "Groups applicability into focus areas."
+        },
+        {
+          "type": "string",
+          "const": "overview",
+          "description": "Prepares a review context overview."
+        },
+        {
+          "type": "string",
+          "const": "filter",
+          "description": "Filters focus areas against changed files."
+        },
+        {
+          "type": "string",
+          "const": "review",
+          "description": "Reviews one authorized source scope."
+        },
+        {
+          "type": "string",
+          "const": "autoApprove",
+          "description": "Classifies findings for automatic approval."
+        },
+        {
+          "type": "string",
+          "const": "writeup",
+          "description": "Authors a complete finding from one reviewer assessment."
+        },
+        {
+          "type": "string",
+          "const": "adjudicate",
+          "description": "Adjudicates one connected candidate-finding component."
+        }
+      ],
+      "description": "Identifies the workflow phase authorized by one immutable assignment."
+    },
+    "WorkerDocument": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable role used by worker document pagination.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "path": {
+          "type": "string",
+          "description": "Absolute immutable input path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Uppercase SHA-256 digest of the exact document bytes.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Number of bytes in the immutable document."
+        },
+        "lineCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Number of lines in the immutable document."
+        }
+      },
       "required": [
         "id",
         "path",
@@ -108,188 +1048,33 @@
         "sizeBytes",
         "lineCount"
       ],
-      "properties": {
-        "id": {
-          "enum": [
-            "prompt",
-            "scope",
-            "focusArea",
-            "focusAreaCatalog",
-            "overview",
-            "references",
-            "workflowData",
-            "queryRecipe",
-            "rules"
-          ]
-        },
-        "path": {
-          "$ref": "#/$defs/text"
-        },
-        "sha256": {
-          "$ref": "#/$defs/inputHash"
-        },
-        "sizeBytes": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "lineCount": {
-          "type": "integer",
-          "minimum": 1
-        }
-      }
-    },
-    "reviewSource": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "kind",
-        "sourceRoot",
-        "originRepositoryRoot",
-        "pinnedCommit",
-        "pendingCommit",
-        "headCommit",
-        "diffCapturePath",
-        "managedWorktree",
-        "worktreeId",
-        "worktreeRoot",
-        "ownerSessionState",
-        "generation",
-        "state",
-        "cleanedUp"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 2
-        },
-        "kind": {
-          "enum": [
-            "pinnedCommit",
-            "workingTreeSnapshot",
-            "directorySnapshot"
-          ]
-        },
-        "sourceRoot": {
-          "$ref": "#/$defs/text"
-        },
-        "originRepositoryRoot": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "pinnedCommit": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "pendingCommit": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "headCommit": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "diffCapturePath": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "managedWorktree": {
-          "type": "boolean"
-        },
-        "worktreeId": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "worktreeRoot": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "ownerSessionState": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "\\S"
-        },
-        "generation": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "state": {
-          "enum": [
-            "preparing",
-            "ready",
-            "refreshing",
-            "cleaning",
-            "cleaned"
-          ]
-        },
-        "cleanedUp": {
-          "type": "boolean"
-        }
-      }
+      "description": "Describes one immutable Markdown input bound to a worker assignment."
     },
     "workerAssignment": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "phase",
-        "resume",
-        "sourceRoot",
-        "sourceGeneration",
-        "pinnedCommit",
-        "diagnosticsPath",
-        "contextPath",
-        "documents",
-        "outputPath"
-      ],
       "properties": {
         "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Version of the worker-assignment wire contract.",
           "const": 6
         },
         "phase": {
-          "enum": [
-            "references",
-            "focusAreas",
-            "focusAreasStage2",
-            "overview",
-            "filter",
-            "review",
-            "autoApprove",
-            "writeup",
-            "adjudicate"
-          ]
+          "$ref": "#/$defs/WorkerPhase",
+          "description": "Phase authorized by this assignment."
         },
         "resume": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Whether a replacement review worker resumes existing work."
         },
         "sourceRoot": {
           "type": [
             "string",
             "null"
           ],
-          "minLength": 1,
+          "description": "Absolute source checkout root, or `null` for a user-only source.",
           "pattern": "\\S"
         },
         "sourceGeneration": {
@@ -297,216 +1082,214 @@
             "integer",
             "null"
           ],
-          "minimum": 1
+          "format": "uint64",
+          "minimum": 1,
+          "description": "Generation of the source binding, or `null` for a user-only source."
         },
         "pinnedCommit": {
           "type": [
             "string",
             "null"
           ],
+          "description": "Pinned source commit, or `null` for an unpinned snapshot.",
+          "pattern": "\\S"
+        },
+        "outputPath": {
+          "type": "string",
+          "description": "Absolute path where a worker publishes its private result.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "inputPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional additional input file bound to this assignment.",
+          "minLength": 1,
           "pattern": "\\S"
         },
         "diagnosticsPath": {
-          "$ref": "#/$defs/text"
+          "type": "string",
+          "description": "Attempt-local path used for durable input diagnostics.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "contextPath": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Optional immutable provider-capture path; the field is always present."
         },
         "groupId": {
-          "$ref": "#/$defs/id"
-        },
-        "manifestPath": {
-          "$ref": "#/$defs/text"
-        },
-        "shardManifestPath": {
-          "$ref": "#/$defs/text"
-        },
-        "shardId": {
-          "type": "string",
-          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
-        },
-        "reviewerId": {
-          "$ref": "#/$defs/id"
-        },
-        "progressPath": {
-          "$ref": "#/$defs/text"
-        },
-        "writeupId": {
-          "$ref": "#/$defs/id"
-        },
-        "candidatesPath": {
-          "$ref": "#/$defs/text"
-        },
-        "clusterIndices": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-          }
-        },
-        "componentId": {
-          "$ref": "#/$defs/id"
-        },
-        "grouped": {
-          "type": "boolean"
-        },
-        "oversizedComponent": {
-          "type": "boolean"
-        },
-        "componentClusterCount": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "componentFindingCount": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "findingArtifactPaths": {
-          "type": "object",
-          "minProperties": 1,
-          "additionalProperties": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "continuationPath": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Filter group bound to a filter assignment.",
           "minLength": 1,
           "pattern": "\\S"
         },
+        "manifestPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Phase manifest bound to this assignment.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "shardManifestPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Classification shard manifest bound to an automatic-approval assignment.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "shardId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Classification shard bound to an automatic-approval assignment.",
+          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "reviewerId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Stable reviewer identity bound to review and writeup assignments.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "progressPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Review-progress path bound to a review assignment.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "writeupId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Finding-writeup identity bound to a writeup assignment.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "candidatesPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Immutable candidate plan bound to an adjudication assignment.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "clusterIndices": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "description": "Complete candidate-cluster authorization for an adjudication assignment.",
+          "minItems": 1
+        },
+        "componentId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Stable connected-component identity for adjudication.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "grouped": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether one assignment adjudicates multiple connected clusters."
+        },
+        "oversizedComponent": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether coordinator reconciliation owns the component's drafts."
+        },
+        "componentClusterCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1,
+          "description": "Number of clusters in the assigned connected component."
+        },
+        "componentFindingCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1,
+          "description": "Number of findings in the assigned connected component."
+        },
+        "findingArtifactPaths": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Immutable artifact path for every finding authorized for adjudication."
+        },
         "sourceSnapshotPath": {
-          "$ref": "#/$defs/text"
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Immutable instruction snapshot used by a user-only focus-area assignment.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "documents": {
           "type": "array",
-          "minItems": 1,
           "items": {
-            "$ref": "#/$defs/sharedDocument"
-          }
-        },
-        "outputPath": {
-          "$ref": "#/$defs/text"
-        },
-        "inputPath": {
-          "$ref": "#/$defs/text"
+            "$ref": "#/$defs/WorkerDocument"
+          },
+          "description": "Immutable Markdown documents shared with the worker.",
+          "minItems": 1
         }
       },
+      "required": [
+        "schemaVersion",
+        "phase",
+        "resume",
+        "outputPath",
+        "diagnosticsPath",
+        "documents",
+        "sourceRoot",
+        "sourceGeneration",
+        "pinnedCommit",
+        "contextPath"
+      ],
+      "description": "Carries the closed v6 authority envelope shared by worker producers and readers.",
       "allOf": [
-        {
-          "if": {
-            "properties": {
-              "phase": {
-                "const": "focusAreasStage2"
-              }
-            },
-            "required": [
-              "phase"
-            ]
-          },
-          "else": {
-            "properties": {
-              "sourceRoot": {
-                "$ref": "#/$defs/text"
-              },
-              "sourceGeneration": {
-                "type": "integer",
-                "minimum": 1
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "sourceRoot": {
-                "type": "null"
-              }
-            },
-            "required": [
-              "sourceRoot"
-            ]
-          },
-          "then": {
-            "properties": {
-              "sourceGeneration": {
-                "type": "null"
-              },
-              "pinnedCommit": {
-                "type": "null"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "sourceGeneration": {
-                "type": "null"
-              }
-            },
-            "required": [
-              "sourceGeneration"
-            ]
-          },
-          "then": {
-            "properties": {
-              "sourceRoot": {
-                "type": "null"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "phase": {
-                "enum": [
-                  "review",
-                  "writeup"
-                ]
-              }
-            },
-            "required": [
-              "phase"
-            ]
-          },
-          "then": {
-            "required": [
-              "reviewerId"
-            ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "reviewerId"
-              ]
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "phase": {
-                "const": "review"
-              }
-            },
-            "required": [
-              "phase"
-            ]
-          },
-          "else": {
-            "properties": {
-              "resume": {
-                "const": false
-              }
-            }
-          }
-        },
         {
           "if": {
             "properties": {
@@ -523,13 +1306,6 @@
               "groupId",
               "manifestPath"
             ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "groupId"
-              ]
-            }
           }
         },
         {
@@ -549,13 +1325,6 @@
               "reviewerId",
               "progressPath"
             ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "progressPath"
-              ]
-            }
           }
         },
         {
@@ -575,17 +1344,25 @@
               "reviewerId",
               "writeupId"
             ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "autoApprove"
+              }
+            },
+            "required": [
+              "phase"
+            ]
           },
-          "else": {
-            "not": {
-              "anyOf": [
-                {
-                  "required": [
-                    "writeupId"
-                  ]
-                }
-              ]
-            }
+          "then": {
+            "required": [
+              "manifestPath",
+              "shardManifestPath",
+              "shardId"
+            ]
           }
         },
         {
@@ -609,6 +1386,180 @@
               "componentClusterCount",
               "componentFindingCount",
               "findingArtifactPaths"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "filter"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "groupId"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "review",
+                  "writeup"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "reviewerId"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "review"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "progressPath"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "writeup"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "writeupId"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "filter",
+                  "review",
+                  "autoApprove",
+                  "writeup",
+                  "adjudicate"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "manifestPath"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "autoApprove"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "shardManifestPath"
+                  ]
+                },
+                {
+                  "required": [
+                    "shardId"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "adjudicate"
+                ]
+              }
+            },
+            "required": [
+              "phase"
             ]
           },
           "else": {
@@ -663,11 +1614,7 @@
             "properties": {
               "phase": {
                 "enum": [
-                  "filter",
-                  "review",
-                  "autoApprove",
-                  "writeup",
-                  "adjudicate"
+                  "focusAreas"
                 ]
               }
             },
@@ -677,8 +1624,12 @@
           },
           "else": {
             "not": {
-              "required": [
-                "manifestPath"
+              "anyOf": [
+                {
+                  "required": [
+                    "sourceSnapshotPath"
+                  ]
+                }
               ]
             }
           }
@@ -686,34 +1637,67 @@
         {
           "if": {
             "properties": {
-              "phase": {
-                "enum": [
-                  "focusAreas",
-                  "focusAreasStage2"
-                ]
+              "sourceRoot": {
+                "type": "null"
               }
             },
             "required": [
-              "phase"
+              "sourceRoot"
             ]
           },
-          "else": {
-            "not": {
-              "required": [
-                "continuationPath"
-              ]
+          "then": {
+            "properties": {
+              "sourceGeneration": {
+                "type": "null"
+              },
+              "pinnedCommit": {
+                "type": "null"
+              }
             }
           }
         },
         {
           "if": {
             "properties": {
-              "phase": {
-                "const": "focusAreasStage2"
+              "sourceGeneration": {
+                "type": "null"
               }
             },
             "required": [
-              "phase"
+              "sourceGeneration"
+            ]
+          },
+          "then": {
+            "properties": {
+              "sourceRoot": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "allOf": [
+              {
+                "properties": {
+                  "phase": {
+                    "const": "focusAreas"
+                  }
+                },
+                "required": [
+                  "phase"
+                ]
+              },
+              {
+                "properties": {
+                  "sourceRoot": {
+                    "type": "null"
+                  }
+                },
+                "required": [
+                  "sourceRoot"
+                ]
+              }
             ]
           },
           "then": {
@@ -724,963 +1708,252 @@
         },
         {
           "if": {
-            "anyOf": [
-              {
-                "properties": {
-                  "phase": {
-                    "const": "focusAreasStage2"
-                  }
-                },
-                "required": [
-                  "phase"
-                ]
-              },
-              {
-                "properties": {
-                  "phase": {
-                    "const": "focusAreas"
-                  }
-                },
-                "required": [
-                  "phase",
-                  "continuationPath"
-                ]
-              }
-            ]
-          },
-          "else": {
-            "not": {
-              "required": [
-                "sourceSnapshotPath"
-              ]
-            }
-          }
-        },
-        {
-          "if": {
             "properties": {
               "phase": {
-                "const": "autoApprove"
+                "const": "review"
               }
             },
             "required": [
               "phase"
             ]
           },
-          "then": {
-            "required": [
-              "manifestPath",
-              "shardManifestPath",
-              "shardId"
-            ]
-          },
           "else": {
-            "not": {
-              "anyOf": [
-                {
-                  "required": [
-                    "shardManifestPath"
-                  ]
-                },
-                {
-                  "required": [
-                    "shardId"
-                  ]
-                }
-              ]
+            "properties": {
+              "resume": {
+                "const": false
+              }
             }
           }
         }
-      ]
+      ],
+      "title": "WorkerAssignment"
     },
-    "sharedReadPage": {
+    "ApprovedLearningChange": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "documentId",
-        "sha256",
-        "path",
-        "sizeBytes",
-        "lineCount",
-        "contentOffset",
-        "content",
-        "contentLength",
-        "nextOffset",
-        "complete"
-      ],
       "properties": {
-        "documentId": {
-          "$ref": "#/$defs/text"
-        },
-        "sha256": {
-          "$ref": "#/$defs/inputHash"
-        },
-        "path": {
-          "$ref": "#/$defs/text"
-        },
-        "sizeBytes": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "lineCount": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "contentOffset": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "content": {
+        "proposalId": {
           "type": "string",
-          "minLength": 1
+          "description": "Proposal selected from the frozen presentation.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "contentLength": {
-          "type": "integer",
-          "minimum": 1
+        "proposalSha256": {
+          "type": "string",
+          "description": "SHA-256 digest of the proposal plus its resolved authorization paths.",
+          "pattern": "^[A-F0-9]{64}$"
         },
-        "nextOffset": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "minimum": 1
+        "targetRepository": {
+          "type": "string",
+          "description": "Authorized repository selected for this edit.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "complete": {
-          "type": "boolean"
-        }
-      }
-    },
-    "sharedReadPackedPage": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "documents",
-        "nextDocumentId",
-        "nextOffset",
-        "complete"
-      ],
-      "properties": {
-        "documents": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "documentId",
-              "sha256",
-              "path",
-              "sizeBytes",
-              "lineCount",
-              "contentOffset",
-              "content",
-              "contentLength",
-              "complete"
-            ],
-            "properties": {
-              "documentId": {
-                "$ref": "#/$defs/text"
-              },
-              "sha256": {
-                "$ref": "#/$defs/inputHash"
-              },
-              "path": {
-                "$ref": "#/$defs/text"
-              },
-              "sizeBytes": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "lineCount": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "contentOffset": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "content": {
-                "type": "string",
-                "minLength": 1
-              },
-              "contentLength": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "complete": {
-                "type": "boolean"
-              }
-            }
-          }
+        "targetFilePath": {
+          "type": "string",
+          "description": "Absolute destination selected for this edit.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "nextDocumentId": {
-          "type": [
-            "string",
-            "null"
-          ]
+        "approvedEdit": {
+          "type": "string",
+          "description": "Exact edit authorized for application.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "nextOffset": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "minimum": 0
+        "userAdjusted": {
+          "type": "boolean",
+          "description": "Whether the user changed any substantive presented value."
         },
-        "documentManifest": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "documentId",
-              "path",
-              "sizeBytes",
-              "lineCount",
-              "sha256"
-            ],
-            "properties": {
-              "documentId": {
-                "$ref": "#/$defs/text"
-              },
-              "path": {
-                "$ref": "#/$defs/text"
-              },
-              "sizeBytes": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "lineCount": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "sha256": {
-                "$ref": "#/$defs/inputHash"
-              }
-            }
-          }
-        },
-        "fileStatus": {
-          "oneOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "progressPath",
-                "progressExists"
-              ],
-              "properties": {
-                "progressPath": {
-                  "$ref": "#/$defs/text"
-                },
-                "progressExists": {
-                  "type": "boolean"
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "outputPath",
-                "outputExists",
-                "outputValidJson"
-              ],
-              "properties": {
-                "outputPath": {
-                  "$ref": "#/$defs/text"
-                },
-                "outputExists": {
-                  "type": "boolean"
-                },
-                "outputValidJson": {
-                  "type": "boolean"
-                }
-              }
-            }
-          ]
-        },
-        "complete": {
-          "type": "boolean"
-        }
-      }
-    },
-    "queryOptions": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "query",
-        "field",
-        "files",
-        "scope",
-        "kind",
-        "resolution",
-        "threadId",
-        "commentId",
-        "authorship",
-        "indexOnly",
-        "text",
-        "pageSize"
-      ],
-      "properties": {
-        "query": {
-          "enum": [
-            "metadata",
-            "threads",
-            "comments",
-            "search",
-            "changes"
-          ]
-        },
-        "field": {
-          "type": "string"
-        },
-        "files": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "scope": {
-          "enum": [
-            "all",
-            "files",
-            "global"
-          ]
-        },
-        "kind": {
-          "type": "string"
-        },
-        "resolution": {
-          "type": "string"
-        },
-        "threadId": {
-          "type": "string"
-        },
-        "commentId": {
-          "type": "string"
-        },
-        "authorship": {
-          "type": "string"
-        },
-        "indexOnly": {
-          "type": "boolean"
-        },
-        "text": {
-          "type": "string"
-        },
-        "pageSize": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 50
-        }
-      }
-    },
-    "queryPage": {
-      "$comment": "Saved item shapes and content are validated by exact comparison with the canonical query projection before replay or continuation.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "query",
-        "snapshotId",
-        "totalCount",
-        "items",
-        "nextCursor",
-        "complete"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 1
-        },
-        "query": {
-          "$ref": "#/$defs/text"
-        },
-        "snapshotId": {
-          "$ref": "#/$defs/inputHash"
-        },
-        "totalCount": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "items": {
-          "type": "array",
-          "maxItems": 50,
-          "items": {
-            "type": "object"
-          }
-        },
-        "nextCursor": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "complete": {
-          "type": "boolean"
-        }
-      }
-    },
-    "queryRequest": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "path",
-        "comparePath",
-        "snapshotId",
-        "baselineId",
-        "options",
-        "requestId",
-        "diagnosticsPath",
-        "lastPage",
-        "lastPageCursor"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 1
-        },
-        "path": {
-          "$ref": "#/$defs/text"
-        },
-        "comparePath": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "snapshotId": {
-          "$ref": "#/$defs/inputHash"
-        },
-        "baselineId": {
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/$defs/inputHash"
-            }
-          ]
-        },
-        "options": {
-          "$ref": "#/$defs/queryOptions"
-        },
-        "requestId": {
-          "$ref": "#/$defs/inputHash"
-        },
-        "diagnosticsPath": {
-          "$ref": "#/$defs/text"
-        },
-        "lastPage": {
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/$defs/queryPage"
-            }
-          ]
-        },
-        "lastPageCursor": {
+        "userAdjustmentSummary": {
           "type": [
             "string",
             "null"
           ],
-          "pattern": "^([A-F0-9]{64}:[0-9]+:[0-9]+)?$"
+          "description": "Required explanation for a user-adjusted value."
         }
       },
+      "required": [
+        "proposalId",
+        "proposalSha256",
+        "targetRepository",
+        "targetFilePath",
+        "approvedEdit",
+        "userAdjusted"
+      ],
+      "description": "Binds one approved edit to its original proposal and any user adjustment.",
       "allOf": [
         {
           "if": {
             "properties": {
-              "lastPage": {
-                "type": "null"
+              "userAdjusted": {
+                "const": true
               }
-            }
+            },
+            "required": [
+              "userAdjusted"
+            ]
           },
           "then": {
             "properties": {
-              "lastPageCursor": {
-                "type": "null"
+              "userAdjustmentSummary": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
               }
-            }
-          },
-          "else": {
+            },
+            "required": [
+              "userAdjustmentSummary"
+            ]
+          }
+        },
+        {
+          "if": {
             "properties": {
-              "lastPageCursor": {
-                "type": "string"
+              "userAdjusted": {
+                "const": false
+              }
+            },
+            "required": [
+              "userAdjusted"
+            ]
+          },
+          "then": {
+            "properties": {
+              "userAdjustmentSummary": {
+                "type": "null"
               }
             }
           }
         }
       ]
     },
-    "text": {
-      "type": "string",
-      "pattern": "\\S"
-    },
-    "id": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9_-]+$"
-    },
-    "inventoryEntry": {
+    "approvedLearningPlan": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "path",
-        "sizeBytes",
-        "change"
-      ],
-      "properties": {
-        "path": {
-          "$ref": "#/$defs/text"
-        },
-        "sizeBytes": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "change": {
-          "enum": [
-            "new",
-            "modified",
-            "deleted"
-          ]
-        }
-      }
-    },
-    "inventory": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "$ref": "#/$defs/inventoryEntry"
-      }
-    },
-    "fileGroup": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "groupId",
-        "files"
-      ],
-      "properties": {
-        "groupId": {
-          "$ref": "#/$defs/id"
-        },
-        "files": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/inventoryEntry"
-          }
-        }
-      }
-    },
-    "fileGroups": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "$ref": "#/$defs/fileGroup"
-      }
-    },
-    "span": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "root",
-        "path",
-        "startLine",
-        "endLine"
-      ],
-      "properties": {
-        "root": {
-          "enum": [
-            "instruction-set-source",
-            "instruction-set-raw"
-          ]
-        },
-        "path": {
-          "$ref": "#/$defs/text"
-        },
-        "startLine": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "endLine": {
-          "type": "integer",
-          "minimum": 1
-        }
-      }
-    },
-    "cluster": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "findingIds"
-      ],
-      "properties": {
-        "findingIds": {
-          "type": "array",
-          "minItems": 2,
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        }
-      }
-    },
-    "findingIndexEntry": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "reviewerId",
-        "focusArea",
-        "title",
-        "description",
-        "recommendedAction",
-        "anchorPath",
-        "impactedPaths"
-      ],
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/text"
-        },
-        "reviewerId": {
-          "$ref": "#/$defs/id"
-        },
-        "focusArea": {
-          "$ref": "#/$defs/text"
-        },
-        "title": {
-          "$ref": "#/$defs/text"
-        },
-        "description": {
-          "$ref": "#/$defs/text"
-        },
-        "recommendedAction": {
-          "$ref": "#/$defs/text"
-        },
-        "anchorPath": {
-          "$ref": "#/$defs/text"
-        },
-        "impactedPaths": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "followUpThreadId": {
-          "$ref": "#/$defs/text"
-        }
-      }
-    },
-    "findingIndex": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "findings"
-      ],
       "properties": {
         "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Version of the approval plan contract.",
           "const": 1
         },
-        "findings": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/findingIndexEntry"
-          }
-        }
-      }
-    },
-    "merge": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "clusterIndices",
-        "sourceFindingIds",
-        "findingPath"
-      ],
-      "properties": {
-        "clusterIndices": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-          }
+        "proposalsPath": {
+          "type": "string",
+          "description": "Absolute path of the presented proposal document.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "sourceFindingIds": {
-          "type": "array",
-          "minItems": 2,
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
+        "proposalsSha256": {
+          "type": "string",
+          "description": "SHA-256 digest of the exact proposal document bytes.",
+          "pattern": "^[A-F0-9]{64}$"
         },
-        "findingPath": {
-          "$ref": "#/$defs/text"
-        }
-      }
-    },
-    "mergeClusterOutcomeFile": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "merges"
-      ],
-      "properties": {
-        "merges": {
+        "approved": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/merge"
-          }
+            "$ref": "#/$defs/ApprovedLearningChange"
+          },
+          "description": "Explicitly approved learning changes."
         }
-      }
+      },
+      "required": [
+        "schemaVersion",
+        "proposalsPath",
+        "proposalsSha256",
+        "approved"
+      ],
+      "description": "Binds user-approved edits to the exact coordinator-presented proposal bytes.",
+      "title": "ApprovedLearningPlan"
     },
-    "update": {
+    "AuditFeedbackEntry": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "findingId",
-        "findingPath"
-      ],
       "properties": {
+        "responseId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
         "findingId": {
-          "$ref": "#/$defs/text"
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "findingPath": {
-          "$ref": "#/$defs/text"
-        }
-      }
-    },
-    "removal": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "findingId",
-        "reason"
-      ],
-      "properties": {
-        "findingId": {
-          "$ref": "#/$defs/text"
-        },
-        "reason": {
-          "$ref": "#/$defs/text"
-        }
-      }
-    },
-    "decision": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "findingId",
-        "decision"
-      ],
-      "properties": {
-        "findingId": {
-          "$ref": "#/$defs/text"
-        },
-        "decision": {
-          "enum": [
-            "approved",
-            "rejected",
-            "dropped",
-            "auto-approved",
-            "needs-audit"
-          ]
-        },
-        "reason": {
-          "type": "string"
-        },
-        "feedback": {
-          "type": "string"
-        }
-      }
-    },
-    "mergeCandidates": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "clusters"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 1
-        },
-        "clusters": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/cluster"
-          }
-        }
-      }
-    },
-    "mergePlan": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "merges"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 3
-        },
-        "merges": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/merge"
-          }
-        }
-      }
-    },
-    "updates": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "updates"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 1
-        },
-        "updates": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/update"
-          }
-        }
-      }
-    },
-    "removals": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "removals"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 1
-        },
-        "removals": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/removal"
-          }
-        }
-      }
-    },
-    "decisions": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "decisions"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 1
-        },
-        "decisions": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/decision"
-          }
-        }
-      }
-    },
-    "shardDecisionsInput": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "decisions"
-      ],
-      "properties": {
-        "decisions": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "findingId",
-              "decision",
-              "reason"
-            ],
-            "properties": {
-              "findingId": {
-                "$ref": "#/$defs/text"
-              },
-              "decision": {
-                "enum": [
-                  "auto-approved",
-                  "needs-audit"
-                ]
-              },
-              "reason": {
-                "$ref": "#/$defs/text"
-              }
-            }
-          }
-        }
-      }
-    },
-    "classificationFileInput": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "path",
-        "sha256"
-      ],
-      "properties": {
-        "path": {
-          "$ref": "#/$defs/text"
-        },
-        "sha256": {
-          "$ref": "#/$defs/inputHash"
-        }
-      }
-    },
-    "classificationSourceBinding": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "sourceRoot",
-        "sourceGeneration",
-        "pinnedCommit"
-      ],
-      "properties": {
-        "kind": {
-          "enum": [
-            "pinnedCommit",
-            "workingTreeSnapshot",
-            "directorySnapshot"
-          ]
-        },
-        "sourceRoot": {
-          "$ref": "#/$defs/text"
-        },
-        "sourceGeneration": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "pinnedCommit": {
-          "type": [
-            "string",
-            "null"
-          ],
+        "text": {
+          "type": "string",
+          "minLength": 1,
           "pattern": "\\S"
         }
-      }
+      },
+      "required": [
+        "responseId",
+        "findingId",
+        "text"
+      ],
+      "description": "Defines one immutable user-feedback response."
+    },
+    "auditFeedback": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "feedback": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AuditFeedbackEntry"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "feedback"
+      ],
+      "description": "Defines the append-only audit-feedback journal.",
+      "title": "AuditFeedback"
     },
     "classificationActivePass": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Closed active-pass schema version.",
+          "const": 3
+        },
+        "passNumber": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1,
+          "description": "Numeric component used to reserve the next interrupted-safe directory."
+        },
+        "passId": {
+          "type": "string",
+          "description": "Human-readable pass identifier.",
+          "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "manifestPath": {
+          "type": "string",
+          "description": "Canonical manifest location for the active pass."
+        },
+        "manifestSha256": {
+          "type": "string",
+          "description": "Digest of the complete manifest bytes.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "decisionsPath": {
+          "type": "string",
+          "description": "Canonical journal location selected by the pass."
+        }
+      },
       "required": [
         "schemaVersion",
         "passNumber",
@@ -1689,32 +1962,61 @@
         "manifestSha256",
         "decisionsPath"
       ],
-      "properties": {
-        "schemaVersion": {
-          "const": 2
-        },
-        "passNumber": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "passId": {
-          "type": "string",
-          "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
-        },
-        "manifestPath": {
-          "$ref": "#/$defs/text"
-        },
-        "manifestSha256": {
-          "$ref": "#/$defs/inputHash"
-        },
-        "decisionsPath": {
-          "$ref": "#/$defs/text"
-        }
-      }
+      "description": "Publishes the currently authorized classification pass.",
+      "title": "ClassificationActivePass"
     },
     "classificationShard": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "shardId": {
+          "type": "string",
+          "description": "Stable identifier within the pass.",
+          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "findingIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Findings assigned to this shard.",
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "byteSize": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "description": "Pretty-printed payload size in bytes."
+        },
+        "maxLineBytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "description": "Longest pretty-printed line in bytes."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "Digest of the exact payload bytes.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "oversizedSingleton": {
+          "type": "boolean",
+          "description": "Whether one over-budget finding had to be emitted alone."
+        },
+        "shardInputPath": {
+          "type": "string",
+          "description": "Immutable shard input path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "outputDirectory": {
+          "type": "string",
+          "description": "Private per-shard output directory owned by competing retry attempts.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
       "required": [
         "shardId",
         "findingIds",
@@ -1725,44 +2027,331 @@
         "shardInputPath",
         "outputDirectory"
       ],
+      "description": "Describes one prepared classification work item.",
+      "title": "ClassificationShard"
+    },
+    "classificationShardInput": {
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current shard-input schema.",
+          "const": 1
+        },
         "shardId": {
           "type": "string",
+          "description": "Stable identity shared by the assignment and prepared shard.",
           "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
         },
         "findingIds": {
           "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/text"
-          }
+            "type": "string"
+          },
+          "description": "Finding identities in the same order as `findings`.",
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "findings": {
+          "type": "array",
+          "items": true,
+          "description": "Complete consolidated finding objects assigned to this shard.",
+          "minItems": 1
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "shardId",
+        "findingIds",
+        "findings"
+      ],
+      "description": "Carries one bounded set of complete findings to a classification worker.",
+      "title": "ClassificationShardInput"
+    },
+    "ClassificationSourceBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SourceCheckoutKind",
+          "description": "Checkout kind that produced the immutable source."
+        },
+        "sourceRoot": {
+          "type": "string",
+          "description": "Canonical source directory authorized for review reads.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceGeneration": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1,
+          "description": "Source authority generation retained through preparation."
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Exact commit retained by a pinned source.",
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "kind",
+        "sourceRoot",
+        "sourceGeneration",
+        "pinnedCommit"
+      ],
+      "description": "Binds a classification pass to the active review source generation."
+    },
+    "SourceCheckoutKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "pinnedCommit",
+          "description": "One exact commit materialized or reused as a detached checkout."
+        },
+        {
+          "type": "string",
+          "const": "workingTreeSnapshot",
+          "description": "An externally captured working tree and optional captured diff."
+        },
+        {
+          "type": "string",
+          "const": "directorySnapshot",
+          "description": "An externally captured directory with no Git identity."
+        }
+      ],
+      "description": "Selects how the review coordinator acquired its immutable source root."
+    },
+    "ClassificationInputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/InputDigest",
+          "description": "Consolidated finding artifact."
+        },
+        "reviewWorkManifest": {
+          "$ref": "#/$defs/InputDigest",
+          "description": "Immutable Phase 2 review-work manifest."
+        },
+        "historicalScope": {
+          "$ref": "#/$defs/InputDigest",
+          "description": "Historical scope selected by the Phase 2 review-work manifest."
+        },
+        "scope": {
+          "$ref": "#/$defs/InputDigest",
+          "description": "Active Phase 5 scope snapshot."
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputDigest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional pull-request capture."
+        },
+        "focusAreas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InputDigest"
+          },
+          "description": "Deduplicated focus-area snapshots in manifest order."
+        }
+      },
+      "required": [
+        "artifact",
+        "reviewWorkManifest",
+        "historicalScope",
+        "scope",
+        "focusAreas",
+        "context"
+      ],
+      "description": "Records all immutable review inputs consumed by classification."
+    },
+    "InputDigest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Canonical input path retained for commit-time verification.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "description": "SHA-256 digest of the exact bytes parsed during preparation.",
+          "pattern": "^[A-F0-9]{64}$"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "description": "Binds one immutable input to its exact bytes."
+    },
+    "ClassificationShard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "shardId": {
+          "type": "string",
+          "description": "Stable identifier within the pass.",
+          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "findingIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Findings assigned to this shard.",
+          "minItems": 1,
+          "uniqueItems": true
         },
         "byteSize": {
           "type": "integer",
-          "minimum": 1
+          "format": "uint",
+          "minimum": 1,
+          "description": "Pretty-printed payload size in bytes."
         },
         "maxLineBytes": {
           "type": "integer",
-          "minimum": 1
+          "format": "uint",
+          "minimum": 1,
+          "description": "Longest pretty-printed line in bytes."
         },
         "sha256": {
-          "$ref": "#/$defs/inputHash"
+          "type": "string",
+          "description": "Digest of the exact payload bytes.",
+          "pattern": "^[A-F0-9]{64}$"
         },
         "oversizedSingleton": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Whether one over-budget finding had to be emitted alone."
         },
         "shardInputPath": {
-          "$ref": "#/$defs/text"
+          "type": "string",
+          "description": "Immutable shard input path.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "outputDirectory": {
-          "$ref": "#/$defs/text"
+          "type": "string",
+          "description": "Private per-shard output directory owned by competing retry attempts.",
+          "minLength": 1,
+          "pattern": "\\S"
         }
-      }
+      },
+      "required": [
+        "shardId",
+        "findingIds",
+        "byteSize",
+        "maxLineBytes",
+        "sha256",
+        "oversizedSingleton",
+        "shardInputPath",
+        "outputDirectory"
+      ],
+      "description": "Describes one prepared classification work item."
     },
     "classificationShardManifest": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Closed manifest schema version.",
+          "const": 3
+        },
+        "passId": {
+          "type": "string",
+          "description": "Fresh pass reserved by preparation.",
+          "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "activePassPath": {
+          "type": "string",
+          "description": "Active-pass record that retires this pass when replaced."
+        },
+        "decisionsPath": {
+          "type": "string",
+          "description": "Decision journal selected for this pass."
+        },
+        "sessionState": {
+          "type": "string",
+          "description": "Canonical session directory that owns the active source authority."
+        },
+        "source": {
+          "$ref": "#/$defs/ClassificationSourceBinding",
+          "description": "Verified source authority retained by this pass."
+        },
+        "inputs": {
+          "$ref": "#/$defs/ClassificationInputs",
+          "description": "Immutable inputs and their exact-byte digests."
+        },
+        "upstreamArtifactDigest": {
+          "type": "string",
+          "description": "Digest of the sealed upstream findings artifact consumed by the pass.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "usedFocusAreaPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Unique reviewed focus-area paths in manifest order."
+        },
+        "maxItems": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "description": "Item-count limit applied during preparation."
+        },
+        "maxBytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "description": "Serialized-byte target applied during preparation."
+        },
+        "isComplete": {
+          "type": "boolean",
+          "description": "Whether no findings remain eligible for policy classification."
+        },
+        "remainingCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Count of findings that still require policy classification."
+        },
+        "auditFindingIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Findings that still require policy classification or manual audit."
+        },
+        "shards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClassificationShard"
+          },
+          "description": "Prepared work items."
+        },
+        "passCommitPath": {
+          "type": "string",
+          "description": "Write-once aggregate commit path for this pass."
+        }
+      },
       "required": [
         "schemaVersion",
         "passId",
@@ -1771,6 +2360,7 @@
         "sessionState",
         "source",
         "inputs",
+        "upstreamArtifactDigest",
         "usedFocusAreaPaths",
         "maxItems",
         "maxBytes",
@@ -1778,202 +2368,771 @@
         "remainingCount",
         "auditFindingIds",
         "shards",
-        "upstreamArtifactDigest",
         "passCommitPath"
       ],
-      "properties": {
-        "schemaVersion": {
-          "const": 3
-        },
-        "passId": {
-          "type": "string",
-          "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
-        },
-        "activePassPath": {
-          "$ref": "#/$defs/text"
-        },
-        "decisionsPath": {
-          "$ref": "#/$defs/text"
-        },
-        "sessionState": {
-          "$ref": "#/$defs/text"
-        },
-        "source": {
-          "$ref": "#/$defs/classificationSourceBinding"
-        },
-        "inputs": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "artifact",
-            "reviewWorkManifest",
-            "historicalScope",
-            "scope",
-            "context",
-            "focusAreas"
-          ],
-          "properties": {
-            "artifact": {
-              "$ref": "#/$defs/classificationFileInput"
-            },
-            "reviewWorkManifest": {
-              "$ref": "#/$defs/classificationFileInput"
-            },
-            "historicalScope": {
-              "$ref": "#/$defs/classificationFileInput"
-            },
-            "scope": {
-              "$ref": "#/$defs/classificationFileInput"
-            },
-            "context": {
-              "oneOf": [
-                {
-                  "type": "null"
-                },
-                {
-                  "$ref": "#/$defs/classificationFileInput"
-                }
-              ]
-            },
-            "focusAreas": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/classificationFileInput"
-              }
-            }
-          }
-        },
-        "usedFocusAreaPaths": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "maxItems": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "maxBytes": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "isComplete": {
-          "type": "boolean"
-        },
-        "remainingCount": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "auditFindingIds": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "shards": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/classificationShard"
-          }
-        },
-        "upstreamArtifactDigest": {
-          "$ref": "#/$defs/inputHash"
-        },
-        "passCommitPath": {
-          "$ref": "#/$defs/text"
-        }
-      }
+      "description": "Binds a pass to every input, partition, and destination used by its workers.",
+      "title": "ClassificationShardManifest"
     },
-    "classificationShardInput": {
+    "classificationSourceBinding": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SourceCheckoutKind",
+          "description": "Checkout kind that produced the immutable source."
+        },
+        "sourceRoot": {
+          "type": "string",
+          "description": "Canonical source directory authorized for review reads.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceGeneration": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1,
+          "description": "Source authority generation retained through preparation."
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Exact commit retained by a pinned source.",
+          "pattern": "\\S"
+        }
+      },
       "required": [
-        "schemaVersion",
-        "shardId",
-        "findingIds",
-        "findings"
+        "kind",
+        "sourceRoot",
+        "sourceGeneration",
+        "pinnedCommit"
       ],
+      "description": "Binds a classification pass to the active review source generation.",
+      "title": "ClassificationSourceBinding"
+    },
+    "Decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "description": "Identifier being decided.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "decision": {
+          "$ref": "#/$defs/DecisionValue",
+          "description": "Decision in the workflow vocabulary."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional explanation."
+        },
+        "feedback": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional user feedback."
+        }
+      },
+      "required": [
+        "findingId",
+        "decision"
+      ],
+      "description": "One audit decision."
+    },
+    "DecisionValue": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "approved",
+          "description": "Approved by the user."
+        },
+        {
+          "type": "string",
+          "const": "rejected",
+          "description": "Rejected by the user."
+        },
+        {
+          "type": "string",
+          "const": "dropped",
+          "description": "Dropped from consideration."
+        },
+        {
+          "type": "string",
+          "const": "auto-approved",
+          "description": "Approved under the automatic policy."
+        },
+        {
+          "type": "string",
+          "const": "needs-audit",
+          "description": "Requires user audit."
+        }
+      ],
+      "description": "Audit decision vocabulary."
+    },
+    "decisions": {
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
           "const": 1
         },
-        "shardId": {
-          "type": "string",
-          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
-        },
-        "findingIds": {
+        "decisions": {
           "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/text"
+            "$ref": "#/$defs/Decision"
           }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "decisions"
+      ],
+      "description": "Defines a complete audit-decision plan.",
+      "title": "Decisions"
+    },
+    "FileGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "description": "Stable sequential identifier."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InventoryEntry"
+          },
+          "description": "Exact one-to-one inventory members."
+        }
+      },
+      "required": [
+        "groupId",
+        "files"
+      ],
+      "description": "Assigns one deterministic review work group."
+    },
+    "InventoryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Canonical absolute path or deleted path beneath the source root."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Exact endpoint blob or file size."
+        },
+        "change": {
+          "$ref": "#/$defs/FileChangeKind",
+          "description": "Endpoint change represented by this inventory item."
+        }
+      },
+      "required": [
+        "path",
+        "sizeBytes",
+        "change"
+      ],
+      "description": "Describes one exact path and its size at the review endpoint."
+    },
+    "FileChangeKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "new",
+          "description": "The path exists only at the new endpoint."
+        },
+        {
+          "type": "string",
+          "const": "modified",
+          "description": "The path exists at the new endpoint with changed content."
+        },
+        {
+          "type": "string",
+          "const": "deleted",
+          "description": "The path exists only at the old endpoint."
+        }
+      ],
+      "description": "Identifies how one inventory entry changed."
+    },
+    "fileGroups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FileGroup"
+      },
+      "minItems": 1,
+      "description": "Defines the nonempty grouped-inventory document.",
+      "title": "FileGroupRecords"
+    },
+    "FilterDecisionItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "focusAreaId": {
+          "type": "string",
+          "description": "Focus area receiving the worker decision.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "relevant": {
+          "type": "boolean",
+          "description": "Whether changed files fall within the focus area's applicability."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Evidence-backed reason for the applicability decision.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "focusAreaId",
+        "relevant",
+        "reason"
+      ],
+      "description": "Describes one nonblank worker-authored focus-area applicability decision."
+    },
+    "filterDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current filter-decision schema.",
+          "const": 3
+        },
+        "groupId": {
+          "type": "string",
+          "description": "Group whose files the worker examined.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "inspectedFileContents": {
+          "type": "boolean",
+          "description": "Whether the worker inspected the complete bound file contents."
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterDecisionItem"
+          },
+          "description": "One decision for every focus area in the filter manifest.",
+          "minItems": 1
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "groupId",
+        "inspectedFileContents",
+        "decisions"
+      ],
+      "description": "Carries one worker's complete filter decisions for an assigned file group.",
+      "title": "FilterDecision"
+    },
+    "findingArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current reviewer-finding schema.",
+          "const": 4
+        },
+        "kind": {
+          "type": "string",
+          "description": "Fixed stage discriminator.",
+          "const": "reviewer"
+        },
+        "reviewerId": {
+          "type": "string",
+          "description": "Stable reviewer identity.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "focusArea": {
+          "type": "string",
+          "description": "Human-readable focus-area identity.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "findings": {
           "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object"
-          }
-        }
-      }
-    },
-    "feedback": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "responseId",
-        "findingId",
-        "text"
-      ],
-      "properties": {
-        "responseId": {
-          "$ref": "#/$defs/id"
+          "items": true,
+          "description": "Complete authored reviewer findings."
         },
-        "findingId": {
-          "$ref": "#/$defs/text"
-        },
-        "text": {
-          "$ref": "#/$defs/text"
+        "removed": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": true,
+          "description": "Findings removed from a prior aggregate, when applicable."
         }
-      }
-    },
-    "auditFeedback": {
-      "type": "object",
-      "additionalProperties": false,
+      },
       "required": [
         "schemaVersion",
-        "feedback"
+        "kind",
+        "reviewerId",
+        "focusArea",
+        "findings"
       ],
+      "description": "Carries the final reviewer artifact used by adjudication and consolidation.",
+      "title": "ReviewerFindingArtifact"
+    },
+    "FindingIndexEntry": {
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "schemaVersion": {
-          "const": 1
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "feedback": {
+        "reviewerId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "focusArea": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "recommendedAction": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "anchorPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "impactedPaths": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/feedback"
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "followUpThreadId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "id",
+        "reviewerId",
+        "focusArea",
+        "title",
+        "description",
+        "recommendedAction",
+        "anchorPath",
+        "impactedPaths"
+      ],
+      "description": "Defines one reviewer finding projection in the compact index."
+    },
+    "findingIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FindingIndexEntry"
           }
         }
+      },
+      "required": [
+        "schemaVersion",
+        "findings"
+      ],
+      "description": "Defines the compact native finding index consumed by candidate preparation.",
+      "title": "FindingIndex"
+    },
+    "FocusAreaGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Stable focus-area identifier used in the rendered filename."
+        },
+        "title": {
+          "type": "string",
+          "description": "User-visible title."
+        },
+        "sectionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Indexed sections included in this area."
+        },
+        "sectionOverrides": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SectionOverride"
+          },
+          "description": "Section-specific scope refinements.",
+          "default": []
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "sectionIds"
+      ],
+      "description": "One LLM-authored focus area."
+    },
+    "SectionOverride": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sectionId": {
+          "type": "string",
+          "description": "Indexed section to refine."
+        },
+        "alternativeChain": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Complete normative link chain selecting one inherited alternative."
+        },
+        "necessaryPathScope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NecessaryPathScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional path scope for the selected alternative."
+        },
+        "uncertainties": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Applicability ambiguities that prevent conservative exclusion.",
+          "default": []
+        }
+      },
+      "required": [
+        "sectionId"
+      ],
+      "description": "One section-scoped applicability refinement.",
+      "dependentRequired": {
+        "necessaryPathScope": [
+          "alternativeChain"
+        ]
       }
+    },
+    "NecessaryPathScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "type": "string",
+          "description": "Repository-relative base of the included patterns."
+        },
+        "include": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Supported repository-relative glob patterns."
+        }
+      },
+      "required": [
+        "base",
+        "include"
+      ],
+      "description": "A complete path-scope selector for conservative applicability filtering."
+    },
+    "focusAreaGroups": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Version of the grouping record.",
+          "const": 1
+        },
+        "normativeLinks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Candidate link IDs that carry normative requirements."
+        },
+        "unresolvedNormativeImports": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Prose-only or missing normative dependencies."
+        },
+        "focusAreas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FocusAreaGroup"
+          },
+          "description": "Complete focus-area grouping."
+        },
+        "excludedSectionIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Direct or normatively reachable operational sections omitted from review."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "normativeLinks",
+        "unresolvedNormativeImports",
+        "focusAreas",
+        "excludedSectionIds"
+      ],
+      "description": "The sole LLM output accepted by `PublishFocusAreas`.",
+      "title": "FocusAreaGroups"
+    },
+    "inventory": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/InventoryEntry"
+      },
+      "minItems": 1,
+      "description": "Defines the nonempty inventory document consumed by review preparation.",
+      "title": "InventoryRecords"
+    },
+    "LearningProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "description": "Stable proposal identity, unique within one proposal document.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "targetRepository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Authorized repository when known before user approval.",
+          "pattern": "\\S"
+        },
+        "targetFilePath": {
+          "type": "string",
+          "description": "Absolute destination path for the proposed edit.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceKind": {
+          "$ref": "#/$defs/LearningSourceKind",
+          "description": "Authority source that authorizes this target."
+        },
+        "causalRationale": {
+          "type": "string",
+          "description": "Evidence connecting the review outcome to the proposed edit.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "minimalEdit": {
+          "type": "string",
+          "description": "Minimal edit presented to the approval authority.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "proposalId",
+        "targetFilePath",
+        "sourceKind",
+        "causalRationale",
+        "minimalEdit",
+        "targetRepository"
+      ],
+      "description": "Describes one minimal learning edit for coordinator presentation."
+    },
+    "LearningSourceKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "reviewedRepo",
+          "description": "The repository whose review produced the learning."
+        },
+        {
+          "type": "string",
+          "const": "userInstructions",
+          "description": "User-owned instruction roots."
+        },
+        {
+          "type": "string",
+          "const": "authorizedRepoInstructions",
+          "description": "Repository instructions from the persisted repository root."
+        },
+        {
+          "type": "string",
+          "const": "skill",
+          "description": "A source-controlled skill repository."
+        }
+      ],
+      "description": "Identifies the authority that owns one learning target."
+    },
+    "learningProposals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Version of the proposal contract.",
+          "const": 1
+        },
+        "sessionState": {
+          "type": "string",
+          "description": "Absolute session-state directory that owns the proposal.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceSnapshotPath": {
+          "type": "string",
+          "description": "Exact source snapshot record used to derive the proposal.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "snapshotIdentity": {
+          "type": "string",
+          "description": "Frozen identity from the source snapshot record.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "reviewedRepositoryPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Reviewed repository path when review-repository learning is possible.",
+          "pattern": "\\S"
+        },
+        "skillRepositoryPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Skill repository path when skill-owned learning is possible.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "default": null
+        },
+        "proposals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LearningProposal"
+          },
+          "description": "Proposals presented to the approval authority."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "sessionState",
+        "sourceSnapshotPath",
+        "snapshotIdentity",
+        "proposals",
+        "reviewedRepositoryPath"
+      ],
+      "description": "Carries coordinator-presented learning proposals with frozen snapshot identity.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "proposals": {
+                "contains": {
+                  "properties": {
+                    "sourceKind": {
+                      "const": "skill"
+                    }
+                  },
+                  "required": [
+                    "sourceKind"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "skillRepositoryPath"
+            ]
+          }
+        }
+      ],
+      "title": "LearningProposals"
     },
     "mergeApproval": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "pullRequestUrl",
-        "approveMerge",
-        "approvedSourceCommit"
-      ],
       "properties": {
         "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
           "const": 1
         },
         "pullRequestUrl": {
-          "$ref": "#/$defs/text"
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
         },
         "approveMerge": {
           "type": "boolean"
@@ -1982,87 +3141,454 @@
           "type": "string",
           "pattern": "^[0-9a-fA-F]{40,64}$"
         }
-      }
+      },
+      "required": [
+        "schemaVersion",
+        "pullRequestUrl",
+        "approveMerge",
+        "approvedSourceCommit"
+      ],
+      "description": "Defines the source-bound pull-request merge approval.",
+      "title": "MergeApproval"
     },
-    "assessment": {
+    "Cluster": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "groupId",
-        "path",
-        "disposition",
-        "scope",
-        "reason"
-      ],
       "properties": {
-        "groupId": {
-          "$ref": "#/$defs/id"
-        },
-        "path": {
-          "$ref": "#/$defs/text"
-        },
-        "disposition": {
-          "enum": [
-            "reviewed",
-            "excluded"
-          ]
-        },
-        "scope": {
-          "type": "string"
-        },
-        "reason": {
-          "type": "string"
+        "findingIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Identifiers considered together.",
+          "minItems": 1,
+          "uniqueItems": true
         }
       },
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "disposition": {
-                "const": "excluded"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "scope": {
-                "$ref": "#/$defs/text"
-              },
-              "reason": {
-                "$ref": "#/$defs/text"
-              }
-            }
-          }
-        }
-      ]
+      "required": [
+        "findingIds"
+      ],
+      "description": "A candidate group whose members may overlap other candidate groups."
     },
-    "filterFocusArea": {
+    "mergeCandidates": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "clusters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Cluster"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "clusters"
+      ],
+      "description": "Defines a complete merge-candidate plan.",
+      "title": "MergeCandidates"
+    },
+    "MergeDraft": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clusterIndices": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "description": "Candidate clusters covered by this merge.",
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "sourceFindingIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Identifiers replaced by the merged finding.",
+          "minItems": 2,
+          "uniqueItems": true
+        },
+        "findingPath": {
+          "type": "string",
+          "description": "Path to authored finding content.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "clusterIndices",
+        "sourceFindingIds",
+        "findingPath"
+      ],
+      "description": "Carries the agent-owned fields for a merge decision."
+    },
+    "mergeClusterOutcomeFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "merges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MergeDraft"
+          },
+          "description": "Positive merges found in the assigned component unit."
+        }
+      },
+      "required": [
+        "merges"
+      ],
+      "description": "Carries one agent-authored merge adjudication without deterministic bindings.",
+      "title": "MergeClusterOutcomeFile"
+    },
+    "Merge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clusterIndices": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "description": "Candidate clusters covered by this merge.",
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "sourceFindingIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Identifiers replaced by the merged finding.",
+          "minItems": 2,
+          "uniqueItems": true
+        },
+        "findingPath": {
+          "type": "string",
+          "description": "Path to authored finding content.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "clusterIndices",
+        "sourceFindingIds",
+        "findingPath"
+      ],
+      "description": "Supplies the candidates and authored content for a positive merge."
+    },
+    "mergePlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 3
+        },
+        "merges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Merge"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "merges"
+      ],
+      "description": "Defines a complete native merge plan.",
+      "title": "MergePlan"
+    },
+    "Removal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "description": "Identifier to remove.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "reason": {
+          "type": "string",
+          "description": "Explanation retained in the artifact.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "findingId",
+        "reason"
+      ],
+      "description": "One finding to remove."
+    },
+    "removals": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "removals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Removal"
+          }
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "removals"
+      ],
+      "description": "Defines a complete finding-removal plan.",
+      "title": "Removals"
+    },
+    "ReviewAssignmentDispatch": {
+      "type": "string",
+      "enum": [
+        "review",
+        "excluded"
+      ],
+      "description": "Selects whether a review assignment has in-scope work."
+    },
+    "reviewAssignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reviewerId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "focusAreaId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "focusArea": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "shardIndex": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "shardCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "assignedGroupIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "artifactPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "inputPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "outputDirectory": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "dispatch": {
+          "$ref": "#/$defs/ReviewAssignmentDispatch"
+        }
+      },
+      "required": [
+        "reviewerId",
+        "focusAreaId",
+        "focusArea",
+        "shardIndex",
+        "shardCount",
+        "assignedGroupIds",
+        "inputPath",
+        "outputDirectory",
+        "dispatch"
+      ],
+      "description": "Defines one reviewer shard retained in the review-work manifest.",
+      "title": "ReviewAssignment"
+    },
+    "FilterPreparation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sessionState": {
+          "type": "string",
+          "description": "Canonical session directory that owns preparation.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "identity": {
+          "type": "string",
+          "description": "Frozen preparation identity.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "sessionState",
+        "identity"
+      ],
+      "description": "Binds optional preparation identity to the filter manifest."
+    },
+    "FilterFocusArea": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "focusAreaId": {
+          "type": "string",
+          "description": "Stable focus-area identity.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "title": {
+          "type": "string",
+          "description": "User-visible title.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "fileName": {
+          "type": "string",
+          "description": "Immutable focus-area filename.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "focusAreaPath": {
+          "type": "string",
+          "description": "Absolute immutable focus-area path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "applicability": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ApplicabilityAlternative"
+          },
+          "description": "Applicability selectors copied from the prepared focus-area catalog."
+        }
+      },
       "required": [
         "focusAreaId",
         "title",
         "fileName",
-        "focusAreaPath"
+        "focusAreaPath",
+        "applicability"
       ],
-      "properties": {
-        "focusAreaId": {
-          "$ref": "#/$defs/id"
-        },
-        "title": {
-          "$ref": "#/$defs/text"
-        },
-        "fileName": {
-          "$ref": "#/$defs/text"
-        },
-        "focusAreaPath": {
-          "$ref": "#/$defs/text"
-        }
-      }
+      "description": "Describes one focus area copied into a filter manifest."
     },
-    "filterGroup": {
+    "ApplicabilityAlternative": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "sectionId": {
+          "type": "string",
+          "description": "Section carrying this applicability context."
+        },
+        "alternativeChain": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Normative link chain; the direct context uses an empty chain."
+        },
+        "necessaryPathScope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NecessaryPathScope"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Effective path scope when determinable."
+        },
+        "uncertainties": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Ambiguities that make this alternative conservatively applicable.",
+          "default": []
+        }
+      },
+      "required": [
+        "sectionId",
+        "alternativeChain"
+      ],
+      "description": "One complete inherited scope alternative for path filtering."
+    },
+    "FilterGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "description": "Stable group identity.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "fileCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1,
+          "description": "Number of inventory entries mirrored by `files`."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InventoryEntry"
+          },
+          "description": "Inventory entries owned by the group.",
+          "minItems": 1
+        },
+        "inputPath": {
+          "type": "string",
+          "description": "Absolute private worker input path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "outputDirectory": {
+          "type": "string",
+          "description": "Absolute private worker output directory.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
       "required": [
         "groupId",
         "fileCount",
@@ -2070,37 +3596,147 @@
         "inputPath",
         "outputDirectory"
       ],
-      "properties": {
-        "groupId": {
-          "$ref": "#/$defs/id"
-        },
-        "fileCount": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "files": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/inventoryEntry"
-          }
-        },
-        "inputPath": {
-          "$ref": "#/$defs/text"
-        },
-        "outputDirectory": {
-          "$ref": "#/$defs/text"
-        }
-      }
+      "description": "Describes one filter work group."
     },
     "reviewFilter": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current filter-manifest schema.",
+          "const": 3
+        },
+        "repositoryRoot": {
+          "type": "string",
+          "description": "Canonical repository root selected for review.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceRoot": {
+          "type": "string",
+          "description": "Canonical immutable source root.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Pinned commit, when the source mode has one."
+        },
+        "sourceGeneration": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1,
+          "description": "Monotonic source generation."
+        },
+        "upstreamArtifactDigest": {
+          "type": "string",
+          "description": "Digest of the upstream rendered catalog.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "scopePath": {
+          "type": "string",
+          "description": "Absolute operational scope path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "overviewPath": {
+          "type": "string",
+          "description": "Absolute overview path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "includePreExisting": {
+          "type": "boolean",
+          "description": "Whether pre-existing findings are authorized."
+        },
+        "repositoryInstructions": {
+          "type": "boolean",
+          "description": "Whether repository instructions are authorized."
+        },
+        "inventoryPath": {
+          "type": "string",
+          "description": "Absolute inventory path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "fileGroupsPath": {
+          "type": "string",
+          "description": "Absolute grouped-inventory path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "focusAreaDirectory": {
+          "type": "string",
+          "description": "Absolute directory containing immutable focus-area files.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "catalogPath": {
+          "type": "string",
+          "description": "Absolute rendered focus-area catalog path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "inputsDirectory": {
+          "type": "string",
+          "description": "Absolute worker input directory.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "outputsDirectory": {
+          "type": "string",
+          "description": "Absolute worker output directory.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sealedDecisionsPath": {
+          "type": "string",
+          "description": "Absolute write-once sealed decision path.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "historicalPullRequest": {
+          "description": "Optional provider capture identity."
+        },
+        "preparation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FilterPreparation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional operation-lock preparation identity."
+        },
+        "focusAreas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterFocusArea"
+          },
+          "description": "Complete focus-area inventory.",
+          "minItems": 1
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterGroup"
+          },
+          "description": "Complete file-group inventory.",
+          "minItems": 1
+        }
+      },
       "required": [
         "schemaVersion",
         "repositoryRoot",
         "sourceRoot",
-        "pinnedCommit",
         "sourceGeneration",
         "upstreamArtifactDigest",
         "scopePath",
@@ -2115,444 +3751,242 @@
         "outputsDirectory",
         "sealedDecisionsPath",
         "focusAreas",
-        "groups"
+        "groups",
+        "pinnedCommit"
       ],
+      "description": "Describes every input and destination in an active filter phase.",
+      "title": "ReviewFilterManifest"
+    },
+    "SourceCheckoutState": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "preparing",
+          "description": "Initial source materialization has been durably announced."
+        },
+        {
+          "type": "string",
+          "const": "ready",
+          "description": "The source passed all required verification."
+        },
+        {
+          "type": "string",
+          "const": "refreshing",
+          "description": "A source refresh has been durably announced."
+        },
+        {
+          "type": "string",
+          "const": "cleaning",
+          "description": "Managed source cleanup has been durably announced."
+        },
+        {
+          "type": "string",
+          "const": "cleaned",
+          "description": "The source can no longer authorize review reads."
+        }
+      ],
+      "description": "Records the durable lifecycle of a coordinator-owned source root."
+    },
+    "reviewSource": {
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "schemaVersion": {
-          "const": 3
-        },
-        "repositoryRoot": {
-          "$ref": "#/$defs/text"
-        },
-        "sourceGeneration": {
           "type": "integer",
-          "minimum": 1
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Schema version; callers reject every version except the current value.",
+          "const": 2
         },
-        "scopePath": {
-          "$ref": "#/$defs/text"
-        },
-        "overviewPath": {
-          "$ref": "#/$defs/text"
-        },
-        "includePreExisting": {
-          "type": "boolean"
-        },
-        "repositoryInstructions": {
-          "type": "boolean"
-        },
-        "inventoryPath": {
-          "$ref": "#/$defs/text"
-        },
-        "fileGroupsPath": {
-          "$ref": "#/$defs/text"
-        },
-        "focusAreaDirectory": {
-          "$ref": "#/$defs/text"
-        },
-        "catalogPath": {
-          "$ref": "#/$defs/text"
-        },
-        "sealedDecisionsPath": {
-          "$ref": "#/$defs/text"
-        },
-        "historicalPullRequest": {
-          "$ref": "#/$defs/pullRequestIdentity"
-        },
-        "preparation": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "sessionState",
-            "identity"
-          ],
-          "properties": {
-            "sessionState": {
-              "$ref": "#/$defs/text"
-            },
-            "identity": {
-              "$ref": "#/$defs/text"
-            }
-          }
-        },
-        "focusAreas": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/filterFocusArea"
-          }
-        },
-        "groups": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/filterGroup"
-          }
+        "kind": {
+          "$ref": "#/$defs/SourceCheckoutKind",
+          "description": "Acquisition mode that determines which Git and filesystem checks apply."
         },
         "sourceRoot": {
-          "$ref": "#/$defs/text"
+          "type": "string",
+          "description": "Canonical absolute directory supplied to every source consumer."
         },
-        "upstreamArtifactDigest": {
-          "$ref": "#/$defs/text"
-        },
-        "inputsDirectory": {
-          "$ref": "#/$defs/text"
-        },
-        "outputsDirectory": {
-          "$ref": "#/$defs/text"
+        "originRepositoryRoot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Canonical repository origin required by Git-backed source modes."
         },
         "pinnedCommit": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "Current immutable commit for a pinned source."
+        },
+        "pendingCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Commit announced by an interrupted refresh before its effects complete."
+        },
+        "headCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Working-tree snapshot's captured HEAD identity."
+        },
+        "diffCapturePath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Canonical externally captured diff for a working-tree snapshot."
+        },
+        "managedWorktree": {
+          "type": "boolean",
+          "description": "Whether cleanup owns the source root as a Git worktree."
+        },
+        "worktreeId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Stable external managed-worktree identifier."
+        },
+        "worktreeRoot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Canonical root containing the managed worktree and owner marker."
+        },
+        "ownerSessionState": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Canonical session directory that owns the managed worktree."
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Source revision ordinal; refreshes increment it after verification."
+        },
+        "state": {
+          "$ref": "#/$defs/SourceCheckoutState",
+          "description": "Durable lifecycle stage."
+        },
+        "cleanedUp": {
+          "type": "boolean",
+          "description": "Whether cleanup has permanently retired this record for the session."
         }
-      }
-    },
-    "filterGroupQueue": {
-      "type": "object",
-      "additionalProperties": false,
+      },
       "required": [
         "schemaVersion",
         "kind",
-        "items",
-        "claimed"
+        "sourceRoot",
+        "managedWorktree",
+        "generation",
+        "state",
+        "cleanedUp"
       ],
-      "properties": {
-        "schemaVersion": {
-          "const": 2
-        },
-        "kind": {
-          "const": "filterGroups"
-        },
-        "items": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "groupId",
-              "fileCount",
-              "decisionPath"
-            ],
-            "properties": {
-              "groupId": {
-                "$ref": "#/$defs/id"
-              },
-              "fileCount": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "decisionPath": {
-                "$ref": "#/$defs/text"
-              }
-            }
-          }
-        },
-        "claimed": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "groupId",
-              "decisionPath",
-              "attemptName",
-              "attemptDirectory",
-              "assignmentPath",
-              "claimedAtUtc"
-            ],
-            "properties": {
-              "groupId": {
-                "$ref": "#/$defs/id"
-              },
-              "decisionPath": {
-                "$ref": "#/$defs/text"
-              },
-              "attemptName": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "pattern": "^\\S+$"
-              },
-              "attemptDirectory": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "assignmentPath": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "claimedAtUtc": {
-                "$ref": "#/$defs/text"
-              }
-            },
-            "allOf": [
-              {
-                "oneOf": [
-                  {
-                    "properties": {
-                      "attemptName": {
-                        "type": "null"
-                      },
-                      "attemptDirectory": {
-                        "type": "null"
-                      },
-                      "assignmentPath": {
-                        "type": "null"
-                      }
-                    }
-                  },
-                  {
-                    "properties": {
-                      "attemptName": {
-                        "$ref": "#/$defs/text"
-                      },
-                      "attemptDirectory": {
-                        "$ref": "#/$defs/text"
-                      },
-                      "assignmentPath": {
-                        "$ref": "#/$defs/text"
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        }
-      }
+      "description": "Complete schema-v2 authority record for review source selection.",
+      "title": "ReviewSourceRecord"
     },
-    "filterDecisionItem": {
+    "CatalogPullRequestIdentity": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "focusAreaId",
-        "relevant",
-        "reason"
-      ],
       "properties": {
-        "focusAreaId": {
-          "$ref": "#/$defs/id"
+        "provider": {
+          "type": "string"
         },
-        "relevant": {
-          "type": "boolean"
-        },
-        "reason": {
-          "$ref": "#/$defs/text"
-        }
-      }
-    },
-    "filterDecision": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "groupId",
-        "inspectedFileContents",
-        "decisions"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 2
-        },
-        "groupId": {
-          "$ref": "#/$defs/id"
-        },
-        "inspectedFileContents": {
-          "type": "boolean"
-        },
-        "decisions": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/filterDecisionItem"
-          }
-        }
-      }
-    },
-    "sealedFilterDecisions": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "focusAreas",
-        "groups"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 2
-        },
-        "focusAreas": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "focusAreaId",
-              "fileName"
-            ],
-            "properties": {
-              "focusAreaId": {
-                "$ref": "#/$defs/id"
-              },
-              "fileName": {
-                "$ref": "#/$defs/text"
-              }
-            }
-          }
-        },
-        "groups": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "groupId",
-              "files",
-              "inspectedFileContents",
-              "decisions"
-            ],
-            "properties": {
-              "groupId": {
-                "$ref": "#/$defs/id"
-              },
-              "files": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                  "$ref": "#/$defs/inventoryEntry"
-                }
-              },
-              "inspectedFileContents": {
-                "type": "boolean"
-              },
-              "decisions": {
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                  "$ref": "#/$defs/filterDecisionItem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "coverageMeasurement": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "mode",
-        "processLaunches",
-        "persistenceProcessLaunches",
-        "elapsedMilliseconds"
-      ],
-      "properties": {
-        "schemaVersion": {
-          "const": 2
-        },
-        "mode": {
-          "enum": [
-            "PerFile",
-            "Batch"
+        "origin": {
+          "type": [
+            "string",
+            "null"
           ]
         },
-        "processLaunches": {
-          "type": "integer",
-          "minimum": 0
+        "repository": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2
         },
-        "persistenceProcessLaunches": {
+        "pullRequestId": {
           "type": "integer",
-          "minimum": 0
-        },
-        "elapsedMilliseconds": {
-          "type": "number",
-          "minimum": 0
+          "format": "uint64",
+          "minimum": 1
         }
-      }
+      },
+      "required": [
+        "provider",
+        "repository",
+        "pullRequestId"
+      ],
+      "description": "Keeps the provider identity used by filter and review manifests exact."
     },
-    "assessmentBatch": {
+    "ReviewAssignment": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "groupId",
-        "assessments",
-        "findingIds",
-        "pendingFindings"
-      ],
       "properties": {
-        "groupId": {
-          "$ref": "#/$defs/id"
-        },
-        "assessments": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/assessment"
-          }
-        },
-        "findingIds": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "pendingFindings": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        }
-      }
-    },
-    "batchReceipt": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "groupId",
-        "sha256",
-        "artifactPath",
-        "findingIds",
-        "writeupIds"
-      ],
-      "properties": {
-        "groupId": {
-          "$ref": "#/$defs/id"
-        },
-        "sha256": {
+        "reviewerId": {
           "type": "string",
-          "pattern": "^[0-9A-F]{64}$"
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "focusAreaId": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "focusArea": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "shardIndex": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "shardCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "assignedGroupIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "minItems": 1,
+          "uniqueItems": true
         },
         "artifactPath": {
-          "$ref": "#/$defs/text"
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "findingIds": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
+        "inputPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "writeupIds": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/id"
-          }
+        "outputDirectory": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "dispatch": {
+          "$ref": "#/$defs/ReviewAssignmentDispatch"
         }
-      }
-    },
-    "reviewAssignment": {
-      "type": "object",
-      "additionalProperties": false,
+      },
       "required": [
         "reviewerId",
         "focusAreaId",
@@ -2564,61 +3998,134 @@
         "outputDirectory",
         "dispatch"
       ],
-      "properties": {
-        "reviewerId": {
-          "$ref": "#/$defs/id"
-        },
-        "focusAreaId": {
-          "$ref": "#/$defs/id"
-        },
-        "focusArea": {
-          "$ref": "#/$defs/text"
-        },
-        "shardIndex": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "shardCount": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "assignedGroupIds": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/id"
-          }
-        },
-        "dispatch": {
-          "enum": [
-            "review",
-            "excluded"
-          ]
-        },
-        "artifactPath": {
-          "$ref": "#/$defs/text"
-        },
-        "inputPath": {
-          "$ref": "#/$defs/text"
-        },
-        "outputDirectory": {
-          "$ref": "#/$defs/text"
-        }
-      },
-      "dependentRequired": {
-        "artifactPath": [
-          "dispatch"
-        ]
-      }
+      "description": "Defines one reviewer shard retained in the review-work manifest."
     },
     "reviewWork": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 5
+        },
+        "repositoryRoot": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceRoot": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceGeneration": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upstreamArtifactDigest": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "inventoryPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "fileGroupsPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "filterManifestPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "filterDecisionsPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "scopePath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "overviewPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "includePreExisting": {
+          "type": "boolean"
+        },
+        "repositoryInstructions": {
+          "type": "boolean"
+        },
+        "historicalPullRequest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CatalogPullRequestIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReviewAssignment"
+          },
+          "minItems": 1
+        },
+        "reviewDetectionPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "writeupManifestPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "findingsIndexPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "inputsDirectory": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "outputsDirectory": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "writeupOutputsDirectory": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
       "required": [
         "schemaVersion",
         "repositoryRoot",
+        "sourceRoot",
         "sourceGeneration",
+        "upstreamArtifactDigest",
         "inventoryPath",
         "fileGroupsPath",
         "filterManifestPath",
@@ -2634,565 +4141,344 @@
         "inputsDirectory",
         "outputsDirectory",
         "writeupOutputsDirectory",
-        "sourceRoot",
-        "pinnedCommit",
-        "upstreamArtifactDigest"
+        "pinnedCommit"
       ],
-      "properties": {
-        "schemaVersion": {
-          "const": 5
-        },
-        "inventoryPath": {
-          "$ref": "#/$defs/text"
-        },
-        "fileGroupsPath": {
-          "$ref": "#/$defs/text"
-        },
-        "filterManifestPath": {
-          "$ref": "#/$defs/text"
-        },
-        "filterDecisionsPath": {
-          "$ref": "#/$defs/text"
-        },
-        "scopePath": {
-          "$ref": "#/$defs/text"
-        },
-        "overviewPath": {
-          "$ref": "#/$defs/text"
-        },
-        "includePreExisting": {
-          "type": "boolean"
-        },
-        "repositoryInstructions": {
-          "type": "boolean"
-        },
-        "historicalPullRequest": {
-          "$ref": "#/$defs/pullRequestIdentity"
-        },
-        "reviewers": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/reviewAssignment"
-          }
-        },
-        "repositoryRoot": {
-          "$ref": "#/$defs/text"
-        },
-        "sourceGeneration": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "reviewDetectionPath": {
-          "$ref": "#/$defs/text"
-        },
-        "writeupManifestPath": {
-          "$ref": "#/$defs/text"
-        },
-        "findingsIndexPath": {
-          "$ref": "#/$defs/text"
-        },
-        "inputsDirectory": {
-          "$ref": "#/$defs/text"
-        },
-        "outputsDirectory": {
-          "$ref": "#/$defs/text"
-        },
-        "writeupOutputsDirectory": {
-          "$ref": "#/$defs/text"
-        },
-        "sourceRoot": {
-          "$ref": "#/$defs/text"
-        },
-        "upstreamArtifactDigest": {
-          "$ref": "#/$defs/text"
-        },
-        "pinnedCommit": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      }
+      "description": "Defines the authority manifest for immutable Phase 2 review work.",
+      "title": "ReviewWork"
     },
-    "findingArtifact": {
+    "ReviewAssessment": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "kind",
-        "reviewerId",
-        "focusArea",
-        "findings"
-      ],
       "properties": {
-        "schemaVersion": {
-          "const": 4
+        "groupId": {
+          "type": "string",
+          "description": "Stable group identity.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "kind": {
-          "const": "reviewer"
+        "path": {
+          "type": "string",
+          "description": "Reviewer-authored artifact path or a stable excluded marker.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "reviewerId": {
-          "$ref": "#/$defs/id"
-        },
-        "focusArea": {
-          "$ref": "#/$defs/text"
-        },
-        "findings": {
-          "type": "array",
-          "items": {
-            "type": "object"
-          }
-        },
-        "removed": {
-          "type": "array",
-          "items": {
-            "type": "object"
-          }
-        }
-      }
-    },
-    "referrer": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "parentId",
-        "source",
-        "scope",
-        "declarations"
-      ],
-      "properties": {
-        "parentId": {
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/$defs/id"
-            }
-          ]
-        },
-        "source": {
-          "$ref": "#/$defs/span"
-        },
-        "counterpart": {
-          "$ref": "#/$defs/span"
+        "disposition": {
+          "$ref": "#/$defs/ReviewDisposition",
+          "description": "Reviewer disposition for the group."
         },
         "scope": {
-          "$ref": "#/$defs/text"
+          "type": "string",
+          "description": "Scope rationale, nonblank for excluded groups."
         },
-        "declarations": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/span"
-          }
+        "reason": {
+          "type": "string",
+          "description": "Disposition rationale, nonblank for excluded groups."
         }
       },
-      "$comment": "Direct provenance binds to immutable materialized instructions; nested provenance binds to the parent's frozen expanded output.",
+      "required": [
+        "groupId",
+        "path",
+        "disposition",
+        "scope",
+        "reason"
+      ],
+      "description": "Records one reviewer assessment for an assigned group.",
       "allOf": [
         {
           "if": {
             "properties": {
-              "parentId": {
-                "type": "null"
+              "disposition": {
+                "const": "excluded"
               }
             }
           },
           "then": {
             "properties": {
-              "source": {
-                "properties": {
-                  "root": {
-                    "const": "instruction-set-source"
-                  }
-                }
-              }
-            }
-          },
-          "else": {
-            "properties": {
-              "source": {
-                "properties": {
-                  "root": {
-                    "const": "instruction-set-raw"
-                  }
-                }
+              "scope": {
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "reason": {
+                "minLength": 1,
+                "pattern": "\\S"
               }
             }
           }
         }
       ]
     },
-    "referenceInput": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "uri",
-        "referrers"
-      ],
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/id"
-        },
-        "uri": {
-          "$ref": "#/$defs/text"
-        },
-        "referrers": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/referrer"
-          }
-        }
-      }
-    },
-    "referenceOutput": {
+    "ReviewDisposition": {
       "oneOf": [
         {
-          "$ref": "#/$defs/text"
+          "type": "string",
+          "const": "reviewed",
+          "description": "The worker reviewed every authorized focus-area pair."
         },
         {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "path",
-            "startLine",
-            "endLine"
-          ],
-          "properties": {
-            "path": {
-              "$ref": "#/$defs/text"
-            },
-            "startLine": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "endLine": {
-              "type": "integer",
-              "minimum": 1
-            }
-          }
+          "type": "string",
+          "const": "excluded",
+          "description": "The worker excluded the group from focused review."
         }
-      ]
+      ],
+      "description": "Identifies whether a worker reviewed or excluded one file group."
     },
-    "focusAreasContinuation": {
+    "reviewerAttempt": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "schemaVersion",
-        "preparationIdentity",
-        "generationId",
-        "preparationState",
-        "sourceSnapshotPath",
-        "continuationStage",
-        "validatedOutcome"
-      ],
       "properties": {
         "schemaVersion": {
-          "const": 2
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current reviewer-attempt schema.",
+          "const": 1
         },
-        "preparationIdentity": {
-          "$ref": "#/$defs/id"
-        },
-        "generationId": {
-          "$ref": "#/$defs/id"
-        },
-        "preparationState": {
+        "reviewerId": {
           "type": "string",
-          "minLength": 1
+          "description": "Stable reviewer identity.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "sourceSnapshotPath": {
-          "type": "string",
-          "minLength": 1
-        },
-        "continuationStage": {
-          "enum": [
-            "referenceExpansion",
-            "chapterCategorization",
-            "mapAssembly",
-            "scopeVerificationShard",
-            "scopeVerificationFinalizer",
-            "publication"
-          ]
-        },
-        "validatedOutcome": {
-          "oneOf": [
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "kind",
-                "path",
-                "sha256"
-              ],
-              "properties": {
-                "kind": {
-                  "const": "artifactPath"
-                },
-                "path": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "sha256": {
-                  "type": "string",
-                  "pattern": "^[0-9A-F]{64}$"
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "kind",
-                "stage",
-                "outcome",
-                "itemId"
-              ],
-              "properties": {
-                "kind": {
-                  "const": "statusSummary"
-                },
-                "stage": {
-                  "enum": [
-                    "referenceExpansion",
-                    "chapterCategorization",
-                    "mapAssembly",
-                    "scopeVerificationShard",
-                    "scopeVerificationFinalizer",
-                    "publication"
-                  ]
-                },
-                "outcome": {
-                  "enum": [
-                    "completed",
-                    "verifiedClean",
-                    "needsRepair",
-                    "emptyConfirmed"
-                  ]
-                },
-                "itemId": {
-                  "$ref": "#/$defs/id"
-                }
-              }
-            },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "kind",
-                "batchManifestPath",
-                "batchManifestSha256",
-                "generationId",
-                "stage",
-                "outcome",
-                "completedCount",
-                "needsRepairCount"
-              ],
-              "properties": {
-                "kind": {
-                  "const": "leafBatch"
-                },
-                "batchManifestPath": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "batchManifestSha256": {
-                  "type": "string",
-                  "pattern": "^[0-9a-fA-F]{64}$"
-                },
-                "generationId": {
-                  "$ref": "#/$defs/id"
-                },
-                "stage": {
-                  "enum": [
-                    "referenceExpansion",
-                    "chapterCategorization",
-                    "scopeVerificationShard",
-                    "scopeVerificationFinalizer"
-                  ]
-                },
-                "outcome": {
-                  "enum": [
-                    "completed",
-                    "verifiedClean",
-                    "needsRepair",
-                    "emptyConfirmed"
-                  ]
-                },
-                "completedCount": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "needsRepairCount": {
-                  "type": "integer",
-                  "minimum": 0
-                }
-              }
-            }
-          ]
-        }
-      }
-    },
-    "referenceResult": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "referenceId",
-        "outputs",
-        "error"
-      ],
-      "properties": {
-        "referenceId": {
-          "$ref": "#/$defs/id"
-        },
-        "outputs": {
+        "excludedFiles": {
           "type": "array",
-          "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/referenceOutput"
-          }
+            "type": "string"
+          },
+          "description": "Excluded file paths retained for complete coverage."
         },
-        "error": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      }
-    },
-    "reference": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "id",
-        "uri",
-        "referrers",
-        "state",
-        "outputs",
-        "error"
-      ],
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/id"
-        },
-        "uri": {
-          "$ref": "#/$defs/text"
-        },
-        "referrers": {
+        "assessments": {
           "type": "array",
-          "minItems": 1,
           "items": {
-            "$ref": "#/$defs/referrer"
-          }
-        },
-        "state": {
-          "enum": [
-            "Pending",
-            "Complete",
-            "Failed"
-          ]
-        },
-        "outputs": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/referenceOutput"
-          }
-        },
-        "error": {
-          "type": [
-            "string",
-            "null"
-          ]
+            "$ref": "#/$defs/ReviewAssessment"
+          },
+          "description": "Assessment for every assigned group."
         }
       },
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "state": {
-                "const": "Pending"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "outputs": {
-                "maxItems": 0
-              },
-              "error": {
-                "type": "null"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "state": {
-                "const": "Complete"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "outputs": {
-                "minItems": 1
-              },
-              "error": {
-                "type": "null"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "state": {
-                "const": "Failed"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "outputs": {
-                "maxItems": 0
-              },
-              "error": {
-                "$ref": "#/$defs/text"
-              }
-            }
-          }
-        }
-      ]
-    },
-    "expansion": {
-      "type": "object",
-      "additionalProperties": false,
       "required": [
         "schemaVersion",
-        "state",
-        "references"
+        "reviewerId",
+        "excludedFiles",
+        "assessments"
       ],
+      "description": "Carries one reviewer's complete Phase 2B attempt.",
+      "title": "ReviewerAttempt"
+    },
+    "SealedFilterFocusArea": {
+      "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "schemaVersion": {
-          "const": 2
+        "focusAreaId": {
+          "type": "string",
+          "description": "Stable focus-area identity.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "state": {
-          "enum": [
-            "Unknown",
-            "Complete",
-            "Degraded"
-          ]
+        "fileName": {
+          "type": "string",
+          "description": "Filename included in worker evidence.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "focusAreaId",
+        "fileName"
+      ],
+      "description": "Identifies one focus area in the sealed filter matrix."
+    },
+    "SealedFilterGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "description": "Stable group identity.",
+          "minLength": 1,
+          "pattern": "\\S"
         },
-        "references": {
+        "files": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/reference"
+            "$ref": "#/$defs/InventoryEntry"
+          },
+          "description": "Complete inventory examined by the worker.",
+          "minItems": 1
+        },
+        "inspectedFileContents": {
+          "type": "boolean",
+          "description": "Whether complete file contents were inspected."
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterDecisionItem"
+          },
+          "description": "One applicability decision for every focus area.",
+          "minItems": 1
+        }
+      },
+      "required": [
+        "groupId",
+        "files",
+        "inspectedFileContents",
+        "decisions"
+      ],
+      "description": "Records one complete group decision in the sealed filter matrix."
+    },
+    "sealedFilterDecisions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current sealed-filter schema.",
+          "const": 3
+        },
+        "focusAreas": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SealedFilterFocusArea"
+          },
+          "description": "Focus areas represented in matrix columns.",
+          "minItems": 1
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SealedFilterGroup"
+          },
+          "description": "File groups represented in matrix rows.",
+          "minItems": 1
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "focusAreas",
+        "groups"
+      ],
+      "description": "Carries the write-once applicability matrix produced by filter completion.",
+      "title": "SealedFilterDecisions"
+    },
+    "ShardDecisionInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "description": "Finding selected by the immutable shard assignment.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "decision": {
+          "$ref": "#/$defs/DecisionValue",
+          "description": "Policy verdict for the selected finding.",
+          "enum": [
+            "auto-approved",
+            "needs-audit"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "description": "Free-form rationale for the policy verdict.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "findingId",
+        "decision",
+        "reason"
+      ],
+      "description": "One policy classification decision supplied by an agent."
+    },
+    "shardDecisionsInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ShardDecisionInput"
+          },
+          "description": "Decisions produced for the assigned classification shard."
+        }
+      },
+      "required": [
+        "decisions"
+      ],
+      "description": "Agent-authored classification decisions before native journal stamping.",
+      "title": "ShardDecisionsInput"
+    },
+    "Update": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "findingId": {
+          "type": "string",
+          "description": "Identifier to replace.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "findingPath": {
+          "type": "string",
+          "description": "Path to authored finding content.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "findingId",
+        "findingPath"
+      ],
+      "description": "One replacement finding."
+    },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "const": 1
+        },
+        "updates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Update"
           }
         }
-      }
+      },
+      "required": [
+        "schemaVersion",
+        "updates"
+      ],
+      "description": "Defines a complete finding-replacement plan.",
+      "title": "Updates"
+    },
+    "writeupAttempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Current writeup-attempt schema.",
+          "const": 1
+        },
+        "finding": {
+          "description": "Complete authored reviewer finding."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "finding"
+      ],
+      "description": "Carries one Phase 2C writeup attempt.",
+      "title": "WriteupAttempt"
     }
   }
 }

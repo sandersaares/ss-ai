@@ -1,99 +1,696 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "const": 16
+    },
+    "auditId": {
+      "type": "string"
+    },
+    "snapshotSha256": {
+      "type": "string"
+    },
+    "contentSha256": {
+      "type": "string"
+    },
+    "indexSha256": {
+      "type": "string"
+    },
+    "toolVersion": {
+      "type": "string"
+    },
+    "rubricVersion": {
+      "type": "string"
+    },
+    "contractProfileSha256": {
+      "type": "string"
+    },
+    "contractProfile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContractProfile"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Exposes the complete authority policy used to judge the exported sites."
+    },
+    "assertions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BatchAssertion"
+      }
+    },
+    "completed": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "remaining": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    }
+  },
   "required": [
     "schemaVersion",
     "auditId",
     "snapshotSha256",
-    "repositoryRevision",
-    "candidateCount",
-    "offset",
-    "pageCount",
-    "remaining",
-    "nextOffset",
-    "nextAction",
-    "finalResponseAllowed",
-    "directive",
-    "candidates"
+    "contentSha256",
+    "indexSha256",
+    "toolVersion",
+    "rubricVersion",
+    "contractProfileSha256",
+    "assertions",
+    "completed",
+    "remaining"
   ],
-  "properties": {
-    "schemaVersion": { "const": 2 },
-    "auditId": { "type": "string", "minLength": 1 },
-    "snapshotSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-    "repositoryRevision": { "type": "string", "minLength": 1 },
-    "candidateCount": { "type": "integer", "minimum": 0 },
-    "offset": { "type": "integer", "minimum": 0 },
-    "pageCount": { "type": "integer", "minimum": 0 },
-    "remaining": { "type": "integer", "minimum": 0 },
-    "nextOffset": {
-      "oneOf": [
-        { "type": "integer", "minimum": 1 },
-        { "type": "null" }
-      ]
+  "description": "Holds one bounded group of assertions exported for agent judgment.",
+  "title": "Batch",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ContractProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Identifies the profile record grammar independently from the audit schema.",
+          "const": 3
+        },
+        "name": {
+          "type": "string",
+          "description": "Names the policy so comparison receipts remain interpretable."
+        },
+        "interface": {
+          "type": "string",
+          "description": "Identifies the product-facing interface governed by the profile."
+        },
+        "audience": {
+          "type": "string",
+          "description": "Identifies the users to whom the interface promises behavior."
+        },
+        "entryPoints": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lists supported public invocation or construction surfaces."
+        },
+        "internalSurfaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lists explicitly internal surfaces that must not create public promises."
+        },
+        "subjectScopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContractSubjectScope"
+          },
+          "description": "Defines the governed project or package subjects and their hierarchy."
+        },
+        "authorities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContractAuthority"
+          },
+          "description": "Resolves indexed source provenance to admitted or contextual authority."
+        },
+        "cliHelp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CliHelpEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Supplies snapshot-bound CLI help evidence without executing audited code."
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Retains unresolved source-policy questions for reviewer follow-up."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "name",
+        "interface",
+        "audience",
+        "entryPoints",
+        "internalSurfaces",
+        "subjectScopes",
+        "authorities",
+        "unresolved"
+      ],
+      "description": "Establishes one interface's audience and admissible promise sources."
     },
-    "nextAction": {
-      "enum": ["review-candidates", "next-batch", "report"]
+    "ContractSubjectScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifies the subject in classifications and authority bindings."
+        },
+        "pathPrefix": {
+          "type": "string",
+          "description": "Governs this repository-relative root and its descendants."
+        }
+      },
+      "required": [
+        "id",
+        "pathPrefix"
+      ],
+      "description": "Defines one governed subject independently from the path of its evidence."
     },
-    "finalResponseAllowed": { "const": false },
-    "directive": { "type": "string", "minLength": 1 },
-    "candidates": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "assertionId",
-          "path",
-          "line",
-          "endLine",
-          "expression",
-          "fileSha256",
-          "scannerKind",
-          "testTraitCallback",
-          "suggestedDisposition"
-        ],
-        "properties": {
-          "assertionId": { "type": "string", "pattern": "^A[0-9]{6}$" },
-          "path": { "type": "string", "minLength": 1 },
-          "line": { "type": "integer", "minimum": 1 },
-          "endLine": { "type": "integer", "minimum": 1 },
-          "expression": { "type": "string", "minLength": 1 },
-          "fileSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "scannerKind": { "type": "string", "minLength": 1 },
-          "testTraitCallback": { "type": "boolean" },
-          "suggestedDisposition": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["candidateRole", "candidateDisposition", "reason"],
+    "ContractAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Binds citations to one stable authority rule."
+        },
+        "pathPrefix": {
+          "type": "string",
+          "description": "Matches repository-relative evidence paths; longer prefixes take priority."
+        },
+        "interface": {
+          "type": "string",
+          "description": "Names the public interface to which this authority applies."
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Separates public behavior from implementation and CLI help evidence."
+        },
+        "documentationScope": {
+          "$ref": "#/$defs/DocumentationScope",
+          "description": "Identifies whether the documentation serves external or internal consumers."
+        },
+        "subjectScopeIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Binds this evidence authority to the subjects that it can govern."
+        },
+        "sourceRoles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Restricts the rule to structural source roles, or all roles when empty."
+        },
+        "admissible": {
+          "type": "boolean",
+          "description": "Distinguishes promise support from non-authoritative context."
+        },
+        "authority": {
+          "type": "string",
+          "description": "Explains the rule's role in the selected public-interface policy."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Defines the behavioral scope in which the source is applicable."
+        }
+      },
+      "required": [
+        "id",
+        "pathPrefix",
+        "interface",
+        "purpose",
+        "documentationScope",
+        "subjectScopeIds",
+        "sourceRoles",
+        "admissible",
+        "authority",
+        "scope"
+      ],
+      "description": "Names one admitted or rejected evidence source for a contract profile."
+    },
+    "DocumentationScope": {
+      "type": "string",
+      "enum": [
+        "external",
+        "internal"
+      ],
+      "description": "Distinguishes evidence intended for consumers from internal-maintainer evidence."
+    },
+    "CliHelpEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "evidencePath": {
+          "type": "string",
+          "description": "Names the indexed snapshot file containing the help text."
+        },
+        "command": {
+          "type": "string",
+          "description": "Records the exact command that produced the captured help."
+        },
+        "buildProvenance": {
+          "type": "string",
+          "description": "Records the build or declaration provenance that binds the help to source."
+        },
+        "capture": {
+          "type": "string",
+          "description": "Distinguishes executed snapshots from checked-in declarations."
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "States what runtime behavior this help evidence cannot establish."
+        }
+      },
+      "required": [
+        "evidencePath",
+        "command",
+        "buildProvenance",
+        "capture",
+        "limitations"
+      ],
+      "description": "Describes reviewed CLI help evidence captured outside the audited process."
+    },
+    "BatchAssertion": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "language",
+        "path",
+        "line",
+        "endLine",
+        "column",
+        "expression",
+        "fileSha256",
+        "ownerLine",
+        "ownerEndLine",
+        "callingTestIds",
+        "callerEvidence",
+        "unresolvedCallerCandidates",
+        "context",
+        "diagnostics",
+        "testPerspectiveHints",
+        "testPerspectiveHintsTruncated",
+        "precedingRejectionObservations"
+      ],
+      "description": "Adds local test and source context to an assertion selected for judgment.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "column": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "expression": {
+          "type": "string"
+        },
+        "fileSha256": {
+          "type": "string"
+        },
+        "ownerLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "ownerEndLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "containingTestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "helperName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "testTraitCallback": {
+          "type": "boolean",
+          "default": false
+        },
+        "callingTestIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lists test IDs accepted as effective native callers."
+        },
+        "callerEvidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CallerEvidence"
+          },
+          "description": "Retains syntax accepted as evidence for the effective native callers."
+        },
+        "unresolvedCallerCandidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CallerEvidence"
+          },
+          "description": "Retains ambiguous possible caller syntax for reviewer judgment."
+        },
+        "testName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "testPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "testLine": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        },
+        "context": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchContextEntry"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScanDiagnostic"
+          }
+        },
+        "candidateRole": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CandidateRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Prompts explicit eligibility review for ambiguous value and branch candidates."
+        },
+        "candidateDisposition": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Describes the batch hint without committing the semantic denominator decision."
+        },
+        "candidateWitness": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Names the deterministic evidence that leaves the candidate ambiguous."
+        },
+        "testPerspectiveHints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TestPerspectiveHint"
+          }
+        },
+        "testPerspectiveHintsTruncated": {
+          "type": "boolean"
+        },
+        "precedingRejectionObservations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PrecedingRejectionObservation"
+          },
+          "description": "Names preceding rejection extraction lines already established in this owner."
+        }
+      },
+      "unevaluatedProperties": false,
+      "allOf": [
+        {
+          "if": {
             "properties": {
-              "candidateRole": {
-                "enum": ["fixtureSetup", "faultInjection", "cleanup"]
-              },
-              "candidateDisposition": { "const": "excluded" },
-              "reason": { "type": "string", "minLength": 1 }
+              "testPerspectiveHintsTruncated": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "testPerspectiveHints": {
+                "maxItems": 0
+              }
             }
           }
         }
-      }
-    }
-  },
-  "if": {
-    "properties": {
-      "remaining": { "minimum": 1 }
+      ]
     },
-    "required": ["remaining"]
-  },
-  "then": {
-    "properties": {
-      "nextOffset": { "type": "integer", "minimum": 1 },
-      "nextAction": { "const": "review-candidates" }
-    }
-  },
-  "else": {
-    "properties": {
-      "nextOffset": { "type": "null" },
-      "nextAction": { "enum": ["next-batch", "report"] }
+    "CallerEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "testId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "column": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "expression": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "testId",
+        "path",
+        "line",
+        "endLine",
+        "column",
+        "expression"
+      ],
+      "description": "Records syntax supporting a possible caller relationship.\n\nThe containing field determines whether that relationship is accepted\nattribution or an unresolved candidate."
+    },
+    "BatchContextEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "language": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "sourceRole": {
+          "type": "string"
+        },
+        "excerpt": {
+          "type": "string"
+        },
+        "previewTruncated": {
+          "type": "boolean"
+        },
+        "repositoryRevision": {
+          "type": "string"
+        },
+        "fileSha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "endLine",
+        "language",
+        "kind",
+        "owner",
+        "sourceRole",
+        "excerpt",
+        "previewTruncated",
+        "repositoryRevision",
+        "fileSha256"
+      ],
+      "description": "Bounds exported context to presentation metadata while retaining its handle-capable identity."
+    },
+    "ScanDiagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "detail"
+      ],
+      "description": "Preserves unsupported syntax and completeness observations for the reviewer."
+    },
+    "CandidateRole": {
+      "type": "string",
+      "enum": [
+        "observation",
+        "fixtureSetup",
+        "faultInjection",
+        "cleanup",
+        "unresolved"
+      ],
+      "description": "Distinguishes a counted observation from candidate stimulus and setup sites."
+    },
+    "TestPerspectiveHint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "testId": {
+          "type": "string"
+        },
+        "subjectScopeId": {
+          "type": "string"
+        },
+        "perspective": {
+          "$ref": "#/$defs/TestPerspective"
+        },
+        "basis": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "testId",
+        "subjectScopeId",
+        "perspective",
+        "basis"
+      ],
+      "description": "States the conservative native perspective hint for one caller-subject pair."
+    },
+    "TestPerspective": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "external",
+        "unresolved"
+      ],
+      "description": "Identifies the relationship between a test caller and one governed subject."
+    },
+    "PrecedingRejectionObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "owner": {
+          "type": "string"
+        },
+        "excerpt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "endLine",
+        "owner",
+        "excerpt"
+      ],
+      "description": "Supplies one bounded prior rejection fact so later labels start after it."
     }
   }
 }
