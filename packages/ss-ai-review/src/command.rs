@@ -28,8 +28,8 @@ use crate::target::{Platform, Target, escape};
 use crate::transport::Transport;
 use crate::{Clock, Http, Process};
 use ss_ai_assessment::{
-    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis,
-    FocusAreaBatchVerdictInput, GroupedConclusions, Note, SourceSide,
+    BatchJudgmentRequest, BatchReadRequest, ContextRequest, FinalSynthesis, GroupedConclusions,
+    Note, SourceSide,
 };
 
 /// Named-input command hierarchy used by the installed skills.
@@ -1458,16 +1458,7 @@ fn work(
                 batch_id,
                 attempt_id,
                 assignment_digest,
-                verdict_path: verdict_path.clone(),
-                verdict: parse_json_path::<FocusAreaBatchVerdictInput>(&verdict_path).map_err(
-                    |error| {
-                        crate::error::caused_by(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Malformed focus-area batch verdict".to_owned(),
-                            error,
-                        )
-                    },
-                )?,
+                verdict_path,
             },
         ),
         Autoreapprove::Assessment {

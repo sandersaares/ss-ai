@@ -5516,6 +5516,77 @@ fn failed_focus_area_attempt_retries_with_monotonic_revision() {
 }
 
 #[test]
+fn malformed_focus_area_draft_retries_with_monotonic_revision() {
+    let repository = RecordedSources::get();
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("focus-batch-malformed-retry");
+    fs::create_dir_all(&root).unwrap();
+    let provider = repository.provider(false);
+    let focus_session = prepared_focus_areas(&root, &["alpha"]);
+    let (snapshot, _, _) = prepare_focus_sequence(&root, &provider, &focus_session);
+    let advance_args = [
+        "--skill-root".to_owned(),
+        root.to_str().unwrap().to_owned(),
+        "--executable".to_owned(),
+        root.join("ss-ai").to_str().unwrap().to_owned(),
+    ];
+    let first = work(
+        &root,
+        &provider,
+        "advance-focus-areas",
+        &snapshot,
+        &advance_args,
+    )
+    .unwrap();
+    let attempt = &first["batches"][0];
+    let malformed_draft = Path::new(attempt["draftVerdictPath"].as_str().unwrap());
+    let malformed_bytes = br#"{"verdicts":[{"focusAreaId":"alpha","disposition":"invalid""#;
+    fs::write(malformed_draft, malformed_bytes).unwrap();
+
+    let rejected = work(
+        &root,
+        &provider,
+        "record-focus-area-batch",
+        &snapshot,
+        &[
+            "--batch-id".to_owned(),
+            attempt["batchId"].as_str().unwrap().to_owned(),
+            "--attempt-id".to_owned(),
+            attempt["attemptId"].as_str().unwrap().to_owned(),
+            "--assignment-digest".to_owned(),
+            attempt["assignmentDigest"].as_str().unwrap().to_owned(),
+            "--verdict-path".to_owned(),
+            malformed_draft.to_str().unwrap().to_owned(),
+        ],
+    )
+    .unwrap_err();
+    assert_eq!(
+        ss_ai::classification(&rejected),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    // The malformed draft must be preserved untouched while the attempt is retired.
+    assert_eq!(fs::read(malformed_draft).unwrap(), malformed_bytes);
+
+    let second = work(
+        &root,
+        &provider,
+        "advance-focus-areas",
+        &snapshot,
+        &advance_args,
+    )
+    .unwrap();
+    assert_eq!(
+        second["activeAttempts"][0]["attemptId"],
+        "batch-001-attempt-002"
+    );
+    assert_eq!(second["batches"][0]["attemptId"], "batch-001-attempt-002");
+    assert_ne!(
+        attempt["draftVerdictPath"],
+        second["batches"][0]["draftVerdictPath"]
+    );
+}
+
+#[test]
 fn first_inspection_has_no_budget_and_bad_focus_preparation_does_not_start_one() {
     let repository = RecordedSources::get();
     let scope = TempDir::new().unwrap();

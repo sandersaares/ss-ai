@@ -1946,7 +1946,6 @@ pub(crate) enum WorkAction {
         attempt_id: String,
         assignment_digest: String,
         verdict_path: PathBuf,
-        verdict: FocusAreaBatchVerdictInput,
     },
     View {
         after: usize,
@@ -3204,7 +3203,13 @@ pub(crate) fn work(
             focus_areas::read_focus_area_batch(
                 batch, snapshot, &attempt.attempt_id, &attempt.assignment_digest, offset, limit.get(),
             )?
-        }        WorkAction::RecordFocusAreaBatch { batch_id, attempt_id, assignment_digest, verdict_path, verdict } => {
+        }
+        WorkAction::RecordFocusAreaBatch {
+            batch_id,
+            attempt_id,
+            assignment_digest,
+            verdict_path,
+        } => {
             if assessment.digest.is_some() {
                 return Ok(json!({
                     "status": "alreadyComplete",
@@ -3231,15 +3236,34 @@ pub(crate) fn work(
                 ));
             }
             focus_areas::verify_attempt_assignment(path, number.get(), snapshot, batch, &attempt)?;
-            let validated = match validate_assigned_focus_area_batch(
-                assessment,
-                batch,
-                &verdict,
-                &run.policy.content,
-                &discussion,
-            ) {
+            let raw_bytes = fs::read(&verdict_path).map_err(|error| {
+                crate::error::caused_by(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Malformed focus-area batch verdict".to_owned(),
+                    error,
+                )
+            })?;
+            let validated = match serde_json::from_slice::<FocusAreaBatchVerdictInput>(&raw_bytes)
+                .map_err(|error| {
+                    AppError::from(crate::error::caused_by(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Malformed focus-area batch verdict".to_owned(),
+                        error,
+                    ))
+                })
+                .and_then(|verdict| {
+                    validate_assigned_focus_area_batch(
+                        assessment,
+                        batch,
+                        &verdict,
+                        &run.policy.content,
+                        &discussion,
+                    )
+                }) {
                 Ok(validated) => validated,
                 Err(error) => {
+                    // Record a confirmed attempt failure so subsequent advancement allocates
+                    // a fresh immutable revision without overwriting the malformed or invalid draft.
                     let marker = FileTransaction::open(
                         &focus_areas::attempt_failure_path(&attempt),
                         clock,
