@@ -14,7 +14,6 @@ use ss_ai_runtime::{Clock, FileTransaction, NativeProcess, caused_by, fail, read
 use url::Url;
 
 use crate::audit::{classification_eligibility, read_journal};
-use crate::dispatch_ledger;
 use crate::findings::parse_artifact_bytes;
 use crate::review_work;
 use crate::source_checkout::{ReviewSourceRecord, SourceCheckoutKind, verify_source};
@@ -81,8 +80,8 @@ pub(crate) struct ClassificationShard {
     pub(crate) oversized_singleton: bool,
     /// Immutable shard input path.
     pub(crate) shard_input_path: String,
-    /// Single validated destination accepted from the worker.
-    pub(crate) staging_decision_path: String,
+    /// Private per-shard output directory owned by competing retry attempts.
+    pub(crate) output_directory: String,
 }
 
 /// Binds a pass to every input, partition, and destination used by its workers.
@@ -103,6 +102,8 @@ pub(crate) struct ClassificationShardManifest {
     pub(crate) source: ClassificationSourceBinding,
     /// Immutable inputs and their exact-byte digests.
     pub(crate) inputs: ClassificationInputs,
+    /// Digest of the sealed upstream findings artifact consumed by the pass.
+    pub(crate) upstream_artifact_digest: String,
     /// Unique reviewed focus-area paths in manifest order.
     pub(crate) used_focus_area_paths: Vec<String>,
     /// Item-count limit applied during preparation.
@@ -117,6 +118,8 @@ pub(crate) struct ClassificationShardManifest {
     pub(crate) audit_finding_ids: Vec<String>,
     /// Prepared work items.
     pub(crate) shards: Vec<ClassificationShard>,
+    /// Write-once aggregate commit path for this pass.
+    pub(crate) pass_commit_path: String,
 }
 
 /// Publishes the currently authorized classification pass.
@@ -270,23 +273,6 @@ pub fn prepare(
         .read_bytes()?
         .map(|bytes| parse_active_pass(&bytes))
         .transpose()?;
-    if let Some(previous) = &previous {
-        let previous_manifest = Path::new(&previous.manifest_path);
-        let ledger = dispatch_ledger::open_reconciled(
-            dispatch_ledger::DispatchPool::ClassificationShards,
-            previous_manifest,
-            &[],
-            clock,
-        )?;
-        if ledger.attempts.iter().any(|attempt| {
-            attempt.pass_id.as_deref() == Some(previous.pass_id.as_str())
-                && attempt.state.occupies_slot()
-        }) {
-            return Err(invalid(
-                "Cannot retire a classification pass with active or uncertain attempts",
-            ));
-        }
-    }
     let next_number = previous
         .as_ref()
         .map_or(1, |pass| pass.pass_number.saturating_add(1));
@@ -298,12 +284,20 @@ pub fn prepare(
         &inputs_to_check,
     )?;
     let pass_manifest_path = pass_directory.join("manifest.json");
-    let publication = (|| -> Result<Value, AppError> {
-        let staged_directory = pass_directory.join("staged");
-        fs::create_dir_all(&staged_directory).map_err(|error| {
+    (|| -> Result<Value, AppError> {
+        let inputs_directory = pass_directory.join("inputs");
+        let outputs_directory = pass_directory.join("outputs");
+        fs::create_dir_all(&inputs_directory).map_err(|error| {
             caused_by(
                 ss_ai_runtime::ErrorKind::Io,
-                "Cannot create classification staging directory",
+                "Cannot create classification inputs directory",
+                error,
+            )
+        })?;
+        fs::create_dir_all(&outputs_directory).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                "Cannot create classification outputs directory",
                 error,
             )
         })?;
@@ -311,8 +305,15 @@ pub fn prepare(
         let mut shards = Vec::with_capacity(partitions.len());
         for (index, partition) in partitions.into_iter().enumerate() {
             let shard_id = format!("shard-{:03}", index.saturating_add(1));
-            let shard_input = pass_directory.join(format!("{shard_id}.json"));
-            let staging_decision = staged_directory.join(format!("{shard_id}-decisions.json"));
+            let shard_input = inputs_directory.join(format!("{shard_id}.json"));
+            let output_directory = outputs_directory.join(&shard_id);
+            fs::create_dir_all(&output_directory).map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Cannot create classification shard output directory",
+                    error,
+                )
+            })?;
             let envelope = json!({
                 "schemaVersion": 1,
                 "shardId": shard_id,
@@ -331,7 +332,7 @@ pub fn prepare(
                 sha256: bytes_hash(&bytes),
                 oversized_singleton: partition.oversized_singleton,
                 shard_input_path: path_text(&shard_input)?.to_owned(),
-                staging_decision_path: path_text(&staging_decision)?.to_owned(),
+                output_directory: path_text(&output_directory)?.to_owned(),
             });
         }
         let inputs = ClassificationInputs {
@@ -343,7 +344,7 @@ pub fn prepare(
             focus_areas,
         };
         let manifest = ClassificationShardManifest {
-            schema_version: 2,
+            schema_version: 3,
             pass_id: pass_id.clone(),
             active_pass_path: path_text(&active_path)?.to_owned(),
             decisions_path: path_text(decisions_path)?.to_owned(),
@@ -355,6 +356,7 @@ pub fn prepare(
                 pinned_commit: source.pinned_commit.clone(),
             },
             inputs,
+            upstream_artifact_digest: bytes_hash(&artifact_bytes),
             used_focus_area_paths,
             max_items: max_items.get(),
             max_bytes: max_bytes.get(),
@@ -362,39 +364,23 @@ pub fn prepare(
             remaining_count: eligibility.remaining_count,
             audit_finding_ids: eligibility.audit_finding_ids,
             shards,
+            pass_commit_path: path_text(&pass_directory.join("pass-commit.json"))?.to_owned(),
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
         let manifest_sha256 = bytes_hash(&manifest_bytes);
         let pass_manifest_path = crate::audit::resolve_write_path(&pass_manifest_path)?;
         FileTransaction::open(&pass_manifest_path, clock)?.write_bytes(&manifest_bytes)?;
         let active = ClassificationActivePass {
-            schema_version: 2,
+            schema_version: 3,
             pass_number,
             pass_id: pass_id.clone(),
             manifest_path: path_text(&pass_manifest_path)?.to_owned(),
             manifest_sha256,
             decisions_path: manifest.decisions_path.clone(),
         };
-        if previous.is_none() {
-            // The first pass cannot publish active-pass before its ledger:
-            // strict reconciliation must reject any active pass without the
-            // initialization record. Later passes retain the opposite order
-            // because reconciliation can reactivate their cumulative ledger.
-            dispatch_ledger::initialize_classification_before_activation(
-                &pass_manifest_path,
-                &pass_id,
-                None,
-                clock,
-            )?;
-        }
         transaction.write_bytes(&serde_json::to_vec_pretty(&active)?)?;
         Ok(serde_json::to_value(manifest)?)
-    })();
-    let result = publication?;
-    if previous.is_some() {
-        dispatch_ledger::activate_classification_pass(&pass_manifest_path, &pass_id, None, clock)?;
-    }
-    Ok(result)
+    })()
 }
 
 /// Validates one plan against the manifest-selected shard.
@@ -405,7 +391,10 @@ pub(crate) fn validate_plan(
     clock: &dyn Clock,
 ) -> Result<ClassificationShardManifest, AppError> {
     let (manifest, shard) = read_binding(binding, clock)?;
-    if normalized_path(destination)? != normalized_path(Path::new(&shard.staging_decision_path))? {
+    if normalized_path(destination)? != normalized_path(Path::new(&shard.output_directory))?
+        && !normalized_path(destination)?
+            .starts_with(normalized_path(Path::new(&shard.output_directory))?)
+    {
         return Err(invalid(
             "Plan destination does not match shard staging path",
         ));
@@ -470,8 +459,7 @@ pub(crate) fn read_active_manifest(
 
 /// Retains the active-pass transaction while validating its selected manifest.
 ///
-/// The returned transaction orders pass selection before any dispatch-ledger
-/// transaction acquired by the caller.
+/// The returned transaction orders pass selection before journal publication.
 pub(crate) fn open_active_manifest<'a>(
     path: &Path,
     source: &ReviewSourceRecord,
@@ -515,15 +503,116 @@ pub fn pass_status(shard_manifest_path: &Path, clock: &dyn Clock) -> Result<Valu
         parse_artifact_bytes(&artifact_bytes, Path::new(&manifest.inputs.artifact.path))?;
     let journal = read_journal(Path::new(&manifest.decisions_path), clock)?;
     let eligibility = classification_eligibility(&artifact, &journal)?;
+    let mut completed = Vec::new();
+    let mut missing = Vec::new();
+    let mut invalid_attempts = Vec::new();
+    for shard in &manifest.shards {
+        let (attempts, failures) =
+            crate::private_outputs::attempts(Path::new(&shard.output_directory), "", clock)?;
+        let valid = attempts.into_iter().find(|attempt| {
+            serde_json::from_value::<crate::workflow_plan::ShardDecisionsInput>(
+                attempt.value.clone(),
+            )
+            .is_ok_and(|input| {
+                let decisions = input
+                    .decisions
+                    .into_iter()
+                    .map(|decision| crate::workflow_plan::Decision {
+                        finding_id: decision.finding_id,
+                        decision: decision.decision,
+                        reason: Some(decision.reason),
+                        feedback: None,
+                    })
+                    .collect::<Vec<_>>();
+                validate_plan_items(&decisions, shard, false).is_ok()
+            })
+        });
+        if valid.is_some() {
+            completed.push(json!(shard.shard_id));
+        } else {
+            missing.push(json!(shard.shard_id));
+        }
+        invalid_attempts.extend(failures);
+    }
+    let aggregate_present = Path::new(&manifest.pass_commit_path).exists();
     Ok(json!({
         "passId": manifest.pass_id,
         "shardCount": manifest.shards.len(),
+        "completedShardIds": completed,
+        "missingShardIds": missing,
+        "invalidAttempts": invalid_attempts,
+        "aggregatePresent": aggregate_present,
         "isComplete": eligibility.remaining_count == 0,
         "remainingCount": eligibility.remaining_count,
         "needsAuditCount": eligibility.audit_finding_ids.len(),
         "decisionsPath": manifest.decisions_path,
         "manifestIsComplete": manifest.is_complete
     }))
+}
+
+/// Aggregates the first valid private attempt for every classification shard.
+///
+/// The pass commit is authoritative after publication. Resume reads the commit
+/// and ignores worker files that arrive later.
+///
+/// # Errors
+///
+/// Returns an error for stale authority, invalid coverage, conflicting human
+/// decisions, or publication failures.
+pub fn aggregate(shard_manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
+    let (manifest, _) = read_manifest_bytes(shard_manifest_path, clock)?;
+    let commit_path = Path::new(&manifest.pass_commit_path);
+    if commit_path.exists() {
+        let bytes = read_required_bytes(commit_path, clock)?;
+        return crate::workflow_plan::parse_json(&bytes);
+    }
+    let recorded_utc = clock.now().to_string();
+    let mut accepted = Vec::new();
+    for shard in &manifest.shards {
+        let (attempts, invalid_files) =
+            crate::private_outputs::attempts(Path::new(&shard.output_directory), "", clock)?;
+        if !invalid_files.is_empty() && attempts.is_empty() {
+            return Err(invalid(format!(
+                "Classification shard '{}' has no valid attempt",
+                shard.shard_id
+            )));
+        }
+        let attempt = attempts
+            .into_iter()
+            .find(|attempt| {
+                serde_json::from_value::<crate::workflow_plan::ShardDecisionsInput>(
+                    attempt.value.clone(),
+                )
+                .is_ok_and(|input| {
+                    let decisions = input
+                        .decisions
+                        .into_iter()
+                        .map(|decision| crate::workflow_plan::Decision {
+                            finding_id: decision.finding_id,
+                            decision: decision.decision,
+                            reason: Some(decision.reason),
+                            feedback: None,
+                        })
+                        .collect::<Vec<_>>();
+                    validate_plan_items(&decisions, shard, false).is_ok()
+                })
+            })
+            .ok_or_else(|| {
+                invalid(format!(
+                    "Classification shard '{}' has no valid attempt",
+                    shard.shard_id
+                ))
+            })?;
+        accepted.push((shard.shard_id.clone(), attempt.path));
+    }
+    crate::audit::add_classification_pass_decisions(
+        Path::new(&manifest.decisions_path),
+        shard_manifest_path,
+        &accepted,
+        commit_path,
+        &recorded_utc,
+        clock,
+    )
 }
 
 /// Resolves one active shard bound to an immutable review scope.
@@ -605,41 +694,6 @@ pub(crate) fn verify_commit_bindings(
         shard,
         source,
         true,
-        clock,
-    )
-}
-
-/// Verifies immutable shard bindings after a worker has terminated.
-///
-/// Retired-pass ingestion retains every source, input, destination, and batch
-/// digest check without requiring the pass to remain selected by active-pass.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Retired-pass verification independently binds manifest, journal, shard, source, and receipt authority"
-)]
-pub(crate) fn verify_terminated_commit_bindings(
-    manifest: &ClassificationShardManifest,
-    manifest_bytes: &[u8],
-    manifest_path: &Path,
-    decisions_path: &Path,
-    shard: &ClassificationShard,
-    source: &ReviewSourceRecord,
-    authority_sha256: &str,
-    clock: &dyn Clock,
-) -> Result<(), AppError> {
-    if bytes_hash(manifest_bytes) != authority_sha256 {
-        return Err(invalid(
-            "Classification assignment manifest differs from its claimed authority",
-        ));
-    }
-    verify_commit_bindings_inner(
-        manifest,
-        manifest_bytes,
-        manifest_path,
-        decisions_path,
-        shard,
-        source,
-        false,
         clock,
     )
 }
@@ -794,12 +848,12 @@ fn reserve_validated_pass_directory(
                 .ok_or_else(|| invalid("Pass number overflow"))?;
             continue;
         }
-        let staged = directory.join("staged");
         let mut outputs = vec![active_path.to_owned(), directory.join("manifest.json")];
+        outputs.push(directory.join("pass-commit.json"));
         for index in 0..shard_count {
             let shard_id = format!("shard-{:03}", index.saturating_add(1));
-            outputs.push(directory.join(format!("{shard_id}.json")));
-            outputs.push(staged.join(format!("{shard_id}-decisions.json")));
+            outputs.push(directory.join("inputs").join(format!("{shard_id}.json")));
+            outputs.push(directory.join("outputs").join(&shard_id));
         }
         for input in inputs {
             for output in &outputs {
@@ -1592,7 +1646,7 @@ fn verify_digest(input: &InputDigest, clock: &dyn Clock) -> Result<(), AppError>
 
 fn parse_manifest(bytes: &[u8]) -> Result<ClassificationShardManifest, AppError> {
     let manifest: ClassificationShardManifest = serde_json::from_slice(bytes)?;
-    if manifest.schema_version != 2 {
+    if manifest.schema_version != 3 {
         return Err(invalid("Unsupported classification shard manifest version"));
     }
     Ok(manifest)
@@ -1600,7 +1654,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<ClassificationShardManifest, AppError>
 
 fn parse_active_pass(bytes: &[u8]) -> Result<ClassificationActivePass, AppError> {
     let pass: ClassificationActivePass = serde_json::from_slice(bytes)?;
-    if pass.schema_version != 2 {
+    if pass.schema_version != 3 {
         return Err(invalid("Unsupported classification active-pass version"));
     }
     Ok(pass)
@@ -1655,10 +1709,10 @@ mod tests {
             sha256: "A".repeat(64),
             oversized_singleton: false,
             shard_input_path: "shard-1000.json".into(),
-            staging_decision_path: "shard-1000-decisions.json".into(),
+            output_directory: "outputs/shard-1000".into(),
         };
         let manifest = ClassificationShardManifest {
-            schema_version: 2,
+            schema_version: 3,
             pass_id: "pass-1000".into(),
             active_pass_path: "active-pass.json".into(),
             decisions_path: "decisions.json".into(),
@@ -1689,6 +1743,7 @@ mod tests {
                 context: None,
                 focus_areas: vec![],
             },
+            upstream_artifact_digest: "A".repeat(64),
             used_focus_area_paths: vec![],
             max_items: 1,
             max_bytes: 1,
@@ -1696,6 +1751,7 @@ mod tests {
             remaining_count: 1,
             audit_finding_ids: vec!["F-1".into()],
             shards: vec![shard],
+            pass_commit_path: "pass-commit.json".into(),
         };
         let bytes = serde_json::to_vec(&manifest).unwrap();
         assert_eq!(

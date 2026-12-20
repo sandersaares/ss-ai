@@ -47,7 +47,7 @@ resolved CLI or for rare ad-hoc inspection. Never use shell file I/O or inline
 JSON escaping.
 
 There are distinct assignment transports. For v3 worker assignments from
-`worker-assignment` or `prepare-next-filter-groups`, the assignment is stored as
+`worker-assignment` or `prepare-filter-workers`, the assignment is stored as
 `assignment.json`; use `workflow worker-document --all` for the initial
 shared-document read and compaction reloads. Continue with `--all
 --document-id '<nextDocumentId>' --offset <nextOffset>` until `complete` is

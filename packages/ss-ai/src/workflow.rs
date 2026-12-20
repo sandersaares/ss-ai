@@ -16,10 +16,10 @@ use ohno::AppError;
 use serde_json::json;
 use ss_ai_review_workflow::focus_area_generation::active_preparation_identity;
 use ss_ai_review_workflow::{
-    anchors, approved, audit, classification_shards, completion, dispatch_ledger, file_inventory,
-    findings, focus_area_generation, focus_cache, instruction_sources, learning, learning_summary,
-    markdown, markdown_preparation, proactor, report_html, report_tools, review_filter,
-    review_work, source_checkout, worker_input, workflow_plan,
+    anchors, approved, audit, classification_shards, completion, file_inventory, findings,
+    focus_area_generation, focus_cache, instruction_sources, learning, learning_summary, markdown,
+    markdown_preparation, proactor, report_html, report_tools, review_filter, review_work,
+    source_checkout, worker_input, workflow_plan,
 };
 use ss_ai_runtime::{
     Clock, DEFAULT_OUTPUT_BUDGET_BYTES, LockMode, Process, caused_by, emit_bounded_json, fail,
@@ -27,10 +27,6 @@ use ss_ai_runtime::{
 };
 
 use crate::validation::require_directory_arg;
-
-/// Caps an atomic advance-review claim at the single-response launch ceiling
-/// documented by `skills/ss-review/SKILL.md`.
-const MAX_LAUNCH_BATCH: usize = 8;
 
 /// Exposes local workflow operations without provider access.
 #[derive(Debug, Parser)]
@@ -43,8 +39,6 @@ struct WorkflowCli {
 /// Keeps clap's generated command construction within a bounded stack frame.
 #[derive(Debug, Subcommand)]
 enum WorkflowCommand {
-    #[command(flatten)]
-    Dispatch(Box<DispatchCommand>),
     #[command(flatten)]
     FocusCache(Box<FocusCacheCommand>),
     #[command(flatten)]
@@ -169,161 +163,6 @@ impl From<LoopMode> for proactor::LoopMode {
         match value {
             LoopMode::Repeat => Self::Repeat,
             LoopMode::OneShot => Self::OneShot,
-        }
-    }
-}
-
-/// Selects the native dispatch-ledger orchestration commands.
-#[derive(Debug, Subcommand)]
-enum DispatchCommand {
-    /// Claim and prepare bounded Phase 5 classification assignments.
-    PrepareNextClassificationShards {
-        #[arg(long)]
-        manifest_path: PathBuf,
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        output_directory: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        count: Option<NonZeroUsize>,
-        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
-        max_bytes: usize,
-        #[arg(long)]
-        expected_commit: Option<String>,
-        #[arg(long)]
-        expected_generation: Option<u64>,
-    },
-    /// Bind one claimed dispatch batch to immutable runtime identities.
-    BindDispatch {
-        #[arg(long, value_enum)]
-        pool: DispatchPoolKind,
-        #[arg(long)]
-        manifest_path: PathBuf,
-        #[arg(long)]
-        batch_id: String,
-        #[arg(long)]
-        receipt_sha256: String,
-        #[arg(
-            long,
-            required_unless_present_all = ["attempt_key", "agent_id"],
-            conflicts_with_all = ["attempt_key", "agent_id", "runtime_name"]
-        )]
-        bindings_path: Option<PathBuf>,
-        #[arg(long, required_unless_present = "bindings_path", requires = "agent_id")]
-        attempt_key: Option<String>,
-        #[arg(
-            long,
-            required_unless_present = "bindings_path",
-            requires = "attempt_key"
-        )]
-        agent_id: Option<String>,
-        #[arg(long, requires_all = ["attempt_key", "agent_id"])]
-        runtime_name: Option<String>,
-        #[arg(long)]
-        runtime_agents_path: Option<PathBuf>,
-    },
-    /// Resolve one dispatch to a terminal or quarantined state.
-    ResolveDispatch {
-        #[arg(long, value_enum)]
-        pool: DispatchPoolKind,
-        #[arg(long)]
-        manifest_path: PathBuf,
-        #[arg(long)]
-        attempt_key: String,
-        #[arg(long, value_enum)]
-        outcome: DispatchResolveOutcome,
-        #[arg(long)]
-        agent_id: Option<String>,
-    },
-    /// Reconcile one bounded dispatch-ledger page.
-    ReconcileDispatch {
-        #[arg(long, value_enum)]
-        pool: DispatchPoolKind,
-        #[arg(long)]
-        manifest_path: PathBuf,
-        #[arg(long)]
-        runtime_agents_path: Option<PathBuf>,
-        #[arg(long)]
-        after: Option<String>,
-        #[arg(long)]
-        apply: bool,
-    },
-    /// Validate one dispatch ledger and summarize bounded diagnostics.
-    ValidateDispatchLedger {
-        #[arg(long, value_enum)]
-        pool: DispatchPoolKind,
-        #[arg(long)]
-        manifest_path: PathBuf,
-    },
-    /// Advance Phase 2B through deterministic reconciliation and planning.
-    AdvanceReview {
-        #[arg(long, value_enum)]
-        pool: DispatchPoolKind,
-        #[arg(long)]
-        manifest_path: PathBuf,
-        #[arg(long)]
-        session_state: PathBuf,
-        #[arg(long)]
-        skill_root: PathBuf,
-        #[arg(long)]
-        output_directory: Option<PathBuf>,
-        #[arg(long)]
-        context_path: Option<PathBuf>,
-        #[arg(long)]
-        runtime_agents_path: Option<PathBuf>,
-        #[arg(long)]
-        apply_reconcile: bool,
-        #[arg(long)]
-        expected_commit: Option<String>,
-        #[arg(long)]
-        expected_generation: Option<u64>,
-        #[arg(long)]
-        max_count: Option<NonZeroUsize>,
-        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
-        max_bytes: usize,
-    },
-}
-
-/// Selects a reusable native dispatch pool.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum DispatchPoolKind {
-    Reviewers,
-    FilterGroups,
-    Writeups,
-    ClassificationShards,
-}
-
-impl DispatchPoolKind {
-    /// Maps the CLI spelling to the persisted pool contract.
-    const fn native(self) -> dispatch_ledger::DispatchPool {
-        match self {
-            Self::Reviewers => dispatch_ledger::DispatchPool::Reviewers,
-            Self::FilterGroups => dispatch_ledger::DispatchPool::FilterGroups,
-            Self::Writeups => dispatch_ledger::DispatchPool::Writeups,
-            Self::ClassificationShards => dispatch_ledger::DispatchPool::ClassificationShards,
-        }
-    }
-}
-
-/// Selects an externally confirmed dispatch resolution.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum DispatchResolveOutcome {
-    Completed,
-    Failed,
-    Uncertain,
-    Abandoned,
-}
-
-impl DispatchResolveOutcome {
-    /// Maps the user-facing terminal outcome to the persisted state.
-    const fn native(self) -> dispatch_ledger::DispatchState {
-        match self {
-            Self::Completed => dispatch_ledger::DispatchState::Completed,
-            Self::Failed => dispatch_ledger::DispatchState::Failed,
-            Self::Uncertain => dispatch_ledger::DispatchState::Uncertain,
-            Self::Abandoned => dispatch_ledger::DispatchState::Abandoned,
         }
     }
 }
@@ -628,6 +467,13 @@ enum ReviewPreparationCommand {
         #[arg(long)]
         manifest_path: PathBuf,
     },
+    /// Publish the write-once aggregate for one local worker phase.
+    AggregateReviewPhase {
+        #[arg(long, value_enum)]
+        phase: ReviewStatusPhase,
+        #[arg(long)]
+        manifest_path: PathBuf,
+    },
     /// Validate and publish review inventory or file groups.
     SetReviewInput {
         /// Kind value used by this command.
@@ -654,28 +500,12 @@ enum ReviewPreparationCommand {
         /// Path for artifact directory.
         #[arg(long)]
         artifact_directory: PathBuf,
-        /// Max groups per reviewer value used by this command.
         #[arg(long, default_value_t = review_work::DEFAULT_MAX_GROUPS_PER_REVIEWER)]
         max_groups_per_reviewer: NonZeroUsize,
     },
-    /// Create or explicitly resume a file-group journal.
-    InitializeReviewQueue {
-        /// Path for inventory path.
-        #[arg(long)]
-        inventory_path: PathBuf,
-        /// Path for file groups path.
-        #[arg(long)]
-        file_groups_path: PathBuf,
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Enables resume behavior.
-        #[arg(long)]
-        resume: bool,
-    },
 }
 
-/// Selects review journal execution operations.
+/// Selects terminal review verification.
 #[derive(Debug, Subcommand)]
 enum ReviewExecutionCommand {
     /// Verify durable artifacts for terminal or explicitly stopped workflow state.
@@ -692,107 +522,6 @@ enum ReviewExecutionCommand {
         combined_report_path: Option<PathBuf>,
         #[arg(long)]
         pause_reason: Option<String>,
-    },
-    /// Initialize both reviewer artifacts and claim the next group in one call.
-    StartReview {
-        /// Path for output directory.
-        #[arg(long)]
-        output_directory: PathBuf,
-        /// Reviewer id value.
-        #[arg(long)]
-        reviewer_id: String,
-        /// Focus area value.
-        #[arg(long)]
-        focus_area: String,
-        /// Path for inventory path.
-        #[arg(long)]
-        inventory_path: PathBuf,
-        /// Path for file groups path.
-        #[arg(long)]
-        file_groups_path: PathBuf,
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Enables resume behavior.
-        #[arg(long)]
-        resume: bool,
-        #[arg(long)]
-        progress_path: Option<PathBuf>,
-    },
-    /// Dispatch the next focus area or claim a file group.
-    NextReviewItem {
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-    },
-    /// Complete a claimed file group.
-    CompleteReviewGroup {
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Group id value.
-        #[arg(long)]
-        group_id: String,
-    },
-    /// Record one file assessment.
-    SetReviewAssessment {
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Path for inventory path.
-        #[arg(long)]
-        inventory_path: PathBuf,
-        /// Path for file groups path.
-        #[arg(long)]
-        file_groups_path: PathBuf,
-        /// Path for assessment path.
-        #[arg(long)]
-        assessment_path: PathBuf,
-    },
-    /// Commit a complete assessment batch and receipt.
-    CompleteReviewBatch {
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Path for inventory path.
-        #[arg(long)]
-        inventory_path: PathBuf,
-        /// Path for file groups path.
-        #[arg(long)]
-        file_groups_path: PathBuf,
-        /// Path for artifact path.
-        #[arg(long)]
-        artifact_path: PathBuf,
-        /// Path for batch path.
-        #[arg(long)]
-        batch_path: PathBuf,
-        /// Enables claim next behavior.
-        #[arg(long)]
-        claim_next: bool,
-        /// Enables complete when exhausted behavior.
-        #[arg(long, requires = "claim_next")]
-        complete_when_exhausted: bool,
-        /// Optional validated attempt-local input diagnostics path.
-        #[arg(long)]
-        diagnostics_path: Option<PathBuf>,
-    },
-    /// Sign off a reviewer shard whose detection queue is exhausted.
-    CompleteReviewDetection {
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Path for inventory path.
-        #[arg(long)]
-        inventory_path: PathBuf,
-        /// Path for file groups path.
-        #[arg(long)]
-        file_groups_path: PathBuf,
-        /// Path for artifact path.
-        #[arg(long)]
-        artifact_path: PathBuf,
-        /// Optional attempt-local input diagnostics path.
-        #[arg(long)]
-        diagnostics_path: Option<PathBuf>,
     },
 }
 
@@ -856,93 +585,6 @@ impl CompletionDestination {
 /// Selects review writeup and coverage operations.
 #[derive(Debug, Subcommand)]
 enum ReviewWriteupsCommand {
-    /// List compact durable writeup metadata.
-    ListPendingWriteups {
-        /// Optional path for queue path.
-        #[arg(
-            long,
-            required_unless_present = "manifest_path",
-            conflicts_with_all = ["manifest_path", "reviewer_id", "cursor"]
-        )]
-        queue_path: Option<PathBuf>,
-        /// Optional path for manifest path.
-        #[arg(
-            long,
-            required_unless_present = "queue_path",
-            conflicts_with_all = ["queue_path", "after"]
-        )]
-        manifest_path: Option<PathBuf>,
-        /// One or more reviewer id values.
-        #[arg(long, requires = "manifest_path")]
-        reviewer_id: Vec<String>,
-        /// After value used by this command.
-        #[arg(long, default_value_t = 0, conflicts_with = "manifest_path")]
-        after: usize,
-        /// Optional cursor value.
-        #[arg(
-            long,
-            requires = "manifest_path",
-            conflicts_with_all = ["queue_path", "after"]
-        )]
-        cursor: Option<String>,
-        /// Limit value used by this command.
-        #[arg(long, default_value_t = 25)]
-        limit: usize,
-    },
-    /// Read one durable pending assessment.
-    GetPendingWriteup {
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Writeup id value.
-        #[arg(long)]
-        writeup_id: String,
-        #[arg(long)]
-        staging_path: Option<PathBuf>,
-    },
-    /// Add or clarify a durable repair writeup.
-    EnqueueWriteup {
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Path for artifact path.
-        #[arg(long)]
-        artifact_path: PathBuf,
-        /// Group id value.
-        #[arg(long)]
-        group_id: String,
-        /// Path for assessment path.
-        #[arg(long)]
-        assessment_path: PathBuf,
-        /// Optional writeup id value.
-        #[arg(long)]
-        writeup_id: Option<String>,
-    },
-    /// Block a failed reviewer until explicit resume.
-    FailReviewWorker {
-        /// Path for queue path.
-        #[arg(long)]
-        queue_path: PathBuf,
-        /// Optional reason value.
-        #[arg(
-            long,
-            required_unless_present = "reason_path",
-            conflicts_with = "reason_path"
-        )]
-        reason: Option<String>,
-        /// Optional path for reason path.
-        #[arg(long, required_unless_present = "reason", conflicts_with = "reason")]
-        reason_path: Option<PathBuf>,
-        /// Optional immutable runtime attempt that produced the failure.
-        #[arg(long, requires_all = ["claims_path", "reviewer_id"])]
-        attempt_key: Option<String>,
-        /// Coordinator claims queue that authoritatively owns this reviewer.
-        #[arg(long, requires = "attempt_key")]
-        claims_path: Option<PathBuf>,
-        /// Reviewer identity claimed by the coordinator queue.
-        #[arg(long, requires = "attempt_key")]
-        reviewer_id: Option<String>,
-    },
     /// Validate findings and coverage against the immutable manifest.
     ValidateReviewWork {
         /// Path for manifest path.
@@ -1011,80 +653,61 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         output_path: Option<PathBuf>,
     },
-    /// Claim and prepare bounded review assignments in one transaction.
-    PrepareNextReviewers {
-        /// Validated review-work manifest.
+    /// Publish immutable reviewer inputs for direct worker dispatch.
+    PrepareReviewWorkers {
         #[arg(long)]
         manifest_path: PathBuf,
-        /// Existing review session-state directory.
         #[arg(long)]
         session_state: PathBuf,
-        /// Existing parent directory for bounded reviewer attempts.
-        #[arg(long)]
-        output_directory: PathBuf,
-        /// Existing installed ss-review skill directory.
         #[arg(long)]
         skill_root: PathBuf,
-        /// Count value used by this command.
         #[arg(long)]
         count: Option<NonZeroUsize>,
-        /// Optional path for context path.
-        #[arg(long)]
-        context_path: Option<PathBuf>,
-        /// Max bytes value used by this command.
-        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
-        max_bytes: usize,
         #[arg(long)]
         expected_commit: Option<String>,
         #[arg(long)]
         expected_generation: Option<u64>,
     },
-    /// Prepare bounded Phase 2C finding-writeup assignments.
-    PrepareNextWriteups {
+    /// Publish immutable filter inputs for direct worker dispatch.
+    PrepareFilterWorkers {
         #[arg(long)]
         manifest_path: PathBuf,
         #[arg(long)]
         session_state: PathBuf,
         #[arg(long)]
-        output_directory: PathBuf,
-        #[arg(long)]
         skill_root: PathBuf,
         #[arg(long)]
         count: NonZeroUsize,
-        #[arg(long)]
-        cursor: Option<String>,
-        #[arg(long)]
-        context_path: Option<PathBuf>,
-        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
-        max_bytes: usize,
         #[arg(long)]
         expected_commit: Option<String>,
         #[arg(long)]
         expected_generation: Option<u64>,
     },
-    /// Claim and prepare bounded semantic-filter assignments in one transaction.
-    PrepareNextFilterGroups {
-        /// Path for filter manifest path.
-        #[arg(long, help = "Validated semantic-filter manifest")]
-        filter_manifest_path: PathBuf,
-        /// Path for session state.
-        #[arg(long, help = "Existing review session-state directory")]
+    /// Publish immutable writeup inputs for direct worker dispatch.
+    PrepareWriteupWorkers {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
         session_state: PathBuf,
-        /// Path for output directory.
-        #[arg(long, help = "Existing parent directory for bounded filter attempts")]
-        output_directory: PathBuf,
-        /// Path for skill root.
-        #[arg(long, help = "Existing installed ss-review skill directory")]
+        #[arg(long)]
         skill_root: PathBuf,
-        /// Count value used by this command.
         #[arg(long)]
         count: NonZeroUsize,
-        /// Optional path for context path.
         #[arg(long)]
-        context_path: Option<PathBuf>,
-        /// Max bytes value used by this command.
-        #[arg(long, default_value_t = worker_input::OUTPUT_LIMIT)]
-        max_bytes: usize,
+        expected_commit: Option<String>,
+        #[arg(long)]
+        expected_generation: Option<u64>,
+    },
+    /// Publish immutable Phase 5 shard inputs for direct worker dispatch.
+    PrepareClassificationShards {
+        #[arg(long)]
+        manifest_path: PathBuf,
+        #[arg(long)]
+        session_state: PathBuf,
+        #[arg(long)]
+        skill_root: PathBuf,
+        #[arg(long)]
+        count: Option<NonZeroUsize>,
         #[arg(long)]
         expected_commit: Option<String>,
         #[arg(long)]
@@ -1396,9 +1019,10 @@ impl Debug for WorkerPreparationCommand {
             Self::ValidateLearningPlan { .. } => "ValidateLearningPlan",
             Self::BuildLearningPlan { .. } => "BuildLearningPlan",
             Self::LearningSummary { .. } => "LearningSummary",
-            Self::PrepareNextReviewers { .. } => "PrepareNextReviewers",
-            Self::PrepareNextWriteups { .. } => "PrepareNextWriteups",
-            Self::PrepareNextFilterGroups { .. } => "PrepareNextFilterGroups",
+            Self::PrepareReviewWorkers { .. } => "PrepareReviewWorkers",
+            Self::PrepareFilterWorkers { .. } => "PrepareFilterWorkers",
+            Self::PrepareWriteupWorkers { .. } => "PrepareWriteupWorkers",
+            Self::PrepareClassificationShards { .. } => "PrepareClassificationShards",
             Self::PrepareWriteupAssignments { .. } => "PrepareWriteupAssignments",
             Self::PrepareAdjudicatorAssignments { .. } => "PrepareAdjudicatorAssignments",
             Self::WorkerAssignment(_) => "WorkerAssignment",
@@ -2291,6 +1915,8 @@ enum ReviewStatusPhase {
     Detection,
     /// Inspect writeup materialization.
     Writeups,
+    /// Inspect Phase 5 policy classification.
+    Classification,
 }
 
 impl ReviewValidationPhase {
@@ -2704,18 +2330,6 @@ fn run_report(
     }
 }
 
-/// Computes the next atomic advance-review claim size.
-///
-/// Atomic batch claims remain bounded so the coordinator can launch and bind
-/// every returned task in one response, as required by `SKILL.md`.
-fn advance_claim_count(
-    available_slots: usize,
-    max_count: Option<NonZeroUsize>,
-) -> Option<NonZeroUsize> {
-    let requested = max_count.map_or(MAX_LAUNCH_BATCH, NonZeroUsize::get);
-    NonZeroUsize::new(available_slots.min(requested).min(MAX_LAUNCH_BATCH))
-}
-
 /// Runs a local workflow command using the supplied external boundaries.
 pub fn run<I, T>(arguments: I, process: &dyn Process, clock: &dyn Clock) -> Result<String, AppError>
 where
@@ -2767,591 +2381,6 @@ where
     };
     match cli.command {
         WorkflowCommand::Proactor(command) => run_proactor(*command, clock),
-        WorkflowCommand::Dispatch(command) => match *command {
-            DispatchCommand::PrepareNextClassificationShards {
-                manifest_path,
-                session_state,
-                output_directory,
-                skill_root,
-                count,
-                max_bytes,
-                expected_commit,
-                expected_generation,
-            } => {
-                let output_directory = absolute(output_directory)?;
-                let skill_root = absolute(skill_root)?;
-                require_directory_arg("--skill-root", &skill_root)?;
-                let manifest_path = absolute(manifest_path)?;
-                let session_state = absolute(session_state)?;
-                let executable = absolute(std::env::current_exe()?)?;
-                let result = worker_input::prepare_next_classification_shards(
-                    &worker_input::PrepareNextClassificationShardsOptions {
-                        shard_manifest_path: &manifest_path,
-                        session_state: &session_state,
-                        output_directory: &output_directory,
-                        skill_root: &skill_root,
-                        executable: &executable,
-                        count,
-                        max_bytes,
-                        expected_commit: expected_commit.as_deref(),
-                        expected_generation,
-                    },
-                    clock,
-                )?;
-                emit_bounded_json(
-                    &result,
-                    &output_directory,
-                    "prepare-next-classification-shards",
-                    DEFAULT_OUTPUT_BUDGET_BYTES,
-                )
-            }
-            DispatchCommand::BindDispatch {
-                pool,
-                manifest_path,
-                batch_id,
-                receipt_sha256,
-                bindings_path,
-                attempt_key,
-                agent_id,
-                runtime_name,
-                runtime_agents_path,
-            } => {
-                let manifest_path = absolute(manifest_path)?;
-                let bindings = if let Some(path) = bindings_path {
-                    read_dispatch_bindings(&absolute(path)?, clock)?
-                } else {
-                    vec![dispatch_ledger::DispatchBinding {
-                        attempt_key: attempt_key.ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Single binding requires --attempt-key",
-                            )
-                        })?,
-                        agent_id: agent_id.ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                "Single binding requires --agent-id",
-                            )
-                        })?,
-                        runtime_name,
-                    }]
-                };
-                Ok(serde_json::to_string(&dispatch_ledger::bind(
-                    pool.native(),
-                    &manifest_path,
-                    &batch_id,
-                    &receipt_sha256,
-                    &bindings,
-                    runtime_agents_path
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
-                    clock,
-                )?)?)
-            }
-            DispatchCommand::ResolveDispatch {
-                pool,
-                manifest_path,
-                attempt_key,
-                outcome,
-                agent_id,
-            } => Ok(serde_json::to_string(&dispatch_ledger::resolve(
-                pool.native(),
-                &absolute(manifest_path)?,
-                &attempt_key,
-                outcome.native(),
-                agent_id.as_deref(),
-                clock,
-            )?)?),
-            DispatchCommand::ReconcileDispatch {
-                pool,
-                manifest_path,
-                runtime_agents_path,
-                after,
-                apply,
-            } => {
-                let manifest_path = absolute(manifest_path)?;
-                let native_pool = pool.native();
-                let claims = dispatch_ledger::claims_for_pool(native_pool, &manifest_path, clock)?;
-                let (completed, failed) =
-                    dispatch_ledger::outcomes_for_pool(native_pool, &manifest_path, clock)?;
-                Ok(serde_json::to_string(&dispatch_ledger::reconcile(
-                    native_pool,
-                    &manifest_path,
-                    &completed,
-                    &failed,
-                    &claims,
-                    runtime_agents_path
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
-                    after.as_deref(),
-                    apply,
-                    clock,
-                )?)?)
-            }
-            DispatchCommand::ValidateDispatchLedger {
-                pool,
-                manifest_path,
-            } => Ok(serde_json::to_string(&dispatch_ledger::validate(
-                pool.native(),
-                &absolute(manifest_path)?,
-                clock,
-            )?)?),
-            DispatchCommand::AdvanceReview {
-                pool,
-                manifest_path,
-                session_state,
-                skill_root,
-                output_directory,
-                context_path,
-                runtime_agents_path,
-                apply_reconcile,
-                expected_commit,
-                expected_generation,
-                max_count,
-                max_bytes,
-            } => {
-                let native_pool = pool.native();
-                let advance_session_state = absolute(&session_state)?;
-                let verified_source = source_checkout::verify_source(
-                    &advance_session_state,
-                    expected_commit.as_deref(),
-                    expected_generation,
-                    process,
-                    clock,
-                )?;
-                if native_pool == dispatch_ledger::DispatchPool::ClassificationShards {
-                    let manifest_path = absolute(manifest_path)?;
-                    let session_state = advance_session_state;
-                    let skill_root = absolute(skill_root)?;
-                    require_directory_arg("--skill-root", &skill_root)?;
-                    let mut ledger =
-                        dispatch_ledger::open_reconciled(native_pool, &manifest_path, &[], clock)?;
-                    let mut reconciliation_summary = None;
-                    if apply_reconcile {
-                        let runtime_agents_path =
-                            runtime_agents_path.as_deref().map(absolute).transpose()?;
-                        reconciliation_summary = Some(dispatch_ledger::reconcile_all(
-                            native_pool,
-                            &manifest_path,
-                            &std::collections::HashSet::new(),
-                            &std::collections::HashMap::new(),
-                            &[],
-                            runtime_agents_path.as_deref(),
-                            true,
-                            clock,
-                        )?);
-                        ledger = dispatch_ledger::open_reconciled(
-                            native_pool,
-                            &manifest_path,
-                            &[],
-                            clock,
-                        )?;
-                    }
-                    let mut status = classification_shards::pass_status(&manifest_path, clock)?;
-                    if let Some(object) = status.as_object_mut() {
-                        object.insert(
-                            "manifestPath".to_owned(),
-                            json!(manifest_path.to_string_lossy()),
-                        );
-                    }
-                    let mut action = dispatch_ledger::plan_classification(&ledger, &status, None)?;
-                    let capacity = dispatch_ledger::capacity(&ledger);
-                    let available = capacity
-                        .get("availableSlots")
-                        .and_then(serde_json::Value::as_u64)
-                        .and_then(|value| usize::try_from(value).ok())
-                        .unwrap_or_default();
-                    let count = advance_claim_count(available, max_count);
-                    let has_barrier = ledger.attempts.iter().any(|attempt| {
-                        matches!(
-                            attempt.state,
-                            dispatch_ledger::DispatchState::Claimed
-                                | dispatch_ledger::DispatchState::Uncertain
-                        )
-                    });
-                    if count.is_some()
-                        && !has_barrier
-                        && !matches!(action, dispatch_ledger::NextAction::PhaseComplete { .. })
-                    {
-                        drop(verified_source);
-                        let attempt_parent = output_directory
-                            .as_deref()
-                            .map(absolute)
-                            .transpose()?
-                            .unwrap_or_else(|| {
-                                manifest_path
-                                    .parent()
-                                    .unwrap_or(&session_state)
-                                    .join("attempts")
-                            });
-                        let prepared = worker_input::prepare_next_classification_shards(
-                            &worker_input::PrepareNextClassificationShardsOptions {
-                                shard_manifest_path: &manifest_path,
-                                session_state: &session_state,
-                                output_directory: &attempt_parent,
-                                skill_root: &skill_root,
-                                executable: &absolute(std::env::current_exe()?)?,
-                                count,
-                                max_bytes,
-                                expected_commit: expected_commit.as_deref(),
-                                expected_generation,
-                            },
-                            clock,
-                        )?;
-                        if prepared
-                            .get("claimedCount")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or_default()
-                            != 0
-                        {
-                            action = dispatch_ledger::plan_classification(
-                                &ledger,
-                                &status,
-                                Some(&prepared),
-                            )?;
-                        } else {
-                            action = dispatch_ledger::plan_classification(&ledger, &status, None)?;
-                        }
-                    }
-                    dispatch_ledger::journal_advance(
-                        &session_state,
-                        "deterministic_phase_5_planning",
-                        &action,
-                        clock,
-                    )?;
-                    let mut result = serde_json::to_value(&action)?;
-                    if let Some(reconciliation_summary) = reconciliation_summary
-                        && let Some(object) = result.as_object_mut()
-                    {
-                        object.insert(
-                            "reconciliation".to_owned(),
-                            serde_json::to_value(reconciliation_summary)?,
-                        );
-                    }
-                    return Ok(serde_json::to_string(&result)?);
-                }
-                if matches!(
-                    native_pool,
-                    dispatch_ledger::DispatchPool::FilterGroups
-                        | dispatch_ledger::DispatchPool::Writeups
-                ) {
-                    let manifest_path = absolute(manifest_path)?;
-                    let session_state = advance_session_state;
-                    let skill_root = absolute(skill_root)?;
-                    require_directory_arg("--skill-root", &skill_root)?;
-                    let manifest_seal = dispatch_ledger::retain_manifest_authority(
-                        native_pool,
-                        &manifest_path,
-                        &verified_source.record().source_root,
-                        verified_source.record().generation,
-                        clock,
-                    )?;
-                    let (completed, failed) =
-                        dispatch_ledger::outcomes_for_pool(native_pool, &manifest_path, clock)?;
-                    let status = match native_pool {
-                        dispatch_ledger::DispatchPool::FilterGroups => {
-                            review_filter::status(&manifest_path, clock)?
-                        }
-                        dispatch_ledger::DispatchPool::Writeups => {
-                            review_work::writeup_status(&manifest_path, clock)?
-                        }
-                        dispatch_ledger::DispatchPool::Reviewers
-                        | dispatch_ledger::DispatchPool::ClassificationShards => unreachable!(),
-                    };
-                    let retained_claims = dispatch_ledger::retain_claims_for_pool(
-                        native_pool,
-                        &manifest_path,
-                        clock,
-                    )?;
-                    let claims = retained_claims.claims();
-                    let mut ledger = dispatch_ledger::open_reconciled(
-                        native_pool,
-                        &manifest_path,
-                        claims,
-                        clock,
-                    )?;
-                    let mut reconciliation_summary = None;
-                    if apply_reconcile {
-                        let runtime_agents_path =
-                            runtime_agents_path.as_deref().map(absolute).transpose()?;
-                        reconciliation_summary = Some(dispatch_ledger::reconcile_all(
-                            native_pool,
-                            &manifest_path,
-                            &completed,
-                            &failed,
-                            claims,
-                            runtime_agents_path.as_deref(),
-                            true,
-                            clock,
-                        )?);
-                        ledger = dispatch_ledger::open_reconciled(
-                            native_pool,
-                            &manifest_path,
-                            claims,
-                            clock,
-                        )?;
-                    }
-                    let mut action =
-                        dispatch_ledger::plan_external_pool(native_pool, &ledger, &status, None)?;
-                    let queued = match native_pool {
-                        dispatch_ledger::DispatchPool::FilterGroups => status
-                            .get("counts")
-                            .and_then(|counts| counts.get("queued"))
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or_default(),
-                        dispatch_ledger::DispatchPool::Writeups => status
-                            .get("counts")
-                            .and_then(|counts| counts.get("pending"))
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or_default(),
-                        dispatch_ledger::DispatchPool::Reviewers
-                        | dispatch_ledger::DispatchPool::ClassificationShards => 0,
-                    };
-                    let capacity = dispatch_ledger::capacity(&ledger);
-                    let available = capacity
-                        .get("availableSlots")
-                        .and_then(serde_json::Value::as_u64)
-                        .and_then(|value| usize::try_from(value).ok())
-                        .unwrap_or_default();
-                    let count = advance_claim_count(available, max_count);
-                    if matches!(action, dispatch_ledger::NextAction::WaitForTasks { .. })
-                        && queued != 0
-                        && count.is_some()
-                    {
-                        drop(retained_claims);
-                        drop(manifest_seal);
-                        drop(verified_source);
-                        let count = count.ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Dispatch capacity is invalid",
-                            )
-                        })?;
-                        let context_path = context_path.as_deref().map(absolute).transpose()?;
-                        let executable = absolute(std::env::current_exe()?)?;
-                        let prepared = match native_pool {
-                            dispatch_ledger::DispatchPool::FilterGroups => {
-                                let attempts = output_directory
-                                    .as_deref()
-                                    .map(absolute)
-                                    .transpose()?
-                                    .unwrap_or_else(|| session_state.join("filter-attempts"));
-                                worker_input::prepare_next_filter_groups(
-                                    &worker_input::PrepareNextFilterGroupsOptions {
-                                        filter_manifest_path: &manifest_path,
-                                        session_state: &session_state,
-                                        output_directory: &attempts,
-                                        skill_root: &skill_root,
-                                        executable: &executable,
-                                        count,
-                                        context_path: context_path.as_deref(),
-                                        max_bytes,
-                                        expected_commit: expected_commit.as_deref(),
-                                        expected_generation,
-                                    },
-                                    clock,
-                                )?
-                            }
-                            dispatch_ledger::DispatchPool::Writeups => {
-                                let attempts = output_directory
-                                    .as_deref()
-                                    .map(absolute)
-                                    .transpose()?
-                                    .unwrap_or_else(|| session_state.join("writeup-attempts"));
-                                worker_input::prepare_next_writeups(
-                                    &worker_input::PrepareNextWriteupsOptions {
-                                        manifest_path: &manifest_path,
-                                        session_state: &session_state,
-                                        output_directory: &attempts,
-                                        skill_root: &skill_root,
-                                        executable: &executable,
-                                        count,
-                                        cursor: None,
-                                        context_path: context_path.as_deref(),
-                                        max_bytes,
-                                        expected_commit: expected_commit.as_deref(),
-                                        expected_generation,
-                                    },
-                                    clock,
-                                )?
-                            }
-                            dispatch_ledger::DispatchPool::Reviewers
-                            | dispatch_ledger::DispatchPool::ClassificationShards => {
-                                unreachable!()
-                            }
-                        };
-                        if prepared
-                            .get("claimBatchId")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some()
-                        {
-                            // The prepared response is published from the worker
-                            // input operation's canonical source -> seal -> claims
-                            // -> ledger lock chain. Planning from it avoids an
-                            // unlocked post-preparation state inspection.
-                            action = dispatch_ledger::plan_external_pool(
-                                native_pool,
-                                &ledger,
-                                &status,
-                                Some(&prepared),
-                            )?;
-                        }
-                    }
-                    dispatch_ledger::journal_advance(
-                        &session_state,
-                        "deterministic_phase_2_pool_planning",
-                        &action,
-                        clock,
-                    )?;
-                    let mut result = serde_json::to_value(&action)?;
-                    if let Some(reconciliation_summary) = reconciliation_summary
-                        && let Some(object) = result.as_object_mut()
-                    {
-                        object.insert(
-                            "reconciliation".to_owned(),
-                            serde_json::to_value(reconciliation_summary)?,
-                        );
-                    }
-                    return Ok(serde_json::to_string(&result)?);
-                }
-                if native_pool != dispatch_ledger::DispatchPool::Reviewers {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Unsupported dispatch pool",
-                    ));
-                }
-                let manifest_path = absolute(manifest_path)?;
-                let session_state = advance_session_state;
-                let skill_root = absolute(skill_root)?;
-                require_directory_arg("--skill-root", &skill_root)?;
-                let manifest_seal = dispatch_ledger::retain_manifest_authority(
-                    dispatch_ledger::DispatchPool::Reviewers,
-                    &manifest_path,
-                    &verified_source.record().source_root,
-                    verified_source.record().generation,
-                    clock,
-                )?;
-                let (completed, failed) =
-                    dispatch_ledger::reviewer_outcomes(&manifest_path, clock)?;
-                let detection_status = review_work::detection_status(&manifest_path, clock)?;
-                let retained_claims = dispatch_ledger::retain_claims_for_pool(
-                    dispatch_ledger::DispatchPool::Reviewers,
-                    &manifest_path,
-                    clock,
-                )?;
-                let claims = retained_claims.claims();
-                let mut ledger = dispatch_ledger::open_reconciled(
-                    dispatch_ledger::DispatchPool::Reviewers,
-                    &manifest_path,
-                    claims,
-                    clock,
-                )?;
-                let mut reconciliation_summary = None;
-                if apply_reconcile {
-                    let runtime_agents_path =
-                        runtime_agents_path.as_deref().map(absolute).transpose()?;
-                    reconciliation_summary = Some(dispatch_ledger::reconcile_all(
-                        dispatch_ledger::DispatchPool::Reviewers,
-                        &manifest_path,
-                        &completed,
-                        &failed,
-                        claims,
-                        runtime_agents_path.as_deref(),
-                        true,
-                        clock,
-                    )?);
-                    ledger = dispatch_ledger::open_reconciled(
-                        dispatch_ledger::DispatchPool::Reviewers,
-                        &manifest_path,
-                        claims,
-                        clock,
-                    )?;
-                }
-                let mut action = dispatch_ledger::plan_reviewers(&ledger, &detection_status, None)?;
-                let capacity = dispatch_ledger::capacity(&ledger);
-                let queued = detection_status
-                    .get("counts")
-                    .and_then(|counts| counts.get("queued"))
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or_default();
-                let available = capacity
-                    .get("availableSlots")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|value| usize::try_from(value).ok())
-                    .unwrap_or_default();
-                let count = advance_claim_count(available, max_count);
-                let can_claim = matches!(action, dispatch_ledger::NextAction::WaitForTasks { .. })
-                    && queued != 0
-                    && count.is_some();
-                if can_claim {
-                    drop(retained_claims);
-                    drop(manifest_seal);
-                    drop(verified_source);
-                    let output_directory = output_directory
-                        .map(absolute)
-                        .transpose()?
-                        .unwrap_or_else(|| session_state.join("reviewer-attempts"));
-                    let prepared = worker_input::prepare_next_reviewers(
-                        &worker_input::PrepareNextReviewersOptions {
-                            manifest_path: &manifest_path,
-                            session_state: &session_state,
-                            output_directory: &output_directory,
-                            skill_root: &skill_root,
-                            executable: &absolute(std::env::current_exe()?)?,
-                            count,
-                            context_path: context_path
-                                .as_deref()
-                                .map(absolute)
-                                .transpose()?
-                                .as_deref(),
-                            max_bytes,
-                            expected_commit: expected_commit.as_deref(),
-                            expected_generation,
-                        },
-                        clock,
-                    )?;
-                    if prepared
-                        .get("claimedCount")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or_default()
-                        != 0
-                    {
-                        action = dispatch_ledger::plan_reviewers(
-                            &ledger,
-                            &detection_status,
-                            Some(&prepared),
-                        )?;
-                    }
-                }
-                dispatch_ledger::journal_advance(
-                    &session_state,
-                    "deterministic_phase_2b_planning",
-                    &action,
-                    clock,
-                )?;
-                let mut result = serde_json::to_value(&action)?;
-                if let Some(reconciliation_summary) = reconciliation_summary {
-                    result
-                        .as_object_mut()
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Advance action must be an object",
-                            )
-                        })?
-                        .insert(
-                            "reconciliation".to_owned(),
-                            serde_json::to_value(reconciliation_summary)?,
-                        );
-                }
-                Ok(serde_json::to_string(&result)?)
-            }
-        },
-        WorkflowCommand::Report(command) => run_report_command(*command, process, clock),
         WorkflowCommand::FocusCache(command) => run_focus_cache(*command, clock),
         WorkflowCommand::FocusPreparationArtifacts(command) => {
             run_focus_preparation_artifacts(*command, clock)
@@ -3366,22 +2395,8 @@ where
         WorkflowCommand::WorkerUtilities(command) => run_worker_utilities(*command, clock),
         WorkflowCommand::Audit(command) => run_audit(*command, process, clock),
         WorkflowCommand::Finding(command) => run_finding(*command, clock),
+        WorkflowCommand::Report(command) => run_report_command(*command, process, clock),
     }
-}
-
-fn read_dispatch_bindings(
-    path: &Path,
-    clock: &dyn Clock,
-) -> Result<Vec<dispatch_ledger::DispatchBinding>, AppError> {
-    let bytes = read_bytes(path, clock)?.ok_or_else(|| {
-        fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Dispatch bindings file is missing",
-        )
-    })?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    let value = value.get("bindings").cloned().unwrap_or(value);
-    Ok(serde_json::from_value(value)?)
 }
 
 /// Dispatches the `Report` command family on an independent stack frame.
@@ -3782,6 +2797,9 @@ fn run_review_preparation(
                     review_work::detection_status(&manifest_path, clock)?
                 }
                 ReviewStatusPhase::Writeups => review_work::writeup_status(&manifest_path, clock)?,
+                ReviewStatusPhase::Classification => {
+                    classification_shards::pass_status(&manifest_path, clock)?
+                }
             };
             let spill_directory = manifest_path.parent().ok_or_else(|| {
                 fail(
@@ -3795,6 +2813,25 @@ fn run_review_preparation(
                 "review-status",
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
+        }
+        ReviewPreparationCommand::AggregateReviewPhase {
+            phase,
+            manifest_path,
+        } => {
+            let manifest_path = absolute(manifest_path)?;
+            let result = match phase {
+                ReviewStatusPhase::Filter => review_filter::validate(&manifest_path, true, clock)?,
+                ReviewStatusPhase::Detection => {
+                    review_work::aggregate_detection(&manifest_path, clock)?
+                }
+                ReviewStatusPhase::Writeups => {
+                    review_work::aggregate_writeups(&manifest_path, clock)?
+                }
+                ReviewStatusPhase::Classification => {
+                    classification_shards::aggregate(&manifest_path, clock)?
+                }
+            };
+            Ok(serde_json::to_string(&result)?)
         }
         ReviewPreparationCommand::SetReviewInput {
             kind,
@@ -3823,172 +2860,35 @@ fn run_review_preparation(
             max_groups_per_reviewer,
             clock,
         )?)?),
-        ReviewPreparationCommand::InitializeReviewQueue {
-            inventory_path,
-            file_groups_path,
-            queue_path,
-            resume,
-        } => Ok(serde_json::to_string(&review_work::initialize_queue(
-            &absolute(inventory_path)?,
-            &absolute(file_groups_path)?,
-            &absolute(queue_path)?,
-            resume,
-            clock,
-        )?)?),
     }
 }
 
 /// Dispatches the `ReviewExecution` command family on an independent stack frame.
-///
-/// Keeping this frame separate bounds debug-build locals after the CLI graph
-/// has moved each command family's payload onto the heap.
 #[inline(never)]
 fn run_review_execution(
     command: ReviewExecutionCommand,
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
-    match command {
-        ReviewExecutionCommand::VerifyComplete {
-            session_state,
-            mode,
-            expected_state,
-            destination,
-            combined_report_path,
-            pause_reason,
-        } => Ok(serde_json::to_string(&completion::verify_complete(
-            &completion::VerifyCompleteOptions {
-                session_state: &absolute(session_state)?,
-                mode: mode.native(),
-                expected_state: expected_state.native(),
-                destination: destination.map(CompletionDestination::native),
-                combined_report_path: combined_report_path.map(absolute).transpose()?.as_deref(),
-                pause_reason: pause_reason.as_deref(),
-            },
-            clock,
-        )?)?),
-        ReviewExecutionCommand::StartReview {
-            output_directory,
-            reviewer_id,
-            focus_area,
-            inventory_path,
-            file_groups_path,
-            queue_path,
-            resume,
-            progress_path,
-        } => {
-            let queue_path = absolute(queue_path)?;
-            emit_workflow_result(
-                &review_work::start_review(
-                    &absolute(output_directory)?,
-                    &reviewer_id,
-                    &focus_area,
-                    &absolute(inventory_path)?,
-                    &absolute(file_groups_path)?,
-                    &queue_path,
-                    resume,
-                    progress_path
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
-                    clock,
-                )?,
-                &queue_path,
-                "start-review",
-            )
-        }
-        ReviewExecutionCommand::NextReviewItem { queue_path } => {
-            let queue_path = absolute(queue_path)?;
-            emit_workflow_result(
-                &review_work::next(&queue_path, clock)?,
-                &queue_path,
-                "next-review-item",
-            )
-        }
-        ReviewExecutionCommand::CompleteReviewGroup {
-            queue_path,
-            group_id,
-        } => Ok(serde_json::to_string(&review_work::complete_group(
-            &absolute(queue_path)?,
-            &group_id,
-            clock,
-        )?)?),
-        ReviewExecutionCommand::SetReviewAssessment {
-            queue_path,
-            inventory_path,
-            file_groups_path,
-            assessment_path,
-        } => Ok(serde_json::to_string(
-            &review_work::set_assessment_from_file(
-                &absolute(queue_path)?,
-                &absolute(inventory_path)?,
-                &absolute(file_groups_path)?,
-                &absolute(assessment_path)?,
-                clock,
-            )?,
-        )?),
-        ReviewExecutionCommand::CompleteReviewBatch {
-            queue_path,
-            inventory_path,
-            file_groups_path,
-            artifact_path,
-            batch_path,
-            claim_next,
-            complete_when_exhausted,
-            diagnostics_path,
-        } => {
-            let queue_path = absolute(queue_path)?;
-            let diagnostics_path = diagnostics_path.map(absolute).transpose()?;
-            emit_workflow_result(
-                &review_work::complete_batch_from_file_with_options_and_diagnostics(
-                    &queue_path,
-                    &absolute(inventory_path)?,
-                    &absolute(file_groups_path)?,
-                    &absolute(artifact_path)?,
-                    &absolute(batch_path)?,
-                    claim_next,
-                    complete_when_exhausted,
-                    diagnostics_path.as_deref(),
-                    clock,
-                )?,
-                &queue_path,
-                "complete-review-batch",
-            )
-        }
-        ReviewExecutionCommand::CompleteReviewDetection {
-            queue_path,
-            inventory_path,
-            file_groups_path,
-            artifact_path,
-            diagnostics_path,
-        } => {
-            let queue_path = absolute(queue_path)?;
-            let inventory_path = absolute(inventory_path)?;
-            let file_groups_path = absolute(file_groups_path)?;
-            let artifact_path = absolute(artifact_path)?;
-            let result = if let Some(diagnostics_path) = diagnostics_path {
-                review_work::complete_detection_with_diagnostics(
-                    &queue_path,
-                    &inventory_path,
-                    &file_groups_path,
-                    &artifact_path,
-                    &absolute(diagnostics_path)?,
-                    clock,
-                )
-            } else {
-                review_work::complete_detection(
-                    &queue_path,
-                    &inventory_path,
-                    &file_groups_path,
-                    &artifact_path,
-                    clock,
-                )
-            }?;
-            Ok(serde_json::to_string(&result)?)
-        }
-    }
+    let ReviewExecutionCommand::VerifyComplete {
+        session_state,
+        mode,
+        expected_state,
+        destination,
+        combined_report_path,
+        pause_reason,
+    } = command;
+    Ok(serde_json::to_string(&completion::verify_complete(
+        &completion::VerifyCompleteOptions {
+            session_state: &absolute(session_state)?,
+            mode: mode.native(),
+            expected_state: expected_state.native(),
+            destination: destination.map(CompletionDestination::native),
+            combined_report_path: combined_report_path.map(absolute).transpose()?.as_deref(),
+            pause_reason: pause_reason.as_deref(),
+        },
+        clock,
+    )?)?)
 }
-
 /// Dispatches the `ReviewWriteups` command family on an independent stack frame.
 ///
 /// Keeping this frame separate bounds debug-build locals after the CLI graph
@@ -3999,111 +2899,6 @@ fn run_review_writeups(
     clock: &dyn Clock,
 ) -> Result<String, AppError> {
     match command {
-        ReviewWriteupsCommand::ListPendingWriteups {
-            queue_path,
-            manifest_path,
-            reviewer_id,
-            after,
-            cursor,
-            limit,
-        } => {
-            if let Some(queue_path) = queue_path {
-                let queue_path = absolute(queue_path)?;
-                emit_workflow_result(
-                    &review_work::list_pending_writeups(&queue_path, after, limit, clock)?,
-                    &queue_path,
-                    "list-pending-writeups",
-                )
-            } else {
-                let manifest_path = absolute(manifest_path.ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Manifest mode requires --manifest-path",
-                    )
-                })?)?;
-                emit_workflow_result(
-                    &review_work::list_pending_writeups_for_manifest(
-                        &manifest_path,
-                        (!reviewer_id.is_empty()).then_some(reviewer_id.as_slice()),
-                        cursor.as_deref(),
-                        limit,
-                        clock,
-                    )?,
-                    &manifest_path,
-                    "list-pending-writeups",
-                )
-            }
-        }
-        ReviewWriteupsCommand::GetPendingWriteup {
-            queue_path,
-            writeup_id,
-            staging_path,
-        } => {
-            let queue_path = absolute(queue_path)?;
-            emit_workflow_result(
-                &review_work::get_pending_writeup(
-                    &queue_path,
-                    &writeup_id,
-                    staging_path
-                        .as_deref()
-                        .map(absolute)
-                        .transpose()?
-                        .as_deref(),
-                    clock,
-                )?,
-                &queue_path,
-                "get-pending-writeup",
-            )
-        }
-        ReviewWriteupsCommand::EnqueueWriteup {
-            queue_path,
-            artifact_path,
-            group_id,
-            assessment_path,
-            writeup_id,
-        } => Ok(serde_json::to_string(&review_work::enqueue_writeup(
-            &absolute(queue_path)?,
-            &absolute(artifact_path)?,
-            &group_id,
-            &absolute(assessment_path)?,
-            writeup_id.as_deref(),
-            clock,
-        )?)?),
-        ReviewWriteupsCommand::FailReviewWorker {
-            queue_path,
-            reason,
-            reason_path,
-            attempt_key,
-            claims_path,
-            reviewer_id,
-        } => {
-            let reason = choose_text(reason, reason_path, "Failure requires reason")?;
-            let queue_path = absolute(queue_path)?;
-            let result = if let Some(attempt_key) = attempt_key {
-                review_work::set_failure_for_attempt(
-                    &queue_path,
-                    &absolute(claims_path.ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Failure attempt requires an authoritative claims path",
-                        )
-                    })?)?,
-                    &reviewer_id.ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Failure attempt requires a reviewer identity",
-                        )
-                    })?,
-                    &attempt_key,
-                    &reason,
-                    clock,
-                )?
-            } else {
-                review_work::set_failure(&queue_path, &reason, clock)?
-            };
-            Ok(serde_json::to_string(&result)?)
-        }
-
         ReviewWriteupsCommand::ValidateReviewWork {
             manifest_path,
             artifact_directory,
@@ -4249,130 +3044,111 @@ fn run_worker_preparation(
                 )
             }
         }
-        WorkerPreparationCommand::PrepareNextReviewers {
+
+        WorkerPreparationCommand::PrepareReviewWorkers {
             manifest_path,
             session_state,
-            output_directory,
             skill_root,
             count,
-            context_path,
-            max_bytes,
             expected_commit,
             expected_generation,
         } => {
-            if !skill_root.is_absolute() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Skill root must be an explicit absolute path",
-                ));
-            }
-            let output_directory = absolute(output_directory)?;
-            let context_path = context_path.map(absolute).transpose()?;
             let manifest_path = absolute(manifest_path)?;
-            let session_state = absolute(session_state)?;
-            let skill_root = absolute(skill_root)?;
-            require_directory_arg("--skill-root", &skill_root)?;
-            let executable = absolute(std::env::current_exe()?)?;
-            let result = worker_input::prepare_next_reviewers(
-                &worker_input::PrepareNextReviewersOptions {
+            let result = worker_input::prepare_review_workers(
+                &worker_input::PrepareReviewWorkersOptions {
                     manifest_path: &manifest_path,
-                    session_state: &session_state,
-                    output_directory: &output_directory,
-                    skill_root: &skill_root,
-                    executable: &executable,
-                    count,
-                    context_path: context_path.as_deref(),
-                    max_bytes,
-                    expected_commit: expected_commit.as_deref(),
-                    expected_generation,
-                },
-                clock,
-            )?;
-            emit_bounded_json(
-                &result,
-                &output_directory,
-                "prepare-next-reviewers",
-                DEFAULT_OUTPUT_BUDGET_BYTES,
-            )
-        }
-        WorkerPreparationCommand::PrepareNextWriteups {
-            manifest_path,
-            session_state,
-            output_directory,
-            skill_root,
-            count,
-            cursor,
-            context_path,
-            max_bytes,
-            expected_commit,
-            expected_generation,
-        } => {
-            let output_directory = absolute(output_directory)?;
-            let context_path = context_path.map(absolute).transpose()?;
-            let result = worker_input::prepare_next_writeups(
-                &worker_input::PrepareNextWriteupsOptions {
-                    manifest_path: &absolute(manifest_path)?,
                     session_state: &absolute(session_state)?,
-                    output_directory: &output_directory,
+                    output_directory: manifest_path.parent().unwrap_or_else(|| Path::new(".")),
                     skill_root: &absolute(skill_root)?,
                     executable: &absolute(std::env::current_exe()?)?,
                     count,
-                    cursor: cursor.as_deref(),
-                    context_path: context_path.as_deref(),
-                    max_bytes,
+                    context_path: None,
+                    max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),
                     expected_generation,
                 },
                 clock,
             )?;
-            emit_bounded_json(
-                &result,
-                &output_directory,
-                "prepare-next-writeups",
-                DEFAULT_OUTPUT_BUDGET_BYTES,
-            )
+            Ok(serde_json::to_string(&result)?)
         }
-        WorkerPreparationCommand::PrepareNextFilterGroups {
-            filter_manifest_path,
+        WorkerPreparationCommand::PrepareFilterWorkers {
+            manifest_path,
             session_state,
-            output_directory,
             skill_root,
             count,
-            context_path,
-            max_bytes,
             expected_commit,
             expected_generation,
         } => {
-            let output_directory = absolute(output_directory)?;
-            let context_path = context_path.map(absolute).transpose()?;
-            let filter_manifest_path = absolute(filter_manifest_path)?;
-            let session_state = absolute(session_state)?;
-            let skill_root = absolute(skill_root)?;
-            require_directory_arg("--skill-root", &skill_root)?;
-            let executable = absolute(std::env::current_exe()?)?;
-            let result = worker_input::prepare_next_filter_groups(
-                &worker_input::PrepareNextFilterGroupsOptions {
-                    filter_manifest_path: &filter_manifest_path,
-                    session_state: &session_state,
-                    output_directory: &output_directory,
-                    skill_root: &skill_root,
-                    executable: &executable,
+            let manifest_path = absolute(manifest_path)?;
+            let result = worker_input::prepare_filter_workers(
+                &worker_input::PrepareFilterWorkersOptions {
+                    filter_manifest_path: &manifest_path,
+                    session_state: &absolute(session_state)?,
+                    output_directory: manifest_path.parent().unwrap_or_else(|| Path::new(".")),
+                    skill_root: &absolute(skill_root)?,
+                    executable: &absolute(std::env::current_exe()?)?,
                     count,
-                    context_path: context_path.as_deref(),
-                    max_bytes,
+                    context_path: None,
+                    max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),
                     expected_generation,
                 },
                 clock,
             )?;
-            emit_bounded_json(
-                &result,
-                &output_directory,
-                "prepare-next-filter-groups",
-                DEFAULT_OUTPUT_BUDGET_BYTES,
-            )
+            Ok(serde_json::to_string(&result)?)
         }
-
+        WorkerPreparationCommand::PrepareWriteupWorkers {
+            manifest_path,
+            session_state,
+            skill_root,
+            count,
+            expected_commit,
+            expected_generation,
+        } => {
+            let manifest_path = absolute(manifest_path)?;
+            let result = worker_input::prepare_writeup_workers(
+                &worker_input::PrepareWriteupWorkersOptions {
+                    manifest_path: &manifest_path,
+                    session_state: &absolute(session_state)?,
+                    output_directory: manifest_path.parent().unwrap_or_else(|| Path::new(".")),
+                    skill_root: &absolute(skill_root)?,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    count,
+                    cursor: None,
+                    context_path: None,
+                    max_bytes: worker_input::OUTPUT_LIMIT,
+                    expected_commit: expected_commit.as_deref(),
+                    expected_generation,
+                },
+                clock,
+            )?;
+            Ok(serde_json::to_string(&result)?)
+        }
+        WorkerPreparationCommand::PrepareClassificationShards {
+            manifest_path,
+            session_state,
+            skill_root,
+            count,
+            expected_commit,
+            expected_generation,
+        } => {
+            let manifest_path = absolute(manifest_path)?;
+            let result = worker_input::prepare_classification_shards(
+                &worker_input::PrepareClassificationShardsOptions {
+                    shard_manifest_path: &manifest_path,
+                    session_state: &absolute(session_state)?,
+                    output_directory: manifest_path.parent().unwrap_or_else(|| Path::new(".")),
+                    skill_root: &absolute(skill_root)?,
+                    executable: &absolute(std::env::current_exe()?)?,
+                    count,
+                    max_bytes: worker_input::OUTPUT_LIMIT,
+                    expected_commit: expected_commit.as_deref(),
+                    expected_generation,
+                },
+                clock,
+            )?;
+            Ok(serde_json::to_string(&result)?)
+        }
         WorkerPreparationCommand::PrepareWriteupAssignments {
             manifest_path,
             session_state,
@@ -5341,18 +4117,6 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
     }
 }
 
-fn choose_text(
-    inline: Option<String>,
-    path: Option<PathBuf>,
-    missing: &'static str,
-) -> Result<String, AppError> {
-    match (inline, path) {
-        (Some(value), None) => Ok(value),
-        (None, Some(path)) => Ok(fs::read_to_string(absolute(path)?)?),
-        _ => Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, missing)),
-    }
-}
-
 /// Uses the caller's timestamp while retaining the ordinary retry wait policy.
 struct FixedTimestampClock<'a> {
     timestamp: Timestamp,
@@ -5387,23 +4151,7 @@ fn emit_workflow_result(
 mod tests {
     use clap::Parser;
 
-    use std::num::NonZeroUsize;
-
-    use super::{WorkflowCli, advance_claim_count};
-
-    /// One advance-review claim must fit the single-response launch ceiling.
-    #[test]
-    fn advance_review_claim_batch_caps_at_eight_tasks() {
-        assert_eq!(
-            advance_claim_count(16, None).map(NonZeroUsize::get),
-            Some(8)
-        );
-        assert_eq!(
-            advance_claim_count(16, NonZeroUsize::new(3)).map(NonZeroUsize::get),
-            Some(3)
-        );
-        assert_eq!(advance_claim_count(0, None), None);
-    }
+    use super::WorkflowCli;
 
     /// Formatting collection-bearing commands must not panic.
     #[test]
@@ -5435,13 +4183,11 @@ mod tests {
             ],
             vec![
                 "ss-ai workflow",
-                "prepare-next-reviewers",
+                "prepare-review-workers",
                 "--manifest-path",
                 "manifest.json",
                 "--session-state",
                 "session",
-                "--output-directory",
-                "attempts",
                 "--skill-root",
                 "skill",
                 "--count",
@@ -5449,13 +4195,11 @@ mod tests {
             ],
             vec![
                 "ss-ai workflow",
-                "prepare-next-filter-groups",
-                "--filter-manifest-path",
+                "prepare-filter-workers",
+                "--manifest-path",
                 "manifest.json",
                 "--session-state",
                 "session",
-                "--output-directory",
-                "attempts",
                 "--skill-root",
                 "skill",
                 "--count",
@@ -5463,13 +4207,11 @@ mod tests {
             ],
             vec![
                 "ss-ai workflow",
-                "list-pending-writeups",
+                "review-status",
+                "--phase",
+                "writeups",
                 "--manifest-path",
                 "manifest.json",
-                "--reviewer-id",
-                "focus-001",
-                "--cursor",
-                "seal:focus-001",
             ],
         ] {
             let cli = WorkflowCli::try_parse_from(arguments).unwrap();

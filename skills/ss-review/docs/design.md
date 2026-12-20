@@ -47,16 +47,21 @@ silently treats truncated or failed normative discovery as complete.
 ## Direct worker dispatch
 
 The coordinator dispatches workers directly. Workers consume immutable
-assignments and write private outputs into assignment-owned paths. They do not
-hand work to a nested coordinator or produce `NESTED_TASK_DISPATCH_REQUIRED`
-envelopes.
+assignments and write `outputs/<item-id>/attempt-<n>.json` into manifest-owned
+private directories. Exclusive ordinals let retries overlap without replacing
+accepted output. The coordinator reads completed attempts once and publishes a
+phase-owned write-once aggregate. Existing aggregates make later attempts
+irrelevant. Workers do not hand work to a nested coordinator or produce
+`NESTED_TASK_DISPATCH_REQUIRED` envelopes.
 
 ## Findings and publication
 
-Reviewers emit evidence-backed assessments. Writeup workers format approved
-candidates into independent findings. Deterministic validation enforces source
-anchors, destination shape, and complete final coverage. Human audit and
-publication retain explicit authority gates.
+Reviewers emit `excludedFiles` and evidence-backed `assessments`. Writeup
+workers format approved candidates into independent findings. Phase 2A, 2B,
+and 2C publish `sealed-decisions.json`, `review-detection.json` with
+`writeup-manifest.json`, and `findings-index.json`, respectively. Deterministic
+validation enforces source anchors, destination shape, and complete final
+coverage. Human audit and publication retain explicit authority gates.
 
 ## Failure and recovery
 

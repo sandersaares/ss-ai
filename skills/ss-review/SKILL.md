@@ -368,14 +368,18 @@ rewritten or augmented.
 
 Use `pwsh-calls/prepare-worker-assignment.md` for Phase 1 assignments,
 single-item replacements or retries, and Phase 5 auto-approval assignments.
-Use `prepare-next-reviewers.md`, `prepare-next-filter-groups.md`,
-`prepare-next-writeups.md`, `prepare-writeup-assignments.md`, and
+Use `prepare-review-workers.md`, `prepare-filter-workers.md`,
+`prepare-writeup-workers.md`, `prepare-writeup-assignments.md`, and
 `prepare-adjudicator-assignments.md` for native batch preparation in their
 respective phases. Build each assignment in its own attempt directory and
 retain its returned `dispatchPrompt` as a separate result. Treat every
 `dispatchPrompt` as an opaque bootstrap: pass it verbatim and separately as
 the worker's sole task prompt. Never summarize, truncate, rewrite paths,
 concatenate generated prompts, or merge their instructions in response text.
+Each prepared descriptor carries `assignmentPath`, immutable `inputPath`, and
+the exact private `attemptPath`. Workers write that output path only. A retry
+uses the next ordinal after every existing attempt filename, including
+malformed peers; completed items do not appear in a bounded next batch.
 Shared documents use the prepared bounded reader from the first call, not a
 trial default-viewer read. Record and inspect input diagnostics using
 `pwsh-calls/input-diagnostics.md`; preserve pre-change measurements
@@ -555,317 +559,34 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
 
 # Phase 2A: semantic-filter precursor
 
-Run this matrix after Phase 1 completes and before review-work initialization.
-Use one `ss-review-prep` task per file group with
-`reasoning_effort: "medium"`. Each cell compares the complete focus-area catalog
-with that one group, records every focus area's decision, and does not dispatch
-nested work.
-
-1. Create the filter with `pwsh-calls/initialize-review-filter.md`. Pass the
-   immutable `scope.md`, `content-overview.md`, inventory, grouped inventory,
-   focus areas, repository root, active preparation identity, and the review's
-   exact `--include-pre-existing` and `--repository-instructions` switches.
-   Existing-state reviews preserve `Comparison: none` in the snapshotted scope.
-   Retain the returned manifest, queue, catalog, decision-directory, and
-   sealed-decision paths.
-
-2. Drain the 16-slot filter pool through
-   `pwsh-calls/advance-review.md` with `--pool filter-groups`. Pass the
-   filter manifest and the exact `--expected-commit` and
-   `--expected-generation`. The native façade owns queue claims, reservation
-   capacity, crash recovery, source pinning, and next-action planning.
-
-   Apply each bounded `nextAction`:
-
-   - `RunTasks`: launch every returned `ss-review-prep` task with
-     `name: <attemptName>` and medium reasoning effort. Bind the exact
-     `claimBatchId` and `receiptSha256` with `pwsh-calls/bind-dispatch.md`.
-     Do not request or launch more than the current turn's remaining launch
-     budget or 8 tasks, whichever is smaller.
-   - `WaitForTasks`: yield only for a completion notification from an active
-     task. Confirm that each completed task stopped, resolve its durable
-     attempt with `pwsh-calls/resolve-dispatch.md`, and only then run
-     `advance-review` again. If runtime state is ambiguous, use
-     `pwsh-calls/reconcile-dispatch.md` and apply only confirmed transitions.
-   - `NeedReconciliation`: inspect the scoped runtime snapshot with
-     `pwsh-calls/reconcile-dispatch.md`, apply only confirmed transitions, and
-     never redispatch an uncertain attempt.
-   - `NeedAgentJudgment`: inspect the bounded durable diagnostic. Resolve a
-     confirmed stopped attempt through `pwsh-calls/resolve-dispatch.md`, then
-     prepare one replacement with
-     `pwsh-calls/prepare-worker-assignment.md --phase filter`.
-   - `PhaseComplete`: continue to the seal gate.
-
-   `RunTasks` batches are exclusive: bind the current batch before requesting
-   another. A cold pool may launch at most 8 background tasks in one turn;
-   refill open capacity on the next turn without introducing a wave barrier.
-
-   A cell uses paths, grouping, and the overview for a decisive fast path. It
-   may inspect bounded reviewed bodies or pinned diffs when ambiguity remains,
-   and reads the full snapshotted focus-area file when the catalog is
-   inconclusive. It retains plausible matches, records every focus-area
-   decision through `pwsh-calls/record-filter-decision.md`, and does not
-   blanket-exclude Markdown.
-
-   If a worker fails, verify it stopped and create a new attempt for the same
-   `groupId`, filter manifest, snapshot, and flags. Do not dequeue the same
-   item again to create a replacement. Only a reconciliation that proves no
-   matching live agent exists for the current attempt or an earlier attempt,
-   and finds incomplete durable state, permits replacement. Apply
-   `record-filter-decision --replace --group-id` only for coordinator repair of
-   an existing pre-seal decision.
-
-3. Before yielding, run `pwsh-calls/reconcile-review-status.md --phase filter`.
-   The native ledger owns exact runtime identities and reservation capacity;
-   it is the only dispatch-handle authority. When durable status reports
-   `allComplete: true`, run `pwsh-calls/validate-review-filter.md` with
-   `--seal` directly. If validation reports a missing or invalid group, recover
-   that exact group before sealing. After a successful seal, the catalog,
-   snapshots, queue, and decisions are immutable.
+Run `create-review-filter`, which writes one immutable group input and private
+output directory per inventory group. Prepare direct `ss-review-prep` workers
+with `prepare-filter-workers`. Each worker writes
+`outputs/<group-id>/attempt-<n>.json` once. Inspect `review-status --phase
+filter`; aggregate valid attempts with `aggregate-review-phase --phase filter`.
+The resulting `sealed-decisions.json` is authoritative. A resumed aggregate
+ignores late worker files.
 
 # Phase 2B: review
 
-Before dispatching or replacing any review worker, pass the exact source
-commit and generation to `prepare-next-reviewers` or `worker-assignment`
-through `--expected-commit` and `--expected-generation`. Do not run standalone
-`verify-source` before either command. Pass the returned `SOURCE_ROOT`
-verbatim in every reviewer prompt.
+Run `create-review-work` from the sealed filter. Prepare direct reviewer
+assignments with `prepare-review-workers`. Each reviewer reads its immutable
+input and writes only `excludedFiles` and `assessments`. An empty assessment list
+is a completed review, not a missing response.
 
-Use one `ss-review-worker` task per focus-area work item, including retries. Each
-worker assesses the assigned groups against its focus area's effective scopes,
-reviewing every non-excluded file unless every guideline section excludes it.
-The default cap is `2`. A focus area with more than two pending groups produces
-balanced `focus-NNN-p01`, `focus-NNN-p02`, and later work items. One or two
-pending groups produce one unsuffixed `focus-NNN` work item.
-
-Include the compaction notes from `review.md` in every assignment. They guide automatic compaction; they do not require a worker to invoke compaction or stop at group boundaries. Preserve instructions and exact reload paths, not summaries of previously read file contents.
-
-1. Initialize the work using `pwsh-calls/initialize-review-work.md` and the
-   sealed filter manifest path. Omit `--max-groups-per-reviewer` on the default
-   path so the cap remains `2`. Pass `--max-groups-per-reviewer <N>` only for an
-   explicit override. The command consumes only the validated sealed handoff,
-   copies it as `review-work/filter-decisions.json`, and creates an immutable
-   `reviewWork` schema version 4 manifest and dispatch queue. `relevant: true`
-   pairs become pending groups. `relevant: false` pairs become completed
-   precursor exclusions in journals. Entirely excluded focus areas have one
-   empty artifact, a detection-complete journal, and no dispatched worker.
-
-   For each focus area with `M` pending, non-excluded groups, initialization emits
-   `K = ceil(M / max_groups_per_reviewer)` balanced shards when `M` exceeds the
-   cap. Their work-item names are `focus-NNN-p01` through `focus-NNN-pKK`; each
-   carries `focusAreaId: "focus-NNN"`, its one-based `shardIndex`, the shared
-   `shardCount: K`, and `assignedGroupIds`. Wholly excluded groups belong to
-   shard 1. When `M` is within the cap, including `M == 0`, initialization
-   emits one `focus-NNN` entry with shard index and count `1`. `fileGroupJournal`
-   schema version `7` also requires `assignedGroupIds` and `detectionStatus`.
-   Reviewer artifacts use schema version 3 and contain no artifact-level
-   status. Wholly excluded journals begin detection-complete.
-
-   Retain the manifest's full reviewer list, including excluded assignments, as
-   expected coverage; a consumed queue is not a coverage record. If the
-   generation is no longer ready, restart focus-area discovery and preparation.
-   If grouped-inventory validation fails before the output directory exists,
-   rerun `pwsh-calls/group-file-inventory.md` with `--replace`, retain the
-   corrected receipt, and retry initialization. For other initialization errors, apply
-   `error-recovery.md` while preserving existing state. Do not initialize again
-   after the manifest has been published or when resuming active work.
-
-2. Maintain a pure rolling reviewer pool through
-   `pwsh-calls/advance-review.md` with `--pool reviewers`. The native façade owns slot reservation,
-   crash recovery, source pinning, and next-action planning. The ledger is the
-   only runtime-handle authority. If `dispatchCount == 0`, skip dispatch
-   and verify the detection gate directly.
-
-   Repeatedly apply the returned bounded `nextAction`:
-
-   - `RunTasks`: dispatch every task separately as `ss-review-worker` with the
-     returned `attemptName` as the runtime task `name`. After launching the
-     batch, call `pwsh-calls/bind-dispatch.md` with the exact `claimBatchId`
-     and `receiptSha256`. Bind every `attemptName` to exactly one returned
-     `agent_id`; never reinterpret a stale spill as a new batch. A failed or
-     incomplete launch remains `claimed` until resolved. Do not request or
-     launch more than the current turn's remaining launch budget or 8 tasks,
-     whichever is smaller.
-   - `WaitForTasks`: yield only for completion notifications from the active
-     tasks. Re-run `advance-review` when any worker completes or the session
-     resumes.
-   - `NeedReconciliation`: call `pwsh-calls/reconcile-dispatch.md` with the
-     scoped runtime snapshot, inspect the result, then apply confirmed
-     `recovered_completed`, `uncertain`, or runtime bindings. Never
-     redispatch an uncertain attempt.
-   - `NeedAgentJudgment`: inspect the bounded failure artifact and decide
-     whether to resolve the old attempt or prepare an explicit replacement.
-   - `PhaseComplete`: continue to the durable detection gate.
-
-   Use `pwsh-calls/resolve-dispatch.md` for confirmed completion, failure,
-   ambiguity, or non-launch abandonment. Omit the `--agent-id` only for an
-   unbound claim. A replacement requires the prior attempt to be terminal;
-   `prepare-worker-assignment --phase review --resume` records the replacement
-   in the same ledger and cannot bypass the reservation cap.
-
-   **Decisive continuation rule**: when `RunTasks` contains work, dispatch and
-   bind it immediately. Never wait, summarize, or claim a new batch while the
-   prior batch is unbound.
-
-   **Yielding versus stopping**: yield for a worker-completion notification only when at least one known reviewer or writeup task is active and no independent dispatch or recovery work is ready. Emitting a progress message or partial summary is never a terminal outcome and must never end the review while focus areas remain queued, reviewers or writeups remain active, or downstream phases (manifest verification, deduplication, synthesis, classification, and delivery) remain incomplete.
-
-   **Durable Reconciliation Gate**: before yielding with active or uncertain
-   reviewers, run `reconcile-review-status --phase detection`. Treat the native
-   ledger and the reconciled status as the durable dispatch authority. If
-   `allComplete` is `true`, run
-   `verify-finding-artifacts --phase detection` directly without yielding.
-   Reconcile unbound or uncertain attempts before yielding or claiming again.
-
-   Do not claim work before a slot is available or wait for a whole batch to finish before refilling slots. When a worker finishes, process its result and refill the open slot while other workers keep running. A worker reporting that its queue is exhausted refers solely to its own private file-group queue (`FILE_GROUP_QUEUE`), not the coordinator's focus-area queue (`FOCUS_AREA_QUEUE`); never treat one worker's completion as review-wide completion. Focus-area queue exhaustion stops new dispatches, not active workers.
-
-   Preserve only the manifest path and latest bounded native action in the
-   session checkpoint. `dispatch-ledger.json` owns exact reviewer handle
-   mappings across turns and compaction.
-
-   Initial dispatches come from `pwsh-calls/prepare-next-reviewers.md`, which
-   resolves each manifest reviewer and writes a compact `dispatchPrompt` in a
-   fresh deterministic attempt directory. Single-item replacements come from
-   `pwsh-calls/prepare-worker-assignment.md`. Every worker receives the same
-   complete grouped inventory and owns its private group queue and completion
-   journal in one file. Forward only user-authorized exceptions through the
-   builder's switches.
-
-   The generated assignment supplies the complete review prompt and exact
-   focus-area path, including the immutable scope document, the scope-appropriate
-   inspection policy, and the requirement to journal each finished group with
-   per-file assessments and free-form `pendingFindings`. For a sharded
-   assignment, it also supplies `shardIndex`, `shardCount`, and the assigned
-   group count. The worker reviews only its private queue's assigned groups
-   while retaining the complete inventory, overview, references, and focus area
-   for cross-file context. Workers start change
-   reviews with the diff and start existing-state reviews from the selected
-   content at the pinned revision; neither path may be replaced with a later
-   comparison. Workers expand context at their discretion and prefer
-   schema-aware queries for structured content with a known schema; full-file
-   reads are optional. Reviewers do not dispatch finding writeup tasks and do
-   not emit `NESTED_TASK_DISPATCH_REQUIRED`. Keep one findings artifact per
-   focus-area worker; writeup tasks append concurrently under the native
-   artifact/journal transaction contract.
-
-3. Inspect each worker's completion report, finding artifact, and group
-   journal's per-file assessments and exclusion reasons. Every inventory file
-   must have either analysis of the requested scope with enough context or an
-   explicit scope exclusion supported by the focus-area metadata. Diffs,
-   targeted reads, and structured-data queries can satisfy coverage; a
-   whole-file read is not a completion requirement. Distinguish precursor
-   semantic pruning, which excludes a whole `relevant: false` group, from
-   worker proof of explicit per-file scope exclusion inside a selected group.
-   Verify precursor exclusions only against the immutable
-   `review-work/filter-decisions.json`; verify worker-authored exclusions
-   against every section in mixed-scope focus-area files. Predicted
-   irrelevance does not justify skipping a selected file's requested scope. A
-   claimed group is unfinished until `pwsh-calls/record-assessment-batch.md`
-   records all assessments and its identifier in `completedGroupIds`
-   atomically. Ordinary context compaction requires no orchestrator
-   intervention.
-
-   If a worker stops, fails, or exhausts a runtime token limit, verify that it
-   has stopped, call `resolve-dispatch` with `failed`, and record the reviewer
-   failure with `record-worker-failure`. A replacement uses the assignment
-   builder with the same manifest entry, snapshotted `scopePath`, and
-   `--resume`; the ledger preserves the terminal prior attempt and records the
-   new reservation. Do not set a token budget or restart whole-focus-area work.
-   The journal retains earlier findings and completed groups.
-
-   If worker-authored exclusion records in a selected group are missing or
-   unsupported, assign the specific affected files for targeted repair before
-   accepting coverage. Reassess them, analyze the requested scope in any that
-   cannot be excluded using the same targeted-inspection policy, correct their
-   journal records, and enqueue newly discovered findings with
-   `pwsh-calls/enqueue-writeup.md` without resetting the queue. After all
-   repair writes finish, re-sign the shard with
-   `pwsh-calls/complete-review-detection.md`. Do not repair
-   precursor-excluded groups through this path; those decisions are immutable
-   after the filter seal. Apply missing-record repairs before retrying resume
-   validation. Normal queue exhaustion does not complete this explicit repair
-   assignment.
-
-   If interruption occurred before state initialization, inspect the prepared manifest, artifact, and journal before retrying. `--resume` requires the prepared journal and never reconstructs it from the full grouped inventory. A missing finding artifact alongside a journal that already claimed or completed groups, a missing or corrupt journal, or a report contradicting journaled coverage (including unsupported exclusions) needs explicit investigation and repair; do not clear state, mark groups complete, or discard findings to make the gate pass. If dispatch was interrupted with an uncertain result, reconcile the manifest against known active workers and artifacts before starting a replacement.
-
-4. After the focus-area queue reports exhaustion and no reviewer task remains
-   active or uncertain, execute
-   `pwsh-calls/verify-finding-artifacts.md` with `--phase detection`. This gate
-   is also required when `dispatchCount == 0`; the all-excluded completed
-   artifacts must validate before self-review or downstream delivery continues
-   with zero findings. Every shard of a focus area must finish before this
-   gate. The command reads every expected reviewer directly from the manifest;
-   do not transcribe an identifier list from conversation.
-
-   The gate verifies every expected shard has complete coverage,
-   `detectionStatus: "complete"`, and no failure. Pending writeups are allowed.
-   Resume missing, incomplete, or failed workers, or finish an already-exhausted
-   open journal with `complete-review-detection.md`. Repeat until valid before
-   entering Phase 2C.
+Run `review-status --phase detection`. Aggregate with `aggregate-review-phase
+--phase detection` only when every reviewer has a valid private attempt. This
+writes `review-detection.json` and `writeup-manifest.json` once. Retried workers
+use another attempt ordinal and never replace the accepted result.
 
 # Phase 2C: finding writeups
 
-Before dispatching any `ss-review-writeup` worker, pass the coordinator
-checkpoint's `PINNED_COMMIT` and `SOURCE_GENERATION` directly to the selected
-writeup assignment command. Do not run standalone `verify-source` first. Pass
-the returned source values verbatim in every worker prompt.
-
-1. Drain the 24-slot writeup pool through
-   `pwsh-calls/advance-review.md` with `--pool writeups`. Pass the review-work
-   manifest and exact source identity. The façade owns pending-item claims,
-   reservation capacity, crash recovery, and bounded next-action planning.
-
-   Apply each bounded `nextAction`:
-
-   - `RunTasks`: launch every returned `ss-review-writeup` task and bind its
-     exact batch through `pwsh-calls/bind-dispatch.md`.
-   - `WaitForTasks`: yield only for completion notifications, then advance
-     again.
-   - `NeedReconciliation`: inspect runtime evidence with
-     `pwsh-calls/reconcile-dispatch.md`; never replace uncertain ownership.
-   - `NeedAgentJudgment`: inspect the bounded durable diagnostic. Resolve a
-     stopped attempt, then use
-     `pwsh-calls/prepare-worker-assignment.md --phase writeup` or
-     `pwsh-calls/prepare-writeup-assignments.md` for the exact pending item.
-   - `PhaseComplete`: continue to the durable writeup gate.
-
-   The native assignment binds the manifest scope, queue, artifact,
-   authorizations, immutable `finding.json`, executable, and skill root.
-   Forward its opaque `dispatchPrompt` verbatim. Never copy assessment or
-   finding prose into dispatch text. Use
-   `pwsh-calls/resolve-dispatch.md` for confirmed completion, failure,
-   ambiguity, or non-launch abandonment.
-
-2. Keep the recovery paths distinct:
-
-   - **Ordinary interruption:** prepare one targeted replacement through
-     `pwsh-calls/prepare-worker-assignment.md` with `--phase writeup`,
-     `--manifest-path`, `--reviewer-id`, `--writeup-id`, and the manifest's
-     exact scope. Reconcile any durable `finding.json` in the prior attempt
-     before preparing a fresh attempt; do not mark the Phase 2B reviewer
-     failed.
-   - **Durable writeup failure:** inspect the command error and the assignment
-     attempt's `finding.json`. Correct a candidate-validation failure at that
-     exact path. Reconcile a replay conflict against the existing receipt
-     without overwriting the staged file. Mark the reviewer failed only when
-     its journal itself is corrupt or incomplete, then return through the
-     Phase 2B gate.
-   - **Insufficient-evidence clarification:** route the exact question to the
-     original reviewer or a bounded same-identity replacement. Run
-     `pwsh-calls/enqueue-writeup.md` with `--writeup-id` after corrected prose.
-     It preserves `detectionStatus: "complete"` and reconciles any receipt left
-     by an interrupted two-file publication. Inspect the result: if it reports
-     `status: "materialized"`, keep the reconciled receipt and do not dispatch
-     another task. If the writeup remains `pending`, prepare and dispatch a
-     fresh targeted v4 assignment with a new attempt identity.
-
-3. Before yielding, run `pwsh-calls/reconcile-review-status.md --phase writeups`.
-   The ledger owns exact runtime identities and reservation capacity. When
-   durable status reports `allComplete: true`, run
-   `pwsh-calls/verify-finding-artifacts.md` with `--phase writeups` directly.
-   Otherwise recover every remaining pending record and return to Phase 2B for
-   any incomplete detection reviewer. Enter Phase 3 only after the writeup gate
-   passes.
-
+Prepare direct writeup assignments with `prepare-writeup-workers`. Each worker
+writes one formatted finding to its item output directory. Run
+`review-status --phase writeups`, then `aggregate-review-phase --phase writeups`.
+Native aggregation validates every finding and publishes `findings-index.json`
+once. Missing files block; an explicit empty Phase 3 merge list remains a valid
+separate concept.
 # Phase 3: deduplication
 
 Before dispatching Phase 3 adjudication workers, supply `--expected-commit`
@@ -1115,67 +836,16 @@ Report reused classifications, newly classified comments (the classification com
 
 # Phase 5: auto-approval
 
-Execute `pwsh-calls/prepare-classification-shards.md` with the active immutable
-scope snapshot, `--session-state "{{SESSION_STATE}}"`, the last checked capture
-when a pull request exists, and output directory
-`{{SESSION_STATE}}/classification-shards`. Use the default
-`K = 20` findings per shard through `--max-items 20` and the default
-`--max-bytes 65536` (64 KiB). The coordinator, not a worker, prepares the pass
-and keeps `findings.json` unchanged. Preparation atomically activates one
-`pass-NNN` manifest and initializes or rebinds the cumulative
-`classification-shards/dispatch-ledger.json`. Earlier terminal and unresolved
-attempts remain in this one ledger; `claimed`, `bound`, and `uncertain`
-attempts from earlier passes continue occupying slots.
+Prepare one immutable classification pass with `prepare-classification-shards`,
+then dispatch its shard inputs directly. Each worker writes a private
+`outputs/<shard-id>/attempt-<n>.json`. `review-status --phase classification`
+reports valid, missing, and invalid shard outputs.
 
-Drive dispatch through
-`pwsh-calls/advance-review.md` with
-`--pool classification-shards`. The command returns one bounded
-`RunTasks`, `WaitForTasks`, `NeedReconciliation`, `NeedAgentJudgment`, or
-`PhaseComplete` action. For an explicit batch claim, use
-`pwsh-calls/prepare-next-classification-shards.md`; omit `--count` so native
-capacity accounting claims only available slots. Dispatch each returned item
-to an `ss-review-prep` worker with the profile-owned model omitted,
-`reasoning_effort: "medium"`, and `context_tier: "long_context"`. Forward its
-`dispatchPrompt` verbatim. Use `attemptName` as the task name.
-
-After dispatch, execute `bind-dispatch --pool classification-shards` with the
-returned batch and exact attempt-to-agent bindings. Resolve every confirmed
-termination with `resolve-dispatch --pool classification-shards
---outcome completed|failed`. Use `reconcile-dispatch` for an
-unbound or ambiguous launch; use `validate-dispatch-ledger` only for explicit
-recovery diagnostics. Native resolution checks only the declared
-`<passId>/staged/<shardId>-decisions.json`; it never discovers outputs by
-scanning. File presence never proves completion. The utility does not ingest a
-staged plan while its attempt is `claimed`, `bound`, or `uncertain`.
-
-When `resolve-dispatch` receives a confirmed `completed` or `failed` outcome
-and the declared staged plan exists, it commits that plan through the native
-audit path. A confirmed failed worker may commit a non-empty valid partial
-subset. Exact replays remain idempotent. Count progress only from the newly
-`recorded` identifiers; never count replayed or merely staged decisions. If
-the terminated worker has no valid staged plan, leave the shard unresolved for
-the next pass.
-
-Prepare another pass only after every active-pass attempt is terminal and the
-ledger has no active-pass `claimed`, `bound`, or `uncertain` attempt.
-`prepare-classification-shards` then retires the prior active pass without
-discarding unresolved attempts from any retired pass. Track newly `recorded`
-decisions across the complete pass. If a pass records zero new decisions, halt
-re-sharding and report an explicit no-progress failure.
-
-Always execute `pwsh-calls/get-next-auto-approval-finding.md` as the final
-Phase 5 completeness gate, including zero-shard passes. If its output is
-spilled, follow that recipe's bounded `view_range` or `ss-ai read-spill`
-procedure to read the complete JSON. Require
-`isComplete: true` before Phase 6 or self-review delivery. Retain
-`auditFindingIds`; it remains authoritative for the human audit. A
-`needs-audit` record completes policy classification, not approval, and cannot
-enter the approved set without the user's decision.
-
-Direct Phase 6 returns remain direct. Phase 7 revalidates materially revised
-findings with the non-shard `audit-add-decisions` form and refreshes
-`auditFindingIds` without restarting Phase 5 policy classification.
-
+`aggregate-review-phase --phase classification` validates every shard and commits
+policy decisions while holding the decision-journal transaction. It rechecks
+source authority and active-pass identity and refuses to overwrite a conflicting
+human verdict. The write-once `pass-commit.json` makes the pass authoritative;
+subsequent resumes ignore late attempts.
 # Phase 6: audit
 
 For self-review, execute [self-review delivery](self-review.md) instead and finish without entering this phase or any later phase.

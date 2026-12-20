@@ -1,7 +1,7 @@
 For Phase 5, the coordinator commits a worker's manifest-bound staged plan:
 
 ```text
-ss-ai workflow audit-add-decisions --path "{{SESSION_STATE}}/audit-decisions.json" --plan-path "{{STAGING_DECISION_PATH}}" --recorded-utc "{{NOW_UTC}}" --policy-classification --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}" --allow-partial-subset
+ss-ai workflow audit-add-decisions --path "{{SESSION_STATE}}/audit-decisions.json" --plan-path "{{OUTPUT_PATH}}" --recorded-utc "{{NOW_UTC}}" --policy-classification --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}" --allow-partial-subset
 ```
 
 Omit `--allow-partial-subset` for a normally completed worker. Use it only after
@@ -33,7 +33,7 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
-| `STAGING_DECISION_PATH` | Exact `stagingDecisionPath` from the assigned shard in the active manifest. |
+| `OUTPUT_PATH` | Exact private attempt output from the assignment. |
 | `SHARD_MANIFEST_PATH` | Absolute manifest path for the active pass. |
 | `SHARD_ID` | Assigned shard identifier. |
 | `PLAN_PATH` | Absolute non-shard decisions plan for a Phase 7 revalidation decision. |

@@ -23,7 +23,7 @@ Placeholders to replace:
 | Placeholder | Description |
 | --- | --- |
 | `KIND` | Plan kind from `data-guides/finding-plans.md`. Use `decisions` for Phase 5. |
-| `PLAN_PATH` | Absolute destination of the validated plan. For Phase 5, use the manifest's `stagingDecisionPath`. |
+| `PLAN_PATH` | Absolute destination of the validated plan. For Phase 5, use the assignment's exact `outputPath`. |
 | `DRAFT_PATH` | Absolute sibling path containing the complete draft envelope. It must differ from `PLAN_PATH`. |
 | `SHARD_MANIFEST_PATH` | Absolute Phase 5 shard manifest path; omit for non-shard plans. |
 | `SHARD_ID` | Assigned shard identifier; omit for non-shard plans. |

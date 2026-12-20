@@ -49,6 +49,18 @@ installed `ss-review-prep` profile. Later phases use the same principle:
 workers write private attempt output, and the coordinator aggregates completed
 outputs once at the authoritative boundary.
 
+Phase 2A, Phase 2B, Phase 2C, and Phase 5 prepare immutable item inputs under
+one manifest directory. A worker launch writes one
+`outputs/<item-id>/attempt-<n>.json` with exclusive creation. The coordinator
+runs the phase status command, validates each item, and publishes one
+write-once aggregate. Existing aggregates make every later resume read-only with
+respect to late worker output.
+
+Phase 2B workers return `excludedFiles` and `assessments`. Phase 2C workers
+return one formatted finding. Phase 5 workers return the assigned policy
+decisions. Phase 5 aggregation commits under the human decision-journal lock
+and leaves conflicting human verdicts unchanged.
+
 ## Implementation guardrail
 
 Add a persisted file, schema field, or lock only when an external or final

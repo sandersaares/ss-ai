@@ -215,8 +215,8 @@ function Assert-OneFocusReviewEvidence {
 
     $manifestPath = Join-Path $State 'review-work\manifest.json'
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
-    if ([int] $manifest.schemaVersion -ne 4) {
-        throw "Expected reviewWork schema version 4, observed $($manifest.schemaVersion)."
+    if ([int] $manifest.schemaVersion -ne 5) {
+        throw "Expected reviewWork schema version 5, observed $($manifest.schemaVersion)."
     }
     if (@($manifest.reviewers).Count -ne 1) {
         throw "Expected exactly one native reviewer, observed $(@($manifest.reviewers).Count)."
@@ -230,11 +230,31 @@ function Assert-OneFocusReviewEvidence {
         @($reviewer.assignedGroupIds).Count -eq 0) {
         throw 'The reviewWork v2 reviewer lacks complete shard and group assignment metadata.'
     }
-    $journal = Get-Content -Raw -LiteralPath ([string] $reviewer.fileGroupQueuePath) | ConvertFrom-Json
-    if ([int] $journal.schemaVersion -ne 7 -or
-        [string] $journal.detectionStatus -ne 'complete' -or
-        (Compare-Object @($reviewer.assignedGroupIds) @($journal.assignedGroupIds) -CaseSensitive)) {
-        throw 'The reviewer journal does not carry the matching fileGroupJournal v7 group assignment.'
+    if (-not (Test-Path -LiteralPath ([string] $reviewer.inputPath)) -or
+        -not (Test-Path -LiteralPath ([string] $reviewer.outputDirectory))) {
+        throw 'The reviewer must retain immutable input and private output directories.'
+    }
+    $detectionPath = [string] $manifest.reviewDetectionPath
+    if (-not (Test-Path -LiteralPath $detectionPath)) {
+        throw 'The review-detection aggregate is missing.'
+    }
+    $detection = Get-Content -Raw -LiteralPath $detectionPath | ConvertFrom-Json
+    if ([int] $detection.schemaVersion -ne 1 -or @($detection.reviewers).Count -ne 1 -or
+        [string] $detection.reviewers[0].reviewerId -cne [string] $reviewer.reviewerId -or
+        $null -eq $detection.reviewers[0].assessments) {
+        throw 'The review-detection aggregate does not bind the complete reviewer output.'
+    }
+    $writeupManifestPath = [string] $manifest.writeupManifestPath
+    $writeupManifest = Get-Content -Raw -LiteralPath $writeupManifestPath | ConvertFrom-Json
+    if ([int] $writeupManifest.schemaVersion -ne 1 -or
+        [string] $writeupManifest.detectionManifestSha256 -cne [string] $detection.manifestSha256) {
+        throw 'The writeup manifest is not derived from authoritative review detection.'
+    }
+    foreach ($item in @($writeupManifest.items)) {
+        if (-not (Test-Path -LiteralPath ([string] $item.inputPath)) -or
+            $null -ne $item.assessment) {
+            throw 'Writeup inputs must be immutable files rather than inline assessment data.'
+        }
     }
     $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $publication 'focus-areas') -Filter '*.md' -File)
     if ($focusAreas.Count -ne 1) {

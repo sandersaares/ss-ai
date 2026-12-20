@@ -24,7 +24,7 @@ provider, repository, and PR identity independently of scope prose.
 
 The command creates `review-filter/manifest.json`, `group-queue.json`,
 `focus-area-catalog.md`, generated `decisions/decision-NNNN.json` targets, and
-immutable input copies. It returns `manifestPath`, `queuePath`, `catalogPath`,
+immutable input copies. It returns `manifestPath`, `catalogPath`,
 `decisionsDirectory`, `sealedDecisionsPath`, `groupCount`, `focusAreaCount`,
 `fileCount`. Treat the whole output directory as
 immutable workflow state. On failure, apply

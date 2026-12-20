@@ -113,66 +113,32 @@ Recovery cannot supply audit decisions, merge approval, installation consent,
 or publication adjudication. Preserve supported best-effort outcomes instead of
 turning an overview-publication or rendering fallback into false failure.
 
-# Stage 4: recover precursor filter state
+# Stage 4: recover local worker phases
 
-For a stalled or mismatched Phase 2A, Phase 2B, or Phase 2C worker pool, run
-`pwsh-calls/reconcile-review-status.md` first with the matching
-`--phase filter`, `detection`, or `writeups`. Its durable `allComplete`,
-`remainingIncompleteIds` or `remainingPendingWriteups`, claim diagnostics, and
-reviewer state identify the authoritative work still requiring recovery.
-Reconcile each incomplete `attemptName` against live runtime agents before
-replacing it; never duplicate an owned attempt.
+Run `pwsh-calls/review-status.md` for the matching `filter`, `detection`,
+`writeups`, or `classification` phase. Missing or invalid private attempts are
+the only recoverable local failures. Allocate the next ordinal after every
+existing `attempt-*.json` filename, including malformed files, and dispatch a
+fresh assignment in a distinct assignment directory.
 
-A claimed filter group is recoverable state. Before replacing its worker,
-reconcile the coordinator queue's schema version 2 `claimed` entry, persisted
-attempt name, live runtime agent, and any durable decision. An uncertain launch
-continues to reserve a slot and must not be replaced or duplicated. After a
-reconciliation proves the worker did not start or stopped incomplete, prepare a
-fresh `filter` assignment in a new attempt directory for the same manifest and
-`groupId`. Native replacement preparation updates the existing `claimed` entry
-in place with the new attempt identity. The snapshotted scope, overview, and
-authorization flags come from the filter manifest and must not be reconstructed
-or changed.
+A valid attempt completes an item even when peer attempts are malformed. The
+coordinator never replaces or deletes an accepted attempt. After every item has
+a valid attempt, run `pwsh-calls/aggregate-review-phase.md`. An existing
+aggregate is authoritative; later attempts and failed publication candidates
+cannot change it.
 
-A Phase 2B `review` replacement uses the same work-manifest entry and its
-snapshotted `scopePath`; do not substitute the original preparation path when
-initialization published a different immutable scope snapshot. Prepare it with
-`--resume` in a fresh attempt directory. Native preparation updates the
-existing reviewer claim in place and preserves the private queue, journal,
-artifact, and completed groups.
+If Phase 2B aggregation completed `review-detection.json` but
+`writeup-manifest.json` is missing, rerun detection aggregation. The coordinator
+derives the writeup manifest from persisted detection, including immutable input
+paths for each assessment. It never reconstructs the manifest from late reviewer
+attempts.
 
-`record-worker-failure` sets that shard's journal failure and resets
-`detectionStatus` to `open`. Ordinary interruption without a durable failure
-must remain incomplete without a failure marker. A targeted coverage repair
-on an already-completed shard also reopens detection; after every assessment
-and writeup enqueue finishes, re-sign it with
-`pwsh-calls/complete-review-detection.md` and repeat the Phase 2B gate.
+Phase 2C validates each authored finding, its anchor, and every inventoried path
+before it publishes a reviewer artifact and `findings-index.json`. A rejected
+finding remains a rejected attempt; generate a new attempt with corrected content.
+A missing or invalid item blocks aggregation.
 
-Phase 2C uses three separate recovery paths:
-
-* An ordinarily interrupted writeup task is reconciled against its prior
-  attempt's `finding.json` and receipt, then replaced with a fresh immutable
-  v4 assignment and replay-aware behavior.
-* A durable writeup failure or command error requires inspection of the exact
-  diagnostic and staged JSON. Correct a validation rejection at the same
-  path. A replay conflict is reconciled against the existing receipt; do not
-  overwrite the staged candidate or mark the detection journal failed unless
-  the journal itself is corrupt or incomplete.
-* Insufficient evidence is clarified through the original detection reviewer
-  or a bounded same-identity replacement. Use `enqueue-writeup --writeup-id`
-  while preserving `detectionStatus: "complete"`. If artifact publication
-  succeeded before the journal update, reconcile the existing receipt rather
-  than allocating another writeup identity.
-
-If the validation gate reports a missing decision, rerun that group with a
-replacement assignment. If a decision was persisted but is incorrect or
-incomplete, the coordinator may correct it only before sealing by using
-`record-filter-decision --replace --group-id` with a complete valid draft.
-Confirm whether the original write completed before repair; do not use
-replacement mode to bypass a live or uncertain worker write.
-
-`validate-review-filter --seal` is the immutable boundary. Once it succeeds or
-`sealed-decisions.json` exists, no decision, queue, snapshot, or catalog repair
-is permitted. Recover an unsealed filter by repairing its concrete cause and
-rerunning validation. If a sealed handoff is invalid, preserve it and stop;
-do not create a second seal or mutate sealed state.
+Phase 5 validates every shard and all human-decision conflicts under the
+exclusive decision-journal transaction before it writes any classification
+record. A conflicting human verdict always wins. A partially invalid pass writes
+neither decisions nor `pass-commit.json`.

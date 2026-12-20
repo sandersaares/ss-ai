@@ -91,15 +91,13 @@ fn index_and_consolidation_report_complete_results() {
     third["anchor"] = json!({"kind":"line","path":"src/b.rs","startLine":8});
     workspace.write(
         "reviewers/g1.json",
-        &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"g1",
-            "focusArea":"correctness","findings":[first,second],
-            "writeupReceipts":[]}),
+        &json!({"schemaVersion":4,"kind":"reviewer","reviewerId":"g1",
+            "focusArea":"correctness","findings":[first,second]}),
     );
     workspace.write(
         "reviewers/g2.json",
-        &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"g2",
-            "focusArea":"security","findings":[third],
-            "writeupReceipts":[]}),
+        &json!({"schemaVersion":4,"kind":"reviewer","reviewerId":"g2",
+            "focusArea":"security","findings":[third]}),
     );
     let result = run(&[
         "finding-index",
@@ -274,9 +272,8 @@ fn empty_index_and_non_reviewer_artifacts_are_distinct() {
     let index = workspace.0.path().join("index.json");
     workspace.write(
         "reviewers/g1.json",
-        &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"g1",
-            "focusArea":"correctness","findings":[],
-            "writeupReceipts":[]}),
+        &json!({"schemaVersion":4,"kind":"reviewer","reviewerId":"g1",
+            "focusArea":"correctness","findings":[]}),
     );
     let command = || {
         run(&[
@@ -328,9 +325,8 @@ fn consolidation_errors_identify_repairable_evidence() {
     second["anchor"] = json!({"kind":"line","path":"src/retry.rs","startLine":42});
     second["impactedLocations"] = json!([{"path":"src/backoff.rs","startLine":8}]);
     let artifact = |reviewer_id, record: &Value| {
-        json!({"schemaVersion":3,"kind":"reviewer","reviewerId":reviewer_id,
-            "focusArea":"correctness","findings":[record],
-            "writeupReceipts":[]})
+        json!({"schemaVersion":4,"kind":"reviewer","reviewerId":reviewer_id,
+            "focusArea":"correctness","findings":[record]})
     };
     workspace.write("reviewers/g1.json", &artifact("g1", &first));
     workspace.write("reviewers/g2.json", &artifact("g2", &first));

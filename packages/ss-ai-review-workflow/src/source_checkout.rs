@@ -314,6 +314,49 @@ pub fn verify_source(
     )
 }
 
+/// Verifies persisted source metadata without requiring the source checkout.
+///
+/// Terminal completion may run after source cleanup removed a temporary
+/// worktree. This boundary still enforces commit, generation, root, and state
+/// bindings from the retained `review-source.json` authority record.
+pub(crate) fn verify_source_record(
+    session_state: &Path,
+    expected_commit: Option<&str>,
+    expected_generation: Option<u64>,
+    clock: &dyn Clock,
+) -> Result<ReviewSourceRecord, AppError> {
+    let expected_commit = normalize_optional_commit(expected_commit)?;
+    let session = canonical_existing_directory(session_state, "Session state")?;
+    let path = session.join(SOURCE_RECORD_NAME);
+    let _lock = ResourceLock::open_existing_parent(&path, LockMode::Shared, clock)?;
+    let record = parse_record(
+        &ss_ai_runtime::read_bytes(&path, clock)?
+            .ok_or_else(|| invalid("Review source record is missing"))?,
+    )?;
+    if record.state != SourceCheckoutState::Ready && !record.cleaned_up {
+        return Err(invalid("Review source record is not terminally ready"));
+    }
+    if expected_commit
+        .as_deref()
+        .is_some_and(|commit| record.pinned_commit.as_deref() != Some(commit))
+    {
+        return Err(invalid(
+            "Review source record does not match the expected commit",
+        ));
+    }
+    if expected_generation.is_some_and(|generation| record.generation != generation) {
+        return Err(invalid(
+            "Review source record does not match the expected generation",
+        ));
+    }
+    if record.managed_worktree && record.cleaned_up == Path::new(&record.source_root).exists() {
+        return Err(invalid(
+            "Review source cleanup state disagrees with its retained source root",
+        ));
+    }
+    Ok(record)
+}
+
 /// Verifies a source while retaining its shared authority lock.
 pub(crate) fn verify_source_locked(
     session_state: &Path,
@@ -2052,4 +2095,50 @@ fn map_io(message: &str, error: std::io::Error) -> AppError {
 
 fn invalid(message: impl Into<String>) -> AppError {
     fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
+}
+
+#[cfg(test)]
+mod post_cleanup_tests {
+    use std::fs;
+
+    use serde_json::json;
+    use ss_ai_runtime::SystemClock;
+    use tempfile::TempDir;
+
+    use super::verify_source_record;
+
+    /// Terminal verification reads retained authority after cleanup removes the source.
+    #[test]
+    fn cleaned_source_record_remains_authoritative_without_a_worktree() {
+        let temporary = TempDir::new().expect("temporary directory");
+        let source_root = temporary.path().join("removed-worktree");
+        let record = json!({
+            "schemaVersion":2,
+            "kind":"directorySnapshot",
+            "sourceRoot":source_root,
+            "originRepositoryRoot":null,
+            "pinnedCommit":null,
+            "pendingCommit":null,
+            "headCommit":null,
+            "diffCapturePath":null,
+            "managedWorktree":false,
+            "worktreeId":null,
+            "worktreeRoot":null,
+            "ownerSessionState":null,
+            "generation":7,
+            "state":"cleaned",
+            "cleanedUp":true
+        });
+        fs::write(
+            temporary.path().join("review-source.json"),
+            serde_json::to_vec(&record).expect("record JSON"),
+        )
+        .expect("source record");
+        let verified =
+            verify_source_record(temporary.path(), None, Some(7), &SystemClock::default())
+                .expect("retained record remains authoritative");
+        assert_eq!(verified.generation, 7);
+        assert!(verified.cleaned_up);
+        assert!(!source_root.exists());
+    }
 }

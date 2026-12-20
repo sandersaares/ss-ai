@@ -57,24 +57,13 @@ fn authored_finding_provenance_fields_identify_source_and_preserve_artifact() {
     let workspace = Workspace::new();
     let artifact = workspace.write(
         "reviewer.json",
-        &json!({"schemaVersion":3,"kind":"reviewer","reviewerId":"g1",
-            "focusArea":"correctness","findings":[],
-            "writeupReceipts":[]}),
+        &json!({"schemaVersion":4,"kind":"reviewer","reviewerId":"g1",
+            "focusArea":"correctness","findings":[]}),
     );
     let original = fs::read(&artifact).unwrap();
     let queue = workspace.write(
         "queue.json",
-        &json!({
-            "schemaVersion":7,"kind":"fileGroups","detectionStatus":"complete",
-            "assignedGroupIds":["group"],"items":[],"inProgress":null,
-            "completedGroupIds":["group"],"assessments":[],
-            "failure":null,"batchReceipts":[],"repairWriteupIds":["g1-W1"],
-            "pendingWriteups":[{
-                "writeupId":"g1-W1","groupId":"group","assessment":"Fixture",
-                "status":"pending","findingId":null,
-                "originalAssessmentSha256":"A".repeat(64)
-            }]
-        }),
+        &json!({"schemaVersion":1,"kind":"privateWriteup"}),
     );
     let authored = json!({
         "title":"Problem","description":"Details","reasoning":"Why",

@@ -20,7 +20,6 @@ use ss_ai_runtime::{
 };
 
 use crate::classification_shards;
-use crate::dispatch_ledger::{self, DispatchAttempt, DispatchLedger, DispatchState};
 use crate::findings::read_artifact;
 use crate::source_checkout::verify_source;
 use crate::workflow_plan::{
@@ -199,51 +198,197 @@ pub fn add_shard_decisions(
         shard_id,
         allow_partial_subset,
         recorded_utc,
-        None,
-        None,
         clock,
     )
 }
 
-/// Commits a terminated Phase 5 shard, including a valid retired-pass result.
+/// Atomically commits every selected shard in one classification pass.
 ///
-/// The claimed manifest digest remains immutable even after active-pass retirement.
-///
-/// # Errors
-///
-/// Rejects changed inputs, malformed plans, conflicting history, and file failures.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Retired-pass ingestion retains every journal and immutable pass binding"
-)]
-pub(crate) fn add_terminated_shard_decisions(
+/// The journal lock remains exclusive while all worker results, immutable
+/// bindings, and human history are rechecked. The journal and pass commit are
+/// restored to their original state if final publication fails.
+pub(crate) fn add_classification_pass_decisions(
     path: &Path,
-    plan_path: &Path,
     shard_manifest_path: &Path,
-    shard_id: &str,
-    allow_partial_subset: bool,
+    accepted: &[(String, PathBuf)],
+    pass_commit_path: &Path,
     recorded_utc: &str,
-    claimed_authority_sha256: &str,
-    attempt_key: &str,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    add_shard_decisions_inner(
-        path,
-        plan_path,
-        shard_manifest_path,
-        shard_id,
-        allow_partial_subset,
-        recorded_utc,
-        Some(claimed_authority_sha256),
-        Some(attempt_key),
+    text(recorded_utc, "recordedUtc")?;
+    validate_timestamp(clock.now(), recorded_utc)?;
+    let (manifest, _) = classification_shards::read_manifest_bytes(shard_manifest_path, clock)?;
+    let source = verify_source(
+        Path::new(&manifest.session_state),
+        manifest.source.pinned_commit.as_deref(),
+        Some(manifest.source.source_generation),
+        &NativeProcess::new(Path::new(&manifest.session_state)),
         clock,
-    )
+    )?;
+    let active_path =
+        classification_shards::expected_active_pass_path(&manifest, shard_manifest_path)?;
+    let active_transaction = FileTransaction::open(&resolve_write_path(&active_path)?, clock)?;
+    let journal_path = resolve_write_path(path)?;
+    let journal_transaction = FileTransaction::open(&journal_path, clock)?;
+    if let Some(bytes) = read_bytes(pass_commit_path, clock)? {
+        let persisted = parse(&bytes)?;
+        return Ok(persisted);
+    }
+    let (manifest, manifest_bytes) =
+        classification_shards::read_manifest_bytes(shard_manifest_path, clock)?;
+    let expected: HashSet<_> = manifest
+        .shards
+        .iter()
+        .map(|shard| shard.shard_id.as_str())
+        .collect();
+    let actual: HashSet<_> = accepted
+        .iter()
+        .map(|(shard_id, _)| shard_id.as_str())
+        .collect();
+    if accepted.len() != expected.len() || actual != expected {
+        return Err(invalid(
+            "Classification pass does not provide every shard exactly once",
+        ));
+    }
+    let document_bytes = journal_transaction.read_bytes()?;
+    let mut document = match document_bytes.as_deref() {
+        Some(bytes) => validate_decisions(parse(bytes)?, clock)?.document,
+        None => json!({"schemaVersion":1,"decisions":[]}),
+    };
+    let history = array(&document, "decisions")?.clone();
+    let mut additions = Vec::new();
+    let mut shard_commits = Vec::new();
+    for (shard_id, plan_path) in accepted {
+        let shard = classification_shards::select_shard(&manifest, shard_id)?;
+        classification_shards::verify_commit_bindings(
+            &manifest,
+            &manifest_bytes,
+            shard_manifest_path,
+            &journal_path,
+            &shard,
+            source.record(),
+            clock,
+        )?;
+        let output_directory =
+            classification_shards::normalized_path(Path::new(&shard.output_directory))?;
+        if classification_shards::normalized_path(plan_path)?.parent()
+            != Some(output_directory.as_path())
+        {
+            return Err(invalid(
+                "Decision plan is outside its manifest-owned shard output directory",
+            ));
+        }
+        let input: ShardDecisionsInput = serde_json::from_value(parse_json(
+            &read_bytes(plan_path, clock)?
+                .ok_or_else(|| invalid("Shard decision input is missing"))?,
+        )?)
+        .map_err(|error| {
+            caused_by(
+                ErrorKind::InvalidInput,
+                "Invalid shard decision input",
+                error,
+            )
+        })?;
+        let requests = input
+            .decisions
+            .into_iter()
+            .map(|decision| Decision {
+                finding_id: decision.finding_id,
+                decision: decision.decision,
+                reason: Some(decision.reason),
+                feedback: None,
+            })
+            .collect::<Vec<_>>();
+        classification_shards::validate_plan_items(&requests, &shard, false)?;
+        let mut recorded = Vec::new();
+        let mut replayed = Vec::new();
+        for request in requests {
+            let prior = history
+                .iter()
+                .filter(|record| {
+                    record.get("findingId").and_then(Value::as_str)
+                        == Some(request.finding_id.as_str())
+                })
+                .collect::<Vec<_>>();
+            if prior.is_empty() {
+                recorded.push(request.finding_id.clone());
+                additions.push(request);
+                continue;
+            }
+            let exact = prior.iter().all(|record| {
+                record.get("decision").and_then(Value::as_str)
+                    == Some(decision_wire_value(request.decision))
+                    && record.get("reason").and_then(Value::as_str) == request.reason.as_deref()
+                    && record
+                        .get("feedback")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+            });
+            if !exact {
+                return Err(invalid(format!(
+                    "Shard decision conflicts with journal history for '{}'",
+                    request.finding_id
+                )));
+            }
+            replayed.push(request.finding_id);
+        }
+        shard_commits.push(json!({
+            "shardId":shard_id,
+            "recorded":recorded,
+            "replayed":replayed
+        }));
+    }
+    if let Some(array) = document.get_mut("decisions").and_then(Value::as_array_mut) {
+        for request in additions {
+            let mut record = serde_json::to_value(request)?;
+            record
+                .as_object_mut()
+                .ok_or_else(|| invalid("Invalid decision"))?
+                .insert("recordedUtc".to_owned(), json!(recorded_utc));
+            array.push(record);
+        }
+    } else {
+        return Err(invalid("Invalid decision journal"));
+    }
+    let commit = json!({
+        "schemaVersion":1,
+        "passId":manifest.pass_id,
+        "manifestSha256":ss_ai_review_context::bytes_hash(&manifest_bytes),
+        "shardCommits":shard_commits
+    });
+    let journal_result = (|| -> Result<(), AppError> {
+        write(&journal_transaction, &document)?;
+        if !crate::private_outputs::publish_once(pass_commit_path, &commit, clock)? {
+            let persisted = parse(
+                &read_bytes(pass_commit_path, clock)?
+                    .ok_or_else(|| invalid("Classification pass commit disappeared"))?,
+            )?;
+            if persisted != commit {
+                return Err(invalid(
+                    "Classification pass commit changed during publication",
+                ));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = journal_result {
+        match document_bytes {
+            Some(bytes) => journal_transaction.write_bytes(&bytes)?,
+            None if journal_path.exists() => fs::remove_file(&journal_path).map_err(|error| {
+                caused_by(
+                    ErrorKind::Io,
+                    "Cannot restore absent classification journal",
+                    error,
+                )
+            })?,
+            None => {}
+        }
+        return Err(error);
+    }
+    drop(active_transaction);
+    Ok(commit)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The shared commit path binds journal, pass, shard, subset, timestamp, and claim authority"
-)]
 fn add_shard_decisions_inner(
     path: &Path,
     plan_path: &Path,
@@ -251,8 +396,6 @@ fn add_shard_decisions_inner(
     shard_id: &str,
     allow_partial_subset: bool,
     recorded_utc: &str,
-    claimed_authority_sha256: Option<&str>,
-    attempt_key: Option<&str>,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     reject_same_file(path, plan_path)?;
@@ -268,36 +411,13 @@ fn add_shard_decisions_inner(
         &NativeProcess::new(Path::new(&manifest.session_state)),
         clock,
     )?;
-    let ledger_path = shard_manifest_path
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| invalid("Shard manifest lacks a classification output parent"))?
-        .join("dispatch-ledger.json");
     let active_path =
         classification_shards::expected_active_pass_path(&manifest, shard_manifest_path)?;
-    // The canonical order is source, active pass, ledger, then journal. This
-    // matches preparation and claiming so pass retirement cannot deadlock with
-    // a decision or reservation transaction.
+    // The source and active-pass transactions are retained through the journal
+    // transaction so a late pass cannot publish against retired authority.
     let active_path = resolve_write_path(&active_path)?;
     let path = resolve_write_path(path)?;
     let active_transaction = FileTransaction::open(&active_path, clock)?;
-    let ledger_transaction = FileTransaction::open_existing_parent(&ledger_path, clock)?;
-    let ledger_bytes = ledger_transaction.read_bytes()?.ok_or_else(|| {
-        fail(
-            ErrorKind::InvalidState,
-            "Classification dispatch ledger is missing",
-        )
-    })?;
-    let mut ledger = dispatch_ledger::decode_classification_decision_ledger(
-        &ledger_bytes,
-        shard_manifest_path,
-        &manifest.pass_id,
-        shard_id,
-        claimed_authority_sha256,
-        attempt_key,
-        clock,
-    )?;
-    validate_classification_decision_authority(&ledger, &manifest.pass_id, shard_id, attempt_key)?;
     let transaction = FileTransaction::open(&path, clock)?;
     // Re-read the manifest only after both locks are held so every bound path and
     // digest participates in the commit transaction.
@@ -311,33 +431,21 @@ fn add_shard_decisions_inner(
     {
         return Err(invalid("Shard manifest changed active-pass binding"));
     }
-    if let Some(authority_sha256) = claimed_authority_sha256 {
-        classification_shards::verify_terminated_commit_bindings(
-            &manifest,
-            &manifest_bytes,
-            shard_manifest_path,
-            &path,
-            &shard,
-            source.record(),
-            authority_sha256,
-            clock,
-        )?;
-    } else {
-        classification_shards::verify_commit_bindings(
-            &manifest,
-            &manifest_bytes,
-            shard_manifest_path,
-            &path,
-            &shard,
-            source.record(),
-            clock,
-        )?;
-    }
-    if classification_shards::normalized_path(plan_path)?
-        != classification_shards::normalized_path(Path::new(&shard.staging_decision_path))?
-    {
+    classification_shards::verify_commit_bindings(
+        &manifest,
+        &manifest_bytes,
+        shard_manifest_path,
+        &path,
+        &shard,
+        source.record(),
+        clock,
+    )?;
+    let output_directory =
+        classification_shards::normalized_path(Path::new(&shard.output_directory))?;
+    let plan_path_normalized = classification_shards::normalized_path(plan_path)?;
+    if plan_path_normalized.parent() != Some(output_directory.as_path()) {
         return Err(invalid(
-            "Decision plan does not match the manifest-selected staging path",
+            "Decision plan is outside the manifest-selected shard output directory",
         ));
     }
     let plan_bytes =
@@ -408,20 +516,6 @@ fn add_shard_decisions_inner(
         }
         replayed.push(request.finding_id);
     }
-    if let Some(termination_recorded) = claimed_authority_sha256.map(|_| recorded.as_slice()) {
-        let ledger = &mut ledger;
-        let attempt = classification_attempt_mut(ledger, &manifest.pass_id, shard_id, attempt_key)?;
-        let termination = attempt
-            .termination
-            .as_mut()
-            .ok_or_else(|| invalid("Classification attempt lacks durable termination intent"))?;
-        if !termination.recorded.is_empty() && termination_recorded.is_empty() {
-            recorded.clone_from(&termination.recorded);
-        } else {
-            termination.recorded = termination_recorded.to_vec();
-            dispatch_ledger::publish(&ledger_transaction, ledger)?;
-        }
-    }
     if !additions.is_empty() {
         let decisions = document
             .get_mut("decisions")
@@ -447,118 +541,6 @@ fn add_shard_decisions_inner(
         "shardId": shard_id,
         "partialSubset": allow_partial_subset
     }))
-}
-
-fn validate_classification_decision_authority(
-    ledger: &DispatchLedger,
-    pass_id: &str,
-    shard_id: &str,
-    attempt_key: Option<&str>,
-) -> Result<(), AppError> {
-    let attempt = find_classification_attempt(ledger, pass_id, shard_id, attempt_key)?;
-    if attempt_key.is_some() {
-        // `resolve-dispatch` records durable termination intent before
-        // committing shard decisions and finalizing the terminal ledger state;
-        // still reject abandoned or unknown states explicitly.
-        if !matches!(
-            attempt.state,
-            DispatchState::Claimed
-                | DispatchState::Bound
-                | DispatchState::Uncertain
-                | DispatchState::Completed
-                | DispatchState::RecoveredCompleted
-                | DispatchState::Failed
-        ) {
-            return Err(invalid(
-                "Classification decisions require confirmed attempt termination",
-            ));
-        }
-        return match attempt
-            .termination
-            .as_ref()
-            .map(|termination| termination.outcome)
-        {
-            Some(DispatchState::Completed | DispatchState::Failed) => Ok(()),
-            _ => Err(invalid(
-                "Classification attempt lacks durable termination intent",
-            )),
-        };
-    }
-    match attempt.state {
-        DispatchState::Completed | DispatchState::RecoveredCompleted => Ok(()),
-        DispatchState::Failed
-            if attempt
-                .termination
-                .as_ref()
-                .map(|termination| termination.outcome)
-                == Some(DispatchState::Failed) =>
-        {
-            Ok(())
-        }
-        DispatchState::Claimed
-        | DispatchState::Bound
-        | DispatchState::Uncertain
-        | DispatchState::Abandoned
-        | DispatchState::Failed => Err(invalid(
-            "Classification decisions require confirmed attempt termination",
-        )),
-    }
-}
-
-fn find_classification_attempt<'a>(
-    ledger: &'a DispatchLedger,
-    pass_id: &str,
-    shard_id: &str,
-    attempt_key: Option<&str>,
-) -> Result<&'a DispatchAttempt, AppError> {
-    let work_item = format!("{pass_id}:{shard_id}");
-    let attempt = if let Some(attempt_key) = attempt_key {
-        ledger
-            .attempts
-            .iter()
-            .find(|attempt| attempt.attempt_key == attempt_key)
-    } else {
-        ledger
-            .attempts
-            .iter()
-            .rev()
-            .find(|attempt| attempt.work_item_key == work_item)
-    }
-    .ok_or_else(|| invalid("Classification ledger lacks the shard attempt"))?;
-    if attempt.work_item_key != work_item {
-        return Err(invalid(
-            "Classification attempt does not belong to the requested shard",
-        ));
-    }
-    Ok(attempt)
-}
-
-fn classification_attempt_mut<'a>(
-    ledger: &'a mut DispatchLedger,
-    pass_id: &str,
-    shard_id: &str,
-    attempt_key: Option<&str>,
-) -> Result<&'a mut DispatchAttempt, AppError> {
-    let work_item = format!("{pass_id}:{shard_id}");
-    let attempt = if let Some(attempt_key) = attempt_key {
-        ledger
-            .attempts
-            .iter_mut()
-            .find(|attempt| attempt.attempt_key == attempt_key)
-    } else {
-        ledger
-            .attempts
-            .iter_mut()
-            .rev()
-            .find(|attempt| attempt.work_item_key == work_item)
-    }
-    .ok_or_else(|| invalid("Classification ledger lacks the shard attempt"))?;
-    if attempt.work_item_key != work_item {
-        return Err(invalid(
-            "Classification attempt does not belong to the requested shard",
-        ));
-    }
-    Ok(attempt)
 }
 
 /// Records one authored decision without relaxing persisted plan schemas.

@@ -437,24 +437,35 @@ Describe 'Local self-review grading evidence' {
         $reviewer = @{
             reviewerId = 'focus-001'; focusAreaId = 'focus-001'; focusArea = Join-Path $focusDirectory 'focus-001.md'
             shardIndex = 1; shardCount = 1; assignedGroupIds = @('group-001')
-            fileGroupQueuePath = $queue; dispatch = 'review'
+            inputPath = (Join-Path $reviewWork 'input.json')
+            outputDirectory = (Join-Path (Join-Path $reviewWork 'outputs') 'focus-001')
+            dispatch = 'review'
         }
+        $null = New-Item -ItemType Directory -Path $reviewer.outputDirectory -Force
+        [IO.File]::WriteAllText($reviewer.inputPath, '{"schemaVersion":1}')
         [IO.File]::WriteAllText(
             (Join-Path $reviewWork 'manifest.json'),
-            (@{ schemaVersion = 4; reviewers = @($reviewer) } | ConvertTo-Json -Depth 5)
+            (@{
+                schemaVersion = 5
+                reviewers = @($reviewer)
+                reviewDetectionPath = (Join-Path $reviewWork 'review-detection.json')
+                writeupManifestPath = (Join-Path $reviewWork 'writeup-manifest.json')
+            } | ConvertTo-Json -Depth 5)
         )
         [IO.File]::WriteAllText(
-            $queue,
+            (Join-Path $reviewWork 'writeup-manifest.json'),
             (@{
-                schemaVersion = 7; kind = 'fileGroups'; detectionStatus = 'complete'; assignedGroupIds = @('group-001')
-                items = @(); inProgress = $null; completedGroupIds = @('group-001')
-                assessments = @($fixtureFiles | ForEach-Object {
-                    @{
-                        groupId = 'group-001'; path = $_.path; disposition = 'reviewed'
-                        scope = 'fixture'; reason = 'positive coverage'
-                    }
-                })
-                batchReceipts = @(); pendingWriteups = @(); repairWriteupIds = @()
+                schemaVersion = 1
+                detectionManifestSha256 = 'B' * 64
+                items = @()
+            } | ConvertTo-Json -Depth 5)
+        )
+        [IO.File]::WriteAllText(
+            (Join-Path $reviewWork 'review-detection.json'),
+            (@{
+                schemaVersion = 1
+                manifestSha256 = 'B' * 64
+                reviewers = @(@{ reviewerId = 'focus-001'; assessments = @(); excludedFiles = @() })
             } | ConvertTo-Json -Depth 5)
         )
         $attempt = (New-Item -Type Directory -Path (Join-Path $state 'attempt')).FullName

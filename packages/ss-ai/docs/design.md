@@ -118,204 +118,45 @@ from its verified source snapshot.
 
 ## Policy classification scaling
 
-Phase 5 prepares independent bounded classification work from one immutable
-consolidated finding set. Each preparation reserves a fresh pass and binds the
-artifact, active scope, historical review-work scope, optional capture,
-canonical session state, verified source identity and generation, review-work
-manifest, reviewed focus-area snapshots, destination journal, and every shard
-payload to their exact bytes. The active-pass record selects one pass. One
-cumulative `classification-shards/dispatch-ledger.json` spans every pass;
-retirement never erases unresolved `claimed`, `bound`, or `uncertain`
-attempts, and those attempts continue consuming reservation capacity.
-Attempt identities include the pass identity, so one shard receives a distinct
-name in each pass. A shard decision commit requires its dispatch attempt to have
-confirmed termination. Rejected failed output releases the reservation without
-accepting malformed decisions.
+Phase 5 prepares one immutable pass from the verified consolidated finding
+set. The pass manifest binds the source root, pinned commit, source generation,
+active inputs, upstream artifacts, and every shard to exact bytes. Each shard
+has an immutable `inputs/<shard-id>.json` and a private output directory.
+Workers write `outputs/<shard-id>/attempt-<n>.json`; exclusive attempt paths
+prevent retries from overwriting one another.
 
-Workers classify one shard and publish a complete validated plan. Staged file
-presence does not prove worker completion. Native ingestion accepts a declared
-staged plan only after confirmed `completed` or `failed` resolution; a failed
-worker may publish a valid non-empty partial subset. Exact staging-path replay
-remains idempotent and progress counts only newly recorded decisions. Shard plans
-contain only `auto-approved` or `needs-audit`, require a non-empty reason for
-each finding, and cover the assigned IDs unless the coordinator explicitly
-accepts a stopped worker's non-empty partial result. The coordinator commits
-under the decision-journal lock after checking the active pass and all bound
-digests. Exact shard retries leave the journal unchanged, while any conflicting
-history rejects the whole commit. Direct non-shard decision commands remain
-available for later human and policy transitions.
-
-`ss-test-audit` consumes local repository content and produces a resumable
-evidence trace. The native utility owns deterministic test and assertion
-inventory, source provenance, bounded batch transport, and report validation.
-The executing agent owns contract evidence selection and semantic
-classification. The utility does not interpret source wording with a keyword
-classifier or turn descriptive audit rates into a quality score.
-
+`ClassificationStatus` reports valid, missing, and invalid attempts. A write-once
+`pass-commit.json` makes the first completed aggregate authoritative, and later
+resumes ignore late worker files. Every commit acquires the
+`audit-decisions.json` transaction, rechecks the verified source and active
+pass, and refuses to replace a conflicting human verdict. Intervening human
+judgments remain authoritative.
 ## File-backed workflow inputs
 
-Workflow coordinators keep runtime dispatch prompts O(1) with respect to
-workload size. They do not copy variable-sized lists, verbatim command
-templates, or cross-phase source-root and identity metadata into prompts, and
-they do not depend on conversation memory or ad hoc SQL to reconstruct those
-values after compaction. Producers materialize immutable files in session
-state and pass only their absolute paths plus bounded scalar selectors.
-Consumers parse deterministic `ss-ai` outputs directly. The next deterministic
-stage validates any unavoidable LLM-produced structured input before use.
-Small, bounded advisory instructions may remain directly in a delegation
-prompt.
+Workflow coordinators keep worker prompts bounded by materializing immutable
+files in session state and passing only absolute paths and scalar selectors.
+Each local worker phase creates a manifest directory containing a versioned
+`manifest.json`, immutable `inputs/<item-id>.json` files, and private
+`outputs/<item-id>/` directories. A worker writes exactly one
+`attempt-<n>.json`; overlapping launches use different ordinals and cannot
+replace an earlier accepted result.
 
-`worker-assignment` schema version 4 is the shared worker bootstrap for
-preparation, filtering, review, automatic approval, and finding writeup.
-It binds the phase's exact scope, shared documents, manifest, reviewer, queue,
-continuation, and source snapshot through absolute paths. Source fields are
-either all present for a repository checkout or all null for an eligible
-user-instructions-only `focusAreasStage2` assignment. Initial and recovery
-dispatches use the same assignment contract and carry no workload lists inline.
-The `autoApprove` phase additionally binds one active classification pass
-through `shardManifestPath` and `shardId`; workers resolve their exact shard and
-page `list-used-focus-areas` instead of receiving focus-area collections
-inline.
-`FocusAreasContinuation` version 2 binds a retained generation to a tagged
-artifact, status, or immutable batch outcome, a continuation stage, and a
-generation-local source snapshot so an owner can resume without repeating
-snapshot or cache work.
-Assignment-backed commands verify caller expectations atomically before claims
-and return one `source` projection. A compact dispatch names one native shell
-command; static recovery and paging policy remain in installed worker guidance.
-Attempt-local worker diagnostics record first activity without modifying shared
-queue schemas, and review status exposes a read-only dispatch-telemetry projection.
-Its `observationScope: latestClaimPerWorkItem` identifies metrics as one
-observation per work item's latest retained claim, not as pool-wide attempt
-history.
+Phase 2A publishes `sealed-decisions.json`, Phase 2B publishes
+`review-detection.json` and `writeup-manifest.json`, Phase 2C publishes
+`findings-index.json`, and Phase 5 publishes `pass-commit.json`. Each aggregate
+uses coordinator-owned write-once publication. Status scans attempt files for
+valid, missing, and invalid items. When an aggregate exists, resume reads that
+aggregate as authority and ignores late output.
 
-Rolling dispatch uses one closed schema version 2 `dispatch-ledger.json` for
-each pool authority. Filter groups use the `filter-groups` ledger, reviewers
-use the review-work ledger, writeups use the `writeups` ledger, and
-classification shards use one cumulative ledger at the classification-shards
-root. Each pool initializes an empty ledger before publishing its first claim.
-Each claim batch carries a monotonic batch ID
-and canonical receipt digest so inline and spilled responses bind to the same
-immutable reservation. Claimed, bound, and uncertain attempts reserve capacity;
-completed, recovered completion, failure, and confirmed abandonment release it.
-An unbound batch blocks further claims until replay, binding, durable recovery,
-quarantine, or explicit abandonment resolves it. The native ledger owns runtime
-handle identity and reservation-cap accounting; coordinators do not maintain
-parallel handle storage.
+The manifest binds `SOURCE_ROOT`, `PINNED_COMMIT`, `SOURCE_GENERATION`, and the
+upstream sealed artifact digest. Worker assignments carry `SKILL_ROOT`, the
+absolute executable, the manifest identity, and the private output directory.
+They do not consume shared queue claims or runtime dispatch ledgers.
 
-Granular `bind-dispatch`, `resolve-dispatch`, `reconcile-dispatch`, and
-`validate-dispatch-ledger` commands expose explicit recovery operations.
-`advance-review` supports filter groups, reviewers, writeups, and Phase 5
-classification pools: it applies deterministic
-reconciliation across every bounded page, computes one bounded next action,
-records an inspectable transition journal, and leaves task execution and agent
-judgment outside the native utility. Reconciliation inspection is side-effect
-free unless the coordinator explicitly applies it.
-
-`prepare-next-classification-shards` claims only unstarted shards from the
-active pass, defaults its count to available capacity, and writes immutable
-`autoApprove` assignments. Direct automatic-approval replacements use the same
-ledger gate, so they cannot bypass reservation accounting. A Phase 5 batch
-stores immutable pass identity and manifest digest; binding rejects a retired
-pass while resolution remains available for earlier-pass attempts.
-
-Reviewer replacements require an existing durable claim. Preparation retains
-the coordinator queue transaction from replacement authorization through queue
-publication and ledger commit, so no unclaimed reviewer can reserve ledger
-capacity and concurrent replacements cannot both supersede one claim. Runtime
-names can bind only claimed attempts; terminal and uncertain ledger states
-remain unchanged during correlation. Failure evidence names its originating
-attempt, preventing an old failure from terminating a replacement.
-
-Incomplete work with no live reservation becomes an agent-judgment action
-instead of an empty wait. That action carries bounded counts and samples plus a
-durable artifact path rather than an unbounded failure array.
-
-The strict version 2 `instruction-source-snapshot.json` records one immutable
-source revision beneath `is/`. The version 4 `focus-area-source-identity.json`
-commits that revision as the sole readiness authority. Focus
-area generations retain an exact generation-local copy and check that it still
-binds to the active snapshot identity before expansion or owner replacement.
-Focus-area leaf assignments materialize their bounded reference,
-categorization, shard, or finalizer inputs as typed files. Batch manifests and sibling dispatch
-journals own a rolling pool of at most 16 leaves, including uncertain launch
-ownership. Repeating an immutable assignment set returns its existing batch,
-and active batches exclude overlapping work. Each intent returns an opaque
-attempt token that later acknowledgement, uncertainty, and resolution
-transitions must present with the bound agent identity when one exists.
-Dispatch schema version 4 and verification-attempt schema version 5 preserve
-completed reconciliation and every prior verification round. A map repair can
-replace and remove chapters in one atomic map transaction, or remove redundant
-chapters alone, while the map remains non-empty. Starting a later
-verification round requires the active round's live ownership to drain and its
-batch outcome to reconcile; a repaired digest additionally requires durable
-reconciliation for every completed prior-digest shard. The native validation
-boundary rejects stale round assignments, dispatch transitions, reconciliation,
-and paging cursors. Reconciliation exposes a drain barrier before owner
-continuation. The native
-`list-used-focus-areas` reader
-returns deduplicated, manifest-ordered focus-area paths in paged responses
-bound to one manifest digest; Phase 4 synthesis and automatic approval load
-those immutable snapshots before evaluating findings.
-
-Review file enumeration and grouping are deterministic native operations.
-`build-file-inventory` binds inventory entries to the verified `SOURCE_ROOT`
-and emits typed `new`, `modified`, or `deleted` records with endpoint byte
-sizes. `group-file-inventory` partitions that inventory once and preserves
-oversized individual files as singleton groups. The review coordinator never
-receives an LLM worker assignment for file grouping.
-
-The Phase 1 leaf batch manifest owns the dispatch profile, reasoning effort,
-and optional context tier but not a model override; the installed custom agent
-profile owns the model for every Phase 1–5 dispatch. A coordinator that cannot
-perform required native nested dispatch records only a bounded hand-back
-request containing the batch path and digest, generation identity, gate, and
-technical blocker. The hand-back never copies item lists or workload data.
-The approved learning plan follows the same principle: native code binds each
-user-selected proposal and adjustment to the exact validated proposal digest
-and target authorization.
-
-`verify-complete` proves terminal completion from durable artifacts rather than
-a coordinator assertion. It distinguishes completed, paused, and escalated
-states and validates the destination-specific publication evidence. A paused
-or escalated state requires an explicit reason and reports completed and
-incomplete phases without weakening the completed-state checks.
-
-`prepare-next-writeups` and explicit writeup assignment preparation create
-bounded Phase 2C attempts under the writeup ledger. Each assignment points to the existing
-assessment and queue, so a dispatch prompt contains no finding body or
-collection. The workflow also validates Phase 9 learning through file-backed
-authority: the analysis worker receives the instruction source snapshot,
-native code validates proposal bytes, the coordinator binds user-approved
-changes to proposal digests in an approved learning plan, and application
-workers receive only that approved plan path.
-
-The `ss-ai` native utility materializes deterministic scheduling
-`repository-schedule-plan`, delegated `proactor-handoff`, and correlated
-`proactor-user-prompt` and `proactor-user-response` envelopes. Consumers parse
-these deterministic scheduling, handoff, and correlation envelopes directly
-without re-validation. Deterministic consumers validate unavoidable LLM-authored
-inputs once at the boundary, derive values they already own, and reject invalid
-data so the coordinator can repair it locally or re-invoke the producing LLM
-step. The slim input contracts omit digests and identities that native code can
-derive from immutable assignments and persisted state. These envelopes do not
-grant authority by themselves: user gates, reservation ownership, and each
-worker's role remain separate decisions.
-
-Phase 3 adjudication ingestion validates every draft against its sibling
-immutable assignment and authoritative candidate plan. Independent drafts for
-bounded components enter the merge plan atomically. Drafts marked for
-coordinator reconciliation or drafts with cross-draft finding overlap remain
-in a structured pending-reconciliation manifest, so coordinator intervention is
-limited to genuine component conflicts. Ingestion retains that manifest across
-batches. A coordinator completes one buffered component with one strict typed
-draft covering its full cluster set; explicit reconciled ingestion commits the
-validated outcomes, removes only that component from pending state, and retains
-an assignment- and digest-bound receipt. An exact retry against that receipt
-confirms the outcomes already exist in the merge plan and acknowledges the
-commit without appending again; any changed assignment, cluster set, or outcome
-payload fails closed.
-
+Shared human decision journals and provider transactions retain locks,
+freshness checks, uncertain-write reconciliation, and verified publication
+receipts. Local worker analysis keeps single-writer private attempts; it does
+not share those transaction records.
 ## Test audit scope and coverage
 
 A test audit derives its audit ID from an immutable snapshot of the selected
@@ -808,78 +649,23 @@ requests that analysis.
 
 ## Local finding artifacts
 
-Local finding commands maintain reviewer artifacts, their finding history, and
-consolidation plans without contacting a provider. `fileGroupJournal` schema
-version 7 signs off Phase 2B detection per reviewer shard through
-`detectionStatus`, independently of whether the shard produced pending writeups.
-Reviewer artifacts use schema version 3 without a reviewer-level completion
-state. Phase 2C signs off each `(reviewerId, writeupId)` by publishing the
-artifact and its receipt before marking the journal entry materialized. A
-receipt present while the journal remains pending is replayable and blocks the
-Phase 3 whole-manifest gate until replay completes.
+Phase 2B reviewer output contains only optional explicit `excludedFiles` and
+free-form `assessments`, including an empty assessment list. Native aggregation
+validates each reviewer shard, preserves the immutable review-filter decisions,
+and publishes `review-detection.json` plus one `writeup-manifest.json` item for
+each candidate issue.
 
-Review status is an observational boundary. A filter, detection, or writeup
-query never advances queues, publishes decisions, or repairs artifacts. A phase
-is complete only when its queue is exhausted and every required durable
-completion record passes the final validation boundary. Pending claims remain
-replayable in-flight work rather than corruption.
+Phase 2C writeup workers emit one formatted finding in a private attempt file.
+Native aggregation validates every finding and publishes `findings-index.json`.
+Reviewer finding artifacts use schema version 4 and contain the validated
+findings and removal history only; they do not contain writeup receipts or a
+second replay log. Finding validation continues to enforce anchors, impacted
+paths, follow-up destinations, titles, and provenance.
 
-Reviewer appends require a queue path and writeup identifier; direct append
-operations remain available only for consolidated or synthesis artifacts.
-Identifiers remain stable through updates and are not reused after removal. The
-review workflow keeps coverage validation and audit decisions separate from
-these local operations.
-Finding prose diagnostics identify the field, control character, or title
-limit that needs correction.
-
-Phase 3 index and consolidation commands can require a review manifest, which
-enforces Phase 2B detection signoff and complete Phase 2C writeup materialization
-before reading reviewer artifacts. Standalone calls without a manifest retain
-their local utility behavior. Candidate generation partitions every individual
-cluster with more than twelve unique findings. Adjudication computes connected
-components over finding-ID overlap and groups each component when it contains
-at most six clusters and twelve unique findings. Larger connected components
-fall back to per-cluster workers tagged with the same scalar component ID;
-the coordinator reconciles their drafts before plan append.
-
-The multi-cluster finding reader returns the deterministic deduplicated union
-of its authorized clusters with explicit cluster-membership metadata.
-Consolidation requires merge candidates and a complete Phase 3 adjudication
-plan. Each candidate cluster must record either a merge outcome or an explicit
-keep-separate outcome before the command publishes a consolidated artifact.
-Merge outcomes bind their source findings to the claimed candidate clusters
-through connected pair support. Keep-separate outcomes bind the exact candidate
-finding set so changing the candidate plan cannot transfer the decision to new
-findings. An incomplete plan reports the unadjudicated cluster indices and
-finding IDs without replacing existing output.
-Publication destination is part of finding identity during consolidation:
-candidate validation separates new-comment findings from existing-thread
-findings and between existing threads, while merge and source-backed synthesis
-validation requires every source and the authored result to use the exact same
-thread and opening comment. A homogeneous existing-thread destination can be
-inherited when the merged or synthesized content omits it. When capture
-context is supplied, consolidation and synthesis append validation check each
-final inherited destination.
-
-Finding inspection resolves persisted finding identifiers inside validated
-artifacts without deriving identity from filenames. Removal history retains
-removed records and optionally resolves original reviewer provenance through
-the finding index; unresolved consolidated source IDs remain explicit.
-`workflow remove-finding --require-subsumed` validates the complete removal
-batch against the artifact's surviving findings before publication. Every
-requested source must still exist and appear in `sourceFindingIds` of at least
-one surviving `synthesis` finding; a failing request publishes no artifact
-change. Ordinary removal without the flag remains available for operational
-freshness retirement.
-
-Local audit commands maintain append-only finding decisions and verbatim
-feedback, and bind merge decisions to the reviewed pull request and source.
-Approved projections require settled decisions and retain the evidence binding
-needed for freshness checks. Shared Markdown rendering supplies the same finding
-prose to audit and publication without granting approval or contacting a provider.
-Individual decision input accepts mixed case and surrounding whitespace while
-stored decisions use the canonical vocabulary.
-
+Phase 3 reads the write-once Phase 2C index and retains its deduplication work.
+An absent component output remains distinct from an explicit empty merge list.
+Review status is observational: it never advances queues, publishes decisions,
+or repairs worker artifacts.
 ## Final review publication
 
 Final review publication checks fresh provider evidence and binds every

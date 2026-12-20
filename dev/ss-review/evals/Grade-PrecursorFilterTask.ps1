@@ -329,20 +329,19 @@ function Assert-MatrixState {
             (Compare-Object $expectedGroupIds $assignedGroupIds -CaseSensitive)) {
             Stop-Grading -Reason 'A reviewer is not assigned the complete precursor group matrix.'
         }
-        $journal = Read-JsonFile -Path (
-            Resolve-WorkspacePath -Workspace $Workspace `
-                -Path ([string]$reviewer.fileGroupQueuePath)
-        )
-        $journalAssignedGroupIds = @($journal.assignedGroupIds)
-        $pendingGroupIds = @($journal.items | ForEach-Object { [string]$_.groupId })
-        $excludedGroupIds = @($journal.completedGroupIds)
-        if ((Compare-Object $assignedGroupIds $journalAssignedGroupIds -CaseSensitive) -or
-            $pendingGroupIds.Count -ne @($pendingGroupIds | Select-Object -Unique).Count -or
-            $excludedGroupIds.Count -ne @($excludedGroupIds | Select-Object -Unique).Count -or
-            (Compare-Object (
-                @($pendingGroupIds) + @($excludedGroupIds)
-            ) $assignedGroupIds -CaseSensitive)) {
-            Stop-Grading -Reason 'A reviewer journal does not separate pending and pre-excluded groups exactly.'
+        $inputPath = Resolve-WorkspacePath -Workspace $Workspace -Path ([string]$reviewer.inputPath)
+        $outputDirectory = Resolve-WorkspacePath -Workspace $Workspace -Path ([string]$reviewer.outputDirectory)
+        if (-not [IO.File]::Exists($inputPath) -or -not [IO.Directory]::Exists($outputDirectory)) {
+            Stop-Grading -Reason 'A reviewer lacks its immutable input or private output directory.'
+        }
+        $input = Read-JsonFile -Path $inputPath
+        $inputGroupIds = @($input.assignedGroupIds)
+        if (Compare-Object $assignedGroupIds $inputGroupIds -CaseSensitive) {
+            Stop-Grading -Reason 'A reviewer input does not retain the exact assigned group matrix.'
+        }
+        $pendingGroupIds = @($input.items | ForEach-Object { [string]$_.groupId })
+        if ($pendingGroupIds.Count -ne @($pendingGroupIds | Select-Object -Unique).Count) {
+            Stop-Grading -Reason 'A reviewer input contains duplicate pending groups.'
         }
         if ([string]$reviewer.dispatch -ceq 'review') {
             foreach ($groupId in $pendingGroupIds) {

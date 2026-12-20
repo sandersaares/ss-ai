@@ -12,13 +12,13 @@
     reason = "Catalog rendering is an infrequent Markdown assembly path where direct formatting is clearer"
 )]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, complete_diagnostic, parse_capture_bytes, powershell_json};
+use ss_ai_review_context::{bytes_hash, parse_capture_bytes, powershell_json};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
 };
@@ -27,7 +27,7 @@ use crate::classification_shards;
 use crate::focus_area_generation;
 use crate::focus_area_index::decode_text;
 use crate::focus_area_render::{FocusAreaCatalog, catalog_area};
-use crate::review_work::{self, focus_path_for_lock};
+use crate::review_work::focus_path_for_lock;
 use crate::source_checkout::verify_source;
 use crate::worker_input;
 use crate::workflow_plan::parse_json;
@@ -253,7 +253,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         reason = "Filter creation must never replace or merge an existing matrix"
     )]
     fs::create_dir(&output).map_err(io_error)?;
-    for directory in ["focus-areas", "decisions"] {
+    for directory in ["focus-areas", "inputs", "outputs"] {
         #[expect(
             clippy::create_dir,
             reason = "The new filter directory cannot already contain this child"
@@ -301,49 +301,37 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let catalog = render_catalog(&focus_records, &focus_areas)?;
     write_new_bytes(&catalog_path, catalog.as_bytes(), clock)?;
 
-    let manifest_groups = groups
-        .iter()
-        .enumerate()
-        .map(|(index, group)| {
-            let decision_path = output
-                .join("decisions")
-                .join(format!("decision-{:04}.json", index + 1));
-            Ok(json!({
-                "groupId": group.group_id,
-                "fileCount": group.files.len(),
-                "files": group.files,
-                "decisionPath": path_text(&decision_path)?
-            }))
-        })
-        .collect::<Result<Vec<_>, AppError>>()?;
-
-    let queue_path = output.join("group-queue.json");
-    let queue_items: Vec<_> = manifest_groups
-        .iter()
-        .map(|group| {
-            json!({
-                "groupId": group["groupId"],
-                "fileCount": group["fileCount"],
-                "decisionPath": group["decisionPath"]
-            })
-        })
-        .collect();
-    write_new(
-        &queue_path,
-        &json!({
-            "schemaVersion": 2,
-            "kind": "filterGroups",
-            "items": queue_items,
-            "claimed": []
-        }),
-        clock,
-    )?;
+    let inputs_directory = output.join("inputs");
+    let outputs_directory = output.join("outputs");
+    let mut manifest_groups = Vec::new();
+    for group in &groups {
+        let group_id = &group.group_id;
+        let group_input_path = inputs_directory.join(format!("{group_id}.json"));
+        let group_output_directory = outputs_directory.join(group_id);
+        fs::create_dir_all(&group_output_directory).map_err(io_error)?;
+        let input = json!({
+            "schemaVersion": 1,
+            "groupId": group_id,
+            "files": group.files
+        });
+        write_new(&group_input_path, &input, clock)?;
+        manifest_groups.push(json!({
+            "groupId": group_id,
+            "fileCount": group.files.len(),
+            "files": group.files,
+            "inputPath": path_text(&group_input_path)?,
+            "outputDirectory": path_text(&group_output_directory)?
+        }));
+    }
     let manifest_path = output.join("manifest.json");
     let sealed_path = output.join("sealed-decisions.json");
     let mut manifest = json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "repositoryRoot": path_text(&repository_root)?,
+        "sourceRoot": path_text(&repository_root)?,
+        "pinnedCommit": source.record().pinned_commit,
         "sourceGeneration": source.record().generation,
+        "upstreamArtifactDigest": bytes_hash(catalog.as_bytes()),
         "scopePath": path_text(&scope_path)?,
         "overviewPath": path_text(&overview_path)?,
         "includePreExisting": options.include_pre_existing,
@@ -352,8 +340,8 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
         "fileGroupsPath": path_text(&groups_path)?,
         "focusAreaDirectory": path_text(&output.join("focus-areas"))?,
         "catalogPath": path_text(&catalog_path)?,
-        "queuePath": path_text(&queue_path)?,
-        "decisionsDirectory": path_text(&output.join("decisions"))?,
+        "inputsDirectory": path_text(&inputs_directory)?,
+        "outputsDirectory": path_text(&outputs_directory)?,
         "sealedDecisionsPath": path_text(&sealed_path)?,
         "focusAreas": focus_records,
         "groups": manifest_groups
@@ -374,9 +362,8 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
 
     Ok(json!({
         "manifestPath": path_text(&manifest_path)?,
-        "queuePath": path_text(&queue_path)?,
         "catalogPath": path_text(&catalog_path)?,
-        "decisionsDirectory": path_text(&output.join("decisions"))?,
+        "outputsDirectory": path_text(&outputs_directory)?,
         "sealedDecisionsPath": path_text(&sealed_path)?,
         "groupCount": manifest["groups"].as_array().map_or(0, Vec::len),
         "focusAreaCount": manifest["focusAreas"].as_array().map_or(0, Vec::len),
@@ -393,51 +380,27 @@ pub fn record_decision(
     group_id: Option<&str>,
     clock: &dyn Clock,
 ) -> Result<RecordDecisionReceipt, AppError> {
+    if replace {
+        return Err(invalid("Accepted worker attempts cannot be replaced"));
+    }
     let manifest_path = absolute(manifest_path)?;
     let manifest = read_manifest(&manifest_path, clock)?;
-    let (group_id, diagnostics_path) = match (replace, assignment_path, group_id) {
-        (false, Some(path), None) => {
+    let group_id = match (assignment_path, group_id) {
+        (Some(path), None) => {
             let assignment = read_json(path, clock)?;
             validate_assignment(&assignment, &manifest_path, &manifest, clock)?;
-            let diagnostics_path = assignment["diagnosticsPath"]
-                .as_str()
-                .ok_or_else(|| invalid("Assignment lacks diagnostics path"))?;
-            worker_input::validate_attempt_diagnostics_path(
-                Path::new(diagnostics_path),
-                worker_input::AttemptDiagnosticsOwnership::Filter {
-                    manifest: &manifest_path,
-                    group_id: assignment["groupId"]
-                        .as_str()
-                        .ok_or_else(|| invalid("Assignment lacks group ID"))?,
-                },
-                clock,
-            )?;
-            (
-                assignment["groupId"]
-                    .as_str()
-                    .ok_or_else(|| invalid("Assignment lacks group ID"))?
-                    .to_owned(),
-                Some(diagnostics_path.to_owned()),
-            )
+            field(&assignment, "groupId")?.to_owned()
         }
-        (true, None, Some(group_id)) => (group_id.to_owned(), None),
+        (None, Some(group_id)) => group_id.to_owned(),
         _ => {
             return Err(invalid(
-                "Worker recording requires an assignment; replacement requires a group ID",
+                "Worker recording requires either an assignment or a group ID",
             ));
         }
     };
     let group = find_group(&manifest, &group_id)?;
-    let expected_decision_path = group
-        .get("decisionPath")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Group lacks decision path"))?;
-    let decision_input_path = absolute(decision_input_path)?;
-    let decision_path = absolute(Path::new(expected_decision_path))?;
-
-    let decision = read_json(&decision_input_path, clock)?;
+    let decision = read_json(&absolute(decision_input_path)?, clock)?;
     validate_decision(&decision, &manifest, &group_id)?;
-
     let sealed_path = PathBuf::from(field(&manifest, "sealedDecisionsPath")?);
     let _seal = ResourceLock::open_existing_parent(
         &seal_lock_path(&manifest)?,
@@ -447,39 +410,30 @@ pub fn record_decision(
     if sealed_path.exists() {
         return Err(invalid("Filter decisions are sealed"));
     }
-    let transaction = FileTransaction::open_existing_parent(&decision_path, clock)?;
-    let existing_bytes = transaction.read_bytes()?;
-    if replace && existing_bytes.is_none() {
-        return Err(invalid("Replacement requires an existing filter decision"));
+    let output_directory = Path::new(field(group, "outputDirectory")?);
+    let (existing, _) = crate::private_outputs::attempts(output_directory, "", clock)?;
+    if existing.iter().any(|attempt| attempt.value == decision) {
+        let retained = existing
+            .iter()
+            .find(|attempt| attempt.value == decision)
+            .expect("matching attempt retained");
+        return receipt(&group_id, &retained.path, &decision, true);
     }
-    if let Some(existing_bytes) = existing_bytes
-        && !replace
-    {
-        let existing = parse_json(decode_text(&existing_bytes)?.as_bytes())?;
-        validate_decision(&existing, &manifest, &group_id)?;
-        if existing == decision {
-            let mut result = receipt(&group_id, &decision_path, &decision, true)?;
-            result.diagnostics_error = diagnostics_path.as_deref().and_then(|path| {
-                complete_diagnostic(Path::new(path), clock)
-                    .err()
-                    .map(|error| error.to_string())
-            });
-            return Ok(result);
-        }
-        return Err(invalid(
-            "A conflicting filter decision was already recorded",
-        ));
-    }
-    publish(&transaction, &decision)?;
-    let mut result = receipt(&group_id, &decision_path, &decision, false)?;
-    result.diagnostics_error = diagnostics_path.as_deref().and_then(|path| {
-        complete_diagnostic(Path::new(path), clock)
-            .err()
-            .map(|error| error.to_string())
-    });
-    Ok(result)
+    let number = crate::private_outputs::next_attempt_number(output_directory, "")?;
+    let path = crate::private_outputs::publish_attempt(
+        output_directory
+            .parent()
+            .ok_or_else(|| invalid("Filter output directory requires a parent"))?,
+        output_directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid("Filter output directory name is invalid"))?,
+        number,
+        &decision,
+        clock,
+    )?;
+    receipt(&group_id, &path, &decision, false)
 }
-
 /// Validates the complete matrix and optionally publishes its immutable seal.
 pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<Value, AppError> {
     let manifest_path = absolute(manifest_path)?;
@@ -537,114 +491,62 @@ pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<V
 pub fn status(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let manifest_path = absolute(manifest_path)?;
     let manifest = read_manifest(&manifest_path, clock)?;
-    let _seal = open_shared_seal_lock(&manifest, clock)?;
-    let queue = read_json(Path::new(field(&manifest, "queuePath")?), clock)?;
-    validate_filter_queue(&queue, true)?;
     let sealed_path = Path::new(field(&manifest, "sealedDecisionsPath")?);
-    let sealed = match read_bytes(sealed_path, clock)? {
-        Some(bytes) => {
-            let sealed = parse_json(decode_text(&bytes)?.as_bytes())?;
-            check_sealed_schema(&sealed)?;
-            true
-        }
-        None => false,
-    };
-    let queued_ids: Vec<_> = array(queue.get("items"), "items")?
-        .iter()
-        .map(|item| field(item, "groupId").map(str::to_owned))
-        .collect::<Result<_, _>>()?;
-    let queued: HashSet<_> = queued_ids.iter().map(String::as_str).collect();
-    let claims = array(queue.get("claimed"), "claimed")?;
-    let claims: HashMap<_, _> = claims
-        .iter()
-        .filter_map(|claim| {
-            claim
-                .get("groupId")
-                .and_then(Value::as_str)
-                .map(|id| (id, claim))
-        })
-        .collect();
-    let mut reported_queued_ids = Vec::new();
-    let mut completed_ids = Vec::new();
-    let mut incomplete = Vec::new();
-    for group in array(manifest.get("groups"), "groups")? {
-        let group_id = field(group, "groupId")?;
-        if queued.contains(group_id) {
-            reported_queued_ids.push(json!(group_id));
-            continue;
-        }
-        let decision_path = Path::new(field(group, "decisionPath")?);
-        let (complete, missing, error) = match read_json(decision_path, clock) {
-            Ok(decision) => match validate_decision(&decision, &manifest, group_id) {
-                Ok(()) => (true, false, None),
-                Err(error) => (false, false, Some(error.to_string())),
-            },
-            Err(error) => {
-                let missing = missing_file(&error);
-                (false, missing, Some(error.to_string()))
-            }
-        };
-        if complete {
-            completed_ids.push(json!(group_id));
-            continue;
-        }
-        let claim = claims.get(group_id).copied();
-        let state = match (claim, missing) {
-            (Some(_), true) => "missingDecision",
-            (Some(_), _) => "invalidDecision",
-            (None, _) => "unclaimedMissing",
-        };
-        incomplete.push(json!({
-            "groupId": group_id,
-            "attemptName": claim.and_then(|claim| claim.get("attemptName")).filter(|v| !v.is_null()),
-            "claimedAtUtc": claim.and_then(|claim| claim.get("claimedAtUtc")).filter(|v| !v.is_null()),
-            "state": state,
-            "error": error,
+    if sealed_path.exists() {
+        return Ok(json!({
+            "schemaVersion": 3,
+            "phase": "filter",
+            "manifestPath": path_text(&manifest_path)?,
+            "sealed": true,
+            "allComplete": true,
+            "completedGroupIds": array(manifest.get("groups"), "groups")?.iter().map(|group| group["groupId"].clone()).collect::<Vec<_>>(),
+            "missingGroupIds": [],
+            "invalidAttempts": []
         }));
     }
-    for id in queued_ids {
-        if !reported_queued_ids
-            .iter()
-            .any(|reported| reported == id.as_str())
-        {
-            reported_queued_ids.push(json!(id));
+    let mut completed = Vec::new();
+    let mut missing = Vec::new();
+    let mut invalid = Vec::new();
+    for group in array(manifest.get("groups"), "groups")? {
+        let group_id = field(group, "groupId")?;
+        let (decision, failures) = accepted_decision(group, &manifest, clock)?;
+        invalid.extend(failures);
+        if decision.is_some() {
+            completed.push(json!(group_id));
+        } else {
+            missing.push(json!(group_id));
         }
     }
-    let remaining: Vec<_> = reported_queued_ids
-        .iter()
-        .chain(incomplete.iter().map(|entry| &entry["groupId"]))
-        .cloned()
-        .collect();
-    let completed: HashSet<_> = completed_ids
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
     Ok(json!({
-        "schemaVersion": 1,
+        "schemaVersion": 3,
         "phase": "filter",
         "manifestPath": path_text(&manifest_path)?,
-        "sealed": sealed,
-        "counts": {
-            "total": array(manifest.get("groups"), "groups")?.len(),
-            "queued": reported_queued_ids.len(),
-            "completed": completed_ids.len(),
-            "incomplete": incomplete.len()
-        },
-        "queuedGroupIds": reported_queued_ids,
-        "completedGroupIds": completed_ids,
-        "incompleteClaims": incomplete,
-        "remainingIncompleteIds": remaining,
-        "allComplete": reported_queued_ids.is_empty() && incomplete.is_empty(),
-        "dispatchTelemetry": review_work::dispatch_telemetry(
-            claims.values().copied().cloned().collect::<Vec<_>>().as_slice(),
-            &["groupId"],
-            &completed,
-            clock,
-        )?
+        "sealed": false,
+        "allComplete": missing.is_empty(),
+        "completedGroupIds": completed,
+        "missingGroupIds": missing,
+        "invalidAttempts": invalid
     }))
 }
 
+/// Selects the first valid private attempt for a filter group.
+fn accepted_decision(
+    group: &Value,
+    manifest: &Value,
+    clock: &dyn Clock,
+) -> Result<(Option<Value>, Vec<String>), AppError> {
+    let group_id = field(group, "groupId")?;
+    let output_directory = Path::new(field(group, "outputDirectory")?);
+    let (attempts, failures) = crate::private_outputs::attempts(output_directory, "", clock)?;
+    let mut invalid = failures;
+    for attempt in attempts {
+        match validate_decision(&attempt.value, manifest, group_id) {
+            Ok(()) => return Ok((Some(attempt.value), invalid)),
+            Err(error) => invalid.push(format!("{}: {error}", attempt.path.display())),
+        }
+    }
+    Ok((None, invalid))
+}
 /// Loads and validates the sealed decision handoff for a filter manifest.
 pub fn load_sealed_decisions(manifest_path: &Path, clock: &dyn Clock) -> Result<Value, AppError> {
     let manifest_path = absolute(manifest_path)?;
@@ -676,15 +578,6 @@ pub fn read_manifest(path: &Path, clock: &dyn Clock) -> Result<Value, AppError> 
 
 fn validate_complete(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
     let mut errors = Vec::new();
-    let queue_path = Path::new(field(manifest, "queuePath")?);
-    match read_json(queue_path, clock) {
-        Ok(queue) => {
-            if validate_filter_queue(&queue, false).is_err() {
-                errors.push(json!("Filter group queue is not exhausted"));
-            }
-        }
-        Err(error) => errors.push(json!(error.to_string())),
-    }
     let focus_count = array(manifest.get("focusAreas"), "focusAreas")?.len();
     let groups = array(manifest.get("groups"), "groups")?;
     let mut missing = Vec::new();
@@ -694,31 +587,26 @@ fn validate_complete(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppEr
     let mut zero_match_focus = vec![true; focus_count];
     for group in groups {
         let group_id = field(group, "groupId")?;
-        let path = Path::new(field(group, "decisionPath")?);
-        match read_json(path, clock) {
-            Ok(decision) => match validate_decision(&decision, manifest, group_id) {
-                Ok(()) => {
-                    let mut group_selected = false;
-                    for decision in array(decision.get("decisions"), "decisions")? {
-                        let focus_index = focus_index(manifest, field(decision, "focusAreaId")?)?;
-                        if decision["relevant"] == true {
-                            selected += 1;
-                            group_selected = true;
-                            zero_match_focus[focus_index] = false;
-                        } else {
-                            excluded += 1;
-                        }
-                    }
-                    if !group_selected {
-                        zero_match_groups.push(json!(group_id));
+        let (decision, invalid_attempts) = accepted_decision(group, manifest, clock)?;
+        errors.extend(invalid_attempts.into_iter().map(Value::String));
+        match decision {
+            Some(decision) => {
+                let mut group_selected = false;
+                for decision in array(decision.get("decisions"), "decisions")? {
+                    let focus_index = focus_index(manifest, field(decision, "focusAreaId")?)?;
+                    if decision["relevant"] == true {
+                        selected += 1;
+                        group_selected = true;
+                        zero_match_focus[focus_index] = false;
+                    } else {
+                        excluded += 1;
                     }
                 }
-                Err(error) => errors.push(json!(format!("{group_id}: {error}"))),
-            },
-            Err(error) if missing_file(&error) => {
-                missing.push(json!(group_id));
+                if !group_selected {
+                    zero_match_groups.push(json!(group_id));
+                }
             }
-            Err(error) => errors.push(json!(format!("{group_id}: {error}"))),
+            None => missing.push(json!(group_id)),
         }
     }
     let zero_match_focus: Vec<_> = array(manifest.get("focusAreas"), "focusAreas")?
@@ -743,86 +631,6 @@ fn validate_complete(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppEr
     }))
 }
 
-/// Applies the strict filter-queue schema and optional exhaustion gate.
-fn validate_filter_queue(queue: &Value, allow_items: bool) -> Result<(), AppError> {
-    let queue = object(queue, &["schemaVersion", "kind", "items", "claimed"])?;
-    if queue.get("schemaVersion") != Some(&json!(2))
-        || queue.get("kind") != Some(&json!("filterGroups"))
-    {
-        return Err(invalid("Invalid filter-group queue"));
-    }
-    let mut ids = HashSet::new();
-    for item in array(queue.get("items"), "items")? {
-        let item = object(item, &["groupId", "fileCount", "decisionPath"])?;
-        let id = field(item, "groupId")?;
-        if !valid_id(id)
-            || !ids.insert(id)
-            || item
-                .get("fileCount")
-                .and_then(Value::as_u64)
-                .is_none_or(|count| count == 0)
-        {
-            return Err(invalid("Invalid filter-group queue item"));
-        }
-        absolute_string(item.get("decisionPath"), "decisionPath")?;
-    }
-    for claim in array(queue.get("claimed"), "claimed")? {
-        let claim = object(
-            claim,
-            &[
-                "groupId",
-                "decisionPath",
-                "attemptName",
-                "attemptDirectory",
-                "assignmentPath",
-                "claimedAtUtc",
-            ],
-        )?;
-        let id = field(claim, "groupId")?;
-        if !valid_id(id) || !ids.insert(id) {
-            return Err(invalid("Invalid or duplicate claimed filter group"));
-        }
-        absolute_string(claim.get("decisionPath"), "decisionPath")?;
-        field(claim, "claimedAtUtc")?;
-        match (
-            claim.get("attemptName").is_some_and(Value::is_null),
-            claim.get("attemptDirectory").is_some_and(Value::is_null),
-            claim.get("assignmentPath").is_some_and(Value::is_null),
-        ) {
-            (true, true, true) => {}
-            (false, false, false) => {
-                let name = field(claim, "attemptName")?;
-                let directory = absolute_string(claim.get("attemptDirectory"), "attemptDirectory")?;
-                absolute_string(claim.get("assignmentPath"), "assignmentPath")?;
-                let basename = Path::new(directory)
-                    .file_name()
-                    .and_then(|value| value.to_str())
-                    .ok_or_else(|| invalid("Claimed attempt directory requires a name"))?;
-                let expected = if basename == id || basename.starts_with(&format!("{id}-")) {
-                    basename.to_owned()
-                } else {
-                    format!("{id}-{basename}")
-                };
-                if expected != name {
-                    return Err(invalid(
-                        "Claimed attempt name does not identify its filter group",
-                    ));
-                }
-            }
-            _ => {
-                return Err(invalid(
-                    "Claimed attempt fields must be all null or populated",
-                ));
-            }
-        }
-    }
-    if !allow_items && !array(queue.get("items"), "items")?.is_empty() {
-        return Err(invalid("Filter group queue is not exhausted"));
-    }
-
-    Ok(())
-}
-
 /// Opens the shared seal fence used by all pre-seal Phase 2A operations.
 pub(crate) fn open_shared_seal_lock(
     manifest: &Value,
@@ -844,8 +652,8 @@ fn consolidate(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
     let groups = array(manifest.get("groups"), "groups")?
         .iter()
         .map(|group| {
-            let decision = read_json(Path::new(field(group, "decisionPath")?), clock)?;
-            validate_decision(&decision, manifest, field(group, "groupId")?)?;
+            let (decision, _) = accepted_decision(group, manifest, clock)?;
+            let decision = decision.ok_or_else(|| invalid("Filter group has no valid attempt"))?;
             Ok(json!({
                 "groupId": group["groupId"],
                 "files": group["files"],
@@ -859,7 +667,7 @@ fn consolidate(manifest: &Value, clock: &dyn Clock) -> Result<Value, AppError> {
         })
         .collect::<Result<Vec<_>, AppError>>()?;
     Ok(json!({
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "focusAreas": focus_areas,
         "groups": groups
     }))
@@ -925,13 +733,17 @@ fn validate_sealed_report(
 }
 
 fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
-    if manifest.get("schemaVersion") != Some(&json!(2)) {
+    if manifest.get("schemaVersion") != Some(&json!(3)) {
         return Err(invalid("Invalid review-filter schema version"));
     }
     Ok(())
 }
 
-fn validate_decision(decision: &Value, manifest: &Value, group_id: &str) -> Result<(), AppError> {
+pub(crate) fn validate_decision(
+    decision: &Value,
+    manifest: &Value,
+    group_id: &str,
+) -> Result<(), AppError> {
     let decision = object(
         decision,
         &[
@@ -941,7 +753,7 @@ fn validate_decision(decision: &Value, manifest: &Value, group_id: &str) -> Resu
             "decisions",
         ],
     )?;
-    if decision.get("schemaVersion") != Some(&json!(2))
+    if decision.get("schemaVersion") != Some(&json!(3))
         || decision.get("groupId").and_then(Value::as_str) != Some(group_id)
         || decision
             .get("inspectedFileContents")
@@ -1000,7 +812,7 @@ fn validate_assignment(
 
 /// Rejects sealed matrices emitted by an incompatible utility version.
 pub(crate) fn check_sealed_schema(sealed: &Value) -> Result<(), AppError> {
-    if sealed.get("schemaVersion") != Some(&json!(2)) {
+    if sealed.get("schemaVersion") != Some(&json!(3)) {
         return Err(invalid("Invalid sealed filter schema"));
     }
     Ok(())
@@ -1343,28 +1155,6 @@ fn field<'a, T: JsonFields + ?Sized>(object: &'a T, name: &str) -> Result<&'a st
     Ok(value)
 }
 
-fn absolute_string<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a str, AppError> {
-    let value = field_from_value(value, name)?;
-    if !Path::new(value).is_absolute() {
-        return Err(invalid(format!("Expected absolute {name}, got '{value}'")));
-    }
-    Ok(value)
-}
-
-fn field_from_value<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a str, AppError> {
-    value
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| invalid(format!("Invalid {name}")))
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
-
 fn path_file_name(value: &str) -> Result<&str, AppError> {
     let path = Path::new(value);
     if path.file_name().and_then(|name| name.to_str()) != Some(value) || value.trim().is_empty() {
@@ -1394,10 +1184,6 @@ fn io_error(error: std::io::Error) -> AppError {
 
 fn invalid(message: impl Into<String>) -> AppError {
     fail(ss_ai_runtime::ErrorKind::InvalidInput, message.into())
-}
-
-fn missing_file(error: &AppError) -> bool {
-    error.to_string().contains("File not found:")
 }
 
 /// Source bytes retained while creating the immutable focus-area snapshots.

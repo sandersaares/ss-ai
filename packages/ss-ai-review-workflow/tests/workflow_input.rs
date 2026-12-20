@@ -44,13 +44,12 @@ fn disjoint_merges_may_reuse_a_candidate_cluster_without_conflicting_findings() 
     fs::write(
         reviewers.join("reviewer.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "kind": "reviewer",
             "reviewerId": "reviewer-1",
             "focusArea": "focus.md",
             "findings": reviewer_findings,
-            "removed": [],
-            "writeupReceipts": []
+            "removed": []
         }))
         .unwrap(),
     )
@@ -64,12 +63,13 @@ fn disjoint_merges_may_reuse_a_candidate_cluster_without_conflicting_findings() 
     fs::write(
         attempt.join("assignment.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 4,
+            "schemaVersion": 5,
             "phase": "adjudicate",
             "resume": false,
             "sourceRoot": root,
             "sourceGeneration": 1,
             "pinnedCommit": null,
+            "outputPath": attempt.join("attempt-1.json"),
             "diagnosticsPath": root.join("input-diagnostics.json"),
             "contextPath": null,
             "candidatesPath": candidates,

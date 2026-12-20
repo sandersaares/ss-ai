@@ -59,47 +59,6 @@ fn diagnostics_summary_rejects_an_existing_malformed_record() {
 }
 
 #[test]
-fn orphan_receipt_before_ledger_commit_does_not_authorize_attempt() {
-    let workspace = Workspace::new("committed-authority");
-    let orphan = workspace.0.path().join("orphan-attempt-002");
-    fs::create_dir_all(&orphan).unwrap();
-    let record = serde_json::json!({
-        "schemaVersion": 1,
-        "counts": {
-            "setupCalls": 9,
-            "repeatedSetupCalls": 0,
-            "documentReadCalls": 0,
-            "firstReadFailures": 0,
-            "malformedQueryFailures": 0,
-            "cursorRestarts": 0
-        }
-    });
-    fs::write(
-        orphan.join("input-diagnostics.json"),
-        serde_json::to_vec(&record).unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        orphan.join("assignment.json"),
-        serde_json::to_vec(&assignment_manifest(&orphan, "review")).unwrap(),
-    )
-    .unwrap();
-    fs::create_dir_all(workspace.0.path().join("dispatch-receipts")).unwrap();
-    fs::write(
-        workspace.0.path().join("dispatch-receipts/batch-0001.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "assignmentPath": orphan.join("assignment.json")
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let summary = read_diagnostics_summary(workspace.0.path(), &ImmediateClock::default()).unwrap();
-    assert!(!summary.present);
-    assert_eq!(summary.record_count, 0);
-}
-
-#[test]
 fn committed_focus_areas_stage_two_assignment_authorizes_diagnostics() {
     let workspace = Workspace::new("focus-stage-two-authority");
     let attempt = workspace.0.path().join("focus-stage-two");
@@ -164,164 +123,6 @@ fn committed_adjudication_assignment_authorizes_diagnostics() {
 }
 
 #[test]
-fn committed_dispatch_ledger_authorizes_review_diagnostics() {
-    let workspace = Workspace::new("review-ledger-authority");
-    let attempt = workspace.0.path().join("review-attempt-001");
-    fs::create_dir_all(&attempt).unwrap();
-    fs::write(
-        attempt.join("input-diagnostics.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 1,
-            "counts": {
-                "setupCalls": 1,
-                "repeatedSetupCalls": 0,
-                "documentReadCalls": 0,
-                "firstReadFailures": 0,
-                "malformedQueryFailures": 0,
-                "cursorRestarts": 0
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let assignment = attempt.join("assignment.json");
-    fs::write(
-        &assignment,
-        serde_json::to_vec(&assignment_manifest(&attempt, "review")).unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        workspace.0.path().join("dispatch-ledger.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 2,
-            "poolKind": "reviewers",
-            "authorityPath": workspace.0.path().join("manifest.json"),
-            "authoritySha256": "authority",
-            "passId": null,
-            "maxConcurrency": 1,
-            "nextBatchSeq": 2,
-            "peakOccupiedSlots": 1,
-            "batches": [{
-                "claimBatchId": "batch-0001",
-                "passId": null,
-                "authoritySha256": "authority",
-                "claimedAtUtc": "2026-01-01T00:00:00Z",
-                "attemptKeys": ["review-attempt-001"],
-                "receiptPath": workspace.0.path().join("receipt.json"),
-                "receiptSha256": "receipt"
-            }],
-            "attempts": [{
-                "attemptKey": "review-attempt-001",
-                "workItemKey": "reviewer-1",
-                "claimBatchId": "batch-0001",
-                "passId": null,
-                "assignmentPath": assignment,
-                "state": "claimed",
-                "agentId": null,
-                "bindingVerification": null,
-                "claimedAtUtc": "2026-01-01T00:00:00Z",
-                "boundAtUtc": null,
-                "terminalAtUtc": null,
-                "terminalReason": null
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let summary = read_diagnostics_summary(workspace.0.path(), &ImmediateClock::default()).unwrap();
-    assert!(summary.present);
-    assert_eq!(summary.record_count, 1);
-}
-
-#[test]
-fn current_classification_ledger_authorizes_shard_diagnostics() {
-    let workspace = Workspace::new("classification-ledger-authority");
-    let output = workspace.0.path().join("classification/pass-0001");
-    let attempt = output.join("classification-attempt-001");
-    fs::create_dir_all(&attempt).unwrap();
-    fs::write(
-        attempt.join("input-diagnostics.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 1,
-            "counts": {
-                "setupCalls": 1,
-                "repeatedSetupCalls": 0,
-                "documentReadCalls": 0,
-                "firstReadFailures": 0,
-                "malformedQueryFailures": 0,
-                "cursorRestarts": 0
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let assignment = attempt.join("assignment.json");
-    fs::write(
-        &assignment,
-        serde_json::to_vec(&assignment_manifest(&attempt, "autoApprove")).unwrap(),
-    )
-    .unwrap();
-    let manifest = output.join("manifest.json");
-    fs::write(&manifest, b"{}").unwrap();
-    fs::write(
-        output.parent().unwrap().join("active-pass.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 2,
-            "passNumber": 1,
-            "passId": "pass-0001",
-            "manifestPath": manifest,
-            "manifestSha256": "manifest",
-            "decisionsPath": output.join("decisions.json")
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        output.parent().unwrap().join("dispatch-ledger.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 2,
-            "poolKind": "classificationShards",
-            "authorityPath": manifest,
-            "authoritySha256": "manifest",
-            "passId": "pass-0001",
-            "maxConcurrency": 1,
-            "nextBatchSeq": 2,
-            "peakOccupiedSlots": 1,
-            "batches": [{
-                "claimBatchId": "batch-0001",
-                "passId": "pass-0001",
-                "authoritySha256": "manifest",
-                "claimedAtUtc": "2026-01-01T00:00:00Z",
-                "attemptKeys": ["classification-attempt-001"],
-                "receiptPath": output.join("receipt.json"),
-                "receiptSha256": "receipt"
-            }],
-            "attempts": [{
-                "attemptKey": "classification-attempt-001",
-                "workItemKey": "shard-001",
-                "claimBatchId": "batch-0001",
-                "passId": "pass-0001",
-                "assignmentPath": assignment,
-                "state": "claimed",
-                "agentId": null,
-                "bindingVerification": null,
-                "claimedAtUtc": "2026-01-01T00:00:00Z",
-                "boundAtUtc": null,
-                "terminalAtUtc": null,
-                "terminalReason": null
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let summary = read_diagnostics_summary(workspace.0.path(), &ImmediateClock::default()).unwrap();
-    assert!(summary.present);
-    assert_eq!(summary.record_count, 1);
-}
-
-#[test]
 fn interrupted_explicit_assignment_does_not_authorize_partial_diagnostics() {
     let workspace = Workspace::new("interrupted-explicit");
     let attempt = workspace.0.path().join("explicit-directory");
@@ -333,45 +134,16 @@ fn interrupted_explicit_assignment_does_not_authorize_partial_diagnostics() {
     assert_eq!(summary.record_count, 0);
 }
 
-#[test]
-fn cli_diagnostics_read_excludes_orphan_attempts() {
-    let workspace = Workspace::new("cli-orphan");
-    let attempt = workspace.0.path().join("review-attempt-001");
-    fs::create_dir_all(&attempt).unwrap();
-    fs::write(
-        attempt.join("input-diagnostics.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 1,
-            "counts": {
-                "setupCalls": 1,
-                "repeatedSetupCalls": 0,
-                "documentReadCalls": 0,
-                "firstReadFailures": 0,
-                "malformedQueryFailures": 0,
-                "cursorRestarts": 0
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        attempt.join("assignment.json"),
-        serde_json::to_vec(&assignment_manifest(&attempt, "review")).unwrap(),
-    )
-    .unwrap();
-
-    read_diagnostics(workspace.0.path(), &ImmediateClock::default()).unwrap_err();
-}
-
 /// Builds the closed assignment authority required for diagnostics visibility.
 fn assignment_manifest(directory: &std::path::Path, phase: &str) -> Value {
     serde_json::json!({
-        "schemaVersion": 4,
+        "schemaVersion": 5,
         "phase": phase,
         "resume": false,
         "sourceRoot": null,
         "sourceGeneration": null,
         "pinnedCommit": null,
+        "outputPath": directory.join("attempt-1.json"),
         "diagnosticsPath": directory.join("input-diagnostics.json"),
         "contextPath": null,
         "documents": []

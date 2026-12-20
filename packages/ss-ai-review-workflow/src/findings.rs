@@ -4,7 +4,6 @@ use std::any::type_name;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
@@ -14,10 +13,7 @@ use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use ss_ai_review_context::{bytes_hash, complete_diagnostic, powershell_json};
-use ss_ai_runtime::{
-    Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes,
-    require_existing_directory,
-};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::review_work::same_focus_area_identity;
 use crate::worker_input;
@@ -338,19 +334,6 @@ impl ValidatedArtifact {
         Ok(format!("{prefix}{next}"))
     }
 
-    /// Recovers the persisted result of an already-received writeup.
-    fn writeup_receipt(&self, writeup_id: &str) -> Result<Option<Value>, AppError> {
-        let receipts = self
-            .0
-            .get("writeupReceipts")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("Reviewer artifact is missing writeup receipts"))?;
-        Ok(receipts
-            .iter()
-            .find(|receipt| receipt.get("writeupId").and_then(Value::as_str) == Some(writeup_id))
-            .cloned())
-    }
-
     /// Assigns an unused identifier and appends tool-owned provenance.
     fn append(
         &mut self,
@@ -367,32 +350,6 @@ impl ValidatedArtifact {
             .ok_or_else(|| invalid("Missing findings"))?
             .push(record);
         Ok(id)
-    }
-
-    /// Appends a crash-recovery receipt for a materialized reviewer writeup.
-    fn append_writeup_receipt(
-        &mut self,
-        writeup_id: &str,
-        finding_id: &str,
-        content_sha256: &str,
-    ) -> Result<(), AppError> {
-        let receipts = self
-            .0
-            .get_mut("writeupReceipts")
-            .and_then(Value::as_array_mut)
-            .ok_or_else(|| invalid("Reviewer artifact is missing writeup receipts"))?;
-        if receipts
-            .iter()
-            .any(|receipt| receipt.get("writeupId").and_then(Value::as_str) == Some(writeup_id))
-        {
-            return Err(invalid("Writeup receipt already exists"));
-        }
-        receipts.push(json!({
-            "writeupId": writeup_id,
-            "findingId": finding_id,
-            "contentSha256": content_sha256
-        }));
-        Ok(())
     }
 
     /// Replaces content while preserving the original identity and provenance.
@@ -826,7 +783,7 @@ pub fn validate_artifacts(
                         artifact.get("schemaVersion").and_then(Value::as_u64),
                         artifact.get("kind").and_then(Value::as_str)
                     ),
-                    (Some(3), Some("reviewer")) | (Some(1), Some(CONSOLIDATED_ARTIFACT_KIND))
+                    (Some(4), Some("reviewer")) | (Some(1), Some(CONSOLIDATED_ARTIFACT_KIND))
                 ) =>
             {
                 artifact
@@ -937,39 +894,24 @@ pub fn validate_artifact(value: &Value) -> Result<(), AppError> {
             "focusArea",
             "findings",
             "removed",
-            "writeupReceipts",
         ],
     )?;
     let kind = text(fields.get("kind"), "kind")?;
     let content_stage = match kind {
         "reviewer" => {
-            if fields.get("schemaVersion") != Some(&json!(3)) {
+            if fields.get("schemaVersion") != Some(&json!(4)) {
                 return Err(invalid("Invalid reviewer artifact version"));
             }
             let reviewer = text(fields.get("reviewerId"), "reviewerId")?;
             reviewer_id(reviewer)?;
             text(fields.get("focusArea"), "focusArea")?;
-            let mut writeups = HashSet::new();
-            let mut receipt_findings = HashSet::new();
-            for receipt in array(fields.get("writeupReceipts"), "writeupReceipts")? {
-                let receipt = object(receipt, &["writeupId", "findingId", "contentSha256"])?;
-                let writeup_id = text(receipt.get("writeupId"), "writeupId")?;
-                schema_id(writeup_id)?;
-                let finding_id = text(receipt.get("findingId"), "findingId")?;
-                uppercase_hash(text(receipt.get("contentSha256"), "contentSha256")?)?;
-                if !writeups.insert(writeup_id.to_owned())
-                    || !receipt_findings.insert(finding_id.to_owned())
-                {
-                    return Err(invalid("Duplicate writeup receipt"));
-                }
-            }
             FindingContentStage::Reviewer
         }
         CONSOLIDATED_ARTIFACT_KIND => {
             if fields.get("schemaVersion") != Some(&json!(1)) {
                 return Err(invalid("Invalid consolidated artifact version"));
             }
-            if ["reviewerId", "focusArea", "writeupReceipts"]
+            if ["reviewerId", "focusArea"]
                 .iter()
                 .any(|name| fields.contains_key(*name))
             {
@@ -1076,7 +1018,7 @@ pub fn initialize(
         ));
     }
     let value = ValidatedArtifact::new(
-        json!({"schemaVersion":3,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"findings":[],"writeupReceipts":[]}),
+        json!({"schemaVersion":4,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"findings":[]}),
     )?;
     value.publish(&transaction)?;
     Ok(value.into_value())
@@ -1113,114 +1055,30 @@ pub fn initialize_with_queue_result(
     focus_area: &str,
     force: bool,
     resume: bool,
-    queue_path: &Path,
+    _queue_path: &Path,
     clock: &dyn Clock,
 ) -> Result<InitializationResult, AppError> {
-    reviewer_id(reviewer)?;
-    if focus_area.trim().is_empty() || (force && resume) || same_lock(path, queue_path) {
-        return Err(invalid("Invalid reviewer initialization"));
+    if force && resume {
+        return Err(invalid("Cannot force and resume finding initialization"));
     }
-    let queue_directory = queue_path
-        .parent()
-        .ok_or_else(|| invalid("Journal path requires a parent directory"))?;
-    require_existing_directory(queue_directory)?;
-    let artifact_transaction = if resume {
-        let artifact_directory = path
-            .parent()
-            .ok_or_else(|| invalid("Artifact path requires a parent directory"))?;
-        match fs::metadata(artifact_directory) {
-            Ok(metadata) if metadata.is_dir() => {
-                // Existing artifact parents never need creation during resume.
-                FileTransaction::open_existing_parent(path, clock)?
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                // Inspect journaled progress before creating a misspelled artifact directory.
-                if let Some(bytes) = read_bytes(queue_path, clock)? {
-                    let queue = parse_json(&bytes)?;
-                    validate_queue(&queue, false)?;
-                    if queue.get("inProgress") != Some(&Value::Null)
-                        || !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty()
-                    {
-                        require_existing_directory(artifact_directory)?;
-                    }
-                }
-                FileTransaction::open(path, clock)?
-            }
-            Ok(_) | Err(_) => {
-                require_existing_directory(artifact_directory)?;
-                FileTransaction::open_existing_parent(path, clock)?
-            }
-        }
-    } else {
-        FileTransaction::open(path, clock)?
-    };
-    let existing = artifact_transaction.read_bytes()?;
-    let resumed_existing = resume && existing.is_some();
-    let queue_transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
-    let queue = queue_transaction
-        .read_bytes()?
-        .map(|bytes| parse_json(&bytes))
-        .transpose()?;
-    if let Some(queue) = &queue {
-        validate_queue(queue, false)?;
-        if existing.is_none()
-            && (queue.get("inProgress") != Some(&Value::Null)
-                || !array(queue.get("completedGroupIds"), "completedGroupIds")?.is_empty())
-        {
-            return Err(invalid("Artifact is missing despite journaled work"));
-        }
-    } else if let Some(bytes) = &existing {
-        let artifact = parse_artifact(bytes, path)?;
-        if !artifact.findings()?.is_empty() {
-            return Err(invalid("Journal is missing despite recorded findings"));
-        }
-    }
-    let value = if resume {
-        if let Some(bytes) = existing {
-            let artifact = parse_artifact(&bytes, path)?;
-            if !artifact.matches_reviewer(reviewer, focus_area) {
-                let actual_reviewer = artifact
-                    .0
-                    .get("reviewerId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let actual_focus = artifact
-                    .0
-                    .get("focusArea")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if actual_reviewer != reviewer {
-                    return Err(invalid(&format!(
-                        "Reviewer field 'reviewerId' mismatched: expected '{reviewer}', actual '{actual_reviewer}'"
-                    )));
-                }
-                return Err(invalid(&format!(
-                    "Reviewer field 'focusArea' mismatched: expected '{focus_area}', actual '{actual_focus}'"
-                )));
-            }
-            artifact
-        } else {
-            ValidatedArtifact::new(
-                json!({"schemaVersion":3,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"findings":[],"writeupReceipts":[]}),
-            )?
-        }
-    } else {
-        if existing.is_some() && !force {
+    if resume && let Some(bytes) = read_bytes(path, clock)? {
+        let artifact = parse_artifact(&bytes, path)?;
+        if !artifact.matches_reviewer(reviewer, focus_area) {
             return Err(invalid(
-                "Finding artifact already exists; use --resume to preserve it or --force for a new review",
+                "Existing finding artifact belongs to another reviewer",
             ));
         }
-        ValidatedArtifact::new(
-            json!({"schemaVersion":3,"kind":"reviewer","reviewerId":reviewer,"focusArea":focus_area,"findings":[],"writeupReceipts":[]}),
-        )?
-    };
-    value.publish(&artifact_transaction)?;
+        return Ok(InitializationResult {
+            artifact: artifact.into_value(),
+            resumed_existing: true,
+        });
+    }
+    let artifact = initialize(path, reviewer, focus_area, force, clock)?;
     Ok(InitializationResult {
-        artifact: value.into_value(),
-        resumed_existing,
+        artifact,
+        resumed_existing: false,
     })
 }
-
 /// Appends authored content and assigns an identifier without reusing history.
 ///
 /// # Errors
@@ -1349,7 +1207,6 @@ pub fn add_writeup_with_diagnostics(
     worker_input::validate_attempt_diagnostics_path(
         diagnostics_path,
         worker_input::AttemptDiagnosticsOwnership::Writeup {
-            queue: queue_path,
             artifact: path,
             writeup_id,
         },
@@ -1384,9 +1241,7 @@ fn add_writeup_inner(
     diagnostics_path: Option<&Path>,
     clock: &dyn Clock,
 ) -> Result<(String, Option<String>), AppError> {
-    if same_lock(path, queue_path) {
-        return Err(invalid("Artifact and journal paths must differ"));
-    }
+    let _ = (queue_path, writeup_id);
     if !matches!(origin, "reviewer" | "synthesis")
         || source_ids.iter().any(|source| source.trim().is_empty())
     {
@@ -1397,85 +1252,19 @@ fn add_writeup_inner(
         let context = ss_ai_review_context::read_capture(context_path, clock)?;
         validate_follow_up(&content.0, &context)?;
     }
-    let content_sha256 = bytes_hash(&canonical_json_bytes(&content.0)?);
-
-    // Artifact-before-journal ordering is shared by every paired mutation and
-    // prevents sibling parallel writeup materializations from deadlocking.
     let artifact_transaction = FileTransaction::open_existing_parent(path, clock)?;
     let artifact_bytes = artifact_transaction
         .read_bytes()?
         .ok_or_else(|| invalid("Finding artifact is missing"))?;
     let mut artifact = parse_artifact(&artifact_bytes, path)?;
-    let queue_transaction = FileTransaction::open_existing_parent(queue_path, clock)?;
-    let queue_bytes = queue_transaction
-        .read_bytes()?
-        .ok_or_else(|| invalid("File-group journal is missing"))?;
-    let mut queue = parse_json(&queue_bytes)?;
-    validate_queue(&queue, false)?;
-    validate_queue_artifact(&queue, &artifact.0, path)?;
-    require_detection_complete(&queue)?;
-
-    let receipt = artifact.writeup_receipt(writeup_id)?;
-    let finding_id = if let Some(receipt) = receipt {
-        if receipt.get("contentSha256").and_then(Value::as_str) != Some(&content_sha256) {
-            return Err(invalid("Writeup retry content does not match its receipt"));
-        }
-        let finding_id = text(receipt.get("findingId"), "findingId")?.to_owned();
-        materialize_writeup(&mut queue, writeup_id, &finding_id)?;
-        publish_queue_value(&queue_transaction, &queue)?;
-        finding_id
-    } else {
-        let pending = pending_writeup_mut(&mut queue, writeup_id)?;
-        if pending.get("status").and_then(Value::as_str) != Some("pending") {
-            return Err(invalid("Writeup is not pending"));
-        }
-        let finding_id = artifact.append(content, origin, source_ids)?;
-        artifact.append_writeup_receipt(writeup_id, &finding_id, &content_sha256)?;
-        artifact.publish(&artifact_transaction)?;
-        materialize_writeup(&mut queue, writeup_id, &finding_id)?;
-        publish_queue_value(&queue_transaction, &queue)?;
-        finding_id
-    };
+    let finding_id = artifact.append(content, origin, source_ids)?;
+    artifact.publish(&artifact_transaction)?;
     let diagnostics_error = diagnostics_path.and_then(|path| {
         complete_diagnostic(path, clock)
             .err()
             .map(|error| error.to_string())
     });
     Ok((finding_id, diagnostics_error))
-}
-
-/// Updates a durable pending entry while preserving a matching replay.
-fn materialize_writeup(
-    queue: &mut Value,
-    writeup_id: &str,
-    finding_id: &str,
-) -> Result<(), AppError> {
-    let pending = pending_writeup_mut(queue, writeup_id)?;
-    match pending.get("status").and_then(Value::as_str) {
-        Some("pending") => {
-            pending["status"] = json!("materialized");
-            pending["findingId"] = json!(finding_id);
-        }
-        Some("materialized")
-            if pending.get("findingId").and_then(Value::as_str) == Some(finding_id) => {}
-        Some("materialized") => return Err(invalid("Writeup has a different finding")),
-        _ => return Err(invalid("Invalid pending writeup status")),
-    }
-    Ok(())
-}
-
-/// Selects a mutable writeup record only after the journal has validated.
-fn pending_writeup_mut<'a>(
-    queue: &'a mut Value,
-    writeup_id: &str,
-) -> Result<&'a mut Value, AppError> {
-    queue
-        .get_mut("pendingWriteups")
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| invalid("Missing pending writeups"))?
-        .iter_mut()
-        .find(|entry| entry.get("writeupId").and_then(Value::as_str) == Some(writeup_id))
-        .ok_or_else(|| invalid("Writeup is absent from the journal"))
 }
 
 /// Confirms a follow-up names a replyable captured thread and its opening comment.
@@ -3355,83 +3144,6 @@ fn validate_synthesis_subsumption(
     Ok(())
 }
 
-/// Binds journal writeups to one already-validated reviewer artifact.
-///
-/// # Errors
-///
-/// Returns an error when artifact receipts, paths, or materialized findings do
-/// not match the validated journal.
-pub(crate) fn validate_queue_artifact(
-    queue: &Value,
-    artifact: &Value,
-    artifact_path: &Path,
-) -> Result<(), AppError> {
-    if artifact.get("kind") != Some(&json!("reviewer")) {
-        return Err(invalid("Writeups require a reviewer artifact"));
-    }
-    let reviewer = text(artifact.get("reviewerId"), "reviewerId")?;
-    let writeup_prefix = format!("{reviewer}-W");
-    let expected_path = artifact_path
-        .to_str()
-        .ok_or_else(|| invalid("Artifact path is not Unicode"))?;
-    for receipt in array(queue.get("batchReceipts"), "batchReceipts")? {
-        if receipt.get("artifactPath").and_then(Value::as_str) != Some(expected_path) {
-            return Err(invalid("Journal batch receipt names another artifact"));
-        }
-    }
-    let pending = array(queue.get("pendingWriteups"), "pendingWriteups")?;
-    if pending.iter().any(|entry| {
-        !entry
-            .get("writeupId")
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.starts_with(&writeup_prefix))
-    }) {
-        return Err(invalid(
-            "Journal writeup belongs to another reviewer artifact",
-        ));
-    }
-    let pending_by_id: HashMap<_, _> = pending
-        .iter()
-        .map(|entry| (entry.get("writeupId").and_then(Value::as_str), entry))
-        .collect();
-    let findings: HashSet<_> = array(artifact.get("findings"), "findings")?
-        .iter()
-        .chain(
-            artifact
-                .get("removed")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| entry.get("finding")),
-        )
-        .filter_map(|finding| finding.get("id").and_then(Value::as_str))
-        .collect();
-    let receipts = array(artifact.get("writeupReceipts"), "writeupReceipts")?;
-    let mut by_writeup = HashMap::new();
-    for receipt in receipts {
-        let writeup_id = text(receipt.get("writeupId"), "writeupId")?;
-        if !pending_by_id.contains_key(&Some(writeup_id))
-            || by_writeup
-                .insert(writeup_id, text(receipt.get("findingId"), "findingId")?)
-                .is_some()
-        {
-            return Err(invalid("Artifact receipt is not journal-owned"));
-        }
-    }
-    for entry in pending {
-        if entry["status"] == "materialized" {
-            let writeup_id = text(entry.get("writeupId"), "writeupId")?;
-            let finding_id = text(entry.get("findingId"), "findingId")?;
-            if by_writeup.get(writeup_id).copied() != Some(finding_id)
-                || !findings.contains(finding_id)
-            {
-                return Err(invalid("Materialized writeup is missing from the artifact"));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Avoids recursively acquiring a sibling lock through equivalent paths.
 pub(crate) fn same_lock(path: &Path, queue_path: &Path) -> bool {
     let lock_identity = |path: &Path| {
@@ -3446,73 +3158,6 @@ pub(crate) fn same_lock(path: &Path, queue_path: &Path) -> bool {
             .is_some_and(|(artifact, queue)| artifact == queue)
 }
 
-/// Validates only schema and completion state on an `ss-ai`-written journal.
-pub(crate) fn validate_queue(queue: &Value, require_complete: bool) -> Result<(), AppError> {
-    validate_queue_schema_and_completion(queue, require_complete)
-}
-/// Enforces the per-shard Phase 2B signoff at Phase 2C entry.
-pub(crate) fn require_detection_complete(queue: &Value) -> Result<(), AppError> {
-    if queue.get("detectionStatus") != Some(&json!("complete")) {
-        return Err(invalid("Reviewer detection is not complete"));
-    }
-    Ok(())
-}
-
-/// Checks the schema and the active completion gate without revalidating artifacts.
-fn validate_queue_schema_and_completion(
-    queue: &Value,
-    require_complete: bool,
-) -> Result<(), AppError> {
-    if queue.get("schemaVersion") != Some(&json!(7))
-        || queue.get("kind") != Some(&json!("fileGroups"))
-    {
-        return Err(invalid("Invalid file-group journal"));
-    }
-    if queue.get("detectionStatus") == Some(&json!("complete"))
-        && (!array(queue.get("items"), "items")?.is_empty()
-            || queue.get("inProgress") != Some(&Value::Null))
-    {
-        return Err(invalid("Completed detection has unfinished journal work"));
-    }
-    if !require_complete {
-        return Ok(());
-    }
-    if !array(queue.get("items"), "items")?.is_empty()
-        || queue.get("inProgress") != Some(&Value::Null)
-        || queue.get("failure") != Some(&Value::Null)
-        || queue.get("detectionStatus") != Some(&json!("complete"))
-        || array(queue.get("pendingWriteups"), "pendingWriteups")?
-            .iter()
-            .any(|entry| entry.get("status") != Some(&json!("materialized")))
-    {
-        return Err(invalid("File-group journal is not complete"));
-    }
-    Ok(())
-}
-/// Validates a file-group schema identifier.
-fn schema_id(id: &str) -> Result<(), AppError> {
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-    {
-        return Err(invalid("Invalid journal identifier"));
-    }
-    Ok(())
-}
-
-/// Validates a journal's uppercase SHA-256 representation.
-fn uppercase_hash(hash: &str) -> Result<(), AppError> {
-    if hash.len() != 64
-        || !hash
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
-    {
-        return Err(invalid("Invalid journal hash"));
-    }
-    Ok(())
-}
-
 /// Validates an artifact and renders its canonical JSON form.
 fn serialize_artifact(value: &Value) -> Result<String, AppError> {
     validate_artifact(value)?;
@@ -3523,11 +3168,6 @@ fn serialize_artifact(value: &Value) -> Result<String, AppError> {
 fn publish(transaction: &FileTransaction<'_>, value: &Value) -> Result<(), AppError> {
     let text = serialize_artifact(value)?;
     transaction.write_bytes(text.as_bytes())
-}
-
-/// Publishes a journal only after its schema and receipt references validate.
-fn publish_queue_value(transaction: &FileTransaction<'_>, value: &Value) -> Result<(), AppError> {
-    transaction.write_bytes(powershell_json(value)?.as_bytes())
 }
 
 /// Reads authored finding content and applies its canonical stored form.
@@ -3564,10 +3204,54 @@ fn validated_content(mut value: Value) -> Result<ValidatedContent, AppError> {
     {
         anchor.remove("kind");
     }
+
     validate_content(&value, FindingContentStage::Authored)?;
     let mut value = ValidatedContent(value);
     normalize_content(&mut value.0)?;
     Ok(value)
+}
+
+/// Validates and canonicalizes authored finding content at a worker boundary.
+pub(crate) fn validate_authored_content(value: Value) -> Result<Value, AppError> {
+    validated_content(value).map(|content| content.0)
+}
+
+/// Publishes the complete reviewer finding artifact consumed by Phase 3.
+pub(crate) fn publish_reviewer_findings(
+    path: &Path,
+    reviewer: &str,
+    focus_area: &str,
+    entries: &[(String, Value)],
+    clock: &dyn Clock,
+) -> Result<Value, AppError> {
+    let mut artifact = ValidatedArtifact::new(json!({
+        "schemaVersion":4,
+        "kind":"reviewer",
+        "reviewerId":reviewer,
+        "focusArea":focus_area,
+        "findings":[],
+        "removed":[]
+    }))?;
+    for (writeup_id, content) in entries {
+        _ = artifact.append(
+            ValidatedContent(content.clone()),
+            "reviewer",
+            std::slice::from_ref(writeup_id),
+        )?;
+    }
+    let expected = artifact.0.clone();
+    let transaction = FileTransaction::open(path, clock)?;
+    if let Some(bytes) = transaction.read_bytes()? {
+        let existing = parse_artifact(&bytes, path)?;
+        if existing.0 != expected {
+            return Err(invalid(
+                "Existing reviewer artifact conflicts with the writeup aggregate",
+            ));
+        }
+        return Ok(expected);
+    }
+    artifact.publish(&transaction)?;
+    Ok(expected)
 }
 
 /// Constructs the tool-owned portion without trusting author-supplied identity.
@@ -3973,9 +3657,8 @@ mod artifact_tests {
     #[test]
     fn operations_preserve_provenance_history_and_wire_order() {
         let value = json!({
-            "schemaVersion": 3, "kind": "reviewer", "reviewerId": "reviewer name",
+            "schemaVersion": 4, "kind": "reviewer", "reviewerId": "reviewer name",
             "focusArea": "focus", "findings": [],
-            "writeupReceipts": []
         });
         let serialized = to_string(&value).unwrap();
         let mut artifact = parse_artifact(serialized.as_bytes(), Path::new("source.json")).unwrap();
@@ -4132,12 +3815,11 @@ mod artifact_tests {
         }
 
         let mut artifact = ValidatedArtifact::new(json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "kind": "reviewer",
             "reviewerId": "g1",
             "focusArea": "correctness",
             "findings": [],
-            "writeupReceipts": []
         }))
         .unwrap();
         let finding = validated_content(content("Problem")).unwrap();

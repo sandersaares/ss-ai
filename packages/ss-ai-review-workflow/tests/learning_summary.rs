@@ -13,12 +13,13 @@ fn commit_diagnostics_assignment(session: &Path) {
     write_json(
         &session.join("assignment.json"),
         json!({
-            "schemaVersion": 4,
+            "schemaVersion": 5,
             "phase": "references",
             "resume": false,
             "sourceRoot": null,
             "sourceGeneration": null,
             "pinnedCommit": null,
+            "outputPath": session.join("attempt-1.json"),
             "diagnosticsPath": session.join("input-diagnostics.json"),
             "contextPath": null,
             "documents": []
@@ -178,105 +179,6 @@ fn orphan_attempt_diagnostics_are_not_learning_evidence() {
             .process_defects
             .pointer("/inputDiagnostics/counts/firstReadFailures"),
         Some(&json!(0))
-    );
-}
-
-/// Diagnostics committed by the current dispatch-ledger schema remain learning evidence.
-#[test]
-fn v2_dispatch_ledger_authorizes_learning_diagnostics() {
-    let session = tempdir().unwrap();
-    let attempt = session.path().join("reviewer-attempt-001");
-    fs::create_dir_all(&attempt).unwrap();
-    let diagnostic = attempt.join("input-diagnostics.json");
-    write_json(
-        &diagnostic,
-        json!({
-            "schemaVersion": 1,
-            "counts": {
-                "setupCalls": 0,
-                "repeatedSetupCalls": 0,
-                "documentReadCalls": 0,
-                "firstReadFailures": 1,
-                "malformedQueryFailures": 0,
-                "cursorRestarts": 0
-            }
-        }),
-    );
-    let assignment = write_json(
-        &attempt.join("assignment.json"),
-        json!({
-            "schemaVersion": 4,
-            "phase": "review",
-            "resume": false,
-            "sourceRoot": null,
-            "sourceGeneration": null,
-            "pinnedCommit": null,
-            "diagnosticsPath": diagnostic,
-            "contextPath": null,
-            "documents": []
-        }),
-    );
-    write_json(
-        &session.path().join("dispatch-ledger.json"),
-        json!({
-            "schemaVersion": 2,
-            "poolKind": "reviewers",
-            "authorityPath": session.path().join("manifest.json"),
-            "authoritySha256": "authority",
-            "passId": null,
-            "maxConcurrency": 1,
-            "nextBatchSeq": 2,
-            "peakOccupiedSlots": 1,
-            "batches": [{
-                "claimBatchId": "batch-0001",
-                "passId": null,
-                "authoritySha256": "authority",
-                "claimedAtUtc": "2026-01-01T00:00:00Z",
-                "attemptKeys": ["reviewer-attempt-001"],
-                "receiptPath": session.path().join("receipt.json"),
-                "receiptSha256": "receipt"
-            }],
-            "attempts": [{
-                "attemptKey": "reviewer-attempt-001",
-                "workItemKey": "reviewer-1",
-                "claimBatchId": "batch-0001",
-                "passId": null,
-                "assignmentPath": assignment,
-                "state": "claimed",
-                "agentId": null,
-                "bindingVerification": null,
-                "claimedAtUtc": "2026-01-01T00:00:00Z",
-                "boundAtUtc": null,
-                "terminalAtUtc": null,
-                "terminalReason": null
-            }]
-        }),
-    );
-
-    let summary = build_learning_summary(
-        &LearningSummaryOptions {
-            session_state: session.path(),
-            manifest_path: None,
-            audit_decisions_path: None,
-            audit_feedback_path: None,
-            findings_path: None,
-            output_path: None,
-        },
-        &SystemClock::default(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        summary
-            .process_defects
-            .pointer("/inputDiagnostics/recordCount"),
-        Some(&json!(1))
-    );
-    assert_eq!(
-        summary
-            .process_defects
-            .pointer("/inputDiagnostics/counts/firstReadFailures"),
-        Some(&json!(1))
     );
 }
 
@@ -746,95 +648,6 @@ fn learning_output_cannot_escape_link_before_entering_instruction_source() {
     assert!(!protected.join("new").join("summary.json").exists());
 }
 
-/// Canonical validation rejects malformed journal and coordinator queue records.
-#[test]
-fn learning_projection_rejects_malformed_journal_and_queue() {
-    let session = tempdir().unwrap();
-    let source_path = session.path().join("src/main.rs");
-    let queue = session.path().join("queue.json");
-    let manifest = session.path().join("manifest.json");
-    let inventory = write_json(
-        &session.path().join("inventory.json"),
-        json!([{"path":source_path,"sizeBytes":1,"change":"modified"}]),
-    );
-    let groups = write_json(
-        &session.path().join("groups.json"),
-        json!([{"groupId":"group-001","files":[{"path":source_path,"sizeBytes":1,"change":"modified"}]}]),
-    );
-    let focus = session.path().join("focus.md");
-    fs::write(&focus, "focus").unwrap();
-    let artifact = write_json(&session.path().join("artifact.json"), reviewer_artifact());
-    let focus_queue = write_json(
-        &session.path().join("focus-queue.json"),
-        json!({"schemaVersion":2,"kind":"focusAreas","items":[],"claimed":[]}),
-    );
-    let filter = write_json(
-        &session.path().join("filter.json"),
-        json!({
-            "schemaVersion":2,
-            "focusAreas":[{"focusAreaId":"focus-001","fileName":"focus.md"}],
-            "groups":[{
-                "groupId":"group-001",
-                "files":[{"path":source_path,"sizeBytes":1,"change":"modified"}],
-                "inspectedFileContents":false,
-                "decisions":[{"focusAreaId":"focus-001","relevant":true,"reason":"Selected."}]
-            }]
-        }),
-    );
-    write_json(
-        &queue,
-        json!({"schemaVersion":7,"kind":"fileGroups","pendingWriteups":{}}),
-    );
-    write_json(
-        &manifest,
-        json!({
-            "schemaVersion":4,
-            "repositoryRoot":session.path(),
-            "sourceGeneration":1,
-            "inventoryPath":inventory,
-            "fileGroupsPath":groups,
-            "focusAreaQueuePath":focus_queue,
-            "filterManifestPath":session.path().join("filter-manifest.json"),
-            "filterDecisionsPath":filter,
-            "scopePath":session.path().join("scope.md"),
-            "overviewPath":session.path().join("overview.md"),
-            "includePreExisting":false,
-            "repositoryInstructions":false,
-            "reviewers":[{
-                "reviewerId":"focus-001","focusAreaId":"focus-001","focusArea":focus,
-                "shardIndex":1,"shardCount":1,"assignedGroupIds":["group-001"],
-                "fileGroupQueuePath":queue,"dispatch":"review","artifactPath":artifact
-            }]
-        }),
-    );
-    fs::write(session.path().join("scope.md"), "scope").unwrap();
-    fs::write(session.path().join("overview.md"), "overview").unwrap();
-    let options = LearningSummaryOptions {
-        session_state: session.path(),
-        manifest_path: Some(&manifest),
-        audit_decisions_path: None,
-        audit_feedback_path: None,
-        findings_path: None,
-        output_path: None,
-    };
-    _ = build_learning_summary(&options, &SystemClock::default()).unwrap_err();
-
-    write_json(
-        &queue,
-        json!({
-            "schemaVersion":7,"kind":"fileGroups","items":[],"inProgress":null,
-            "completedGroupIds":["group-001"],"assignedGroupIds":["group-001"],
-            "assessments":[],"failure":null,"batchReceipts":[],"pendingWriteups":[],
-            "repairWriteupIds":[],"detectionStatus":"complete"
-        }),
-    );
-    write_json(
-        &focus_queue,
-        json!({"schemaVersion":2,"kind":"focusAreas","items":{},"claimed":[]}),
-    );
-    _ = build_learning_summary(&options, &SystemClock::default()).unwrap_err();
-}
-
 /// The learning projection applies the canonical audit feedback contract.
 #[test]
 fn learning_projection_rejects_malformed_feedback_fields() {
@@ -884,8 +697,7 @@ fn reviewer_artifact() -> serde_json::Value {
         "reviewerId":"focus-001",
         "focusArea":"focus.md",
         "findings":[],
-        "removed":[],
-        "writeupReceipts":[]
+        "removed":[]
     })
 }
 

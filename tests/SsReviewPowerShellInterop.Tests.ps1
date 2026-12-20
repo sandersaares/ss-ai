@@ -311,44 +311,22 @@ Describe 'PowerShell and native runtime interoperation' {
         $filterManifest = Get-Content -LiteralPath $filterReceipt.manifestPath -Raw |
             ConvertFrom-Json -AsHashtable
 
-        for ($claimIndex = 1; $claimIndex -le ($groups.Count + 1); $claimIndex++) {
-            $claim = Invoke-NativeWorkflow -Arguments @(
-                'next-review-item', '--queue-path', $filterReceipt.queuePath
-            )
-            $claim.ExitCode | Should -Be 0 -Because $claim.Errors
-            $claimed = $claim.Output | ConvertFrom-Json -AsHashtable
-            if ($claimIndex -gt $groups.Count) {
-                $claimed.exhausted | Should -BeTrue
-                $claimed.item | Should -BeNullOrEmpty
-                break
-            }
-            $claimed.exhausted | Should -BeFalse
-
-            $attempt = Join-Path $state "attempt-$($claimed.item.groupId)"
+        foreach ($group in $filterManifest.groups) {
+            $attempt = Join-Path $state "attempt-$($group.groupId)"
             $assignment = Invoke-NativeWorkflow -Arguments @(
                 'worker-assignment', '--phase', 'filter', '--session-state', $state,
                 '--scope-path', $filterManifest.scopePath, '--output-directory', $attempt,
                 '--skill-root', $script:SkillRoot, '--filter-manifest-path', $filterReceipt.manifestPath,
-                '--group-id', $claimed.item.groupId
+                '--group-id', $group.groupId
             )
             $assignment.ExitCode | Should -Be 0 -Because $assignment.Errors
             $assignmentReceipt = $assignment.Output | ConvertFrom-Json -AsHashtable
             Assert-RuntimeWorkflowRecord -Path $assignmentReceipt.assignmentPath `
                 -Definition 'workerAssignment'
-            $binding = Invoke-NativeWorkflow -Arguments @(
-                'bind-dispatch', '--pool', 'filter-groups',
-                '--manifest-path', $filterReceipt.manifestPath,
-                '--batch-id', $assignmentReceipt.claimBatchId,
-                '--receipt-sha256', $assignmentReceipt.receiptSha256,
-                '--attempt-key', $assignmentReceipt.attemptName,
-                '--agent-id', "interop-$($claimed.item.groupId)",
-                '--runtime-name', $assignmentReceipt.attemptName
-            )
-            $binding.ExitCode | Should -Be 0 -Because $binding.Errors
             $decisionPath = Join-Path $attempt 'decision.json'
             Write-JsonFile -Path $decisionPath -Value @{
-                schemaVersion = 2
-                groupId = $claimed.item.groupId
+                schemaVersion = 3
+                groupId = $group.groupId
                 inspectedFileContents = $false
                 decisions = @(
                     $filterManifest.focusAreas | ForEach-Object {
@@ -366,9 +344,6 @@ Describe 'PowerShell and native runtime interoperation' {
                 '--decision-path', $decisionPath
             )
             $recorded.ExitCode | Should -Be 0 -Because $recorded.Errors
-            Assert-RuntimeWorkflowRecord `
-                -Path (Join-Path $attempt 'input-diagnostics.json') `
-                -Definition 'inputDiagnostics'
         }
 
         $sealed = Invoke-NativeWorkflow -Arguments @(
@@ -616,7 +591,7 @@ $PSNativeCommandUseErrorActionPreference = $true
             clusters = @(@{ findingIds = @('F-1', 'F-2') })
         }
         $reviewerPath = Write-JsonFile -Path (Join-Path $reviewers 'reviewer.json') -Value @{
-            schemaVersion = 3
+            schemaVersion = 4
             kind = 'reviewer'
             reviewerId = 'reviewer-1'
             focusArea = 'focus.md'
@@ -647,7 +622,6 @@ $PSNativeCommandUseErrorActionPreference = $true
                 }
             )
             removed = @()
-            writeupReceipts = @()
         }
         $index = Invoke-NativeWorkflow -Arguments @(
             'finding-index', '--reviewer-directory', $reviewers,
@@ -678,16 +652,20 @@ $PSNativeCommandUseErrorActionPreference = $true
                 (New-Finding -Id 'F2' -Prose 'Unaffected finding')
             )
         }
-        $reviewPath = Join-Path $script:SkillRoot 'review.md'
+        $reviewPath = Join-Path $script:SkillRoot 'finding-writeup.md'
         $examples = [regex]::Matches(
             [IO.File]::ReadAllText($reviewPath),
             '(?ms)^```json\r?\n(?<json>.*?)^```'
         )
         $examples.Count | Should -Be 1
         $json = $examples[0].Groups['json'].Value
-        $finding = $json | ConvertFrom-Json -AsHashtable
+        $finding = ($json | ConvertFrom-Json -AsHashtable).finding
         $findingPath = Join-Path $state 'finding input.json'
-        [IO.File]::WriteAllText($findingPath, $json, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText(
+            $findingPath,
+            ($finding | ConvertTo-Json -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
 
         $added = Invoke-NativeWorkflow -Arguments @(
             'add-finding', '--artifact-path', $artifact,

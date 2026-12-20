@@ -76,9 +76,8 @@ fn finding(id: &str, anchor: Value) -> Value {
     reason = "Callers construct each fixture inline"
 )]
 fn reviewer(id: &str, findings: Value) -> Value {
-    json!({"schemaVersion":3,"kind":"reviewer","reviewerId":id,
-        "focusArea":"correctness","findings":findings,
-        "writeupReceipts":[]})
+    json!({"schemaVersion":4,"kind":"reviewer","reviewerId":id,
+        "focusArea":"correctness","findings":findings})
 }
 
 /// Checks both the structured failure category and the actionable details.

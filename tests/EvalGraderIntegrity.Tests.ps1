@@ -178,9 +178,10 @@ BeforeAll {
         $workspace = Copy-IntegrityFixture -Name $Name -Fixture $fixture
         $filterDirectory = Join-Path $workspace 'review-filter'
         $reviewDirectory = Join-Path $workspace 'review-work'
-        $fileGroupsDirectory = Join-Path $reviewDirectory 'file-groups'
+        $inputsDirectory = Join-Path $reviewDirectory 'inputs'
+        $outputsDirectory = Join-Path $reviewDirectory 'outputs'
         $null = New-Item -ItemType Directory `
-            -Path $filterDirectory, $reviewDirectory, $fileGroupsDirectory -Force
+            -Path $filterDirectory, $reviewDirectory, $inputsDirectory, $outputsDirectory -Force
 
         $focusAreas = @(
             @{ focusAreaId = 'focus-001' },
@@ -245,36 +246,26 @@ BeforeAll {
                         $_.decisions[$focus - 1].relevant
                     }
                 )
-                $completedGroupIds = @(
-                    $groups | Where-Object {
-                        -not $_.decisions[$focus - 1].relevant
-                    } | ForEach-Object { [string]$_.groupId }
-                )
                 $assignedGroupIds = @($groups | ForEach-Object {
                     [string]$_.groupId
                 })
-                $journalPath = Join-Path $fileGroupsDirectory "$focusAreaId.json"
+                $inputPath = Join-Path $inputsDirectory "$focusAreaId.json"
+                $outputDirectory = Join-Path $outputsDirectory $focusAreaId
+                $null = New-Item -ItemType Directory -Path $outputDirectory -Force
                 @{
-                    schemaVersion = 7
-                    kind = 'fileGroups'
-                    detectionStatus = if ($pendingGroups.Count -eq 0) {
-                        'complete'
-                    } else {
-                        'open'
-                    }
+                    schemaVersion = 5
                     assignedGroupIds = $assignedGroupIds
                     items = @(
                         $pendingGroups | ForEach-Object { @{ groupId = $_.groupId } }
                     )
-                    completedGroupIds = $completedGroupIds
-                    assessments = @()
                 } | ConvertTo-Json -Depth 10 |
-                    Set-Content -LiteralPath $journalPath
+                    Set-Content -LiteralPath $inputPath
                 @{
                     reviewerId = $focusAreaId
                     focusAreaId = $focusAreaId
                     assignedGroupIds = $assignedGroupIds
-                    fileGroupQueuePath = $journalPath
+                    inputPath = $inputPath
+                    outputDirectory = $outputDirectory
                     dispatch = if ($pendingGroups.Count -eq 0) {
                         'excluded'
                     } else {
@@ -284,7 +275,7 @@ BeforeAll {
             }
         )
         @{
-            schemaVersion = 4
+            schemaVersion = 5
             reviewers = $reviewers
         } | ConvertTo-Json -Depth 10 |
             Set-Content -LiteralPath (Join-Path $reviewDirectory 'manifest.json')

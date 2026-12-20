@@ -50,23 +50,22 @@ path, and reviewed focus areas with zero findings remain in the list.
 
 The manifest records the pass limits, completion state, remaining and audit
 finding identifiers, and disjoint `classificationShard` records. Each shard
-binds a payload digest, serialized byte size, maximum line size, and exact
-input and staging paths. A complete manifest has no shards. An
+binds a payload digest, serialized byte size, maximum line size, immutable input
+path, and private output directory. A complete manifest has no shards. An
 `classificationShardInput` is a pretty-printed envelope containing
 `shardId`, `findingIds`, and the complete corresponding
 finding objects plus the deterministic manifest fields.
 
-Workers write `{ "decisions": [...] }` plans to the manifest's
-`stagingDecisionPath` through shard-aware `plan-write`. They never write the
+Workers write `{ "decisions": [...] }` plans to their exact private
+`outputPath`. They never write the
 decision journal. Transient shard decisions omit `schemaVersion` and feedback.
 A shard-aware `plan-write` accepts only policy classifications
 with non-empty trimmed reasons. Exact coverage is required unless the
 coordinator explicitly permits a nonempty partial subset for a confirmed
 stopped worker.
 
-The coordinator commits one staged plan with shard-aware
-`audit-add-decisions`. Under the retained source, active-pass, and journal locks,
-the command verifies that the
+The coordinator aggregates every validated shard in one operation. Under the
+retained source, active-pass, and journal locks, aggregation verifies that the
 pass remains active, that the manifest and every bound input still match, and
 that the plan belongs to the exact shard staging path. It rejects foreign,
 missing, duplicate, feedback-bearing, or non-policy decisions and rejects an
