@@ -80,7 +80,7 @@ pub fn publish_reserved_attempt(
         fs::hard_link(&temporary, path)?;
         fs::remove_file(&temporary)?;
         #[cfg(unix)]
-        std::fs::File::open(directory)?.sync_all()?;
+        fs::File::open(directory)?.sync_all()?;
         Ok(())
     })();
     if publish.is_err() {
