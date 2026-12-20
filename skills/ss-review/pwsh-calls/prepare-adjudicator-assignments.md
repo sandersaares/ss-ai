@@ -23,9 +23,8 @@ The native preparer computes overlapping connected components directly from
 the candidate plan. A component with at most six clusters and twelve unique
 findings becomes one grouped assignment whose `clusterIndices` cover the
 complete component. Larger components fall back to one bounded assignment per
-cluster. Each fallback carries the same scalar `componentId` and
-`requiresCoordinatorReconciliation: true`; no worker receives an unbounded
-adjacency list. Any individual candidate cluster with more than twelve unique
+cluster. Each fallback carries the same scalar `componentId`; no worker receives
+an unbounded adjacency list. Any individual candidate cluster with more than twelve unique
 findings is invalid and must be partitioned before adjudication.
 
 Prepare and dispatch no more than 16 active adjudicators in each sequential
@@ -34,9 +33,8 @@ batch. A result contains `source`, `prepared`, `truncatedByBudget`, and
 the scalar component metadata, and an opaque `dispatchPrompt`. Forward each
 prompt verbatim and separately as the sole task prompt. A retry must repeat the
 full grouped component selection; partial and out-of-scope selections fail.
-Workers write only their private `outcome.json`; the orchestrator appends
-bounded grouped outcomes and reconciles fallback drafts by `componentId` before
-appending them to the shared merge plan.
+Workers write only their private `outcome.json`. The orchestrator aggregates
+every bounded output in one pass and rejects overlap by source finding ID.
 
 When passing `--manifest-path`, preserve its `includePreExisting` and
 `repositoryInstructions` authorizations through the matching

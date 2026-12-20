@@ -63,9 +63,17 @@ and 2C publish `sealed-decisions.json`, `review-detection.json` with
 validation enforces source anchors, destination shape, and complete final
 coverage. Human audit and publication retain explicit authority gates.
 
+Phase 3 adjudicates connected candidate components in bounded units. A unit
+emits only positive merges. Its private `{ "merges": [] }` output explicitly
+keeps all assigned findings separate, while a missing or invalid output blocks
+consolidation. Oversized components split into bounded units without creating a
+persistent reconciliation ledger. Aggregation accepts overlapping candidate
+clusters but rejects source finding IDs claimed by different units, reporting
+every conflict. All unmerged findings carry into consolidation.
+
 ## Failure and recovery
 
 Missing, invalid, or stale worker output blocks the dependent phase. The
 coordinator retries only the failed private attempt and preserves unrelated
-workers. Cache and provider transactions remain transactional; local
+workers. Cache and provider transactions remain transactional; local Phase 3
 analysis drafts do not use shared runtime dispatch ledgers.

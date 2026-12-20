@@ -95,31 +95,30 @@ it selects valid attempts and publishes `sealed-decisions.json` once.
 Review-work copies that sealed record and binds reviewer inputs to focus areas,
 inventory, groups, and the verified source. Status reads attempts without
 changing workflow state.
-Consolidation validates the candidate snapshot and merge outcome plan inside
-the output transaction, then checks cluster-level adjudication completeness
-before publication. This keeps incomplete or inconsistent Phase 3 decisions
-from partially replacing a consolidated artifact.
+Consolidation validates the candidate snapshot and schema-version-3 merge-only
+plan inside the output transaction. Before publication, it validates every
+positive merge, full source coverage for each merge, publication destination,
+and absence of overlapping source IDs.
 Candidate validation performs a coarse thread-ID comparison from the compact
 finding index and rejects any individual cluster above the finding cap.
 Adjudicator preparation then recomputes connected components from validated
 immutable candidates. It uses one grouped assignment only when both component
-caps hold; otherwise it creates one unit per cluster with scalar component
-identity and reconciliation metadata. Selection retries must authorize the
+caps hold; otherwise it creates one bounded unit per cluster with scalar
+component identity. Selection retries must authorize the
 complete bounded component, so retry preparation cannot silently narrow a
 grouped unit. Merge and source-backed synthesis validation compares the full
 thread and opening-comment pair, reconciles omitted homogeneous reply targets,
 and validates each final consolidated or synthesized target against optional
 capture context before publication.
-Adjudicator draft ingestion parses each strict outcome document once, validates
-assignment and destination authority against its in-memory items, and commits
-those exact typed items in one plan transaction. Buffered component records
-merge with prior pending state. Explicit coordinator reconciliation expands the
-component's pending assignment authority, requires full component coverage, and
-removes only the resolved records after plan publication. The same manifest
-retains canonical assignment paths, complete component clusters, and a SHA-256
-digest of the canonical outcomes. Receipt-backed retries validate that authority
-and confirm exact plan membership before returning without a new append.
-Worker input preparation validates the schema-version-4 envelope and
+Adjudicator draft ingestion parses each strict `{ "merges": [...] }` document
+once, validates assignment and destination authority against its in-memory
+items, and requires every candidate cluster assignment to produce an output.
+An empty array is explicit; an absent or invalid file fails the aggregation.
+The coordinator supplies all unit outputs in one call, and native code rejects
+overlapping source IDs with the exact sorted conflicts before committing the
+aggregate. It keeps no pending file, buffered draft, component receipt, or
+reconciliation digest. Worker input preparation validates the schema-version-6
+envelope and
 phase-specific paths before publishing the prompt, workflow data, and assignment
 as one retained attempt. For `focusAreasStage2`, the source authority is
 optional only when no source expectations or repository instructions were

@@ -12,14 +12,14 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, complete_diagnostic, powershell_json};
+use ss_ai_review_context::{complete_diagnostic, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
 
 use crate::review_work::same_focus_area_identity;
 use crate::worker_input;
 use crate::workflow_input::{read_merge_cluster_outcome, validate_merge_cluster_outcome};
 use crate::workflow_plan::{
-    Cluster, MAX_COMPONENT_FINDINGS, Merge, MergeOutcome, Plan, PlanItem, PlanKind, parse_json,
+    Cluster, MAX_COMPONENT_FINDINGS, Merge, Plan, PlanItem, PlanKind, parse_json,
 };
 
 /// Canonical kind for the artifact consumed by consolidation-wide operations.
@@ -88,8 +88,6 @@ pub struct ConsolidationResult {
     pub finding_count: usize,
     /// Number of candidate clusters supplied for Phase 3 adjudication.
     pub candidate_cluster_count: usize,
-    /// Number of keep-separate outcomes recorded in the merge plan.
-    pub kept_separate_count: usize,
     /// Number of findings that merge multiple sources.
     pub merged_count: usize,
     /// Number of findings carried over from one source.
@@ -103,7 +101,6 @@ impl fmt::Debug for ConsolidationResult {
         f.debug_struct(type_name::<Self>())
             .field("finding_count", &self.finding_count)
             .field("candidate_cluster_count", &self.candidate_cluster_count)
-            .field("kept_separate_count", &self.kept_separate_count)
             .field("merged_count", &self.merged_count)
             .field("carried_over_count", &self.carried_over_count)
             .field("output_path", &self.output_path)
@@ -129,96 +126,6 @@ enum PublicationDestination<'a> {
 
 /// Owns persisted JSON after validation and limits changes to finding operations.
 struct ValidatedArtifact(Value);
-
-/// Preserves one coordinator-reconciled component's completed authorization.
-///
-/// Pending draft records authorize the first reconciliation. Once native
-/// ingestion commits its outcomes, this metadata authorizes only an exact retry
-/// without keeping the component in the pending workload.
-struct ReconciledComponent {
-    /// Validated authority reconstructed from the immutable assignments.
-    authority: worker_input::AdjudicationOutcomeAuthority,
-    /// Stable identity shared by every assignment in the component.
-    component_id: String,
-    /// Canonical assignments authorized to carry this component's draft.
-    assignment_paths: BTreeSet<String>,
-    /// Complete authoritative cluster set for the component.
-    cluster_indices: BTreeSet<usize>,
-    /// Digest of the canonical outcomes committed to the merge plan.
-    outcomes_sha256: String,
-    /// Whether this request replays an already committed component.
-    replayed: bool,
-}
-
-/// Owns the pending and completed portions of the reconciliation manifest.
-///
-/// The two collections represent different workflow states, so counts and
-/// subsequent buffering operations consider only `buffered_drafts`.
-struct PendingReconciliation {
-    /// Draft assignments that still require coordinator reconciliation.
-    buffered_drafts: Vec<BufferedDraftEntry>,
-    /// Digest-bound receipts for components removed from pending work.
-    reconciled_components: Vec<ReconciledComponentReceipt>,
-}
-
-/// Identifies the closed pending-reconciliation record kind.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-enum PendingReconciliationKind {
-    /// One pending adjudicator reconciliation manifest.
-    #[serde(rename = "adjudicatorDraftReconciliation")]
-    AdjudicatorDraftReconciliation,
-}
-
-/// Encodes the complete persisted adjudicator reconciliation manifest.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PendingReconciliationFile {
-    /// Closed reconciliation schema version.
-    schema_version: u64,
-    /// Closed reconciliation record discriminator.
-    kind: PendingReconciliationKind,
-    /// Canonical candidate plan bound to every buffered draft.
-    merge_candidates_path: String,
-    /// Drafts that still require coordinator reconciliation.
-    buffered_drafts: Vec<BufferedDraftEntry>,
-    /// Digest-bound receipts for completed components.
-    #[serde(default)]
-    reconciled_components: Vec<ReconciledComponentReceipt>,
-}
-
-/// Encodes one draft that requires coordinator reconciliation.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BufferedDraftEntry {
-    /// Canonical assignment that owns the draft.
-    assignment_path: String,
-    /// Canonical draft outcome path.
-    draft_path: String,
-    /// Stable connected-component identity.
-    component_id: String,
-    /// Complete component cluster authorization carried by the draft.
-    cluster_indices: Vec<usize>,
-    /// Findings that may overlap another pending draft.
-    finding_ids: Vec<String>,
-    /// Whether the component requires coordinator reconciliation.
-    requires_coordinator_reconciliation: bool,
-    /// Whether ingestion detected overlap with another draft in the batch.
-    cross_draft_finding_overlap: bool,
-}
-
-/// Encodes the durable completion receipt for one reconciled component.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ReconciledComponentReceipt {
-    /// Stable connected-component identity.
-    component_id: String,
-    /// Canonical assignments that collectively authorized the component.
-    assignment_paths: Vec<String>,
-    /// Complete cluster set committed to the merge plan.
-    cluster_indices: Vec<usize>,
-    /// Digest of the canonical committed outcomes.
-    outcomes_sha256: String,
-}
 
 /// Selects the title and field contract for a finding's lifecycle stage.
 ///
@@ -457,18 +364,6 @@ struct UnknownMergeSource;
 /// Identifies a source claimed by more than one merge.
 #[ohno::error]
 struct ConflictingMergeSource;
-
-/// Identifies candidate clusters without a recorded Phase 3 outcome.
-#[ohno::error]
-struct IncompleteMergeAdjudication;
-
-/// Tracks whether a candidate cluster has a compatible merge outcome.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum ClusterOutcome {
-    Unadjudicated,
-    Merged,
-    KeptSeparate,
-}
 
 /// Identifies an update whose target is absent from the artifact.
 #[ohno::error]
@@ -1836,171 +1731,63 @@ pub fn consolidate_result_with_manifest_and_context(
     }
 
     let plan = crate::workflow_plan::read(PlanKind::MergePlan, plan_path, clock)?;
-    let mut cluster_outcomes = vec![ClusterOutcome::Unadjudicated; clusters.len()];
-    let mut groups = HashMap::new();
-    let mut claimed = HashSet::new();
-    let mut merge_sources = Vec::new();
-    let mut kept_separate_count = 0_usize;
+    let mut merge_owners = HashMap::<String, usize>::new();
+    let mut overlapping = BTreeSet::new();
     for item in plan.items() {
-        let PlanItem::MergeOutcome(outcome) = item else {
+        let PlanItem::Merge(merge) = item else {
             return Err(invalid("Invalid merge plan"));
         };
-        match outcome {
-            MergeOutcome::KeepSeparate(outcome) => {
-                let mut candidate_ids = HashSet::new();
-                for cluster_index in &outcome.cluster_indices {
-                    let cluster_outcome =
-                        cluster_outcomes.get(*cluster_index).ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidInput,
-                                format!(
-                                    "clusterIndex {cluster_index} is outside the candidate cluster count {}",
-                                    clusters.len()
-                                ),
-                            )
-                        })?;
-                    if *cluster_outcome != ClusterOutcome::Unadjudicated {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            format!("Candidate cluster [{cluster_index}] has conflicting outcomes"),
-                        ));
-                    }
-                    candidate_ids.extend(
-                        clusters
-                            .get(*cluster_index)
-                            .ok_or_else(|| invalid("Invalid candidate cluster"))?
-                            .finding_ids
-                            .iter()
-                            .map(String::as_str),
-                    );
-                }
-                let outcome_ids = outcome
-                    .finding_ids
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<HashSet<_>>();
-                let missing = candidate_ids
-                    .difference(&outcome_ids)
-                    .copied()
-                    .collect::<Vec<_>>();
-                let extra = outcome_ids
-                    .difference(&candidate_ids)
-                    .copied()
-                    .collect::<Vec<_>>();
-                if !missing.is_empty() || !extra.is_empty() {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        format!(
-                            "Keep-separate findingIds do not match claimed clusterIndices {:?}: missing finding IDs {missing:?}, extra finding IDs {extra:?}",
-                            outcome.cluster_indices
-                        ),
-                    ));
-                }
-                for cluster_index in &outcome.cluster_indices {
-                    let cluster_outcome = cluster_outcomes
-                        .get_mut(*cluster_index)
-                        .ok_or_else(|| invalid("Invalid cluster outcome state"))?;
-                    *cluster_outcome = ClusterOutcome::KeptSeparate;
-                }
-                kept_separate_count = kept_separate_count
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("Keep-separate count overflow"))?;
-            }
-            MergeOutcome::Merge(merge) => {
-                validate_merge_candidate_support(merge, &clusters, &cluster_outcomes)?;
-                let mut first = usize::MAX;
-                let mut replacements = Vec::new();
-                for id in &merge.source_finding_ids {
-                    let position = resolve_merge_source(id, &positions, &mut claimed)?;
-                    first = first.min(position);
-                    replacements.push(
-                        &sources
-                            .get(position)
-                            .ok_or_else(|| invalid("Missing merge source"))?
-                            .finding,
-                    );
-                }
-                let path = Path::new(&merge.finding_path);
-                let path = if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    plan_path
-                        .parent()
-                        .ok_or_else(|| invalid("Merge plan requires a parent"))?
-                        .join(path)
-                };
-                let mut content = read_content(&path, clock)?;
-                validate_merge(&mut content, &replacements)?;
-                let origin = if replacements
-                    .iter()
-                    .any(|finding| finding.get("origin") == Some(&json!("synthesis")))
-                {
-                    "synthesis"
-                } else {
-                    "reviewer"
-                };
-                for cluster_index in &merge.cluster_indices {
-                    let outcome = cluster_outcomes
-                        .get_mut(*cluster_index)
-                        .ok_or_else(|| invalid("Invalid cluster outcome state"))?;
-                    *outcome = ClusterOutcome::Merged;
-                }
-                groups.insert(first, (content, origin, merge.source_finding_ids.clone()));
-                merge_sources.push(merge.source_finding_ids.clone());
+        for finding_id in &merge.source_finding_ids {
+            if merge_owners.insert(finding_id.clone(), 0).is_some() {
+                _ = overlapping.insert(finding_id.clone());
             }
         }
     }
-
-    for (cluster_index, cluster) in clusters.iter().enumerate() {
-        if cluster_outcomes.get(cluster_index) != Some(&ClusterOutcome::KeptSeparate) {
-            continue;
-        }
-        for source_finding_ids in &merge_sources {
-            let overlaps: Vec<_> = cluster
-                .finding_ids
-                .iter()
-                .filter(|finding_id| source_finding_ids.contains(finding_id))
-                .collect();
-            if overlaps.len() > 1 {
-                let overlaps = overlaps
-                    .into_iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    format!(
-                        "Keep-separate candidate cluster [{cluster_index}] conflicts with merge overlapping finding IDs: {overlaps}"
-                    ),
-                ));
-            }
-        }
+    if !overlapping.is_empty() {
+        return Err(invalid(&format!(
+            "Merge outputs overlap on finding IDs: {}",
+            overlapping.into_iter().collect::<Vec<_>>().join(", ")
+        )));
     }
-
-    let missing: Vec<_> = cluster_outcomes
-        .iter()
-        .enumerate()
-        .filter_map(|(index, outcome)| (*outcome == ClusterOutcome::Unadjudicated).then_some(index))
-        .collect();
-    if !missing.is_empty() {
-        let details = missing
+    let mut groups = HashMap::new();
+    let mut claimed = HashSet::new();
+    for item in plan.items() {
+        let PlanItem::Merge(merge) = item else {
+            return Err(invalid("Invalid merge plan"));
+        };
+        validate_merge_candidate_sources(merge, &clusters)?;
+        let mut first = usize::MAX;
+        let mut replacements = Vec::new();
+        for id in &merge.source_finding_ids {
+            let position = resolve_merge_source(id, &positions, &mut claimed)?;
+            first = first.min(position);
+            replacements.push(
+                &sources
+                    .get(position)
+                    .ok_or_else(|| invalid("Missing merge source"))?
+                    .finding,
+            );
+        }
+        let path = Path::new(&merge.finding_path);
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            plan_path
+                .parent()
+                .ok_or_else(|| invalid("Merge plan requires a parent"))?
+                .join(path)
+        };
+        let mut content = read_content(&path, clock)?;
+        validate_merge(&mut content, &replacements)?;
+        let origin = if replacements
             .iter()
-            .filter_map(|index| {
-                clusters
-                    .get(*index)
-                    .map(|cluster| format!("[{index}] ({})", cluster.finding_ids.join(", ")))
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
-        let message = format!(
-            "Phase 3 merge adjudication is incomplete: {} of {} candidate cluster(s) have no recorded outcome in merge-plan.json. Unadjudicated clusters: {details}. For an independent outcome, including a compatible keep-separate decision whose cluster shares only one finding with an existing merge, append it with ss-ai workflow plan-append --kind mergePlan. For a new merge extending one existing merge, update that entry with --replace-index. For a new merge bridging multiple existing merges, initialize a fresh merge plan with ss-ai workflow plan-initialize --kind mergePlan at a new path, append the reconciled outcomes, and re-run ss-ai workflow consolidate-findings with --plan-path pointing to the fresh plan. Otherwise, re-run ss-ai workflow consolidate-findings with the completed current plan.",
-            missing.len(),
-            clusters.len()
-        );
-        return Err(IncompleteMergeAdjudication::caused_by(
-            fail(ss_ai_runtime::ErrorKind::InvalidInput, message).into_std_error(),
-        )
-        .into());
+            .any(|finding| finding.get("origin") == Some(&json!("synthesis")))
+        {
+            "synthesis"
+        } else {
+            "reviewer"
+        };
+        groups.insert(first, (content, origin, merge.source_finding_ids.clone()));
     }
     let mut artifact = ValidatedArtifact::new(
         json!({"schemaVersion":1,"kind":"consolidated","findings":[],"removed":[]}),
@@ -2056,7 +1843,6 @@ pub fn consolidate_result_with_manifest_and_context(
         artifact: artifact.into_value(),
         finding_count,
         candidate_cluster_count: clusters.len(),
-        kept_separate_count,
         merged_count,
         carried_over_count: finding_count
             .checked_sub(merged_count)
@@ -2065,23 +1851,60 @@ pub fn consolidate_result_with_manifest_and_context(
     })
 }
 
-/// Ingests independent adjudicator drafts and buffers unresolved components.
-///
-/// Every draft remains bound to its sibling immutable assignment. Validated
-/// drafts from bounded components are published to the merge plan only when no
-/// finding appears in another draft; oversized components and overlaps remain
-/// in a structured reconciliation manifest for coordinator-only work.
+/// Validates every Phase 3 output before publishing a consolidation.
 ///
 /// # Errors
 ///
-/// Returns an error for invalid authority, malformed drafts, plan conflicts,
-/// or atomic publication failures.
+/// Returns an error for incomplete, invalid, or conflicting worker outputs,
+/// merge-plan failures, or consolidation errors.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The function preserves the complete consolidation boundary while adding the private-output authority that this transaction must validate"
+)]
+pub fn consolidate_result_from_adjudicator_drafts(
+    directory: &Path,
+    candidates_path: &Path,
+    plan_path: &Path,
+    draft_paths: &[PathBuf],
+    output: &Path,
+    manifest_path: Option<&Path>,
+    context_path: Option<&Path>,
+    clock: &dyn Clock,
+) -> Result<ConsolidationResult, AppError> {
+    _ = ingest_adjudicator_drafts(candidates_path, plan_path, draft_paths, clock)?;
+    consolidate_result_with_manifest_and_context(
+        directory,
+        candidates_path,
+        plan_path,
+        output,
+        manifest_path,
+        context_path,
+        clock,
+    )
+}
+
+/// Holds one validated private output while the coordinator resolves split-component conflicts.
+struct ValidatedAdjudicatorOutput {
+    /// Stable identity shared by all split assignments in one connected component.
+    component_id: String,
+    /// Private output path used to resolve relative merged-finding paths.
+    draft_path: PathBuf,
+    /// Complete positive merges authored in this output.
+    merges: Vec<Merge>,
+    /// Marks the one coordinator output that spans split assignments.
+    component_spanning: bool,
+}
+
+/// Aggregates every assigned adjudicator output into a merge-only plan.
+///
+/// # Errors
+///
+/// Returns an error for a missing assignment or output, invalid authority,
+/// incomplete component coverage, overlapping merges, or publication failures.
 pub fn ingest_adjudicator_drafts(
     candidates_path: &Path,
     plan_path: &Path,
-    pending_reconciliation_path: &Path,
     draft_paths: &[PathBuf],
-    allow_reconciled: bool,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
     if draft_paths.is_empty() {
@@ -2090,13 +1913,13 @@ pub fn ingest_adjudicator_drafts(
         ));
     }
     let candidates_path = fs::canonicalize(candidates_path)?;
-    let pending_transaction = FileTransaction::open(pending_reconciliation_path, clock)?;
-    let mut pending = read_pending_reconciliation(&pending_transaction, &candidates_path)?;
     let mut unique_drafts = HashSet::new();
-    let mut validated = Vec::new();
-    let mut reconciled_components = HashSet::new();
+    let mut assigned_clusters = BTreeSet::new();
+    let mut validated_outputs = Vec::new();
+    let mut component_artifacts = HashMap::<String, BTreeMap<String, String>>::new();
     for draft_path in draft_paths {
-        let draft_path = fs::canonicalize(draft_path)?;
+        let draft_path = fs::canonicalize(draft_path)
+            .map_err(|_error| invalid("Adjudicator output is missing or cannot be resolved"))?;
         if !unique_drafts.insert(draft_path.clone()) {
             return Err(invalid("Adjudicator draft paths must be unique"));
         }
@@ -2105,441 +1928,251 @@ pub fn ingest_adjudicator_drafts(
             .ok_or_else(|| invalid("Adjudicator draft requires a parent directory"))?
             .join("assignment.json");
         let draft = read_merge_cluster_outcome(&draft_path, clock)?;
-        let cluster_indices = if allow_reconciled {
-            reconciled_draft_cluster_indices(&assignment_path, &candidates_path, &pending, clock)?
-        } else {
-            let cluster_indices = assignment_cluster_indices(&assignment_path, clock)?;
-            worker_input::validate_adjudication_outcome_assignment(
-                &assignment_path,
-                &candidates_path,
-                &cluster_indices,
-                clock,
-            )?;
-            cluster_indices
-        };
-        let receipt =
-            validate_merge_cluster_outcome(&draft, &candidates_path, &cluster_indices, clock)?;
-        let outcomes = receipt.outcomes;
-        let plan_items = crate::workflow_plan::prepare_merge_outcomes(&outcomes, &draft_path)?;
-        let outcomes_sha256 = bytes_hash(&canonical_json_bytes(&serde_json::to_value(&outcomes)?)?);
-        let reconciled = if allow_reconciled {
-            let reconciled = reconciled_component_authority(
-                &assignment_path,
-                &cluster_indices,
-                &outcomes_sha256,
-                &candidates_path,
-                &pending,
-                clock,
-            )?;
-            if !reconciled_components.insert(reconciled.component_id.clone()) {
-                return Err(invalid("Only one reconciled draft may resolve a component"));
-            }
-            Some(reconciled)
-        } else {
-            None
-        };
-        let authority = if let Some(reconciled) = &reconciled {
-            &reconciled.authority
-        } else {
-            &worker_input::adjudication_outcome_authority(
-                &assignment_path,
-                &candidates_path,
-                &cluster_indices,
-                clock,
-            )?
-        };
-        validate_adjudicator_merge_destinations(&outcomes, authority, &draft_path, clock)?;
-        let finding_ids = receipt.finding_id_set;
-        if reconciled
-            .as_ref()
-            .is_some_and(|reconciled| reconciled.replayed)
-            && !merge_plan_contains_items(plan_path, &plan_items, clock)?
-        {
-            return Err(invalid(
-                "Reconciled outcomes are not all present in the committed merge plan",
-            ));
-        }
-        let (authority, reconciled) = if let Some(reconciled) = reconciled {
-            (
-                reconciled.authority,
-                Some((
-                    reconciled.component_id,
-                    reconciled.assignment_paths,
-                    reconciled.cluster_indices,
-                    reconciled.outcomes_sha256,
-                    reconciled.replayed,
-                )),
-            )
-        } else {
-            (
-                worker_input::adjudication_outcome_authority(
-                    &assignment_path,
-                    &candidates_path,
-                    &cluster_indices,
-                    clock,
-                )?,
-                None,
-            )
-        };
-        validated.push((
-            draft_path,
-            assignment_path,
-            cluster_indices,
-            authority,
-            finding_ids,
-            plan_items,
-            reconciled,
-        ));
-    }
-
-    let mut finding_owners = HashMap::<String, Vec<usize>>::new();
-    for (position, (_, _, _, _, finding_ids, _, _)) in validated.iter().enumerate() {
-        for finding_id in finding_ids {
-            finding_owners
-                .entry(finding_id.clone())
-                .or_default()
-                .push(position);
-        }
-    }
-    let overlap_positions: HashSet<_> = finding_owners
-        .values()
-        .filter(|owners| owners.len() > 1)
-        .flatten()
-        .copied()
-        .collect();
-    let mut auto_ingest = Vec::new();
-    let mut newly_buffered = Vec::new();
-    for (
-        position,
-        (
-            draft_path,
-            assignment_path,
-            cluster_indices,
-            authority,
-            finding_ids,
-            items,
-            reconciled_receipt,
-        ),
-    ) in validated.iter().enumerate()
-    {
-        let replayed = reconciled_receipt
-            .as_ref()
-            .is_some_and(|(_, _, _, _, replayed)| *replayed);
-        if replayed {
-            continue;
-        }
-        if reconciled_receipt.is_some()
-            || (!authority.requires_coordinator_reconciliation
-                && !overlap_positions.contains(&position)
-                && !buffered_finding_overlap(
-                    assignment_path,
-                    finding_ids,
-                    &pending.buffered_drafts,
-                )?)
-        {
-            auto_ingest.push(items.clone());
-            continue;
-        }
-        newly_buffered.push(BufferedDraftEntry {
-            assignment_path: assignment_path.to_string_lossy().into_owned(),
-            draft_path: draft_path.to_string_lossy().into_owned(),
-            component_id: authority.component_id.clone(),
-            cluster_indices: cluster_indices.clone(),
-            finding_ids: finding_ids.iter().cloned().collect(),
-            requires_coordinator_reconciliation: authority.requires_coordinator_reconciliation,
-            cross_draft_finding_overlap: overlap_positions.contains(&position),
-        });
-    }
-    let auto_ingested_count = crate::workflow_plan::append_many_items(
-        PlanKind::MergePlan,
-        plan_path,
-        &auto_ingest,
-        clock,
-    )?;
-    if !reconciled_components.is_empty() {
-        pending
-            .buffered_drafts
-            .retain(|entry| !reconciled_components.contains(&entry.component_id));
-    }
-    for (_, _, _, _, _, _, reconciled) in &validated {
-        let Some((component_id, assignment_paths, cluster_indices, outcomes_sha256, replayed)) =
-            reconciled
-        else {
-            continue;
-        };
-        if *replayed {
-            continue;
-        }
-        pending
-            .reconciled_components
-            .push(ReconciledComponentReceipt {
-                component_id: component_id.clone(),
-                assignment_paths: assignment_paths.iter().cloned().collect(),
-                cluster_indices: cluster_indices.iter().copied().collect(),
-                outcomes_sha256: outcomes_sha256.clone(),
-            });
-    }
-    for entry in newly_buffered {
-        if !pending
-            .buffered_drafts
-            .iter()
-            .any(|existing| existing.assignment_path == entry.assignment_path)
-        {
-            pending.buffered_drafts.push(entry);
-        }
-    }
-    let pending_count = pending.buffered_drafts.len();
-    let pending_record = PendingReconciliationFile {
-        schema_version: 1,
-        kind: PendingReconciliationKind::AdjudicatorDraftReconciliation,
-        merge_candidates_path: candidates_path.to_string_lossy().into_owned(),
-        buffered_drafts: pending.buffered_drafts,
-        reconciled_components: pending.reconciled_components,
-    };
-    pending_transaction.write_bytes(&serde_json::to_vec_pretty(&pending_record)?)?;
-    Ok(json!({
-        "autoIngestedCount": auto_ingested_count,
-        "bufferedConflictCount": pending_count,
-        "pendingCount": pending_count,
-        "pendingReconciliationPath": std::path::absolute(
-            pending_reconciliation_path
-        )?.to_string_lossy()
-    }))
-}
-
-/// Reads buffered drafts without replacing entries from previous batches.
-fn read_pending_reconciliation(
-    transaction: &FileTransaction<'_>,
-    candidates_path: &Path,
-) -> Result<PendingReconciliation, AppError> {
-    let Some(bytes) = transaction.read_bytes()? else {
-        return Ok(PendingReconciliation {
-            buffered_drafts: Vec::new(),
-            reconciled_components: Vec::new(),
-        });
-    };
-    let file: PendingReconciliationFile = serde_json::from_slice(&bytes)?;
-    if file.schema_version != 1
-        || file.kind != PendingReconciliationKind::AdjudicatorDraftReconciliation
-        || file.merge_candidates_path != candidates_path.to_string_lossy()
-    {
-        return Err(invalid(
-            "Pending adjudicator reconciliation does not match the candidate plan",
-        ));
-    }
-    Ok(PendingReconciliation {
-        buffered_drafts: file.buffered_drafts,
-        reconciled_components: file.reconciled_components,
-    })
-}
-
-/// Expands one pending component's immutable assignments for coordinator reconciliation.
-fn reconciled_component_authority(
-    assignment_path: &Path,
-    cluster_indices: &[usize],
-    outcomes_sha256: &str,
-    candidates_path: &Path,
-    pending: &PendingReconciliation,
-    clock: &dyn Clock,
-) -> Result<ReconciledComponent, AppError> {
-    let assignment_path = fs::canonicalize(assignment_path)?;
-    let own = pending.buffered_drafts.iter().find(|entry| {
-        fs::canonicalize(&entry.assignment_path).is_ok_and(|path| path == assignment_path)
-    });
-    let receipt = if own.is_none() {
-        let mut matches = pending.reconciled_components.iter().filter(|receipt| {
-            receipt
-                .assignment_paths
-                .iter()
-                .any(|path| fs::canonicalize(path).is_ok_and(|path| path == assignment_path))
-        });
-        let receipt = matches
-            .next()
-            .ok_or_else(|| invalid("Reconciled draft is not present in pending reconciliation"))?;
-        if matches.next().is_some() {
-            return Err(invalid(
-                "Reconciled assignment belongs to multiple completed receipts",
-            ));
-        }
-        Some(receipt)
-    } else {
-        None
-    };
-    let component_id = own
-        .map(|entry| entry.component_id.as_str())
-        .or_else(|| receipt.map(|receipt| receipt.component_id.as_str()))
-        .ok_or_else(|| invalid("Reconciled draft lacks a component identity"))?;
-    let authoritative_clusters =
-        worker_input::authoritative_component_clusters(candidates_path, component_id, clock)?;
-    let supplied_clusters = cluster_indices.iter().copied().collect::<BTreeSet<_>>();
-    if supplied_clusters != authoritative_clusters {
-        return Err(invalid(
-            "Reconciled draft must cover the complete candidate component",
-        ));
-    }
-    if let Some(receipt) = receipt {
-        let recorded_clusters = receipt
-            .cluster_indices
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        if recorded_clusters != authoritative_clusters {
-            return Err(invalid(
-                "Completed reconciliation cluster set is inconsistent with the candidate plan",
-            ));
-        }
-        if receipt.outcomes_sha256 != outcomes_sha256 {
-            return Err(invalid(
-                "Reconciled draft outcomes do not match the completed receipt",
-            ));
-        }
-        let assignment_paths = receipt
-            .assignment_paths
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        if !assignment_paths
-            .iter()
-            .any(|path| fs::canonicalize(path).is_ok_and(|path| path == assignment_path))
-        {
-            return Err(invalid(
-                "Reconciled assignment is absent from the completed receipt",
-            ));
-        }
-        let (authority, recorded_paths) = reconciled_component_from_assignments(
-            &assignment_paths,
-            &recorded_clusters,
-            component_id,
-            candidates_path,
+        let cluster_indices = assignment_cluster_indices(&assignment_path, clock)?;
+        worker_input::validate_adjudication_outcome_assignment(
+            &assignment_path,
+            &candidates_path,
+            &cluster_indices,
             clock,
         )?;
-        return Ok(ReconciledComponent {
-            authority,
-            component_id: component_id.to_owned(),
-            assignment_paths: recorded_paths,
-            cluster_indices: recorded_clusters,
-            outcomes_sha256: outcomes_sha256.to_owned(),
-            replayed: true,
-        });
-    }
-    let own = own.ok_or_else(|| invalid("Pending draft authority is missing"))?;
-    let component_id = own.component_id.clone();
-    let assignment_paths = pending
-        .buffered_drafts
-        .iter()
-        .filter(|entry| entry.component_id == component_id)
-        .map(|entry| {
-            fs::canonicalize(&entry.assignment_path)
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned())
-                .ok_or_else(|| invalid("Pending draft has an invalid assignment path"))
-        })
-        .collect::<Result<BTreeSet<_>, AppError>>()?;
-    if pending
-        .reconciled_components
-        .iter()
-        .any(|receipt| receipt.component_id == component_id)
-    {
-        return Err(invalid("Component is both pending and already reconciled"));
-    }
-    let (authority, recorded_paths) = reconciled_component_from_assignments(
-        &assignment_paths,
-        &supplied_clusters,
-        &component_id,
-        candidates_path,
-        clock,
-    )?;
-    if !recorded_paths.contains(&assignment_path.to_string_lossy().into_owned()) {
-        return Err(invalid(
-            "Pending component assignment authority is inconsistent",
-        ));
-    }
-    Ok(ReconciledComponent {
-        authority,
-        component_id,
-        assignment_paths: recorded_paths,
-        cluster_indices: authoritative_clusters,
-        outcomes_sha256: outcomes_sha256.to_owned(),
-        replayed: false,
-    })
-}
-
-/// Resolves the complete component cluster set for a coordinator repair draft.
-fn reconciled_draft_cluster_indices(
-    assignment_path: &Path,
-    candidates_path: &Path,
-    pending: &PendingReconciliation,
-    clock: &dyn Clock,
-) -> Result<Vec<usize>, AppError> {
-    let assignment_path = fs::canonicalize(assignment_path)?;
-    let component_id = pending
-        .buffered_drafts
-        .iter()
-        .find(|entry| {
-            fs::canonicalize(&entry.assignment_path).is_ok_and(|path| path == assignment_path)
-        })
-        .map(|entry| entry.component_id.as_str())
-        .or_else(|| {
-            pending
-                .reconciled_components
-                .iter()
-                .find(|receipt| {
-                    receipt.assignment_paths.iter().any(|path| {
-                        fs::canonicalize(path).is_ok_and(|path| path == assignment_path)
-                    })
-                })
-                .map(|receipt| receipt.component_id.as_str())
-        })
-        .ok_or_else(|| invalid("Reconciled draft is not present in pending reconciliation"))?;
-    Ok(
-        worker_input::authoritative_component_clusters(candidates_path, component_id, clock)?
-            .into_iter()
-            .collect(),
-    )
-}
-
-/// Reconstructs merged authority from every assignment recorded for a component.
-fn reconciled_component_from_assignments(
-    assignment_paths: &BTreeSet<String>,
-    complete_clusters: &BTreeSet<usize>,
-    component_id: &str,
-    candidates_path: &Path,
-    clock: &dyn Clock,
-) -> Result<(worker_input::AdjudicationOutcomeAuthority, BTreeSet<String>), AppError> {
-    let mut authorized_clusters = BTreeSet::new();
-    let mut finding_artifact_paths = BTreeMap::new();
-    let mut canonical_paths = BTreeSet::new();
-    for assignment_path in assignment_paths {
-        let assignment_path = fs::canonicalize(assignment_path)?;
-        canonical_paths.insert(assignment_path.to_string_lossy().into_owned());
-        let pending_clusters = assignment_cluster_indices(&assignment_path, clock)?;
         let authority = worker_input::adjudication_outcome_authority(
             &assignment_path,
-            candidates_path,
-            &pending_clusters,
+            &candidates_path,
+            &cluster_indices,
             clock,
         )?;
-        if authority.component_id != component_id {
+        let component_clusters = worker_input::authoritative_component_clusters(
+            &candidates_path,
+            &authority.component_id,
+            clock,
+        )?;
+        let receipt = validate_merge_cluster_outcome(
+            &draft,
+            &candidates_path,
+            &cluster_indices,
+            authority.oversized_component.then_some(&component_clusters),
+            clock,
+        )?;
+        if !receipt.component_spanning {
+            if assigned_clusters
+                .iter()
+                .any(|index| cluster_indices.contains(index))
+            {
+                return Err(invalid(
+                    "Adjudicator assignments overlap on candidate cluster indices",
+                ));
+            }
+            assigned_clusters.extend(cluster_indices.iter().copied());
+        }
+        component_artifacts
+            .entry(authority.component_id.clone())
+            .or_default()
+            .extend(authority.finding_artifact_paths);
+        validated_outputs.push(ValidatedAdjudicatorOutput {
+            component_id: authority.component_id,
+            draft_path,
+            merges: receipt.merges,
+            component_spanning: receipt.component_spanning,
+        });
+    }
+    let candidates_bytes = read_bytes(&candidates_path, clock)?
+        .ok_or_else(|| invalid("Merge candidates are missing"))?;
+    let candidates =
+        crate::workflow_plan::parse_plan(PlanKind::MergeCandidates, &candidates_bytes)?;
+    let expected_clusters = (0..candidates.items().len()).collect::<BTreeSet<_>>();
+    if assigned_clusters != expected_clusters {
+        let missing = expected_clusters
+            .difference(&assigned_clusters)
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(invalid(&format!(
+            "Phase 3 adjudication outputs are missing assigned candidate clusters: {missing}"
+        )));
+    }
+    let resolutions = validated_outputs
+        .iter()
+        .filter(|output| output.component_spanning)
+        .collect::<Vec<_>>();
+    let regular_merges = validated_outputs
+        .iter()
+        .filter(|output| !output.component_spanning)
+        .flat_map(|output| {
+            output
+                .merges
+                .iter()
+                .map(move |merge| (&output.component_id, &output.draft_path, merge))
+        })
+        .collect::<Vec<_>>();
+    let mut merge_owners = HashMap::<String, Vec<usize>>::new();
+    for (merge_index, (_, _, merge)) in regular_merges.iter().enumerate() {
+        for finding_id in &merge.source_finding_ids {
+            merge_owners
+                .entry(finding_id.clone())
+                .or_default()
+                .push(merge_index);
+        }
+    }
+    let regular_conflicting_ids = merge_owners
+        .iter()
+        .filter_map(|(finding_id, owners)| (owners.len() > 1).then_some(finding_id.clone()))
+        .collect::<BTreeSet<_>>();
+    let mut excluded_merges = BTreeSet::new();
+    let mut final_merges = Vec::new();
+    if regular_conflicting_ids.is_empty() {
+        if !resolutions.is_empty() {
             return Err(invalid(
-                "Pending assignments disagree on component identity",
+                "Component-spanning adjudication output does not resolve a merge conflict",
             ));
         }
-        authorized_clusters.extend(pending_clusters);
-        finding_artifact_paths.extend(authority.finding_artifact_paths);
+    } else {
+        if resolutions.is_empty() {
+            return Err(invalid(&format!(
+                "Adjudicator outputs contain overlapping merges for finding IDs: {}",
+                regular_conflicting_ids
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        let mut unresolved = regular_conflicting_ids.clone();
+        for resolution_output in &resolutions {
+            let resolution = resolution_output
+                .merges
+                .first()
+                .ok_or_else(|| invalid("Invalid component conflict resolution"))?;
+            let resolution_sources = resolution
+                .source_finding_ids
+                .iter()
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            let resolution_clusters = resolution
+                .cluster_indices
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>();
+            let involved = regular_merges
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (component_id, _, merge))| {
+                    (component_id.as_str() == resolution_output.component_id
+                        && merge
+                            .source_finding_ids
+                            .iter()
+                            .any(|id| regular_conflicting_ids.contains(id))
+                        && merge
+                            .source_finding_ids
+                            .iter()
+                            .any(|id| resolution_sources.contains(id)))
+                    .then_some((index, merge))
+                })
+                .collect::<Vec<_>>();
+            let resolved_ids = involved
+                .iter()
+                .flat_map(|(_, merge)| merge.source_finding_ids.iter().cloned())
+                .filter(|id| regular_conflicting_ids.contains(id))
+                .collect::<BTreeSet<_>>();
+            let involved_sources = involved
+                .iter()
+                .flat_map(|(_, merge)| merge.source_finding_ids.iter().cloned())
+                .collect::<BTreeSet<_>>();
+            let involved_clusters = involved
+                .iter()
+                .flat_map(|(_, merge)| merge.cluster_indices.iter().copied())
+                .collect::<BTreeSet<_>>();
+            if resolved_ids.is_empty()
+                || resolved_ids
+                    .iter()
+                    .any(|id| !resolution_sources.contains(id))
+                || resolution_sources != involved_sources
+                || resolution_clusters != involved_clusters
+            {
+                return Err(invalid(
+                    "Coordinator conflict resolution must merge exactly the conflicting merges' sources and clusters",
+                ));
+            }
+            for (index, _) in involved {
+                _ = excluded_merges.insert(index);
+            }
+            for id in resolved_ids {
+                _ = unresolved.remove(&id);
+            }
+        }
+        if !unresolved.is_empty() {
+            return Err(invalid(&format!(
+                "Adjudicator outputs contain unresolved overlapping finding IDs: {}",
+                unresolved.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
     }
-    if authorized_clusters != *complete_clusters {
-        return Err(invalid(
-            "Reconciled assignments do not cover the complete candidate component",
-        ));
+    for (merge_index, (_, draft_path, merge)) in regular_merges.iter().enumerate() {
+        if !excluded_merges.contains(&merge_index) {
+            final_merges.push((*draft_path, (*merge).clone()));
+        }
     }
-    Ok((
-        worker_input::AdjudicationOutcomeAuthority {
-            component_id: component_id.to_owned(),
-            requires_coordinator_reconciliation: true,
-            finding_artifact_paths,
-        },
-        canonical_paths,
-    ))
+    for resolution in resolutions {
+        let merge = resolution
+            .merges
+            .first()
+            .ok_or_else(|| invalid("Conflict resolution merge is missing"))?;
+        final_merges.push((&resolution.draft_path, merge.clone()));
+    }
+
+    let mut all_items = Vec::new();
+    for (draft_path, merge) in final_merges {
+        let authority = worker_input::AdjudicationOutcomeAuthority {
+            component_id: validated_outputs
+                .iter()
+                .find(|output| output.draft_path == *draft_path)
+                .map(|output| output.component_id.clone())
+                .ok_or_else(|| invalid("Final merge output lacks component identity"))?,
+            oversized_component: true,
+            finding_artifact_paths: component_artifacts
+                .iter()
+                .find_map(|(component_id, artifacts)| {
+                    validated_outputs
+                        .iter()
+                        .find(|output| output.draft_path == *draft_path)
+                        .is_some_and(|output| output.component_id == *component_id)
+                        .then(|| artifacts.clone())
+                })
+                .ok_or_else(|| invalid("Final merge output lacks component artifacts"))?,
+        };
+        validate_adjudicator_merge_destinations(
+            std::slice::from_ref(&merge),
+            &authority,
+            draft_path,
+            clock,
+        )?;
+        all_items.extend(crate::workflow_plan::prepare_merges(
+            std::slice::from_ref(&merge),
+            draft_path,
+        )?);
+    }
+    all_items.sort_unstable_by(|left, right| match (left, right) {
+        (PlanItem::Merge(left), PlanItem::Merge(right)) => (
+            &left.cluster_indices,
+            &left.source_finding_ids,
+            &left.finding_path,
+        )
+            .cmp(&(
+                &right.cluster_indices,
+                &right.source_finding_ids,
+                &right.finding_path,
+            )),
+        _ => std::cmp::Ordering::Equal,
+    });
+    let ingested = crate::workflow_plan::publish_items_if_empty(
+        PlanKind::MergePlan,
+        plan_path,
+        &all_items,
+        clock,
+    )?;
+    Ok(json!({
+        "ingestedDraftCount": if ingested { draft_paths.len() } else { 0 },
+        "mergeCount": crate::workflow_plan::read(PlanKind::MergePlan, plan_path, clock)?.items().len()
+    }))
 }
 
 /// Reads the exact scalar cluster authorization from an immutable assignment.
@@ -2552,46 +2185,13 @@ fn assignment_cluster_indices(
     worker_input::assignment_cluster_indices(&bytes)
 }
 
-/// Checks that every canonical outcome from an exact retry is already committed.
-fn merge_plan_contains_items(
-    plan_path: &Path,
-    expected: &[PlanItem],
-    clock: &dyn Clock,
-) -> Result<bool, AppError> {
-    let plan = crate::workflow_plan::read(PlanKind::MergePlan, plan_path, clock)?;
-    Ok(expected
-        .iter()
-        .all(|expected| plan.items().iter().any(|actual| actual == expected)))
-}
-
-fn buffered_finding_overlap(
-    assignment_path: &Path,
-    finding_ids: &BTreeSet<String>,
-    buffered: &[BufferedDraftEntry],
-) -> Result<bool, AppError> {
-    let assignment_path = fs::canonicalize(assignment_path)?;
-    for entry in buffered {
-        if fs::canonicalize(&entry.assignment_path)? == assignment_path {
-            continue;
-        }
-        let overlaps = entry.finding_ids.iter().any(|id| finding_ids.contains(id));
-        if overlaps {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn validate_adjudicator_merge_destinations(
-    outcomes: &[MergeOutcome],
+    outcomes: &[Merge],
     authority: &worker_input::AdjudicationOutcomeAuthority,
     draft_path: &Path,
     clock: &dyn Clock,
 ) -> Result<(), AppError> {
-    for outcome in outcomes {
-        let MergeOutcome::Merge(merge) = outcome else {
-            continue;
-        };
+    for merge in outcomes {
         let source_findings = merge
             .source_finding_ids
             .iter()
@@ -2630,23 +2230,6 @@ fn validate_adjudicator_merge_destinations(
         validate_merge(&mut content, &references)?;
     }
     Ok(())
-}
-
-/// Ensures one merge is supported by a connected set of claimed candidates.
-fn validate_merge_candidate_support(
-    merge: &Merge,
-    clusters: &[&Cluster],
-    cluster_outcomes: &[ClusterOutcome],
-) -> Result<(), AppError> {
-    for cluster_index in &merge.cluster_indices {
-        if cluster_outcomes.get(*cluster_index) == Some(&ClusterOutcome::KeptSeparate) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Candidate cluster [{cluster_index}] has conflicting outcomes"),
-            ));
-        }
-    }
-    validate_merge_candidate_sources(merge, clusters)
 }
 
 /// Ensures a merge has the cluster contribution and connectivity consolidation requires.
@@ -3567,35 +3150,6 @@ fn object<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Valu
         ));
     }
     Ok(object)
-}
-
-/// Serializes JSON with object keys sorted recursively.
-fn canonical_json_bytes(value: &Value) -> Result<Vec<u8>, AppError> {
-    serde_json::to_vec(&canonical_json(value)).map_err(|error| {
-        caused_by(
-            ss_ai_runtime::ErrorKind::Io,
-            "Cannot serialize canonical JSON",
-            error,
-        )
-        .into()
-    })
-}
-
-/// Rebuilds JSON in deterministic key order while preserving array order.
-fn canonical_json(value: &Value) -> Value {
-    match value {
-        Value::Array(values) => Value::Array(values.iter().map(canonical_json).collect()),
-        Value::Object(object) => {
-            let mut entries: Vec<_> = object.iter().collect();
-            entries.sort_unstable_by_key(|(key, _)| *key);
-            let mut sorted = Map::new();
-            for (key, value) in entries {
-                sorted.insert(key.clone(), canonical_json(value));
-            }
-            Value::Object(sorted)
-        }
-        value => value.clone(),
-    }
 }
 
 /// Requires an explicit JSON array.

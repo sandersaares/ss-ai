@@ -610,8 +610,8 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    order. Components with at most six clusters and twelve unique findings become
    one grouped assignment covering all authorized `clusterIndices`. Larger
    components fall back to per-cluster assignments with the same scalar
-   `componentId` and `requiresCoordinatorReconciliation: true`. This metadata
-   carries no adjacency list. Use the preparation command for exact retries and
+   `componentId`. This metadata carries no adjacency list. Use the preparation
+   command for exact retries and
    repeat the full grouped authorization; partial and out-of-scope retries
    fail.
    Forward each opaque `dispatchPrompt` verbatim. The native assignment binds
@@ -627,57 +627,49 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    guideline. Apply the same destination-separation rule while adjudicating:
    merge only findings with the same publication destination. Never merge an
    existing-thread follow-up with a no-follow-up finding or with a follow-up
-   targeting a different thread or opening comment. Use `decision: "merge"` with `clusterIndices`,
+   targeting a different thread or opening comment.    Use `merges` with `clusterIndices`,
    `sourceFindingIds`, and `findingPath` when findings merge; write the merged
    finding under `{{SESSION_STATE}}/merged/`. Use
-   `decision: "keep-separate"` with one `clusterIndices` value, exact
-   `findingIds`, and `reason` when findings remain separate. When a grouped
-   unit keeps multiple clusters separate, emit one `keep-separate` entry for
-   each cluster. A merged finding
+   an explicit `{ "merges": [] }` when all findings remain separate. A merged finding
    preserves every source location. Reconcile overlapping clusters into one
-   merge outcome listing every relevant cluster index; when one cluster splits,
-   use disjoint merge outcomes that reference that cluster index. Resolve
-   bounded-component overlaps before writing the draft. For an oversized
-   component fallback, the coordinator deterministically reconciles every draft
-   sharing its `componentId` before appending those outcomes to the shared
-   plan.
-   Adjudicate every batch and cluster before consolidation. Keep an explicitly
-   empty plan only when the candidate plan has no clusters.
+   merge record listing every relevant cluster index; when one cluster splits,
+   use disjoint merge records that reference that cluster index. Resolve
+   bounded-component overlaps before writing the draft. For an oversized component fallback, preserve each
+   bounded draft and aggregate every assignment in one pass.
+   Adjudicate every batch and cluster before consolidation. Every assignment
+   emits `{ "merges": [] }` when it keeps all assigned findings separate; the
+   aggregate plan stays empty when no assignment requests a merge.
 
    The native assignment supplies the authoritative absolute skill root,
    resolved absolute `ss-ai` executable path, reviewer findings directory,
    exact candidate path and complete cluster indices, `{{SESSION_STATE}}/merged/`, and
    absolute skill guides. These are drafting inputs only: workers return typed
-   outcome drafts and do not write the shared `merge-plan.json`; the
+   merge drafts and do not write the shared `merge-plan.json`; the
    orchestrator owns overlap reconciliation.
 
-   Each worker writes one outcomes-only adjudication draft to its bound private
+   Each worker writes one merges-only adjudication draft to its bound private
    output. Pass the completed draft paths to
-   `pwsh-calls/ingest-adjudicator-drafts.md`. Native ingestion validates the
+   `pwsh-calls/ingest-adjudicator-drafts.md`, or directly to consolidation.
+   Native ingestion validates the
    sibling assignment, candidate digest, authorized cluster indices, and
-   component bounds. It atomically appends independent bounded-component
-   outcomes to `merge-plan.json`; oversized or cross-draft-overlapping outcomes
-   remain in the returned structured pending-reconciliation manifest. The
-   pending manifest retains entries from earlier ingestion batches. The
-   coordinator reconciles each buffered component into one strict
-   `MergeClusterOutcomeFile` beside one of that component's pending
-   `assignment.json` files. The reconciled envelope covers every buffered
-   `clusterIndices` value for the component, and its outcomes resolve the whole
-   component. Reingest that exact file with `--allow-reconciled`; native
-   validation commits its typed outcomes and removes the component from the
-   pending manifest while retaining a receipt that binds the component
-   assignments, complete clusters, and canonical outcome digest. Reingest the
-   exact draft unchanged after an uncertain response; native ingestion verifies
-   the committed plan and acknowledges the replay without another append.
-   Never unpack an `outcomes` array, overwrite another component's buffered
-   entries, or hand-append a clean draft.
+   component bounds. It requires an output for every assigned cluster and
+   atomically appends positive merges to `merge-plan.json`. An explicit empty
+   output keeps all of its findings separate. A missing or invalid output fails
+   the aggregation. Split units that claim the same source finding ID fail with
+   the exact conflicting IDs. Do not persist reconciliation receipts or
+   hand-append worker drafts.
 
 4. Consolidate. Execute the command in
    `pwsh-calls/consolidate-findings.md`, replacing its placeholders. Pass its
    `--context-path` for a PR review, using the canonical capture for that
    review. Omit the argument when the review has no pull request.
 
-   Consolidation verifies that every candidate cluster has a recorded outcome. If a batch or cluster is missed, it fails without writing `findings.json` and reports the exact unadjudicated cluster indices and their finding IDs. Append an independent outcome with `ss-ai workflow plan-append --kind mergePlan`, including a compatible `keep-separate` outcome whose cluster shares a finding with an existing merge. Use `--replace-index` only when a new merge extends one existing merge. When a new merge combines multiple existing merges, initialize a fresh merge plan at a new path with `ss-ai workflow plan-initialize --kind mergePlan`, append all reconciled outcomes there, and rerun consolidation using that new plan path. Every finding the merge outcomes do not name is carried over unchanged, while `keep-separate` records make the adjudication explicit. The command emits a single JSON object on standard output with the output path and consolidation counts. On other errors, apply `error-recovery.md` before continuing.
+   Pass every private adjudicator output with repeatable `--draft-path`
+   arguments. Consolidation rejects missing, corrupt, or overlapping component
+   outputs without writing `findings.json`. Every finding that no merge names is
+   carried over unchanged. The command emits a single JSON object on standard
+   output with the output path and consolidation counts. On other errors, apply
+   `error-recovery.md` before continuing.
 
 # Phase 4: synthesis
 

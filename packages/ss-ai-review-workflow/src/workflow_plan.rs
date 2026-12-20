@@ -38,7 +38,7 @@ impl PlanKind {
     fn field(self) -> &'static str {
         match self {
             Self::MergeCandidates => "clusters",
-            Self::MergePlan => "outcomes",
+            Self::MergePlan => "merges",
             Self::Updates => "updates",
             Self::Removals => "removals",
             Self::Decisions => "decisions",
@@ -47,7 +47,7 @@ impl PlanKind {
 
     fn schema_version(self) -> u64 {
         match self {
-            Self::MergePlan => 2,
+            Self::MergePlan => 3,
             Self::MergeCandidates | Self::Updates | Self::Removals | Self::Decisions => 1,
         }
     }
@@ -73,21 +73,7 @@ impl fmt::Debug for Cluster {
     }
 }
 
-/// Records one adjudication outcome for candidate merge clusters.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "decision", rename_all = "kebab-case")]
-#[expect(
-    clippy::exhaustive_enums,
-    reason = "The variants are the supported merge adjudication decisions"
-)]
-pub enum MergeOutcome {
-    /// Replaces sources from the claimed clusters with one authored finding.
-    Merge(Merge),
-    /// Keeps findings in the claimed clusters separate.
-    KeepSeparate(KeepSeparate),
-}
-
-/// Supplies the candidates and authored content for a merge outcome.
+/// Supplies the candidates and authored content for a positive merge.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
@@ -104,58 +90,12 @@ pub struct Merge {
     pub finding_path: String,
 }
 
-/// Records why candidate findings remain separate.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "The schema requires these exact fields"
-)]
-pub struct KeepSeparate {
-    /// Candidate clusters adjudicated as separate findings.
-    #[serde(deserialize_with = "cluster_indices")]
-    pub cluster_indices: Vec<usize>,
-    /// Candidate finding IDs bound to this adjudication.
-    pub finding_ids: Vec<String>,
-    /// Explanation for the adjudication.
-    pub reason: String,
-}
-
-impl fmt::Debug for MergeOutcome {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Merge(item) => f
-                .debug_struct(type_name::<Self>())
-                .field("decision", &"merge")
-                .field("cluster_count", &item.cluster_indices.len())
-                .field("source_finding_count", &item.source_finding_ids.len())
-                .finish(),
-            Self::KeepSeparate(item) => f
-                .debug_struct(type_name::<Self>())
-                .field("decision", &"keep-separate")
-                .field("cluster_count", &item.cluster_indices.len())
-                .field("finding_count", &item.finding_ids.len())
-                .finish(),
-        }
-    }
-}
-
 impl fmt::Debug for Merge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct(type_name::<Self>())
             .field("cluster_count", &self.cluster_indices.len())
             .field("source_finding_count", &self.source_finding_ids.len())
             .field("finding_path", &self.finding_path)
-            .finish()
-    }
-}
-
-impl fmt::Debug for KeepSeparate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct(type_name::<Self>())
-            .field("cluster_count", &self.cluster_indices.len())
-            .field("finding_count", &self.finding_ids.len())
-            .field("reason", &self.reason)
             .finish()
     }
 }
@@ -265,8 +205,8 @@ pub enum DecisionValue {
 pub enum PlanItem {
     /// Candidate cluster.
     Cluster(Cluster),
-    /// Merge candidate adjudication.
-    MergeOutcome(MergeOutcome),
+    /// Positive merge candidate adjudication.
+    Merge(Merge),
     /// Replacement.
     Update(Update),
     /// Removal.
@@ -536,7 +476,7 @@ pub(crate) fn parse_item(kind: PlanKind, mut value: Value) -> Result<PlanItem, A
         }
         PlanKind::MergePlan => {
             normalize_cluster_index_numbers(&mut value)?;
-            PlanItem::MergeOutcome(serde_json::from_value(value).map_err(invalid)?)
+            PlanItem::Merge(serde_json::from_value(value).map_err(invalid)?)
         }
         PlanKind::Updates => PlanItem::Update(serde_json::from_value(value).map_err(invalid)?),
         PlanKind::Removals => PlanItem::Removal(serde_json::from_value(value).map_err(invalid)?),
@@ -546,7 +486,7 @@ pub(crate) fn parse_item(kind: PlanKind, mut value: Value) -> Result<PlanItem, A
     Ok(item)
 }
 
-/// Parses one item after checking exact number spellings for merge outcomes.
+/// Parses one item after checking exact number spellings for merges.
 fn parse_item_bytes(kind: PlanKind, bytes: &[u8]) -> Result<PlanItem, AppError> {
     if kind == PlanKind::MergePlan {
         validate_exact_plan_integers(bytes)?;
@@ -620,16 +560,10 @@ fn validate_item(item: &PlanItem) -> Result<(), AppError> {
     };
     let valid = match item {
         PlanItem::Cluster(item) => ids(&item.finding_ids),
-        PlanItem::MergeOutcome(MergeOutcome::Merge(item)) => {
+        PlanItem::Merge(item) => {
             valid_cluster_indices(&item.cluster_indices)
                 && ids(&item.source_finding_ids)
                 && text(&item.finding_path)
-        }
-        PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(item)) => {
-            valid_cluster_indices(&item.cluster_indices)
-                && item.cluster_indices.len() == 1
-                && ids(&item.finding_ids)
-                && text(&item.reason)
         }
         PlanItem::Update(item) => text(&item.finding_id) && text(&item.finding_path),
         PlanItem::Removal(item) => text(&item.finding_id) && text(&item.reason),
@@ -653,7 +587,7 @@ fn valid_cluster_indices(indices: &[usize]) -> bool {
 fn item_value(item: &PlanItem) -> Result<Value, AppError> {
     match item {
         PlanItem::Cluster(item) => serde_json::to_value(item),
-        PlanItem::MergeOutcome(item) => serde_json::to_value(item),
+        PlanItem::Merge(item) => serde_json::to_value(item),
         PlanItem::Update(item) => serde_json::to_value(item),
         PlanItem::Removal(item) => serde_json::to_value(item),
         PlanItem::Decision(item) => serde_json::to_value(item),
@@ -885,7 +819,7 @@ fn normalize_item_paths(plan: &mut Plan, draft_path: &Path) -> Result<(), AppErr
 /// Resolves one authored finding reference with append-compatible semantics.
 fn normalize_item_path(item: &mut PlanItem, base: &Path) -> Result<(), AppError> {
     match item {
-        PlanItem::MergeOutcome(MergeOutcome::Merge(merge)) => {
+        PlanItem::Merge(merge) => {
             merge.finding_path = absolute_path(base, &merge.finding_path)?;
         }
         PlanItem::Update(update) => {
@@ -986,17 +920,14 @@ pub fn append(
     write_plan(&transaction, &plan)
 }
 
-/// Appends already validated in-memory draft items without reopening drafts.
-pub(crate) fn append_many_items(
+/// Publishes one complete aggregate after checking empty-state under the write lock.
+pub(crate) fn publish_items_if_empty(
     kind: PlanKind,
     path: &Path,
-    draft_items: &[Vec<PlanItem>],
+    items: &[PlanItem],
     clock: &dyn Clock,
-) -> Result<usize, AppError> {
-    if draft_items.is_empty() {
-        return Ok(0);
-    }
-    for item in draft_items.iter().flatten() {
+) -> Result<bool, AppError> {
+    for item in items {
         validate_item(item)?;
     }
     let transaction = FileTransaction::open_existing_parent(path, clock)?;
@@ -1006,37 +937,32 @@ pub(crate) fn append_many_items(
             "Workflow plan is missing",
         )
     })?;
-    let mut plan = parse_plan(kind, &bytes)?;
-    let mut additions = Vec::new();
-    let mut appended_drafts = 0_usize;
-    for items in draft_items {
-        let mut appended = false;
-        for item in items {
-            let mut duplicate = false;
-            for existing in plan.items.iter().chain(&additions) {
-                if existing == item {
-                    duplicate = true;
-                    break;
-                }
-                check_item_conflict(existing, item)?;
-            }
-            if !duplicate {
-                additions.push(item.clone());
-                appended = true;
-            }
-        }
-        if appended {
-            appended_drafts = appended_drafts.saturating_add(1);
+    let plan = parse_plan(kind, &bytes)?;
+    let desired = Plan {
+        kind,
+        items: items.to_vec(),
+    };
+    if plan == desired {
+        return Ok(false);
+    }
+    if !plan.items.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Workflow plan is already populated with different items",
+        ));
+    }
+    for (index, item) in desired.items.iter().enumerate() {
+        for existing in desired.items.get(..index).unwrap_or_default() {
+            check_item_conflict(existing, item)?;
         }
     }
-    plan.items.extend(additions);
-    write_plan(&transaction, &plan)?;
-    Ok(appended_drafts)
+    write_plan(&transaction, &desired)?;
+    Ok(true)
 }
 
-/// Converts typed merge outcomes into canonical, validated plan items.
-pub(crate) fn prepare_merge_outcomes(
-    outcomes: &[MergeOutcome],
+/// Converts typed merges into canonical, validated plan items.
+pub(crate) fn prepare_merges(
+    merges: &[Merge],
     draft_path: &Path,
 ) -> Result<Vec<PlanItem>, AppError> {
     let base = draft_path.parent().ok_or_else(|| {
@@ -1045,11 +971,11 @@ pub(crate) fn prepare_merge_outcomes(
             "Draft path requires a parent",
         )
     })?;
-    outcomes
+    merges
         .iter()
         .cloned()
-        .map(|outcome| {
-            let mut item = PlanItem::MergeOutcome(outcome);
+        .map(|merge| {
+            let mut item = PlanItem::Merge(merge);
             normalize_item_path(&mut item, base)?;
             validate_item(&item)?;
             Ok(item)
@@ -1211,42 +1137,10 @@ fn check_item_conflict(existing: &PlanItem, item: &PlanItem) -> Result<(), AppEr
                     .map(String::as_str)
                     .collect::<BTreeSet<_>>()
         }
-        (
-            PlanItem::MergeOutcome(MergeOutcome::Merge(existing)),
-            PlanItem::MergeOutcome(MergeOutcome::Merge(item)),
-        ) => existing
+        (PlanItem::Merge(existing), PlanItem::Merge(item)) => existing
             .source_finding_ids
             .iter()
             .any(|id| item.source_finding_ids.contains(id)),
-        (
-            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(existing)),
-            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(item)),
-        ) => existing
-            .cluster_indices
-            .iter()
-            .any(|index| item.cluster_indices.contains(index)),
-        (
-            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(existing)),
-            PlanItem::MergeOutcome(MergeOutcome::Merge(item)),
-        )
-        | (
-            PlanItem::MergeOutcome(MergeOutcome::Merge(item)),
-            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(existing)),
-        ) => {
-            existing
-                .cluster_indices
-                .iter()
-                .any(|index| item.cluster_indices.contains(index))
-                || existing
-                    .finding_ids
-                    .iter()
-                    .filter(|id| item.source_finding_ids.contains(id))
-                    // One shared finding leaves the keep-separate cluster
-                    // independently adjudicable; two shared findings would
-                    // contradict the merge's duplicate decision.
-                    .count()
-                    >= 2
-        }
         (PlanItem::Update(a), PlanItem::Update(b)) => a.finding_id == b.finding_id,
         (PlanItem::Removal(a), PlanItem::Removal(b)) => a.finding_id == b.finding_id,
         (PlanItem::Decision(a), PlanItem::Decision(b)) => a.finding_id == b.finding_id,
@@ -1329,10 +1223,7 @@ mod tests {
     use serde_json::json;
     use ss_ai_runtime::{SystemClock, classification};
 
-    use super::{
-        KeepSeparate, Merge, MergeOutcome, PlanItem, PlanKind, append, check_item_conflict,
-        parse_json, parse_plan,
-    };
+    use super::{Merge, PlanItem, PlanKind, append, check_item_conflict, parse_json, parse_plan};
 
     #[test]
     fn append_does_not_create_a_missing_plan_directory() {
@@ -1369,21 +1260,21 @@ mod tests {
 
     #[test]
     fn overlapping_merge_items_report_a_conflict_cause() {
-        let existing = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+        let existing = PlanItem::Merge(Merge {
             cluster_indices: vec![0],
             source_finding_ids: vec!["F-1".into(), "F-2".into()],
             finding_path: "first.md".into(),
-        }));
-        let overlapping = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+        });
+        let overlapping = PlanItem::Merge(Merge {
             cluster_indices: vec![1],
             source_finding_ids: vec!["F-2".into(), "F-3".into()],
             finding_path: "second.md".into(),
-        }));
-        let distinct = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+        });
+        let distinct = PlanItem::Merge(Merge {
             cluster_indices: vec![0],
             source_finding_ids: vec!["F-4".into(), "F-5".into()],
             finding_path: "third.md".into(),
-        }));
+        });
         let error = check_item_conflict(&existing, &overlapping).unwrap_err();
         assert_eq!(
             classification(&error),
@@ -1393,48 +1284,16 @@ mod tests {
     }
 
     #[test]
-    fn keep_separate_outcomes_allow_shared_findings_across_distinct_clusters() {
-        let existing = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
-            cluster_indices: vec![0],
-            finding_ids: vec!["F-1".into(), "F-2".into()],
-            reason: "Independent".into(),
-        }));
-        let overlapping = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
-            cluster_indices: vec![1],
-            finding_ids: vec!["F-2".into(), "F-3".into()],
-            reason: "Independent".into(),
-        }));
-
-        check_item_conflict(&existing, &overlapping).unwrap();
-        let duplicate_cluster = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
-            cluster_indices: vec![0],
-            finding_ids: vec!["F-2".into(), "F-3".into()],
-            reason: "Independent".into(),
-        }));
-        let error = check_item_conflict(&existing, &duplicate_cluster).unwrap_err();
-        assert_eq!(
-            classification(&error),
-            ss_ai_runtime::ErrorKind::InvalidInput
-        );
-    }
-
-    #[test]
-    fn merge_outcomes_validate_indices_and_decisions() {
-        let valid = r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#;
-        assert!(matches!(
-            serde_json::from_str::<MergeOutcome>(valid).unwrap(),
-            MergeOutcome::Merge(_)
-        ));
+    fn merges_validate_indices_and_paths() {
+        let valid =
+            r#"{"clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#;
+        _ = serde_json::from_str::<Merge>(valid).unwrap();
         for invalid in [
-            r#"{"decision":"merge","clusterIndices":[],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#,
-            r#"{"decision":"merge","clusterIndices":[0,0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#,
-            r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a"," "],"findingPath":"merged.json"}"#,
-            r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":" "}"#,
-            r#"{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a","b"],"reason":" "}"#,
-            r#"{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a","b"],"reason":"Distinct","extra":true}"#,
-            r#"{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a"],"reason":"Distinct"}"#,
-            r#"{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a","a"],"reason":"Distinct"}"#,
-            r#"{"decision":"keep-separate","clusterIndices":[0,1],"findingIds":["a","b"],"reason":"Distinct"}"#,
+            r#"{"clusterIndices":[],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#,
+            r#"{"clusterIndices":[0,0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#,
+            r#"{"clusterIndices":[0],"sourceFindingIds":["a"," "],"findingPath":"merged.json"}"#,
+            r#"{"clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":" "}"#,
+            r#"{"decision":"merge","clusterIndices":[0],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}"#,
         ] {
             let value = serde_json::from_str(invalid).unwrap();
             assert!(
@@ -1445,47 +1304,24 @@ mod tests {
     }
 
     #[test]
-    fn merge_outcome_conflicts_follow_source_and_cluster_ownership() {
-        let first = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+    fn merge_conflicts_follow_source_ownership() {
+        let first = PlanItem::Merge(Merge {
             cluster_indices: vec![0],
             source_finding_ids: vec!["a".into(), "b".into()],
             finding_path: "first.json".into(),
-        }));
-        let split = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+        });
+        let split = PlanItem::Merge(Merge {
             cluster_indices: vec![0],
             source_finding_ids: vec!["c".into(), "d".into()],
             finding_path: "second.json".into(),
-        }));
-        let reconciled = PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+        });
+        let reconciled = PlanItem::Merge(Merge {
             cluster_indices: vec![0, 1],
             source_finding_ids: vec!["c".into(), "e".into()],
             finding_path: "third.json".into(),
-        }));
-        let separate = PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
-            cluster_indices: vec![0],
-            finding_ids: vec!["a".into(), "b".into()],
-            reason: "Distinct".into(),
-        }));
+        });
         check_item_conflict(&first, &split).unwrap();
         check_item_conflict(&first, &reconciled).unwrap();
-        check_item_conflict(&first, &separate).unwrap_err();
-        check_item_conflict(&separate, &first).unwrap_err();
-        check_item_conflict(&separate, &separate).unwrap_err();
-
-        let compatible_separate =
-            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
-                cluster_indices: vec![1],
-                finding_ids: vec!["a".into(), "f".into()],
-                reason: "Partially independent".into(),
-            }));
-        check_item_conflict(&first, &compatible_separate).unwrap();
-        let conflicting_separate =
-            PlanItem::MergeOutcome(MergeOutcome::KeepSeparate(KeepSeparate {
-                cluster_indices: vec![1],
-                finding_ids: vec!["a".into(), "b".into()],
-                reason: "Conflicts with merge".into(),
-            }));
-        check_item_conflict(&first, &conflicting_separate).unwrap_err();
     }
 
     /// Builds the BOM-marked forms accepted by the shared PowerShell reader.
@@ -1598,14 +1434,13 @@ mod tests {
     }
 
     #[test]
-    fn merge_plans_require_version_two_outcomes() {
-        let valid =
-            br#"{"schemaVersion":2,"outcomes":[{"decision":"keep-separate","clusterIndices":[0],"findingIds":["a","b"],"reason":"Distinct"}]}"#;
+    fn merge_plans_require_version_three_merges() {
+        let valid = br#"{"schemaVersion":3,"merges":[]}"#;
         _ = parse_plan(PlanKind::MergePlan, valid).unwrap();
         for invalid in [
-            br#"{"schemaVersion":1,"outcomes":[]}"#.as_slice(),
-            br#"{"schemaVersion":1,"groups":[]}"#.as_slice(),
-            br#"{"schemaVersion":2,"groups":[]}"#.as_slice(),
+            br#"{"schemaVersion":2,"merges":[]}"#.as_slice(),
+            br#"{"schemaVersion":3,"outcomes":[]}"#.as_slice(),
+            br#"{"schemaVersion":3,"groups":[]}"#.as_slice(),
         ] {
             _ = parse_plan(PlanKind::MergePlan, invalid).unwrap_err();
         }
@@ -1628,16 +1463,16 @@ mod tests {
             ("4294967295", 4_294_967_295),
         ] {
             let item = format!(
-                r#"{{"decision":"merge","clusterIndices":[{text}],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}}"#
+                r#"{{"clusterIndices":[{text}],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}}"#
             );
             let outcome = super::parse_item_bytes(PlanKind::MergePlan, item.as_bytes())
                 .unwrap_or_else(|error| panic!("{text}: {error}"));
             assert!(matches!(
                 outcome,
-                PlanItem::MergeOutcome(MergeOutcome::Merge(Merge {
+                PlanItem::Merge(Merge {
                     cluster_indices,
                     ..
-                })) if cluster_indices == [expected]
+                }) if cluster_indices == [expected]
             ));
         }
 
@@ -1654,13 +1489,13 @@ mod tests {
             r#"{"$serde_json::private::Number":"0"}"#,
         ] {
             let item = format!(
-                r#"{{"decision":"merge","clusterIndices":[{text}],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}}"#
+                r#"{{"clusterIndices":[{text}],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}}"#
             );
             let result = super::parse_item_bytes(PlanKind::MergePlan, item.as_bytes());
             assert!(result.is_err(), "{text}");
         }
 
-        let rounded = br#"{"schemaVersion":2,"outcomes":[{"decision":"merge","clusterIndices":[4294967295.00000001],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}]}"#;
+        let rounded = br#"{"schemaVersion":3,"merges":[{"clusterIndices":[4294967295.00000001],"sourceFindingIds":["a","b"],"findingPath":"merged.json"}]}"#;
         _ = parse_plan(PlanKind::MergePlan, rounded).unwrap_err();
     }
 }

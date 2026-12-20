@@ -766,7 +766,7 @@ record before it activates schema version 4
 `focus-area-source-identity.json`; directory presence alone never authorizes
 consumers.
 
-`ss-ai workflow worker-assignment` prepares an immutable schema-version-4
+`ss-ai workflow worker-assignment` prepares an immutable schema-version-6
 assignment using the active skill directory supplied with `--skill-root`.
 The supported phases are `references`, `focusAreas`, `overview`, `filter`,
 `review`, `writeup`, and `adjudicate`. The result contains the
@@ -783,23 +783,19 @@ the canonical scope. `prepare-writeup-assignments` consumes required,
 repeatable `--item <reviewerId:writeupId>` values. `prepare-adjudicator-assignments`
 accepts repeatable `--cluster-index` values and prepares every cluster when
 none are supplied. Connected overlapping clusters become one bounded
-assignment; oversized components fall back to per-cluster assignments with
-scalar reconciliation metadata. `read-cluster-findings` accepts repeated
+assignment; oversized components fall back to bounded per-cluster assignments
+with one scalar component identity. `read-cluster-findings` accepts repeated
 `--cluster-index` or comma-separated `--cluster-indices` and returns their
 deduplicated union with cluster membership metadata. Both preparation commands
 accept `--max-bytes` and `--context-path`.
 `ingest-adjudicator-drafts` accepts the authoritative candidate and merge
-plans, a pending-reconciliation path, and repeated `--draft-path` values.
-Each draft must retain its sibling assignment. The command appends independent
-bounded-component outcomes atomically and buffers oversized or overlapping
-drafts in the pending manifest without replacing entries from earlier batches.
-After the coordinator writes one complete reconciled outcome for a buffered
-component beside one of its pending assignments, `--allow-reconciled` commits
-that exact typed draft and removes the component from the pending manifest. The
-manifest retains a receipt binding the component's canonical assignment paths,
-complete cluster set, and canonical outcome digest. Retrying the same committed
-draft returns zero newly ingested drafts, while a changed assignment, cluster
-set, or outcome payload is rejected.
+plans and every assigned `--draft-path`. Each draft retains its sibling
+assignment and contains `{ "merges": [...] }`; an empty array explicitly keeps
+all assigned findings separate. The command rejects missing, corrupt, invalid,
+or incomplete assignments. It appends all positive merges atomically to an
+empty schema-version-3 merge plan and reports exact source finding ID conflicts
+across split components. `consolidate-findings` accepts the same repeated
+`--draft-path` values and validates them before publication.
 For a replacement `focusAreas` assignment, `--continuation-path` must identify
 the active generation's preparation identity, generation ID, and canonical
 preparation directory.

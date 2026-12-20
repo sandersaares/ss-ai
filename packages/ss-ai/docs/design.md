@@ -627,9 +627,9 @@ silently redispatched. Phase 3 adjudication assignments bind a complete
 authorized cluster set and scalar connected-component metadata, then resolve
 every union finding ID to its reviewer artifact before a worker starts.
 Bounded components use one grouped assignment. Oversized multi-cluster
-components use bounded per-cluster assignments with one `componentId` and
-require coordinator reconciliation. Workers publish private outcome drafts;
-they do not mutate the shared merge plan.
+components use bounded per-cluster assignments with one `componentId`.
+Workers publish private merge-only outputs; they do not mutate the shared
+merge plan.
 
 Instruction-source snapshots copy sources into a fresh `is/<8-hex>/`
 revision, write schema version 2 `instruction-source-snapshot.json` at the
@@ -662,8 +662,20 @@ findings and removal history only; they do not contain writeup receipts or a
 second replay log. Finding validation continues to enforce anchors, impacted
 paths, follow-up destinations, titles, and provenance.
 
-Phase 3 reads the write-once Phase 2C index and retains its deduplication work.
-An absent component output remains distinct from an explicit empty merge list.
+Phase 3 reads the write-once Phase 2C index and computes connected components
+from candidate clusters. Components remain grouped when they fit the worker cap;
+oversized components split into bounded units. Every unit writes a private
+merge-only output. The schema-version-3 aggregate contains only positive
+merges, so it never stores mandatory negative decisions.
+
+An explicit `{ "merges": [] }` keeps every finding in the assigned unit
+separate and carries all of them forward. An absent, corrupt, or invalid unit
+output blocks consolidation. Aggregation reports the exact source finding IDs
+claimed by overlapping merge units and writes no consolidated result until the
+conflict is resolved. Merge destination validation uses the same new-comment
+or existing thread-and-comment boundary as final publication. Every unmerged
+finding carries over unchanged.
+
 Review status is observational: it never advances queues, publishes decisions,
 or repairs worker artifacts.
 ## Final review publication

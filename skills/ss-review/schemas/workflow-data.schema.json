@@ -266,7 +266,7 @@
       ],
       "properties": {
         "schemaVersion": {
-          "const": 5
+          "const": 6
         },
         "phase": {
           "enum": [
@@ -366,9 +366,6 @@
         "componentFindingCount": {
           "type": "integer",
           "minimum": 1
-        },
-        "requiresCoordinatorReconciliation": {
-          "type": "boolean"
         },
         "findingArtifactPaths": {
           "type": "object",
@@ -611,7 +608,6 @@
               "oversizedComponent",
               "componentClusterCount",
               "componentFindingCount",
-              "requiresCoordinatorReconciliation",
               "findingArtifactPaths"
             ]
           },
@@ -651,11 +647,6 @@
                 {
                   "required": [
                     "componentFindingCount"
-                  ]
-                },
-                {
-                  "required": [
-                    "requiresCoordinatorReconciliation"
                   ]
                 },
                 {
@@ -1405,15 +1396,11 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "decision",
         "clusterIndices",
         "sourceFindingIds",
         "findingPath"
       ],
       "properties": {
-        "decision": {
-          "const": "merge"
-        },
         "clusterIndices": {
           "type": "array",
           "minItems": 1,
@@ -1437,103 +1424,17 @@
         }
       }
     },
-    "keepSeparate": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "decision",
-        "clusterIndices",
-        "findingIds",
-        "reason"
-      ],
-      "properties": {
-        "decision": {
-          "const": "keep-separate"
-        },
-        "clusterIndices": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-          }
-        },
-        "findingIds": {
-          "type": "array",
-          "minItems": 2,
-          "uniqueItems": true,
-          "items": {
-            "$ref": "#/$defs/text"
-          }
-        },
-        "reason": {
-          "$ref": "#/$defs/text"
-        }
-      }
-    },
-    "mergeOutcome": {
-      "oneOf": [
-        {
-          "$ref": "#/$defs/merge"
-        },
-        {
-          "$ref": "#/$defs/keepSeparate"
-        }
-      ]
-    },
-    "keepSeparateDraft": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "decision",
-        "clusterIndices",
-        "reason"
-      ],
-      "properties": {
-        "decision": {
-          "const": "keep-separate"
-        },
-        "clusterIndices": {
-          "type": "array",
-          "minItems": 1,
-          "maxItems": 1,
-          "uniqueItems": true,
-          "items": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 4294967295
-          }
-        },
-        "reason": {
-          "$ref": "#/$defs/text"
-        }
-      }
-    },
-    "mergeOutcomeDraft": {
-      "oneOf": [
-        {
-          "$ref": "#/$defs/merge"
-        },
-        {
-          "$ref": "#/$defs/keepSeparateDraft"
-        }
-      ]
-    },
     "mergeClusterOutcomeFile": {
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "outcomes"
+        "merges"
       ],
       "properties": {
-        "outcomes": {
+        "merges": {
           "type": "array",
-          "minItems": 1,
           "items": {
-            "$ref": "#/$defs/mergeOutcomeDraft"
+            "$ref": "#/$defs/merge"
           }
         }
       }
@@ -1622,16 +1523,16 @@
       "additionalProperties": false,
       "required": [
         "schemaVersion",
-        "outcomes"
+        "merges"
       ],
       "properties": {
         "schemaVersion": {
-          "const": 2
+          "const": 3
         },
-        "outcomes": {
+        "merges": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/mergeOutcome"
+            "$ref": "#/$defs/merge"
           }
         }
       }

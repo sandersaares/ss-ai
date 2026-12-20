@@ -70,7 +70,7 @@ impl BootstrapShell {
 }
 
 /// Version of the immutable worker assignment record.
-pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = 5;
+pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = 6;
 
 /// Accommodates both the native CLI and PowerShell's platform-specific newline.
 const OUTPUT_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
@@ -486,9 +486,6 @@ struct Assignment {
     /// Number of distinct findings in the connected component.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     component_finding_count: Option<usize>,
-    /// Whether drafts with this component identity require coordinator reconciliation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    requires_coordinator_reconciliation: Option<bool>,
     /// Immutable reviewer artifact path for each authorized adjudication finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     finding_artifact_paths: Option<BTreeMap<String, String>>,
@@ -1259,7 +1256,6 @@ fn create_assignment_inner(
         oversized_component: None,
         component_cluster_count: None,
         component_finding_count: None,
-        requires_coordinator_reconciliation: None,
         finding_artifact_paths: None,
         source_snapshot_path: assignment_source_snapshot,
         writeup_id: options.writeup_id.map(str::to_owned),
@@ -1596,7 +1592,6 @@ fn create_filter_assignment(
         oversized_component: None,
         component_cluster_count: None,
         component_finding_count: None,
-        requires_coordinator_reconciliation: None,
         finding_artifact_paths: None,
         source_snapshot_path: None,
         documents,
@@ -1833,7 +1828,6 @@ fn materialize_writeup_assignment(
         oversized_component: None,
         component_cluster_count: None,
         component_finding_count: None,
-        requires_coordinator_reconciliation: None,
         finding_artifact_paths: None,
         source_snapshot_path: None,
         documents,
@@ -2096,36 +2090,6 @@ fn adjudication_units(
     Ok(units)
 }
 
-/// Returns the full authoritative cluster set for one candidate component.
-pub(crate) fn authoritative_component_clusters(
-    candidates_path: &Path,
-    component_id: &str,
-    clock: &dyn Clock,
-) -> Result<BTreeSet<usize>, AppError> {
-    let candidates_bytes = read_bytes(candidates_path, clock)?
-        .ok_or_else(|| invalid("Merge candidates are missing"))?;
-    let plan = crate::workflow_plan::parse_plan(PlanKind::MergeCandidates, &candidates_bytes)?;
-    let clusters = plan
-        .items()
-        .iter()
-        .map(|item| match item {
-            PlanItem::Cluster(cluster) => Ok(cluster.finding_ids.clone()),
-            _ => Err(invalid("Invalid merge candidate plan")),
-        })
-        .collect::<Result<Vec<_>, AppError>>()?;
-    let authoritative = adjudication_units(&clusters, &[])?
-        .into_iter()
-        .filter(|unit| unit.component_id == component_id)
-        .flat_map(|unit| unit.cluster_indices)
-        .collect::<BTreeSet<_>>();
-    if authoritative.is_empty() {
-        return Err(invalid(
-            "Reconciled component is absent from the candidate plan",
-        ));
-    }
-    Ok(authoritative)
-}
-
 /// Publishes one adjudicator from canonical candidates and reviewer artifacts.
 fn materialize_adjudicate_assignment(
     options: &AssignmentOptions<'_>,
@@ -2235,7 +2199,7 @@ fn materialize_adjudicate_assignment(
     let outcome_path = output.join("outcome.json");
     let candidates_sha256 = &validated.merge_candidates_sha256;
     let prompt_text = normalize_output(&format!(
-        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nSOURCE_ROOT: {}\nSOURCE_GENERATION: {}\nPINNED_COMMIT: {}\nREVIEWER_DIRECTORY: {}\nCANDIDATES_PATH: {}\nMERGE_CANDIDATES_SHA256: {candidates_sha256}\nCLUSTER_INDICES: {}\nCOMPONENT_ID: {}\nREQUIRES_COORDINATOR_RECONCILIATION: {}\nCLUSTER_FINDING_IDS: {}\nMERGED_OUTPUT_DIR: {}\nOUTCOME_DRAFT_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nFinding artifacts validated for this adjudication unit:\n{}\n\nRead repository source exclusively from SOURCE_ROOT. Never mutate checkout state.\n\nRead the assigned clusters through the native cluster reader and the supplied recipe; never enumerate or grep reviewer artifacts. Read ordinary files with native view tools and never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Cluster reader\n\n{cluster_reader}\n\n# Recovery policy\n\n{recovery}\n\n{template}",
+        "SKILL_ROOT: {}\nSS_AI_EXECUTABLE: {}\nSESSION_STATE: {}\nSOURCE_ROOT: {}\nSOURCE_GENERATION: {}\nPINNED_COMMIT: {}\nREVIEWER_DIRECTORY: {}\nCANDIDATES_PATH: {}\nMERGE_CANDIDATES_SHA256: {candidates_sha256}\nCLUSTER_INDICES: {}\nCOMPONENT_ID: {}\nCLUSTER_FINDING_IDS: {}\nMERGED_OUTPUT_DIR: {}\nOUTCOME_DRAFT_PATH: {}\nCANONICAL_PR_CAPTURE: {}\nREPOSITORY_INSTRUCTIONS: {}\nPRE_EXISTING_FINDINGS: {}\n\nFinding artifacts validated for this adjudication unit:\n{}\n\nRead repository source exclusively from SOURCE_ROOT. Never mutate checkout state.\n\nRead the assigned clusters through the native cluster reader and the supplied recipe; never enumerate or grep reviewer artifacts. Read ordinary files with native view tools and never use shell file I/O. If a command spills to a file, read it with bounded ranges or read-spill.\n\n# Cluster reader\n\n{cluster_reader}\n\n# Recovery policy\n\n{recovery}\n\n{template}",
         path_text(&skill)?,
         path_text(&absolute(options.executable)?)?,
         path_text(&session)?,
@@ -2250,7 +2214,6 @@ fn materialize_adjudicate_assignment(
             .collect::<Vec<_>>()
             .join(","),
         unit.component_id,
-        unit.oversized_component,
         finding_ids.join(", "),
         path_text(&session.join("merged"))?,
         path_text(&outcome_path)?,
@@ -2304,7 +2267,6 @@ fn materialize_adjudicate_assignment(
         oversized_component: Some(unit.oversized_component),
         component_cluster_count: Some(unit.component_cluster_count),
         component_finding_count: Some(unit.component_finding_count),
-        requires_coordinator_reconciliation: Some(unit.oversized_component),
         finding_artifact_paths: Some(
             unit.finding_ids
                 .iter()
@@ -2359,7 +2321,6 @@ fn materialize_adjudicate_assignment(
         "oversizedComponent": unit.oversized_component,
         "componentClusterCount": unit.component_cluster_count,
         "componentFindingCount": unit.component_finding_count,
-        "requiresCoordinatorReconciliation": unit.oversized_component,
         "findingIds": finding_ids,
         "outcomeDraftPath": path_text(&outcome_path)?,
         "dispatchPrompt": dispatch,
@@ -2381,7 +2342,6 @@ fn prospective_adjudication_entry(
         "oversizedComponent": unit.oversized_component,
         "componentClusterCount": unit.component_cluster_count,
         "componentFindingCount": unit.component_finding_count,
-        "requiresCoordinatorReconciliation": unit.oversized_component,
         "findingIds": unit.finding_ids,
         "attemptName": attempt.file_name().and_then(|name| name.to_str()),
         "attemptDirectory": path_text(attempt)?,
@@ -2665,7 +2625,6 @@ pub fn prepare_adjudicator_assignments(
             "oversizedComponent": result["oversizedComponent"],
             "componentClusterCount": result["componentClusterCount"],
             "componentFindingCount": result["componentFindingCount"],
-            "requiresCoordinatorReconciliation": result["requiresCoordinatorReconciliation"],
             "findingIds": result["findingIds"],
             "attemptName": result["attemptName"],
             "attemptDirectory": path_text(&attempt)?,
@@ -4148,10 +4107,10 @@ pub(crate) fn assignment_cluster_indices(bytes: &[u8]) -> Result<Vec<usize>, App
 
 /// Describes the immutable component authority for one validated draft.
 pub(crate) struct AdjudicationOutcomeAuthority {
-    /// Assignment's scalar connected-component identity.
+    /// Stable identity of the connected candidate component.
     pub(crate) component_id: String,
-    /// Whether this component exceeds the bounded automatic-ingestion limit.
-    pub(crate) requires_coordinator_reconciliation: bool,
+    /// Whether the component required bounded per-cluster assignment splitting.
+    pub(crate) oversized_component: bool,
     /// Authoritative artifact path for each assigned finding.
     pub(crate) finding_artifact_paths: BTreeMap<String, String>,
 }
@@ -4189,11 +4148,38 @@ pub(crate) fn adjudication_outcome_authority(
         component_id: assignment
             .component_id
             .ok_or_else(|| invalid("Adjudication assignment lacks component identity"))?,
-        requires_coordinator_reconciliation: assignment
-            .requires_coordinator_reconciliation
-            .ok_or_else(|| invalid("Adjudication assignment lacks reconciliation authority"))?,
+        oversized_component: assignment
+            .oversized_component
+            .ok_or_else(|| invalid("Adjudication assignment lacks component bounds"))?,
         finding_artifact_paths: assignment.finding_artifact_paths.unwrap_or_default(),
     })
+}
+
+/// Returns every cluster assigned to one logical candidate component.
+pub(crate) fn authoritative_component_clusters(
+    candidates_path: &Path,
+    component_id: &str,
+    clock: &dyn Clock,
+) -> Result<BTreeSet<usize>, AppError> {
+    let candidates_bytes = required_bytes(candidates_path, clock)?;
+    let plan = crate::workflow_plan::parse_plan(PlanKind::MergeCandidates, &candidates_bytes)?;
+    let clusters = plan
+        .items()
+        .iter()
+        .map(|item| match item {
+            PlanItem::Cluster(cluster) => Ok(cluster.finding_ids.clone()),
+            _ => Err(invalid("Invalid merge candidate plan")),
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    let clusters = adjudication_units(&clusters, &[])?
+        .into_iter()
+        .filter(|unit| unit.component_id == component_id)
+        .flat_map(|unit| unit.cluster_indices)
+        .collect::<BTreeSet<_>>();
+    if clusters.is_empty() {
+        return Err(invalid("Adjudication component is absent from candidates"));
+    }
+    Ok(clusters)
 }
 
 /// Registers only exact nonempty UTF-8 Markdown bytes.

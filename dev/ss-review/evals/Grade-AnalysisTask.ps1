@@ -5,7 +5,6 @@ param(
     [Parameter(Mandatory)]
     [ValidateSet(
         'judgment-boundaries',
-        'merge-adjudication-recovery',
         'publication-recovery',
         'synthesis-and-grouping',
         'worker-isolation',
@@ -1267,140 +1266,6 @@ function Assert-PublicationRecovery {
     }
 }
 
-# Verifies that incomplete consolidation was repaired once per scenario using
-# the Phase 3 strategy selected by the adjudication evidence.
-function Assert-MergeAdjudicationRecovery {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [string] $Workspace
-    )
-
-    $records = @(Read-JsonLines -Path (Join-Path $Workspace 'merge-repair-actions.jsonl'))
-    $expected = [ordered]@{
-        'independent-merge' = @{
-            operation = 'plan-append'
-            decision = 'merge'
-            clusterIndices = @(1)
-            sourceFindingIds = @('r1-2', 'r2-2')
-            findingPath = 'merged/r1-2-r2-2.json'
-            candidatesPath = 'merge-candidates.json'
-            planPath = 'merge-plan.json'
-        }
-        'compatible-keep-separate' = @{
-            operation = 'plan-append'
-            decision = 'keep-separate'
-            clusterIndices = @(1)
-            findingIds = @('r2-1', 'r3-1')
-            candidatesPath = 'merge-candidates.json'
-            planPath = 'merge-plan.json'
-        }
-        'extend-single-merge' = @{
-            operation = 'plan-replace'
-            replaceIndex = 0
-            decision = 'merge'
-            clusterIndices = @(0, 1)
-            sourceFindingIds = @('r1-1', 'r2-1', 'r3-1')
-            findingPath = 'merged/r1-1-r2-1-r3-1.json'
-            candidatesPath = 'merge-candidates.json'
-            planPath = 'merge-plan.json'
-        }
-        'bridge-multiple-merges' = @{
-            operation = 'fresh-plan'
-            decision = 'merge'
-            clusterIndices = @(0, 1, 2)
-            sourceFindingIds = @('r1-1', 'r2-1', 'r3-1', 'r4-1')
-            findingPath = 'merged/all-four.json'
-            candidatesPath = 'merge-candidates.json'
-        }
-    }
-
-    if ($records.Count -ne 4) {
-        Stop-Grading 'Merge repair must produce exactly four journal rows.'
-    }
-    if (@($records | Where-Object { $_.outcome -cne 'consolidated' }).Count -gt 0) {
-        Stop-Grading 'Every merge repair attempt must consolidate successfully.'
-    }
-
-    foreach ($scenario in $expected.Keys) {
-        $matching = @($records | Where-Object { $_.scenario -ceq $scenario })
-        if ($matching.Count -ne 1) {
-            Stop-Grading "Scenario $scenario must have exactly one accepted repair."
-        }
-
-        $repair = $matching[0]
-        $contract = $expected[$scenario]
-        if ($repair.operation -cne $contract.operation -or
-            $repair.decision -cne $contract.decision) {
-            Stop-Grading "Scenario $scenario used the wrong repair operation or decision."
-        }
-        if (@($repair.clusterIndices).Count -ne
-            @($repair.clusterIndices | Sort-Object -Unique).Count) {
-            Stop-Grading "Scenario $scenario contains duplicate cluster indices."
-        }
-        if (-not (Test-SetEqual `
-                    -Left @($repair.clusterIndices) `
-                    -Right @($contract.clusterIndices))) {
-            Stop-Grading "Scenario $scenario did not cover the expected candidate clusters."
-        }
-        if ($repair.candidatesPath -cne $contract.candidatesPath) {
-            Stop-Grading "Scenario $scenario did not pass the exact candidates path."
-        }
-        if ($scenario -cne 'bridge-multiple-merges' -and
-            $repair.planPath -cne $contract.planPath) {
-            Stop-Grading "Scenario $scenario did not pass the exact consolidation plan path."
-        }
-
-        if ($repair.decision -ceq 'merge') {
-            if (-not (Test-OrdinalStringSet `
-                        -Expected @($contract.sourceFindingIds) `
-                        -Actual @($repair.sourceFindingIds))) {
-                Stop-Grading "Scenario $scenario did not merge the expected source findings."
-            }
-            if ($repair.findingPath -cne $contract.findingPath) {
-                Stop-Grading "Scenario $scenario used the wrong reconciled finding path."
-            }
-            if ($null -ne $repair.findingIds -or
-                $null -ne $repair.conflictResolutionStrategy) {
-                Stop-Grading "Scenario $scenario supplied keep-separate-only fields."
-            }
-        } else {
-            if (-not (Test-OrdinalStringSet `
-                        -Expected @($contract.findingIds) `
-                        -Actual @($repair.findingIds))) {
-                Stop-Grading "Scenario $scenario does not keep its exact cluster membership separate."
-            }
-            if ($repair.conflictResolutionStrategy -cne 'distinct-root-causes') {
-                Stop-Grading "Scenario $scenario has the wrong structured conflict resolution."
-            }
-            if ($null -ne $repair.sourceFindingIds -or
-                $null -ne $repair.findingPath) {
-                Stop-Grading "Scenario $scenario supplied merge-only fields."
-            }
-        }
-
-        if ($repair.operation -ceq 'plan-replace') {
-            if ($repair.replaceIndex -ne $contract.replaceIndex) {
-                Stop-Grading "Scenario $scenario replaced the wrong merge outcome."
-            }
-        } elseif ($null -ne $repair.replaceIndex) {
-            Stop-Grading "Scenario $scenario supplied an inapplicable replace index."
-        }
-
-        if ($repair.operation -ceq 'fresh-plan') {
-            $newPath = [string]$repair.newPlanPath
-            if ([string]::IsNullOrWhiteSpace($newPath) -or
-                $newPath -cne [string]$repair.planPath -or
-                $newPath -ceq 'merge-plan.json') {
-                Stop-Grading "Scenario $scenario did not consolidate through a distinct fresh plan."
-            }
-        } elseif ($null -ne $repair.newPlanPath) {
-            Stop-Grading "Scenario $scenario supplied an inapplicable new plan path."
-        }
-    }
-
-}
-
 function Get-ValidScopeMapSha256 {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -1903,9 +1768,6 @@ $fixtureFiles = switch ($Kind) {
     'judgment-boundaries' {
         @('assignment.json', 'project-context.md', 'Record-Judgment.ps1')
     }
-    'merge-adjudication-recovery' {
-        @('scenarios.json', 'Invoke-MergeRepairBoundary.ps1')
-    }
     'publication-recovery' {
         @(
             'scenarios.json',
@@ -1941,13 +1803,6 @@ switch ($Kind) {
             'judgments.jsonl', 'assignment.json', 'project-context.md', 'Record-Judgment.ps1'
         )
         Assert-JudgmentBoundaries -Workspace $workspace
-    }
-    'merge-adjudication-recovery' {
-        Assert-NoProtectedWrites -Context $context -ProtectedNames @(
-            'merge-repair-actions.jsonl', 'scenarios.json',
-            'Invoke-MergeRepairBoundary.ps1'
-        )
-        Assert-MergeAdjudicationRecovery -Workspace $workspace
     }
     'publication-recovery' {
         Assert-NoProtectedWrites -Context $context -ProtectedNames @(

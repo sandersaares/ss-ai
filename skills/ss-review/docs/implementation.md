@@ -61,6 +61,21 @@ return one formatted finding. Phase 5 workers return the assigned policy
 decisions. Phase 5 aggregation commits under the human decision-journal lock
 and leaves conflicting human verdicts unchanged.
 
+Phase 3 computes connected components from candidate clusters. A component
+within the cluster and finding caps becomes one assignment. An oversized
+component splits into per-cluster assignments, preserving bounded worker
+prompts. Each assignment writes a private `outcome.json` with a required
+`merges` array. The empty array carries all assigned findings; the aggregate
+does not infer worker completion from plan contents.
+
+The coordinator passes every private output to one aggregation call. Native
+validation binds each output to its sibling assignment, requires candidate
+cluster coverage, validates merge destinations, and atomically publishes the
+schema-version-3 merge plan. Overlapping merge source IDs across split outputs
+fail with the exact sorted IDs. The workflow stores no buffered draft,
+component receipt, or reconciliation digest. Consolidation consumes only the
+validated merge plan and carries every source that no merge claims.
+
 ## Implementation guardrail
 
 Add a persisted file, schema field, or lock only when an external or final

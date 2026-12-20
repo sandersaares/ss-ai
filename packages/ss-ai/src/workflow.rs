@@ -1397,6 +1397,9 @@ enum FindingCommand {
         /// Path for plan path.
         #[arg(long)]
         plan_path: PathBuf,
+        /// Private adjudicator output; repeat for every assigned component unit.
+        #[arg(long)]
+        draft_path: Vec<PathBuf>,
         /// Optional path for manifest path.
         #[arg(long)]
         manifest_path: Option<PathBuf>,
@@ -1404,18 +1407,14 @@ enum FindingCommand {
         #[arg(long)]
         context_path: Option<PathBuf>,
     },
-    /// Ingest independent adjudicator drafts and buffer component conflicts.
+    /// Aggregate every assigned adjudicator output into the merge plan.
     IngestAdjudicatorDrafts {
         #[arg(long)]
         candidates_path: PathBuf,
         #[arg(long)]
         plan_path: PathBuf,
-        #[arg(long)]
-        pending_reconciliation_path: PathBuf,
         #[arg(long, required = true)]
         draft_path: Vec<PathBuf>,
-        #[arg(long)]
-        allow_reconciled: bool,
     },
     /// Apply a single update or a validated update plan.
     UpdateFinding {
@@ -1825,6 +1824,7 @@ impl Debug for FindingCommand {
                 candidates_path,
                 output_path,
                 plan_path,
+                draft_path,
                 manifest_path,
                 context_path,
             } => {
@@ -1834,23 +1834,20 @@ impl Debug for FindingCommand {
                     .field("output_path", output_path)
                     .field("candidates_path", candidates_path)
                     .field("plan_path", plan_path)
+                    .field("draft_count", &draft_path.len())
                     .field("manifest_path", manifest_path)
                     .field("context_path", context_path);
             }
             Self::IngestAdjudicatorDrafts {
                 candidates_path,
                 plan_path,
-                pending_reconciliation_path,
                 draft_path,
-                allow_reconciled,
             } => {
                 debug
                     .field("operation", &"IngestAdjudicatorDrafts")
                     .field("candidates_path", candidates_path)
                     .field("plan_path", plan_path)
-                    .field("pending_reconciliation_path", pending_reconciliation_path)
-                    .field("draft_count", &draft_path.len())
-                    .field("allow_reconciled", allow_reconciled);
+                    .field("draft_count", &draft_path.len());
             }
             Self::UpdateFinding {
                 artifact_path,
@@ -3951,34 +3948,61 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             output_path,
             candidates_path,
             plan_path,
+            draft_path,
             manifest_path,
             context_path,
         } => {
             require_directory_arg("--reviewer-directory", &reviewer_directory)?;
             let manifest_path = manifest_path.map(absolute).transpose()?;
             let context_path = context_path.map(absolute).transpose()?;
-            let result = findings::consolidate_result_with_manifest_and_context(
-                &absolute(reviewer_directory)?,
-                &absolute(candidates_path)?,
-                &absolute(plan_path)?,
-                &absolute(output_path)?,
-                manifest_path.as_deref(),
-                context_path.as_deref(),
-                clock,
-            )?;
+            let result = if draft_path.is_empty() {
+                let absolute_candidates = absolute(&candidates_path)?;
+                let candidates = workflow_plan::read(
+                    workflow_plan::PlanKind::MergeCandidates,
+                    &absolute_candidates,
+                    clock,
+                )?;
+                if !candidates.items().is_empty() {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Consolidation requires every private adjudicator output",
+                    ));
+                }
+                findings::consolidate_result_with_manifest_and_context(
+                    &absolute(reviewer_directory)?,
+                    &absolute(candidates_path)?,
+                    &absolute(plan_path)?,
+                    &absolute(output_path)?,
+                    manifest_path.as_deref(),
+                    context_path.as_deref(),
+                    clock,
+                )?
+            } else {
+                let drafts = draft_path
+                    .iter()
+                    .map(absolute)
+                    .collect::<Result<Vec<_>, _>>()?;
+                findings::consolidate_result_from_adjudicator_drafts(
+                    &absolute(reviewer_directory)?,
+                    &absolute(candidates_path)?,
+                    &absolute(plan_path)?,
+                    &drafts,
+                    &absolute(output_path)?,
+                    manifest_path.as_deref(),
+                    context_path.as_deref(),
+                    clock,
+                )?
+            };
             Ok(serde_json::to_string(&json!({
                 "outputPath": result.output_path, "findingCount": result.finding_count,
                 "mergedCount": result.merged_count, "carriedOverCount": result.carried_over_count,
                 "candidateClusterCount": result.candidate_cluster_count,
-                "keptSeparateCount": result.kept_separate_count
             }))?)
         }
         FindingCommand::IngestAdjudicatorDrafts {
             candidates_path,
             plan_path,
-            pending_reconciliation_path,
             draft_path,
-            allow_reconciled,
         } => {
             let drafts = draft_path
                 .iter()
@@ -3987,9 +4011,7 @@ fn run_finding(command: FindingCommand, clock: &dyn Clock) -> Result<String, App
             let result = findings::ingest_adjudicator_drafts(
                 &absolute(candidates_path)?,
                 &absolute(plan_path)?,
-                &absolute(pending_reconciliation_path)?,
                 &drafts,
-                allow_reconciled,
                 clock,
             )?;
             Ok(serde_json::to_string(&result)?)

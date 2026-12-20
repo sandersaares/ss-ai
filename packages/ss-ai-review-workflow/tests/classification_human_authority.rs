@@ -171,7 +171,7 @@ fn late_classification_attempt_preserves_intervening_human_verdict() {
         let assignment: Value =
             serde_json::from_slice(&fs::read(assignment_path).expect("assignment bytes"))
                 .expect("assignment JSON");
-        assert_eq!(assignment["schemaVersion"], 5);
+        assert_eq!(assignment["schemaVersion"], 6);
         assert!(assignment["outputPath"].as_str().is_some());
     }
     let shard = shards.first().expect("first classification shard");
