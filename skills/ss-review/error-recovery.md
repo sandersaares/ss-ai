@@ -142,3 +142,10 @@ Phase 5 validates every shard and all human-decision conflicts under the
 exclusive decision-journal transaction before it writes any classification
 record. A conflicting human verdict always wins. A partially invalid pass writes
 neither decisions nor `pass-commit.json`.
+
+For structured LLM outputs outside the Phase 2/5 attempt directories — Phase 1
+`focus-area-groups.json`, Phase 3 adjudicator drafts, and Phase 7 revalidation
+decision plans — native validation fails closed without committing partial
+state. Repair the invalid artifact or re-dispatch a fresh attempt (re-running
+`publish-focus-areas`, `prepare-adjudicator-assignments` + `consolidate-findings`,
+or `record-auto-approval-decision.md`) rather than aborting the review.

@@ -115,8 +115,14 @@ derives both values from the active assessment and immutable assignment.
 For a `significant` verdict, include a `violations` item and exact native
 evidence reference. For `insignificant` and `uncertain`, use an empty violations
 array. If native code returns `alreadyComplete` with
-`outcome: "shortCircuited"`, retain that result as successful completion; a
+`outcome: "shortCircuited"`, retain that result as successful completion; an
 earlier queue position already established significance.
+
+If `record-focus-area-batch` rejects a malformed or invalid draft, native code
+preserves the draft untouched and records an attempt-failure marker so the
+coordinator can call `advance-focus-areas` to allocate a fresh immutable retry
+attempt. Do not overwrite a rejected draft or fabricate an `uncertain` verdict
+to work around validation failure.
 
 Return the PR ID, snapshot digest, batch ID, attempt ID, native status,
 disposition, and concise rationale. Do not return source text. The summary must

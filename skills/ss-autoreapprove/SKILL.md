@@ -337,8 +337,12 @@ Wait for the worker and verify its completion and digest using native `results`.
 Do not finish the run or report a final result while an assigned worker is
 still active. Consume its completion and perform stage 4 before ending the run.
 A delivered tool result is not command success. A stopped or interrupted
-worker leaves unfinished work, not permission. If the worker exits prematurely,
-confirm it has ended before a replacement starts; use the same assignment,
+worker leaves unfinished work, not permission. If a batch worker exits
+prematurely or `record-focus-area-batch` rejects a malformed or invalid draft,
+confirm the old worker has ended and call `advance-focus-areas`; native code
+preserves any rejected draft and allocates a fresh immutable attempt revision
+(or re-emits the existing assignment if no draft was written). For a primary
+worker replacement, use the same assignment,
 model, snapshot, and run path. Do not pass semantic conclusions or conduct the
 assessment in the orchestrator. Do not create a new run, refresh, or notify to
 recover unfinished work. A completed significant or uncertain assessment follows

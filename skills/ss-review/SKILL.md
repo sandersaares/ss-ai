@@ -498,7 +498,10 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
       writes only `focus-area-groups.json`.
    5. Run `publish-focus-areas`. This single native command validates grouping,
       resolves inherited alternatives, renders verbatim source text, and commits
-      the active publication.
+      the active publication. If `publish-focus-areas` rejects
+      `focus-area-groups.json` (malformed JSON, unknown fields, or invalid IDs),
+      the active generation remains open: repair or re-dispatch the `focusAreas`
+      worker with the validation diagnostic and rerun `publish-focus-areas`.
    6. Save a complete publication to the cache. A degraded publication remains
       usable for `ss-review` but is never promoted as a complete cache entry.
    Do not wait for focus-area preparation before continuing with the
@@ -667,7 +670,11 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
 
    Pass every private adjudicator output with repeatable `--draft-path`
    arguments. Consolidation rejects missing, corrupt, or overlapping component
-   outputs without writing `findings.json`. Every finding that no merge names is
+   outputs without writing `findings.json`. If ingestion or consolidation
+   rejects a malformed or invalid draft, re-prepare and re-dispatch a fresh
+   attempt for the affected cluster(s) with `prepare-adjudicator-assignments`
+   (or resolve overlapping source IDs) and rerun consolidation. Every finding
+   that no merge names is
    carried over unchanged. The command emits a single JSON object on standard
    output with the output path and consolidation counts. On other errors, apply
    `error-recovery.md` before continuing.
@@ -973,7 +980,7 @@ Pass the file path, skill root, and executable to the worker together with
 the verified `SOURCE_ROOT`, `PINNED_COMMIT`, and `SOURCE_GENERATION`; never pass
 an inline finding-ID list.
 
-Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, with the reason approval must be renewed. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
+Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, with the reason approval must be renewed. If `record-auto-approval-decision.md` rejects a malformed or invalid decisions plan, nothing is appended: repair the plan and rerun the command. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
 
 The merge approval follows the same audit boundary, not commit movement alone. After recording revalidation decisions, execute `pwsh-calls/get-next-auto-approval-finding.md` to refresh `auditFindingIds`. If that list is nonempty, return to phase 6 and require a fresh merge decision alongside the new audit, even if only discussion changed. Before that return, advance the checked capture to the fully revalidated refresh so the new presentation and merge decision bind to it. Do not carry an earlier merge approval in that case; tell the user it did not carry.
 
