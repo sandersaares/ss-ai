@@ -1360,6 +1360,21 @@ pub(crate) fn collect_pending_writeups_for_manifest(
     Ok((manifest, parse_json(&bytes)?))
 }
 
+/// Selects the immutable writeup owned by one explicit reviewer assignment.
+pub(crate) fn select_writeup_assignment<'a>(
+    writeup_manifest: &'a Value,
+    reviewer_id: &str,
+    writeup_id: &str,
+) -> Result<&'a Value, AppError> {
+    array(writeup_manifest.get("items"), "items")?
+        .iter()
+        .find(|item| {
+            item.get("reviewerId").and_then(Value::as_str) == Some(reviewer_id)
+                && item.get("writeupId").and_then(Value::as_str) == Some(writeup_id)
+        })
+        .ok_or_else(|| invalid("Explicit writeup assignment is absent from the immutable manifest"))
+}
+
 /// Rejects retired coordinator item claims.
 pub fn next(_queue: &Path, _clock: &dyn Clock) -> Result<Value, AppError> {
     Err(invalid(

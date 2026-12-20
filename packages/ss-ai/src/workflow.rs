@@ -729,8 +729,6 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         session_state: PathBuf,
         #[arg(long)]
-        output_directory: PathBuf,
-        #[arg(long)]
         skill_root: PathBuf,
         #[arg(long, required = true)]
         item: Vec<String>,
@@ -3182,7 +3180,6 @@ fn run_worker_preparation(
         WorkerPreparationCommand::PrepareWriteupAssignments {
             manifest_path,
             session_state,
-            output_directory,
             skill_root,
             item,
             context_path,
@@ -3208,14 +3205,13 @@ fn run_worker_preparation(
                     Ok((reviewer_id.to_owned(), writeup_id.to_owned()))
                 })
                 .collect::<Result<Vec<_>, AppError>>()?;
-            let output_directory = absolute(output_directory)?;
             let skill_root = absolute(skill_root)?;
             require_directory_arg("--skill-root", &skill_root)?;
+            let manifest_path = absolute(manifest_path)?;
             let result = worker_input::prepare_writeup_assignments(
                 &worker_input::PrepareWriteupAssignmentsOptions {
-                    manifest_path: &absolute(manifest_path)?,
+                    manifest_path: &manifest_path,
                     session_state: &absolute(session_state)?,
-                    output_directory: &output_directory,
                     skill_root: &skill_root,
                     executable: &absolute(std::env::current_exe()?)?,
                     items: &items,
@@ -3232,9 +3228,9 @@ fn run_worker_preparation(
             )?;
             emit_bounded_json(
                 &result,
-                &output_directory,
+                manifest_path.parent().unwrap_or_else(|| Path::new(".")),
                 "prepare-writeup-assignments",
-                DEFAULT_OUTPUT_BUDGET_BYTES,
+                max_bytes,
             )
         }
 

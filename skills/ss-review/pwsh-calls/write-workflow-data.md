@@ -4,13 +4,12 @@ for the selected plan contract.
 For a complete multi-item draft, prefer one validate-before-publish call:
 
 ```text
-ss-ai workflow plan-write --kind "{{KIND}}" --path "{{PLAN_PATH}}" --draft-path "{{DRAFT_PATH}}" --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}" --allow-partial-subset
+ss-ai workflow plan-write --kind "{{KIND}}" --path "{{PLAN_PATH}}" --draft-path "{{DRAFT_PATH}}" --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}"
 ```
 
 Use the two shard arguments only when writing a Phase 5 staged decisions plan.
-Omit `--allow-partial-subset` unless the stopped assigned worker intentionally
-published a nonempty valid subset. For non-shard plans, omit all three shard
-arguments. The draft must contain the complete selected plan envelope. A Phase 5
+For non-shard plans, omit the two shard arguments. The draft must contain the
+complete selected plan envelope. A Phase 5
 worker's shard decision draft contains `decisions`; every item has a trimmed,
 non-empty `reason` and omits `recordedUtc`.
 

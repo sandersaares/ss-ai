@@ -2171,6 +2171,44 @@ fn evidence_bundle_cursor_advances_long_document() {
 }
 
 #[test]
+fn evidence_bundle_finishes_partial_document_before_advancing_to_patch() {
+    let policy = "p".repeat(13_000);
+    let discussion = "required discussion evidence";
+    let mut assessment = fixture(discussion, 1);
+    let token = assessment.read_token().unwrap();
+
+    let first =
+        assessment
+            .read_next_page(&token, &[], None, 0, &policy, discussion)
+            .unwrap();
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["items"][0]["reference"], "policy");
+    assert_eq!(first["items"][0]["complete"], false);
+    assert_eq!(first["nextReference"], "policy");
+    let first_offset = first["nextOffset"].as_u64().unwrap();
+
+    let second = assessment
+        .read_next_page(
+            &token,
+            &[],
+            Some("policy"),
+            usize::try_from(first_offset).unwrap(),
+            &policy,
+            discussion,
+        )
+        .unwrap();
+    assert_eq!(second["items"][0]["reference"], "policy");
+    assert_eq!(second["items"][0]["offset"], first_offset);
+    assert_eq!(second["items"][0]["complete"], true);
+    assert!(
+        second["items"][1]["reference"]
+            .as_str()
+            .unwrap()
+            .ends_with(":patch")
+    );
+}
+
+#[test]
 fn cumulative_binds_persisted_semantics_without_requiring_replay() {
     let mut assessment = fixture("discussion", 1);
     let id = assessment.inventory.changes[0].id.clone();

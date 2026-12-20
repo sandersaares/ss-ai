@@ -410,6 +410,15 @@ impl Assessment {
                 }
                 break;
             }
+            // A partial document owns the continuation cursor. Continuing to a later
+            // document would let a short peer fit before the unread suffix is delivered.
+            if items
+                .last()
+                .and_then(|item| item.get("nextOffset"))
+                .is_some_and(|offset| !offset.is_null())
+            {
+                break;
+            }
         }
         if items.is_empty() {
             return Err(error::IncompleteEvidenceReads::classified());

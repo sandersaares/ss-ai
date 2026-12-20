@@ -92,8 +92,6 @@ ss-ai workflow plan-write --kind decisions --path "{{OUTPUT_PATH}}" --draft-path
 
 Require `status: "Written"` and the assigned item count. A validation failure
 does not touch the staging path; repair the draft and retry in this context.
-Use `--allow-partial-subset` only when the coordinator explicitly converted a
-confirmed stopped assignment to partial recovery.
 
 # Step 5: stop
 

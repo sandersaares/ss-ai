@@ -771,7 +771,9 @@ policy. The assignment result also contains one verified `source` object.
 `adjudicate` accepts `--candidates-path`, `--cluster-index`, and
 `--reviewer-directory`. `--scope-path` is optional when a manifest supplies
 the canonical scope. `prepare-writeup-assignments` consumes required,
-repeatable `--item <reviewerId:writeupId>` values. `prepare-adjudicator-assignments`
+repeatable `--item <reviewerId:writeupId>` values and reserves each explicit
+retry in that writeup item's manifest-owned output directory.
+`prepare-adjudicator-assignments`
 accepts repeatable `--cluster-index` values and prepares every cluster when
 none are supplied. Connected overlapping clusters become one bounded
 assignment; oversized components fall back to bounded per-cluster assignments

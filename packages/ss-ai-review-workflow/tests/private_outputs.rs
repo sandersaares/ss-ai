@@ -13,6 +13,9 @@ use ss_ai_review_workflow::private_outputs;
 use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, SourceCheckoutKind, prepare_source,
 };
+use ss_ai_review_workflow::worker_input::{
+    PrepareWriteupAssignmentsOptions, prepare_writeup_assignments,
+};
 use ss_ai_review_workflow::{review_filter, review_work};
 use ss_ai_runtime::{Clock, NativeProcess};
 use tempfile::TempDir;
@@ -306,9 +309,9 @@ fn detection_recovers_writeup_manifest_from_authoritative_aggregate() {
     assert_eq!(second, detection);
 }
 
-/// Phase 2C validates the finding and publishes the reviewer artifact for Phase 3.
+/// Explicit Phase 2C retries stay discoverable by status and aggregation.
 #[test]
-fn writeup_aggregation_materializes_validated_reviewer_artifact() {
+fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
     let temporary = TempDir::new().expect("temporary directory");
     let session = temporary.path();
     let review = session.join("review-work");
@@ -354,6 +357,17 @@ fn writeup_aggregation_materializes_validated_reviewer_artifact() {
     std::fs::write(&filter_path, &filter_bytes).expect("filter");
     let manifest_path = review.join("manifest.json");
     let writeup_manifest_path = review.join("writeup-manifest.json");
+    let writeup_input_path = review.join("writeup-inputs/reviewer-1-W001.json");
+    std::fs::create_dir_all(
+        writeup_input_path
+            .parent()
+            .expect("writeup input parent"),
+    )
+    .expect("writeup inputs");
+    std::fs::write(&writeup_input_path, br#"{"schemaVersion":1}"#)
+        .expect("writeup input");
+    let scope_path = session.join("scope.md");
+    std::fs::write(&scope_path, "# Review scope").expect("scope");
     std::fs::write(
         &writeup_manifest_path,
         serde_json::to_vec(&json!({
@@ -364,7 +378,7 @@ fn writeup_aggregation_materializes_validated_reviewer_artifact() {
                 "reviewerId":"reviewer-1",
                 "focusArea":"focus.md",
                 "artifactPath":artifact_path,
-                "inputPath":review.join("writeup-inputs/reviewer-1-W001.json"),
+                "inputPath":writeup_input_path,
                 "outputDirectory":writeup_outputs
             }]
         }))
@@ -379,7 +393,7 @@ fn writeup_aggregation_materializes_validated_reviewer_artifact() {
         "sourceGeneration":source_record.generation,
         "upstreamArtifactDigest":ss_ai_review_context::bytes_hash(&filter_bytes),
         "filterDecisionsPath":filter_path,
-        "scopePath":session.join("scope.md"),
+        "scopePath":scope_path,
         "reviewDetectionPath":review.join("review-detection.json"),
         "writeupManifestPath":writeup_manifest_path,
         "findingsIndexPath":review.join("findings-index.json"),
@@ -387,6 +401,8 @@ fn writeup_aggregation_materializes_validated_reviewer_artifact() {
         "outputsDirectory":review.join("outputs"),
         "writeupOutputsDirectory":review.join("writeup-outputs"),
         "inventoryPath":inventory,
+        "repositoryInstructions":false,
+        "includePreExisting":false,
         "reviewers":[{
             "reviewerId":"reviewer-1",
             "focusArea":"focus.md",
@@ -413,10 +429,38 @@ fn writeup_aggregation_materializes_validated_reviewer_artifact() {
         .expect("detection bytes"),
     )
     .expect("detection aggregate");
+    let items = vec![("reviewer-1".to_owned(), "reviewer-1-W001".to_owned())];
+    let prepared = prepare_writeup_assignments(
+        &PrepareWriteupAssignmentsOptions {
+            manifest_path: &manifest_path,
+            session_state: session,
+            skill_root: &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../skills/ss-review"),
+            executable: &std::env::current_exe().expect("test executable"),
+            items: &items,
+            context_path: None,
+            max_bytes: 16_384,
+            expected_commit: None,
+            expected_generation: Some(source_record.generation),
+        },
+        &FixedClock,
+    )
+    .expect("explicit writeup assignment");
+    let attempt_path = std::path::PathBuf::from(
+        prepared["items"][0]["attemptPath"]
+            .as_str()
+            .expect("reserved attempt path"),
+    );
+    assert_eq!(
+        attempt_path.parent(),
+        prepared["items"][0]["outputDirectory"]
+            .as_str()
+            .map(std::path::Path::new)
+    );
     private_outputs::publish_attempt(
         &review.join("writeup-outputs"),
         "reviewer-1-W001",
-        3,
+        1,
         &json!({
             "schemaVersion":1,
             "finding":{
@@ -434,6 +478,9 @@ fn writeup_aggregation_materializes_validated_reviewer_artifact() {
     )
     .expect("writeup attempt");
 
+    let status = review_work::writeup_status(&manifest_path, &FixedClock).expect("writeup status");
+    assert_eq!(status["completedItemIds"], json!(["reviewer-1-W001"]));
+    assert_eq!(status["missingItemIds"], json!([]));
     let index =
         review_work::aggregate_writeups(&manifest_path, &FixedClock).expect("writeup aggregate");
     assert_eq!(

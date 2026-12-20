@@ -252,7 +252,7 @@ function Assert-OneFocusReviewEvidence {
     }
     foreach ($item in @($writeupManifest.items)) {
         if (-not (Test-Path -LiteralPath ([string] $item.inputPath)) -or
-            $null -ne $item.assessment) {
+            $null -ne $item.PSObject.Properties['assessment']) {
             throw 'Writeup inputs must be immutable files rather than inline assessment data.'
         }
     }

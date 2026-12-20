@@ -202,8 +202,6 @@ pub struct PrepareWriteupAssignmentsOptions<'a> {
     pub manifest_path: &'a Path,
     /// Session owning the immutable writeup assignments.
     pub session_state: &'a Path,
-    /// Parent for fresh writeup attempt directories.
-    pub output_directory: &'a Path,
     /// Installed skill directory supplying canonical guidance.
     pub skill_root: &'a Path,
     /// Executable embedded in the worker reader command.
@@ -1794,7 +1792,6 @@ fn materialize_writeup_assignment(
         document_from_output("prompt", &prompt_path, &prompt_text)?,
         document("scope", &scope, clock)?,
         document_from_output("workflowData", &workflow_path, &normalize_output(&workflow))?,
-        document("writeupInput", &input_path, clock)?,
     ];
     if context.is_some() {
         documents.push(document(
@@ -2443,17 +2440,15 @@ pub fn prepare_writeup_assignments(
     let manifest_path = absolute(options.manifest_path)?;
     let manifest = review_work::read_manifest(&manifest_path, clock)?;
     validate_manifest_source(source.record(), manifest.as_value())?;
+    let (_, writeup_manifest) =
+        review_work::collect_pending_writeups_for_manifest(&manifest_path, clock)?;
     let mut prepared = Vec::new();
     for (reviewer_id, writeup_id) in options.items {
-        let output =
-            absolute(options.output_directory)?.join(format!("{reviewer_id}-{writeup_id}"));
-        fs::create_dir_all(&output).map_err(|error| {
-            caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot create writeup attempt directory",
-                error,
-            )
-        })?;
+        let item =
+            review_work::select_writeup_assignment(&writeup_manifest, reviewer_id, writeup_id)?;
+        let item_output_directory = absolute(Path::new(field(item, "outputDirectory")?))?;
+        let (ordinal, output) =
+            crate::private_outputs::reserve_attempt(&item_output_directory, "")?;
         let assignment = create_assignment_inner(
             &AssignmentOptions {
                 phase: "writeup",
@@ -2486,7 +2481,16 @@ pub fn prepare_writeup_assignments(
             None,
             Some(source.record()),
         )?;
-        prepared.push(assignment);
+        prepared.push(json!({
+            "itemId": writeup_id,
+            "writeupId": writeup_id,
+            "reviewerId": reviewer_id,
+            "inputPath": item["inputPath"],
+            "outputDirectory": item["outputDirectory"],
+            "attemptPath": item_output_directory.join(format!("attempt-{ordinal}.json")),
+            "assignmentPath": assignment.get("assignmentPath"),
+            "dispatchPrompt": assignment.get("dispatchPrompt")
+        }));
     }
     Ok(json!({"manifestPath": path_text(&manifest_path)?, "items": prepared}))
 }

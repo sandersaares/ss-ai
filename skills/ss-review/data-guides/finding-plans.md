@@ -77,9 +77,9 @@ publishing. For Phase 5, supply the shard manifest and shard identifier. The
 native writer requires exact shard coverage by default, permits only
 `auto-approved` and `needs-audit`, rejects feedback and `recordedUtc`, requires
 a trimmed non-empty `reason`, and rejects a missing, foreign, or blank-reason
-identifier without creating the staging path. `--allow-partial-subset` permits
-only a nonempty subset when the orchestrator explicitly recovers a stopped
-worker. A draft path must differ from the plan path, and an exact retry is
+identifier without creating the staging path. A stopped worker keeps its
+complete immutable assignment; the coordinator retries it in a fresh ordinal
+instead of accepting a partial shard. A draft path must differ from the plan path, and an exact retry is
 idempotent; different existing content is rejected.
 
 Writers wait through temporary sibling-lock contention and publish complete
