@@ -104,23 +104,23 @@ enum ProactorCommand {
         #[arg(long)]
         output_path: PathBuf,
     },
-    /// Materialize and register one pending user decision.
-    PrepareProactorPrompt {
+    /// Register one fresh pending user question.
+    PreparePendingQuestion {
         #[arg(long)]
         handoff_path: PathBuf,
         #[arg(long)]
-        decision_id: String,
-        #[arg(long)]
-        stage: String,
-        #[arg(long)]
         presentation_path: PathBuf,
-        #[arg(long)]
-        output_path: Option<PathBuf>,
     },
-    /// Validate and materialize an external human response.
-    RecordProactorResponse {
+    /// Consume a correlated external human response.
+    ConsumePendingQuestion {
         #[arg(long)]
-        prompt_path: PathBuf,
+        pending_question_path: PathBuf,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        cycle_id: String,
+        #[arg(long)]
+        presentation_sha256: String,
         #[arg(
             long,
             required_unless_present = "answer_file",
@@ -129,8 +129,17 @@ enum ProactorCommand {
         answer: Option<String>,
         #[arg(long, required_unless_present = "answer", conflicts_with = "answer")]
         answer_file: Option<PathBuf>,
+    },
+    /// Retire an interrupted pending question.
+    RetirePendingQuestion {
         #[arg(long)]
-        output_path: Option<PathBuf>,
+        pending_question_path: PathBuf,
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        cycle_id: String,
+        #[arg(long)]
+        presentation_sha256: String,
     },
 }
 
@@ -2147,46 +2156,40 @@ fn run_proactor(command: ProactorCommand, clock: &dyn Clock) -> Result<String, A
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        ProactorCommand::PrepareProactorPrompt {
+        ProactorCommand::PreparePendingQuestion {
             handoff_path,
-            decision_id,
-            stage,
             presentation_path,
-            output_path,
         } => {
             let handoff_path = absolute(handoff_path)?;
             let presentation_path = absolute(presentation_path)?;
-            let output_path = output_path.map(absolute).transpose()?;
-            let result = proactor::prepare_proactor_prompt(
-                &proactor::PrepareProactorPromptOptions {
+            let result = proactor::prepare_pending_question(
+                &proactor::PreparePendingQuestionOptions {
                     handoff_path: &handoff_path,
-                    decision_id: &decision_id,
-                    stage: &stage,
                     presentation_path: &presentation_path,
-                    output_path: output_path.as_deref(),
                 },
                 clock,
             )?;
             emit_bounded_json(
                 &serde_json::to_value(&result)?,
-                Path::new(&result.state_path).parent().ok_or_else(|| {
+                Path::new(&result.pending_question_path).parent().ok_or_else(|| {
                     fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Proactor state path requires a parent",
+                        "Pending question path requires a parent",
                     )
                 })?,
-                "prepare-proactor-prompt",
+                "prepare-pending-question",
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }
-        ProactorCommand::RecordProactorResponse {
-            prompt_path,
+        ProactorCommand::ConsumePendingQuestion {
+            pending_question_path,
+            request_id,
+            cycle_id,
+            presentation_sha256,
             answer,
             answer_file,
-            output_path,
         } => {
-            let prompt_path = absolute(prompt_path)?;
-            let output_path = output_path.map(absolute).transpose()?;
+            let pending_question_path = absolute(pending_question_path)?;
             let answer = match (answer, answer_file) {
                 (Some(answer), None) => answer,
                 (None, Some(path)) => {
@@ -2211,23 +2214,53 @@ fn run_proactor(command: ProactorCommand, clock: &dyn Clock) -> Result<String, A
                     ));
                 }
             };
-            let result = proactor::record_proactor_response(
-                &proactor::RecordProactorResponseOptions {
-                    prompt_path: &prompt_path,
+            let result = proactor::consume_pending_question(
+                &proactor::ConsumePendingQuestionOptions {
+                    pending_question_path: &pending_question_path,
+                    request_id: &request_id,
+                    cycle_id: &cycle_id,
+                    presentation_sha256: &presentation_sha256,
                     answer: &answer,
-                    output_path: output_path.as_deref(),
                 },
                 clock,
             )?;
             emit_bounded_json(
                 &serde_json::to_value(&result)?,
-                Path::new(&result.state_path).parent().ok_or_else(|| {
+                pending_question_path.parent().ok_or_else(|| {
                     fail(
                         ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Proactor state path requires a parent",
+                        "Pending question path requires a parent",
                     )
                 })?,
-                "record-proactor-response",
+                "consume-pending-question",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
+        }
+        ProactorCommand::RetirePendingQuestion {
+            pending_question_path,
+            request_id,
+            cycle_id,
+            presentation_sha256,
+        } => {
+            let pending_question_path = absolute(pending_question_path)?;
+            proactor::retire_pending_question(
+                &proactor::RetirePendingQuestionOptions {
+                    pending_question_path: &pending_question_path,
+                    request_id: &request_id,
+                    cycle_id: &cycle_id,
+                    presentation_sha256: &presentation_sha256,
+                },
+                clock,
+            )?;
+            emit_bounded_json(
+                &serde_json::json!({"status": "retired"}),
+                pending_question_path.parent().ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::InvalidInput,
+                        "Pending question path requires a parent",
+                    )
+                })?,
+                "retire-pending-question",
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
         }

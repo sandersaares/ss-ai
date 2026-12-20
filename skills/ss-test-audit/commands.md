@@ -42,13 +42,14 @@ ss-ai test-audit prepare-assignment `
 | `SKILL_ROOT` | Absolute installed `ss-test-audit` skill root. |
 | `WORKER_AUTHORITY` | `evidenceOnly` or `semanticClassification`; camel-case and kebab-case spellings are accepted. |
 | `SUBMISSION_OUTPUT_PATH` | Required for `semanticClassification`; reject and omit for `evidenceOnly`. |
-| `AUDIT_ASSIGNMENT_PATH` | Destination for the immutable v1 assignment. |
+| `AUDIT_ASSIGNMENT_PATH` | Destination for the immutable v2 assignment. |
 
-Stop if the command fails. On success, retain the JSON receipt's
-`assignmentPath`, `assignmentSha256`, `auditId`, `batchFingerprint`, and
-`authority` as the worker's independently trusted bootstrap. The worker parses
-the assignment bytes directly, rejects unsupported versions, verifies those
-bootstrap values, and uses the assignment's `stateDir`, `batchPath`,
+Stop if the command fails. On success, the command emits the same assignment
+record persisted at `AUDIT_ASSIGNMENT_PATH`. Retain `auditId`,
+`batchFingerprint`, and `authority` as independent trusted bootstrap values and
+pass them separately from the assignment path. The worker parses
+the assignment bytes directly, rejects unsupported versions, requires those
+identity values to match, and uses the assignment's `stateDir`, `batchPath`,
 `displayPath`, `contractProfilePath`, `submissionOutputPath`, `skillRoot`, and
 `executable`.
 
@@ -566,14 +567,12 @@ changes.
 
 ```powershell
 ss-ai test-audit report `
-  --state-directory '{{STATE_DIRECTORY}}' `
-  --semantic-review-path '{{SEMANTIC_REVIEW_PATH}}'
+  --state-directory '{{STATE_DIRECTORY}}'
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `STATE_DIRECTORY` | Exact initialized audit state directory. |
-| `SEMANTIC_REVIEW_PATH` | Optional strict [semantic-review.schema.json](schemas/semantic-review.schema.json), written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), covering every assertion in the native `counterexampleReviewSample`. Native code derives the audit identity, snapshot digest, judgment journal digest, and retained disposition. Omit on the initial structural report. |
 
 The successful report receipt provides `summaryJsonPath`, `summaryPath`,
 `detailsJsonPath`, `detailsPath`, and `viewerPath`; do not assume a state-root
@@ -585,18 +584,11 @@ read `details.json` when the flag is true.
 `details.json` is the canonical machine-readable row detail, while `summary.json`
 is the aggregate report.
 
-The first receipt can be structurally complete while returning
-`nextAction: "reviewCounterexamples"` and `finalResponseAllowed: false`.
-Read `counterexampleReviewSample` from `details.json`, inspect each predicate
-against a concrete contract-conforming alternative, and use whichever native
-file-writing tool is available (`create` or `apply_patch`, using `*** Add File`
-for a new file) to write one review row per assertion. Rerun this report command with
-`--semantic-review-path`.
-The accepted review is retained with the state and embedded in later reports;
-plain report calls and comparisons reject a changed or missing review.
-Do not use a review file for `pathPredictedJudgment` or `templatedJudgment`;
-run fresh `initialize` in a new empty state directory so semantic evidence is
-selected again.
+The receipt completes when coverage and blocking semantic checks succeed.
+`counterexampleReviewSample` remains visible in `details.json` as a
+non-blocking diagnostic. `pathPredictedJudgment` and `templatedJudgment`
+still block completion; run fresh `initialize` in a new empty state directory
+so semantic evidence is selected again.
 
 The paired JSON artifacts conform to [summary.schema.json](schemas/summary.schema.json)
 and [details.schema.json](schemas/details.schema.json). Their schema version is

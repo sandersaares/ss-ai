@@ -291,8 +291,8 @@ The primary worker receives native-sized evidence batches, records concise
 grouped conclusions using snapshot-bound short references, and submits one core
 `synthesize` without a public-API classification. A significant core outcome
 completes immediately. The assessment includes `selfRequestCount` and
-`selfRequestsDigest`; when the count is nonzero, native complete delivery of
-either core discussion or the self-request extraction gates every refusal.
+`selfRequestsDigest`; native evidence preparation includes the complete
+discussion or request extraction before a refusal can complete.
 Workers record auditable exemptions only for exact eligible request IDs and
 canonical changes.
 
@@ -301,33 +301,28 @@ When `synthesize` returns `status: "awaitingFocusAreaChecks"`, atomically call
 deterministic queue into batches of at most four focus areas, with a `48 KiB`
 combined-document cap, and returns every ready assignment, digest, and absolute
 artifact path in one response. Each assignment binds the same request count and
-digest. A focus-area worker must bind every
-`read-self-authored-requests` receipt to the assignment's snapshot, batch,
-attempt, and assignment digest before submitting `significant`, `uncertain`, or
-any exemption-bearing verdict. Clean `insignificant` batches skip this
-requirement when they rely on no exemption. Dispatch one fresh
+digest and owns a private verdict file. Workers read the complete request
+extraction before submitting `significant`, `uncertain`, or exemption-bearing
+verdicts. Dispatch one fresh
 `ss-autoreapprove-focus-area-worker` for each returned assignment using the
 custom agent profile `ss-autoreapprove-worker` with `model: "gpt-6.2-sol"`,
 `reasoning_effort: "medium"`, and `context_tier: "default"`.
 
 Give each worker only the installed skill root, resolved absolute `ss-ai`
-executable, run path, PR ID, and immutable assignment path returned by
-`advance-focus-areas`; reference [the batch assignment guide](focus-area-assessment.md)
-by absolute path. Do not copy focus-area IDs, digests, instruction text, PR
-diffs, or unbounded change lists into the prompt.
+executable, run path, PR ID, immutable assignment path, and its exact
+`draftVerdictPath` returned by `advance-focus-areas`; the same draft path is
+also bound inside the assignment payload. Reference [the batch assignment
+guide](focus-area-assessment.md) by absolute path. Do not copy focus-area IDs,
+digests, instruction text, PR diffs, or unbounded change lists into the prompt.
 
 Call `advance-focus-areas` again when workers complete or after a dispatch
-interruption. Unacknowledged `Dispatching` attempts are re-emitted idempotently.
-After an uncertain worker exit, call `reconcile-focus-area-batch` with the
-returned snapshot digest, batch ID, attempt ID, and assignment digest; `failed`
-or `abandoned` frees the slot for a fresh monotonic attempt. Never overwrite an
-assignment artifact.
+interruption. Immutable assignments are re-emitted idempotently, and workers
+publish only to their per-attempt private verdict path. Never overwrite an
+assignment or another attempt's verdict.
 
 Native code accepts completed batches only in queue order. As soon as an
 accepted prefix reaches a `significant` focus-area verdict, it completes the PR
-assessment immediately and marks later pending or in-flight work
-`ShortCircuited`. Stop dispatching and accept `alreadyComplete` /
-`shortCircuited` responses from later workers. A completed `uncertain` verdict
+assessment immediately and stops consuming later private outputs. A completed `uncertain` verdict
 does not stop the sequence because a later significant verdict still takes
 precedence.
 

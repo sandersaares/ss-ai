@@ -130,7 +130,7 @@ manifest metadata only on the initial page, and accounts for that envelope when
 selecting the largest UTF-16-safe slice.
 Source-dependent preparation retains the verified shared source lock while it
 validates each manifest and publishes immutable phase inputs. Native code never
-reads a shared runtime dispatch ledger. Workers write exclusive attempt files
+reads shared runtime state. Workers write exclusive attempt files
 inside their manifest-owned output directory.
 
 The reusable `private_outputs` module parses attempt files in deterministic
@@ -139,6 +139,12 @@ publication plus coordinator-owned write-once aggregation. A phase status call
 returns bounded completed, missing, and invalid item identifiers. An aggregate
 publication reads an existing output as authority and writes no competing bytes.
 Interrupted aggregation resumes from the same valid attempts.
+
+Autoreapproval focus-area workers follow the same boundary. The run stores
+only immutable batch inputs; each attempt owns one write-once assignment and
+private verdict path. The coordinator reads the accepted queue prefix and
+short-circuits on the first significant verdict. No attempt-state ledger is
+part of the shared run journal.
 
 Phase 5 verifies the source, active pass, and all immutable digests again while
 it holds the `audit-decisions.json` transaction. It appends only non-conflicting
@@ -391,33 +397,32 @@ bounded batches. `advance-focus-areas` can reserve up to sixteen live attempts.
 Each assignment has a monotonic write-once revision under
 `fa-batches/<snapshot>/`, and the journal owns authority for the current
 attempt. The assignment carries the run path and PR ID. `read-focus-area-batch`,
-`record-focus-area-batch`, and `reconcile-focus-area-batch` bind the snapshot,
-assignment digest, batch ID, and attempt ID; stale ownership is rejected.
-Queue-order acceptance completes immediately on a `significant` strong-violation
-verdict and short-circuits later live or pending work; otherwise the native
-state machine folds all batch verdicts when the final item finishes
+`record-focus-area-batch` binds the snapshot, assignment digest, batch ID,
+attempt ID, and private verdict path; stale ownership is rejected. Queue-order
+acceptance completes immediately on a `significant` strong-violation verdict
+and stops consuming later worker files; otherwise the coordinator folds all
+batch verdicts when the final item finishes
 (see [automatic reapproval](reapproval.md#evidence-and-publication)).
 Unresolved concerns prevent renewal even with a favorable label. Atomic batch requests
 stage all reads or judgments against a state token before committing, reducing
 round trips without allowing partial results. Earlier run schemas require a
 fresh run and assessment; existing files are left untouched.
 Source-context batches register known ranges in one transaction, without
-recording unread text as delivered. Batch read responses put their common
+recording semantic progress. Batch read responses put their common
 snapshot and read token in the shared envelope rather than repeating them for
 each evidence page. They omit repeated progress and unit IDs already carried by
 page references; progress remains available from assessment metadata.
-The semantic state token excludes read receipts so independent deliveries do
-not invalidate a pending judgment batch. Judgment submission checks the current
-receipts under the same transaction that records the judgments.
+The semantic state token binds judgments and required evidence identities.
+Evidence views do not change the semantic transaction.
 
 The shared dependency reader validates citations and bindings at recording and
 reload boundaries. Replacements invalidate transitive dependent records. The
-cumulative judgment binds final judgments, discussion, and any recorded obligations;
-read receipts establish delivery only. The review run persists time, work, and
+cumulative judgment binds final judgments, discussion, and any recorded obligations.
+The review run persists time, work, and
 worker reservations before work so recovery cannot renew those budgets.
 
-Automatic reapproval protocol `DirectV2` persists assessment state under
-`ss-ai-assessment/state/v4` and read bindings under `ss-ai-assessment/read/v2`.
+Automatic reapproval protocol `DirectV3` persists assessment state under
+`ss-ai-assessment/state/v5`; evidence preparation is complete and content bound.
 During preparation, `discussion.rs` projects provider responses into closed
 GitHub and Azure DevOps structs, then writes one immutable
 `self-requests/<snapshot>.json` document before committing the assessment
@@ -433,13 +438,11 @@ the before tip; unavailable ancestry leaves the commit chronology
 unproven. Azure DevOps uses the earliest provider iteration whose source commit
 contains the fixing commit by Git ancestry.
 
-`read-self-authored-requests` is a journal mutation, not a read-only query.
-Core delivery advances the assessment's exact `self-requests` receipt. A focus
-attempt journals a union of character ranges bound to the snapshot digest,
-assignment digest, batch ID, and attempt ID, while the assignment binds the
-request digest. `Significant` and `Uncertain` focus verdicts, exemption-bearing
-`Insignificant` verdicts, and core refusals fail when the required complete
-receipt is absent. Every accepted
+Native preparation materializes the complete self-request document before a
+refusal can complete. Focus attempts receive the bound extraction through the
+immutable assignment and request reader. `Significant` and `Uncertain` focus
+verdicts, exemption-bearing `Insignificant` verdicts, and core refusals fail
+closed when that evidence bundle is incomplete. Every accepted
 exception validates the provider ID, authenticated account, canonical change,
 and eligible chronology against the immutable extraction. The request digest,
 policy digest, and all persisted exemptions participate in the final decision

@@ -158,10 +158,6 @@ fn prepare_assignment_semantic_classification_writes_bound_envelope() {
         assignment.authority,
         AuditAssignmentAuthority::SemanticClassification
     );
-    assert_eq!(
-        result.assignment_sha256,
-        format!("{:x}", Sha256::digest(bytes))
-    );
 }
 
 #[test]
@@ -291,7 +287,7 @@ fn prepare_assignment_replays_exact_bytes_and_rejects_conflicting_replacement() 
 
     let replay = prepare_assignment(&options, &FixedClock).unwrap();
 
-    assert_eq!(replay.assignment_sha256, first.assignment_sha256);
+    assert_eq!(replay, first);
     assert_eq!(fs::read(&output).unwrap(), persisted);
     fs::write(&output, b"{\"conflict\":true}\n").unwrap();
     let conflicting = fs::read(&output).unwrap();
@@ -315,7 +311,7 @@ fn audit_assignment_rejects_another_schema_version() {
     )
     .unwrap();
     let mut value: Value = from_slice(&fs::read(output).unwrap()).unwrap();
-    value["schemaVersion"] = json!(2);
+    value["schemaVersion"] = json!(3);
     serde_json::from_value::<AuditAssignment>(value).unwrap_err();
 }
 

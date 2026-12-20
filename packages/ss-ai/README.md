@@ -374,16 +374,11 @@ and build provenance; native code never executes audited code. Checked-in help
 declarations must state execution limitations. Help can prove the displayed
 surface, not runtime parser acceptance.
 
-A profile-backed report can return `reviewCounterexamples` after structural
-coverage. The reviewer supplies a semantic review for the bounded
-`counterexampleReviewSample`, then reruns `report` with
-`--semantic-review-path`. The review includes the report receipt's
-`judgmentJournalSha256`; native code retains and embeds the accepted record.
-Plain later reports and completed-audit comparisons reuse only that exact
-review. Path-predicted and templated judgments instead return
+`counterexampleReviewSample` is a non-blocking report diagnostic. Path-predicted
+and templated judgments return
 `reinitialize` and require fresh semantic evidence selection.
 
-Use `test-audit render-viewer` to rewrap a compatible schema-10 report's
+Use `test-audit render-viewer` to rewrap a compatible schema-11 report's
 existing embedded data in the current offline viewer without rereading the
 checkout or changing the audit records.
 All rates are descriptive; the command does not score test quality. Rust is
@@ -527,16 +522,12 @@ absolute and bound values.
 
 `workflow prepare-proactor-handoff` derives identity from a confirmed selection
 journal instead of accepting independently supplied repository, target, tenant,
-or session values. `workflow prepare-proactor-prompt` registers one pending decision in
-`proactor-decisions/state.json`; `workflow record-proactor-response`
-validates and consumes the exact pending prompt and presentation. State schema
-version 2 retains every consumed prompt identifier and rejects older prompts
-after later decisions have consumed them. A retained sibling lock serializes
-each state transition. Commands return schema-version-1 schedule, handoff, and
-response envelopes plus a schema-version-2 prompt envelope and digests for
-direct typed consumption. The prompt's immutable Markdown presentation carries
-the complete user-facing request; the response preserves a nonblank UTF-8
-answer verbatim. Consumers parse these deterministic envelopes directly.
+or session values. `workflow prepare-pending-question` writes one
+`pending-question.json` with a fresh request ID, cycle ID, and presentation
+digest. `consume-pending-question` validates and consumes that record exactly
+once. `retire-pending-question` invalidates only the same retained request.
+A retained sibling lock serializes each state transition, and consumers parse
+the deterministic records directly.
 
 ## Final pull request review
 
@@ -1024,7 +1015,7 @@ indeterminate decisions; obtain fresh evidence in a new run.
 The installed `ss-autoreapprove` command recipes cover the shared
 `workflow snapshot-instructions` preparation commands, `prepare`, `start-worker`,
 `focus-areas`, `advance-focus-areas`, `read-focus-area-batch`,
-`record-focus-area-batch`, `reconcile-focus-area-batch`, `assessment`,
+`record-focus-area-batch`, `assessment`,
 `read-next`, `read`, `read-batch`, `read-change-evidence`,
 `read-source-range`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
 `read-units`, `checkpoint`, `conclude`, `synthesize`, `record-focus-area`,
@@ -1194,7 +1185,8 @@ and optional `--previous-digest`. It requires complete reads of the check,
 its originating record, exact supporting evidence, and requested context.
 Read `judgment:CHANGE_ID`, `discussion-note`, `check:ID`, and
 `resolution:ID` through the same bounded reader.
-A semantic record shown in metadata is not its dedicated read receipt.
+Metadata identifies persisted semantic records; the native evidence bundle
+remains the authority for source availability.
 
 `checkpoint` accepts planned handoff only after newly completed immutable work.
 It returns scalar progress. Replay and replacement do not increase

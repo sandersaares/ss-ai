@@ -24,7 +24,7 @@ pub(crate) const CLASSIFICATION_SCHEMA_VERSION: u32 = 4;
 /// version because it both adds caller-subject perspective counts and renames the
 /// applicable-contract metric. These are distinct schema-incompatible changes, so the
 /// intermediate report version was intentionally not published.
-pub(crate) const REPORT_SCHEMA_VERSION: u32 = 10;
+pub(crate) const REPORT_SCHEMA_VERSION: u32 = 11;
 /// Identifies the machine-readable audit comparison format.
 pub(crate) const COMPARISON_SCHEMA_VERSION: u32 = 7;
 
@@ -950,7 +950,6 @@ pub(crate) struct AuditSummary {
     pub(crate) status: String,
     pub(crate) next_action: String,
     pub(crate) final_response_allowed: bool,
-    pub(crate) semantic_review_required: bool,
     pub(crate) audit_id: String,
     pub(crate) snapshot_sha256: String,
     pub(crate) content_sha256: String,
@@ -998,47 +997,4 @@ pub(crate) struct ConsistencyDiagnostic {
     pub(crate) kind: String,
     pub(crate) assertion_ids: Vec<String>,
     pub(crate) detail: String,
-}
-
-/// Attests that selected evidence-free judgments survived counterexample review.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SemanticReview {
-    /// Identifies the review record grammar independently from report state.
-    pub(crate) schema_version: u32,
-    /// Binds the review to one immutable audit identity.
-    pub(crate) audit_id: String,
-    /// Binds the review to the exact indexed inventory snapshot.
-    pub(crate) snapshot_sha256: String,
-    /// Binds the review to the exact accepted semantic classifications.
-    pub(crate) journal_sha256: String,
-    /// Records one concrete counterexample decision for every sampled assertion.
-    pub(crate) reviews: Vec<SemanticReviewEntry>,
-}
-
-/// Supplies counterexample prose before native audit bindings are stamped.
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SemanticReviewInput {
-    pub(crate) reviews: Vec<SemanticReviewEntryInput>,
-}
-
-/// Records one agent-authored counterexample before its disposition is stamped.
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SemanticReviewEntryInput {
-    pub(crate) assertion_id: String,
-    pub(crate) counterexample: String,
-}
-
-/// Records the concrete alternative considered for one selected assertion.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct SemanticReviewEntry {
-    /// Identifies the sampled assertion in the bound audit.
-    pub(crate) assertion_id: String,
-    /// Describes a contract-conforming alternative considered by the reviewer.
-    pub(crate) counterexample: String,
-    /// Records the only accepted result: retaining the original judgment.
-    pub(crate) disposition: String,
 }

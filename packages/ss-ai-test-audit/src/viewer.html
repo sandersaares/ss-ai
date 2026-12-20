@@ -758,6 +758,10 @@
 
     <aside id="detail-pane" class="pane detail-pane" aria-label="Selected audit evidence">
       <h2>Analysis</h2>
+      <section id="consistency-diagnostics" aria-labelledby="consistency-title">
+        <h3 id="consistency-title">Consistency diagnostics</h3>
+        <ul id="consistency-list" class="provenance"></ul>
+      </section>
       <div id="detail" aria-live="polite">
         <p class="empty">Select a test or assertion marker in the source pane.</p>
       </div>
@@ -864,6 +868,7 @@
     bindClarifications();
     renderTree();
     renderClarifications();
+    renderConsistencyDiagnostics();
     applyRoute(false);
 
     function groupBy(items, key) {
@@ -886,6 +891,37 @@
         node.textContent = String(text);
       }
       return node;
+    }
+
+    function renderConsistencyDiagnostics() {
+      const list = document.getElementById("consistency-list");
+      const diagnostics = details.consistencyDiagnostics || [];
+      list.replaceChildren();
+      if (!diagnostics.length) {
+        list.append(element("li", "", "No consistency diagnostics."));
+        return;
+      }
+      for (const diagnostic of diagnostics) {
+        const item = element("li");
+        item.append(
+          element(
+            "strong",
+            "",
+            `${diagnostic.priority} · ${diagnostic.kind}`
+          )
+        );
+        item.append(element("p", "", diagnostic.detail));
+        if (diagnostic.assertionIds?.length) {
+          item.append(
+            element(
+              "p",
+              "provenance",
+              `Assertions: ${diagnostic.assertionIds.join(", ")}`
+            )
+          );
+        }
+        list.append(item);
+      }
     }
 
     // Avoiding unchanged text mutations keeps input events from causing unrelated DOM work.

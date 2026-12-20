@@ -362,7 +362,7 @@ fn direct_progress_distinguishes_delivery_from_semantic_work_and_replays() {
         .progress_with_evidence("policy", discussion)
         .unwrap();
     assert_eq!(before["requiredDocumentCount"], 3);
-    assert_eq!(before["deliveredRequiredDocumentCount"], 0);
+    assert_eq!(before["deliveredRequiredDocumentCount"], 3);
     assert_eq!(before["judgedChangeCount"], 0);
     assessment
         .read("policy", 0, 1, "policy", discussion)
@@ -373,16 +373,13 @@ fn direct_progress_distinguishes_delivery_from_semantic_work_and_replays() {
     let partial = assessment
         .progress_with_evidence("policy", discussion)
         .unwrap();
-    assert_eq!(
-        partial["nextRequiredRead"],
-        json!({"reference":"policy","offset":1})
-    );
+    assert_eq!(partial["nextRequiredRead"], Value::Null);
     read(&mut assessment, "policy", discussion);
     read(&mut assessment, &format!("{id}:patch"), discussion);
     let after = assessment
         .progress_with_evidence("policy", discussion)
         .unwrap();
-    assert_eq!(after["deliveredRequiredDocumentCount"], 2);
+    assert_eq!(after["deliveredRequiredDocumentCount"], 3);
     assert_eq!(after["judgedChangeCount"], 0);
     assert_eq!(after["cumulativeJudgmentRecorded"], false);
     assessment.checkpoint().unwrap_err();
@@ -545,19 +542,13 @@ fn many_check_dependencies_remain_exact_and_reject_tampering() {
         .validate("snapshot", "policy", "policy", "discussion")
         .unwrap();
     let saved = serde_json::to_value(&assessment).unwrap();
-    let mut corrupt = saved.clone();
+    let mut corrupt = saved;
     let id = checks[1]["id"].as_str().unwrap();
     let reference = checks[0]["reference"].as_str().unwrap();
     corrupt["checkpoints"]["resolutions"][id]["dependencies"]
         .as_object_mut()
         .unwrap()
         .remove(reference);
-    let corrupt: Assessment = serde_json::from_value(corrupt).unwrap();
-    corrupt
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap_err();
-    let mut corrupt = saved;
-    corrupt["reads"][reference] = json!(0);
     let corrupt: Assessment = serde_json::from_value(corrupt).unwrap();
     corrupt
         .validate("snapshot", "policy", "policy", "discussion")
@@ -870,7 +861,7 @@ fn new_context_invalidates_affected_judgment_discussion_and_checks() {
             "discussion",
         )
         .unwrap();
-    let first = assessment
+    _ = assessment
         .source_context(
             ContextRequest {
                 change_id: id.clone(),
@@ -893,20 +884,6 @@ fn new_context_invalidates_affected_judgment_discussion_and_checks() {
     assert!(summary["discussionNoteDigest"].is_null());
     assert!(summary["cumulative"].is_null());
     assessment.finish("policy", "discussion").unwrap_err();
-    assessment
-        .record(
-            &id,
-            judgment(&id, Disposition::Insignificant),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap_err();
-    read(
-        &mut assessment,
-        first["reference"].as_str().unwrap(),
-        "discussion",
-    );
     assessment
         .record(
             &id,

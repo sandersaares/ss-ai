@@ -301,7 +301,7 @@ capture resumes through `inspect`. Independent PRs keep their own budgets.
 Refresh applies to staleness before a remote approval request; an approval request
 error is reported without automatic resend in that attempt.
 
-`discovery.rs` owns the schema-22 run, recovery record, batch-attempt ledger,
+`discovery.rs` owns the current run, recovery record, immutable batch plan,
 and result metadata.
 Earlier run schemas require a fresh run and assessment. Discovery discards draft PRs
 before recency checks, and inspection, refresh, or publication preflight removes
@@ -583,10 +583,12 @@ membership, and eligible fixing-commit IDs. Assessment validation accepts an
 exemption only when its request, canonical change, and `fixingCommit` all match
 the immutable extraction.
 
-Large individual source documents and discussion still require complete worker reads. Context
-exhaustion remains incomplete work. Checkpointed source/discussion summaries
-are a separate design decision tracked in the repository [TODO](../../../TODO.md);
-read receipts alone cannot establish that a summary preserves every objection.
+Large individual source documents and discussion remain available through
+bounded readers over the complete evidence bundle. Context exhaustion remains
+incomplete work. Checkpointed source/discussion summaries are a separate
+design decision tracked in the repository [TODO](../../../TODO.md); complete
+bundle production cannot establish that a semantic summary preserves every
+objection.
 
 Approval publication performs provider preflight followed by one approval
 request. The write transport does not retry that request, including rate-limit

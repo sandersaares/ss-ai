@@ -21,22 +21,16 @@ use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 use url::Url;
+use uuid::Uuid;
 
 /// Identifies the current deterministic repository-schedule contract.
 pub const REPOSITORY_SCHEDULE_SCHEMA_VERSION: u32 = 1;
 /// Identifies the current deterministic proactor-handoff contract.
 pub const PROACTOR_HANDOFF_SCHEMA_VERSION: u32 = 1;
-/// Identifies the current deterministic proactor-prompt contract.
-pub const PROACTOR_USER_PROMPT_SCHEMA_VERSION: u32 = 2;
-/// Identifies the current deterministic proactor-response contract.
-pub const PROACTOR_USER_RESPONSE_SCHEMA_VERSION: u32 = 1;
-/// Identifies the current durable proactor-decision state contract.
-pub const PROACTOR_DECISION_STATE_SCHEMA_VERSION: u32 = 2;
+/// Identifies the one-time pending-question contract.
+pub const PENDING_PROACTOR_QUESTION_SCHEMA_VERSION: u32 = 1;
 /// Matches the selection journal contract owned by `ss-ai-review`.
 const SELECTION_JOURNAL_SCHEMA_VERSION: u32 = 4;
-/// Bounds decision identifiers while leaving enough room for caller-owned context.
-const MAX_DECISION_ID_BYTES: usize = 128;
-
 /// Orders repositories for one proactor or autoreapproval invocation.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -205,177 +199,83 @@ pub struct ProactorHandoffResult {
     pub loop_mode: LoopMode,
 }
 
-/// Presents one immutable user decision to the primary proactor session.
+/// Correlates one displayed question with the active review cycle.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProactorUserPrompt {
-    /// Version of the deterministic prompt record.
+pub struct PendingProactorQuestion {
+    /// Version of the pending-question record.
     pub schema_version: u32,
-    /// Review cycle that owns this decision.
+    /// One-time request identity returned to the external input runtime.
+    pub request_id: String,
+    /// Cycle that displayed the question.
     pub cycle_id: String,
-    /// Safe identifier unique within the cycle.
-    pub decision_id: String,
-    /// Canonical handoff authorizing this prompt.
-    pub handoff_path: String,
-    /// SHA-256 digest of the exact handoff bytes.
-    pub handoff_sha256: String,
-    /// Review stage requesting the decision.
-    pub stage: String,
-    /// Canonical immutable Markdown presentation.
-    pub presentation_path: String,
-    /// SHA-256 digest of the exact presentation bytes.
+    /// SHA-256 digest of the displayed presentation.
     pub presentation_sha256: String,
 }
 
-/// Supplies one free-form presentation for prompt materialization.
+/// Supplies the immutable presentation used to prepare one pending question.
 #[derive(Clone, Debug)]
-pub struct PrepareProactorPromptOptions<'a> {
+pub struct PreparePendingQuestionOptions<'a> {
     /// Handoff authorizing the delegated review.
     pub handoff_path: &'a Path,
-    /// Safe identifier allocated by the delegated review.
-    pub decision_id: &'a str,
-    /// Nonempty review stage requesting user input.
-    pub stage: &'a str,
-    /// Existing Markdown presentation at the decision's canonical path.
+    /// Immutable Markdown presentation displayed to the user.
     pub presentation_path: &'a Path,
-    /// Optional destination, which must match the canonical decision path.
-    pub output_path: Option<&'a Path>,
 }
 
-/// Reports the immutable proactor-prompt publication.
+/// Reports the persisted pending question.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProactorPromptResult {
-    /// Version of this command receipt.
-    pub schema_version: u32,
-    /// Canonical prompt destination.
-    pub prompt_path: String,
-    /// SHA-256 digest of the exact persisted prompt bytes.
-    pub prompt_sha256: String,
-    /// Decision identifier.
-    pub decision_id: String,
-    /// Review-cycle identifier.
+pub struct PendingQuestionResult {
+    /// Canonical pending-question path.
+    pub pending_question_path: String,
+    /// Fresh request identity accepted by the external input runtime.
+    pub request_id: String,
+    /// Review-cycle identity.
     pub cycle_id: String,
-    /// Canonical handoff authorizing the decision.
-    pub handoff_path: String,
-    /// SHA-256 digest of the handoff bytes.
-    pub handoff_sha256: String,
-    /// Canonical immutable presentation.
-    pub presentation_path: String,
-    /// SHA-256 digest of the presentation bytes.
+    /// SHA-256 digest of the displayed presentation.
     pub presentation_sha256: String,
-    /// Canonical durable decision-state path.
-    pub state_path: String,
 }
 
-/// Binds one external human answer to an immutable pending prompt.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProactorUserResponse {
-    /// Version of the deterministic response record.
-    pub schema_version: u32,
-    /// Review cycle named by the prompt.
-    pub cycle_id: String,
-    /// Decision identifier named by the prompt.
-    pub decision_id: String,
-    /// Canonical immutable prompt path.
-    pub prompt_path: String,
-    /// SHA-256 digest of the exact prompt bytes.
-    pub prompt_sha256: String,
-    /// SHA-256 digest of the displayed presentation bytes.
-    pub presentation_sha256: String,
-    /// Answer accepted at the external human-input boundary.
-    pub answer: String,
-}
-
-/// Supplies one external human answer for response materialization.
+/// Supplies one external human answer for one-time pending-question consumption.
 #[derive(Clone, Debug)]
-pub struct RecordProactorResponseOptions<'a> {
-    /// Immutable prompt whose decision is being answered.
-    pub prompt_path: &'a Path,
+pub struct ConsumePendingQuestionOptions<'a> {
+    /// Path to the active pending-question record.
+    pub pending_question_path: &'a Path,
+    /// Request identity received from the external input runtime.
+    pub request_id: &'a str,
+    /// Cycle identity received with the request.
+    pub cycle_id: &'a str,
+    /// Presentation digest received with the request.
+    pub presentation_sha256: &'a str,
     /// External answer supplied by the primary user.
     pub answer: &'a str,
-    /// Optional destination, which must match the canonical decision path.
-    pub output_path: Option<&'a Path>,
 }
 
-/// Reports the immutable proactor-response publication and state transition.
+/// Identifies the exact interrupted question that may be retired.
+#[derive(Clone, Debug)]
+pub struct RetirePendingQuestionOptions<'a> {
+    /// Path to the pending-question record.
+    pub pending_question_path: &'a Path,
+    /// Request identity issued when this question was displayed.
+    pub request_id: &'a str,
+    /// Cycle that displayed the question.
+    pub cycle_id: &'a str,
+    /// Digest of the exact presentation displayed to the user.
+    pub presentation_sha256: &'a str,
+}
+
+/// Reports the verbatim answer after consuming its pending question.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProactorResponseResult {
-    /// Version of this command receipt.
-    pub schema_version: u32,
-    /// Canonical response destination.
-    pub response_path: String,
-    /// SHA-256 digest of the exact persisted response bytes.
-    pub response_sha256: String,
-    /// Consumed decision identifier.
-    pub decision_id: String,
-    /// Review-cycle identifier.
+pub struct ConsumedQuestionResult {
+    /// Consumed request identity.
+    pub request_id: String,
+    /// Cycle identity.
     pub cycle_id: String,
-    /// Canonical immutable prompt path.
-    pub prompt_path: String,
-    /// SHA-256 digest of the prompt bytes.
-    pub prompt_sha256: String,
-    /// SHA-256 digest of the displayed presentation.
+    /// Presentation identity displayed to the user.
     pub presentation_sha256: String,
-    /// Canonical durable decision-state path.
-    pub state_path: String,
-}
-
-/// Serializes pending and consumed decisions for one cycle.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProactorDecisionState {
-    /// Version of the durable state record.
-    pub schema_version: u32,
-    /// Review cycle that owns every state transition.
-    pub cycle_id: String,
-    /// Handoff digest inherited by prompts in this cycle.
-    pub handoff_sha256: String,
-    /// Decision currently awaiting one response.
-    pub pending: Option<PendingProactorDecision>,
-    /// Most recent accepted response, used to authorize exact replay.
-    #[serde(deserialize_with = "required_optional")]
-    pub last_consumed: Option<ConsumedProactorDecision>,
-    /// Every prompt identifier consumed by this cycle, preventing old-prompt replay.
-    pub consumed_prompt_ids: Vec<String>,
-}
-
-/// Binds one pending prompt to its immutable presentation.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PendingProactorDecision {
-    /// Safe identifier for this pending decision.
-    pub decision_id: String,
-    /// Canonical prompt path.
-    pub prompt_path: String,
-    /// SHA-256 digest of the prompt bytes.
-    pub prompt_sha256: String,
-    /// Canonical presentation path.
-    pub presentation_path: String,
-    /// SHA-256 digest of the presentation bytes.
-    pub presentation_sha256: String,
-}
-
-/// Records the exact accepted response used for idempotent replay.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ConsumedProactorDecision {
-    /// Cycle that owned the consumed decision.
-    pub cycle_id: String,
-    /// Safe identifier for the consumed decision.
-    pub decision_id: String,
-    /// Canonical prompt path.
-    pub prompt_path: String,
-    /// SHA-256 digest of the prompt bytes.
-    pub prompt_sha256: String,
-    /// SHA-256 digest of the displayed presentation.
-    pub presentation_sha256: String,
-    /// Canonical response path.
-    pub response_path: String,
-    /// SHA-256 digest of the persisted response bytes.
-    pub response_sha256: String,
+    /// Answer returned verbatim to the delegate.
+    pub answer: String,
 }
 
 /// Read-only subset of the selection journal needed to derive handoff identity.
@@ -577,15 +477,11 @@ pub fn prepare_proactor_handoff(
     })
 }
 
-/// Atomically publishes one user prompt and registers it as the pending decision.
-pub fn prepare_proactor_prompt(
-    options: &PrepareProactorPromptOptions<'_>,
+/// Atomically registers one fresh pending question for an active review cycle.
+pub fn prepare_pending_question(
+    options: &PreparePendingQuestionOptions<'_>,
     clock: &dyn Clock,
-) -> Result<ProactorPromptResult, AppError> {
-    valid_decision_id(options.decision_id)?;
-    if options.stage.trim().is_empty() {
-        return Err(invalid("stage must be nonempty"));
-    }
+) -> Result<PendingQuestionResult, AppError> {
     let handoff_path = canonical_file(options.handoff_path, "Proactor handoff")?;
     let handoff_bytes =
         read_bytes(&handoff_path, clock)?.ok_or_else(|| invalid("Proactor handoff is missing"))?;
@@ -596,17 +492,11 @@ pub fn prepare_proactor_prompt(
         "proactor handoff",
     )?;
     validate_handoff_journal(&handoff, &handoff_path, clock)?;
-    let review_state_path = canonical_directory(
-        Path::new(&handoff.review_state_path),
-        "Proactor review state",
-    )?;
+    let review_state_path =
+        canonical_directory(Path::new(&handoff.review_state_path), "Proactor review state")?;
     let presentation_path = canonical_file(options.presentation_path, "Proactor presentation")?;
-    let expected_presentation =
-        expected_decision_file(&review_state_path, options.decision_id, "presentation.md")?;
-    if presentation_path != expected_presentation {
-        return Err(invalid(
-            "Presentation path does not match the decision identifier",
-        ));
+    if presentation_path.parent() != Some(review_state_path.as_path()) {
+        return Err(invalid("Proactor presentation must be inside review state"));
     }
     let presentation_bytes = read_bytes(&presentation_path, clock)?
         .ok_or_else(|| invalid("Proactor presentation is missing"))?;
@@ -618,130 +508,57 @@ pub fn prepare_proactor_prompt(
     {
         return Err(invalid("Proactor presentation must be nonempty"));
     }
-    let expected_output =
-        expected_decision_file(&review_state_path, options.decision_id, "prompt.json")?;
-    let output_path = match options.output_path {
-        Some(path) => canonical_output_in(&review_state_path, path)?,
-        None => expected_output,
+    let pending_question_path = review_state_path.join("pending-question.json");
+    let presentation_sha256 = bytes_hash(&presentation_bytes);
+    let pending = PendingProactorQuestion {
+        schema_version: PENDING_PROACTOR_QUESTION_SCHEMA_VERSION,
+        request_id: Uuid::new_v4().to_string(),
+        cycle_id: handoff.cycle_id,
+        presentation_sha256: presentation_sha256.clone(),
     };
-    if output_path
-        != expected_decision_file(&review_state_path, options.decision_id, "prompt.json")?
-    {
+    let transaction = FileTransaction::open(&pending_question_path, clock)?;
+    if transaction.read_bytes()?.is_some() {
         return Err(invalid(
-            "Prompt output path does not match the decision identifier",
+            "A pending question already exists; retire it before presenting another question",
         ));
     }
-    let state_path = review_state_path
-        .join("proactor-decisions")
-        .join("state.json");
-    let handoff_sha256 = bytes_hash(&handoff_bytes);
-    let presentation_sha256 = bytes_hash(&presentation_bytes);
-    let prompt = ProactorUserPrompt {
-        schema_version: PROACTOR_USER_PROMPT_SCHEMA_VERSION,
-        cycle_id: handoff.cycle_id.clone(),
-        decision_id: options.decision_id.to_owned(),
-        handoff_path: path_text(&handoff_path)?,
-        handoff_sha256: handoff_sha256.clone(),
-        stage: options.stage.trim().to_owned(),
-        presentation_path: path_text(&presentation_path)?,
-        presentation_sha256: presentation_sha256.clone(),
-    };
-    let prompt_bytes = encode(&prompt)?;
-    let prompt_sha256 = bytes_hash(&prompt_bytes);
-    let state_transaction = FileTransaction::open(&state_path, clock)?;
-    let mut state = match state_transaction.read_bytes()? {
-        Some(bytes) => read_decision_state(&bytes, &handoff.cycle_id, &handoff_sha256)?,
-        None => ProactorDecisionState {
-            schema_version: PROACTOR_DECISION_STATE_SCHEMA_VERSION,
-            cycle_id: prompt.cycle_id.clone(),
-            handoff_sha256: handoff_sha256.clone(),
-            pending: None,
-            last_consumed: None,
-            consumed_prompt_ids: Vec::new(),
-        },
-    };
-    let pending = PendingProactorDecision {
-        decision_id: prompt.decision_id.clone(),
-        prompt_path: path_text(&output_path)?,
-        prompt_sha256: prompt_sha256.clone(),
-        presentation_path: path_text(&presentation_path)?,
-        presentation_sha256: presentation_sha256.clone(),
-    };
-    if state.consumed_prompt_ids.contains(&prompt.decision_id) {
-        return Err(invalid("Proactor decisionId has already been consumed"));
-    }
-    match &state.pending {
-        Some(existing) if existing == &pending => {}
-        Some(_) => return Err(invalid("A different proactor decision is already pending")),
-        None => state.pending = Some(pending.clone()),
-    }
-    write_exact(&output_path, &prompt_bytes, clock)?;
-    state_transaction.write_bytes(&encode(&state)?)?;
-    Ok(ProactorPromptResult {
-        schema_version: PROACTOR_USER_PROMPT_SCHEMA_VERSION,
-        prompt_path: pending.prompt_path,
-        prompt_sha256,
-        decision_id: prompt.decision_id,
-        cycle_id: prompt.cycle_id,
-        handoff_path: prompt.handoff_path,
-        handoff_sha256,
-        presentation_path: prompt.presentation_path,
+    transaction.write_bytes(&encode(&pending)?)?;
+    Ok(PendingQuestionResult {
+        pending_question_path: path_text(&pending_question_path)?,
+        request_id: pending.request_id,
+        cycle_id: pending.cycle_id,
         presentation_sha256,
-        state_path: path_text(&state_path)?,
     })
 }
 
-/// Atomically records a validated human answer and consumes the pending decision.
-pub fn record_proactor_response(
-    options: &RecordProactorResponseOptions<'_>,
+/// Validates and atomically consumes one matching pending question.
+pub fn consume_pending_question(
+    options: &ConsumePendingQuestionOptions<'_>,
     clock: &dyn Clock,
-) -> Result<ProactorResponseResult, AppError> {
-    let prompt_path = canonical_file(options.prompt_path, "Proactor prompt")?;
-    let prompt_bytes =
-        read_bytes(&prompt_path, clock)?.ok_or_else(|| invalid("Proactor prompt is missing"))?;
-    let prompt = decode::<ProactorUserPrompt>(&prompt_bytes, "proactor user prompt")?;
+) -> Result<ConsumedQuestionResult, AppError> {
+    let pending_path = canonical_file(
+        options.pending_question_path,
+        "Proactor pending question",
+    )?;
+    let transaction = FileTransaction::open_existing_parent(&pending_path, clock)?;
+    let pending_bytes = transaction
+        .read_bytes()?
+        .ok_or_else(|| invalid("No proactor pending question exists"))?;
+    let pending = decode::<PendingProactorQuestion>(&pending_bytes, "proactor pending question")?;
     require_version(
-        prompt.schema_version,
-        PROACTOR_USER_PROMPT_SCHEMA_VERSION,
-        "proactor user prompt",
+        pending.schema_version,
+        PENDING_PROACTOR_QUESTION_SCHEMA_VERSION,
+        "proactor pending question",
     )?;
-    valid_decision_id(&prompt.decision_id)?;
-    let handoff_path = canonical_file(Path::new(&prompt.handoff_path), "Proactor handoff")?;
-    let handoff_bytes =
-        read_bytes(&handoff_path, clock)?.ok_or_else(|| invalid("Proactor handoff is missing"))?;
-    if prompt.handoff_sha256 != bytes_hash(&handoff_bytes) {
-        return Err(invalid("Prompt handoff digest is stale"));
-    }
-    let handoff = decode::<ProactorReviewHandoff>(&handoff_bytes, "proactor handoff")?;
-    require_version(
-        handoff.schema_version,
-        PROACTOR_HANDOFF_SCHEMA_VERSION,
-        "proactor handoff",
-    )?;
-    if handoff.cycle_id != prompt.cycle_id {
-        return Err(invalid("Prompt cycle does not match its handoff"));
-    }
-    let review_state_path = canonical_directory(
-        Path::new(&handoff.review_state_path),
-        "Proactor review state",
-    )?;
-    if prompt_path
-        != expected_decision_file(&review_state_path, &prompt.decision_id, "prompt.json")?
+    if pending.request_id != options.request_id
+        || pending.cycle_id != options.cycle_id
+        || pending.presentation_sha256 != options.presentation_sha256
     {
+        if pending.request_id == options.request_id && pending.cycle_id == options.cycle_id {
+            fs::remove_file(&pending_path)?;
+        }
         return Err(invalid(
-            "Prompt path does not match the decision identifier",
-        ));
-    }
-    let presentation_path = canonical_file(
-        Path::new(&prompt.presentation_path),
-        "Proactor presentation",
-    )?;
-    let presentation_bytes = read_bytes(&presentation_path, clock)?
-        .ok_or_else(|| invalid("Proactor presentation is missing"))?;
-    let presentation_sha256 = bytes_hash(&presentation_bytes);
-    if presentation_sha256 != prompt.presentation_sha256 {
-        return Err(invalid(
-            "Proactor presentation changed after prompt creation",
+            "Answer correlation mismatches the pending question; a matching question is retired without clobbering newer requests",
         ));
     }
     let answer = options.answer;
@@ -754,82 +571,44 @@ pub fn record_proactor_response(
             "Proactor response cannot use the skipped-question sentinel",
         ));
     }
-    let output_path = match options.output_path {
-        Some(path) => canonical_output_in(&review_state_path, path)?,
-        None => expected_decision_file(&review_state_path, &prompt.decision_id, "response.json")?,
+    fs::remove_file(&pending_path)?;
+    Ok(ConsumedQuestionResult {
+        request_id: pending.request_id,
+        cycle_id: pending.cycle_id,
+        presentation_sha256: pending.presentation_sha256,
+        answer: answer.to_owned(),
+    })
+}
+
+/// Retires an interrupted question so a new request identity must be issued.
+pub fn retire_pending_question(
+    options: &RetirePendingQuestionOptions<'_>,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    let path = canonical_file(
+        options.pending_question_path,
+        "Proactor pending question",
+    )?;
+    let transaction = FileTransaction::open_existing_parent(&path, clock)?;
+    let Some(bytes) = transaction.read_bytes()? else {
+        return Ok(());
     };
-    if output_path
-        != expected_decision_file(&review_state_path, &prompt.decision_id, "response.json")?
+    let pending = decode::<PendingProactorQuestion>(&bytes, "proactor pending question")?;
+    require_version(
+        pending.schema_version,
+        PENDING_PROACTOR_QUESTION_SCHEMA_VERSION,
+        "proactor pending question",
+    )?;
+    if pending.request_id != options.request_id
+        || pending.cycle_id != options.cycle_id
+        || pending.presentation_sha256 != options.presentation_sha256
     {
-        return Err(invalid(
-            "Response output path does not match the decision identifier",
+        return Err(invalid_state(
+            "Pending question changed; a newer question is not retired",
         ));
     }
-    let prompt_sha256 = bytes_hash(&prompt_bytes);
-    let response = ProactorUserResponse {
-        schema_version: PROACTOR_USER_RESPONSE_SCHEMA_VERSION,
-        cycle_id: prompt.cycle_id.clone(),
-        decision_id: prompt.decision_id.clone(),
-        prompt_path: path_text(&prompt_path)?,
-        prompt_sha256: prompt_sha256.clone(),
-        presentation_sha256: presentation_sha256.clone(),
-        answer: answer.to_owned(),
-    };
-    let response_bytes = encode(&response)?;
-    let response_sha256 = bytes_hash(&response_bytes);
-    let state_path = review_state_path
-        .join("proactor-decisions")
-        .join("state.json");
-    let state_transaction = FileTransaction::open_existing_parent(&state_path, clock)?;
-    let state_bytes = state_transaction
-        .read_bytes()?
-        .ok_or_else(|| invalid("Proactor decision state is missing"))?;
-    let mut state = read_decision_state(&state_bytes, &prompt.cycle_id, &prompt.handoff_sha256)?;
-    let pending = PendingProactorDecision {
-        decision_id: response.decision_id.clone(),
-        prompt_path: path_text(&prompt_path)?,
-        prompt_sha256: prompt_sha256.clone(),
-        presentation_path: path_text(&presentation_path)?,
-        presentation_sha256: presentation_sha256.clone(),
-    };
-    let consumed = ConsumedProactorDecision {
-        cycle_id: response.cycle_id.clone(),
-        decision_id: response.decision_id.clone(),
-        prompt_path: pending.prompt_path.clone(),
-        prompt_sha256: prompt_sha256.clone(),
-        presentation_sha256: presentation_sha256.clone(),
-        response_path: path_text(&output_path)?,
-        response_sha256: response_sha256.clone(),
-    };
-    match &state.pending {
-        Some(existing) if existing == &pending => {
-            write_exact(&output_path, &response_bytes, clock)?;
-            state.pending = None;
-            state.consumed_prompt_ids.push(consumed.decision_id.clone());
-            state.last_consumed = Some(consumed);
-            state_transaction.write_bytes(&encode(&state)?)?;
-        }
-        Some(_) => return Err(invalid("Response does not match the pending decision")),
-        None if state.last_consumed.as_ref() == Some(&consumed) => {
-            let persisted = read_bytes(&output_path, clock)?
-                .ok_or_else(|| invalid("Consumed response file is missing"))?;
-            if persisted != response_bytes {
-                return Err(invalid("Consumed response file does not match replay"));
-            }
-        }
-        None => return Err(invalid("No matching pending or consumed decision")),
-    }
-    Ok(ProactorResponseResult {
-        schema_version: PROACTOR_USER_RESPONSE_SCHEMA_VERSION,
-        response_path: path_text(&output_path)?,
-        response_sha256,
-        decision_id: response.decision_id,
-        cycle_id: response.cycle_id,
-        prompt_path: response.prompt_path,
-        prompt_sha256,
-        presentation_sha256,
-        state_path: path_text(&state_path)?,
-    })
+    fs::remove_file(path)?;
+    Ok(())
 }
 
 /// Parses tenant overrides while rejecting ambiguous duplicate associations.
@@ -902,58 +681,6 @@ fn validate_handoff_journal(
         ));
     }
     Ok(())
-}
-
-/// Parses durable state and rejects incompatible or unrelated cycles.
-fn read_decision_state(
-    bytes: &[u8],
-    cycle_id: &str,
-    handoff_sha256: &str,
-) -> Result<ProactorDecisionState, AppError> {
-    let state = decode::<ProactorDecisionState>(bytes, "proactor decision state")?;
-    if state.schema_version != PROACTOR_DECISION_STATE_SCHEMA_VERSION
-        || state.cycle_id != cycle_id
-        || state.handoff_sha256 != handoff_sha256
-    {
-        return Err(invalid_state(
-            "Proactor decision state does not match the active cycle",
-        ));
-    }
-    if let Some(pending) = &state.pending {
-        valid_decision_id(&pending.decision_id)?;
-    }
-    if let Some(consumed) = &state.last_consumed {
-        valid_decision_id(&consumed.decision_id)?;
-    }
-    let mut consumed_ids = HashSet::with_capacity(state.consumed_prompt_ids.len());
-    for decision_id in &state.consumed_prompt_ids {
-        valid_decision_id(decision_id)?;
-        if !consumed_ids.insert(decision_id) {
-            return Err(invalid_state(
-                "Proactor decision state contains duplicate consumed prompt IDs",
-            ));
-        }
-    }
-    if state
-        .last_consumed
-        .as_ref()
-        .is_some_and(|consumed| state.consumed_prompt_ids.last() != Some(&consumed.decision_id))
-        || state.last_consumed.is_none() && !state.consumed_prompt_ids.is_empty()
-    {
-        return Err(invalid_state(
-            "Proactor decision state does not order its latest consumed prompt",
-        ));
-    }
-    if state
-        .pending
-        .as_ref()
-        .is_some_and(|pending| state.consumed_prompt_ids.contains(&pending.decision_id))
-    {
-        return Err(invalid_state(
-            "Proactor decision state reopens a consumed prompt",
-        ));
-    }
-    Ok(state)
 }
 
 /// Validates a supported repository URL and returns its duplicate identity.
@@ -1051,57 +778,6 @@ fn credential_free_https(value: &str, field: &str) -> Result<Url, AppError> {
         )));
     }
     Ok(url)
-}
-
-/// Rejects decision identifiers that could escape the fixed state layout.
-fn valid_decision_id(value: &str) -> Result<(), AppError> {
-    if value.is_empty()
-        || value.len() > MAX_DECISION_ID_BYTES
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-    {
-        return Err(invalid(
-            "decisionId must contain ASCII letters, digits, underscores, or hyphens",
-        ));
-    }
-    Ok(())
-}
-
-/// Builds the canonical decision file coordinate below an existing review state.
-fn expected_decision_file(
-    review_state_path: &Path,
-    decision_id: &str,
-    suffix: &str,
-) -> Result<PathBuf, AppError> {
-    let directory = canonical_directory(
-        &review_state_path.join("proactor-decisions"),
-        "Proactor decisions",
-    )?;
-    Ok(directory.join(format!("{decision_id}.{suffix}")))
-}
-
-/// Resolves an explicitly supplied decision output through its existing parent.
-fn canonical_output_in(review_state_path: &Path, path: &Path) -> Result<PathBuf, AppError> {
-    let absolute = absolute_path(path)?;
-    let expected_parent = canonical_directory(
-        &review_state_path.join("proactor-decisions"),
-        "Proactor decisions",
-    )?;
-    let parent = absolute
-        .parent()
-        .ok_or_else(|| invalid("Decision output requires a parent directory"))?;
-    if canonical_directory(parent, "Decision output parent")? != expected_parent {
-        return Err(invalid("Decision output must be inside proactor-decisions"));
-    }
-    if absolute.is_dir() {
-        return Err(invalid("Decision output must not name a directory"));
-    }
-    Ok(expected_parent.join(
-        absolute
-            .file_name()
-            .ok_or_else(|| invalid("Decision output requires a file name"))?,
-    ))
 }
 
 /// Resolves an absolute output destination without requiring the file to exist.

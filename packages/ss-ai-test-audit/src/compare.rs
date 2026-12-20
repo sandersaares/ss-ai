@@ -14,7 +14,7 @@ use crate::model::{
     ClassificationKind, ClassificationLabel, ContractProfile, DiffSelection, EvidenceStatus,
     TestCase, TestPerspective,
 };
-use crate::report::require_semantic_complete;
+use crate::report::require_classifications_complete;
 use crate::state::{LoadedState, load};
 
 /// Keeps agreement samples small enough to serve as deterministic spot checks.
@@ -50,8 +50,8 @@ pub fn compare(
     let right = load(right_directory, clock)?;
     require_complete(&left, "left")?;
     require_complete(&right, "right")?;
-    require_semantic_complete(&left, left_directory, "left")?;
-    require_semantic_complete(&right, right_directory, "right")?;
+    require_classifications_complete(&left, left_directory, "left")?;
+    require_classifications_complete(&right, right_directory, "right")?;
 
     let left_assertions = assertion_map(&left);
     let right_assertions = assertion_map(&right);

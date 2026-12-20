@@ -39,18 +39,14 @@ user-authored schedule prompt can specify one-shot mode for its scheduled
 invocations.
 
 The `ss-ai` native utility materializes deterministic scheduling
-`repository-schedule-plan`, delegated `proactor-handoff`, and correlated
-`proactor-user-prompt` and `proactor-user-response` envelopes. Consumers parse
-these deterministic scheduling, handoff, and correlation envelopes directly
-without re-validation. A delegated review receives the `proactor-handoff` path,
-not copied repository, checkout, journal, tenant, or loop state. Human
-decisions cross the same boundary through the prompt and response envelopes plus
-the exact presentation path. The presentation contains all user-facing context,
-the question, and any suggested options; the deterministic prompt contains only
-the correlation envelope. The response preserves the real user's nonblank
-UTF-8 answer verbatim. Runtime prompts carry only bounded identifiers and paths.
-Any unavoidable LLM-authored structured input is validated once at its first
-deterministic consumer.
+`repository-schedule-plan` and delegated `proactor-handoff` records. A
+delegated review receives the handoff path, not copied repository, checkout,
+journal, tenant, or loop state. Human decisions use one
+`pending-question.json` record containing a fresh request identity, cycle
+identity, and presentation digest. The presentation remains the user-facing
+artifact. The runtime consumes the pending record once, returns the real user's
+nonblank UTF-8 answer verbatim, and retires mismatched or interrupted questions
+before issuing a fresh request identity.
 
 The next cycle begins only after the current review completes all phases
 (including publication and learning) or is cleanly abandoned.

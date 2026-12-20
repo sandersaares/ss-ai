@@ -20,18 +20,16 @@ enumeration, eligibility, ordering, claim writes, the waiting period, and
 revalidation.
 It emits one JSON result and keeps a local journal in session state.
 
-A delegated review returns a complete file-backed user-gate handoff rather
-than question text alone. The delegate calls
-`ss-ai workflow prepare-proactor-prompt`, which binds the cycle, decision,
-active handoff, and presentation digests while registering one pending
-decision. The prompt schema binds only the cycle, decision, stage, handoff,
-and presentation identities. The primary agent checks active reservation
-ownership, presents the immutable Markdown file containing the finding or
-document material, links, pull request reminder, question, and any suggested
-options, and calls `ss-ai workflow record-proactor-response`. The command stores
-the nonblank UTF-8 answer verbatim. It relays only the returned path and resumes
-the same review. Consumers deserialize these `ss-ai`-written envelopes directly
-instead of re-validating them.
+A delegated review returns a complete file-backed user-gate presentation
+rather than question text alone. The delegate calls
+`ss-ai workflow prepare-pending-question`, which writes one lightweight
+`pending-question.json`. The record binds the fresh request, active cycle, and
+exact presentation digest. The primary agent checks reservation ownership and
+presents the immutable Markdown artifact. `consume-pending-question` accepts
+only the exact correlation values, deletes the record, and returns the
+nonblank UTF-8 answer verbatim. Mismatch consumes and invalidates the record;
+interruption calls `retire-pending-question`. Re-presentation always creates a
+fresh request identity.
 
 Loop control belongs to the primary agent, not the selection executable.
 The agent repeats stages 1 through 5 by default and runs only one review under

@@ -238,6 +238,10 @@ documentation ranges, owner context, native caller spans, unresolved caller
 candidates, reproducibility identities, and nonmutating consistency diagnostics.
 Completed audits can be compared by source provenance, contract policy, denominator,
 claim strength, callers, and test gaps without selecting a winner.
+Report and comparison completion remain blocked by `pathPredictedJudgment` and
+`templatedJudgment`. `counterexampleReviewSample` is a non-blocking diagnostic;
+reporting does not require a separate semantic-attestation file. Worker
+assignments retain explicit evidence-only or semantic-classification authority.
 
 Profile authorities identify the scope and audience of documentation. External
 tests require external documentation, while internal tests may also rely on
@@ -396,8 +400,10 @@ captured sides remain available; an assessor requests exact line ranges when
 the initial patch does not establish behavior or interactions. Every requested
 range becomes required evidence. This reduces unchanged input without removing
 paths, merge-derived changes, or force-push removals from the comparison.
-Selecting enough context remains the assessor's responsibility; native coverage
-proves complete delivery, not semantic sufficiency. Model-visible discussion retains descriptions, review and
+Selecting enough context remains the assessor's responsibility; native
+evidence preparation fails closed when a required bundle cannot be produced
+and keeps incomplete examination distinct from substantive uncertainty.
+Model-visible discussion retains descriptions, review and
 comment bodies, authorship, threading, and source locations. Identical inline
 excerpts share one text entry without merging their comments or revision bindings.
 Each retained comment identifies whether the authenticated account authored it;
@@ -409,7 +415,7 @@ authorize only a change whose authoritative fixing commit service timestamp is
 strictly later than the request's latest content timestamp. Missing provider
 chronology, post-fix edits, rewritten history, bots, external reviewers, and
 display-name matches fail closed. Eligible requests receive a snapshot-bound
-immutable document and exact delivery receipts.
+immutable bounded evidence bundle.
 GitHub's 1C model trusts normal-push Git committer dates when local Git and the
 pull-request timeline agree; a force-push event supplies the service timestamp
 only for commits reachable after the push and not reachable before it. Missing
@@ -422,6 +428,9 @@ the assessor's context. The skill assigns each PR's semantic assessment to a fre
 GPT 6.2 Sol worker with medium reasoning and regular context. The orchestrator
 receives decisions rather than source or discussion evidence.
 Workers receive bounded batches of independently addressable evidence pages.
+Focus-area batches use immutable inputs and private per-attempt verdict files.
+The coordinator aggregates completed verdicts in deterministic queue order and
+short-circuits that prefix as soon as significance is established.
 Transport fragments do not require semantic notes. Workers group changes with
 shared substantive conclusions using native-issued snapshot-bound short references.
 Native code derives exact per-change coverage, evidence bindings, and replacement
@@ -431,10 +440,10 @@ Native code validates and completes that synthesis atomically on direct paths,
 or retains it pending bounded, parallel user-scoped focus-area batches when
 applicable guidance is bound (see [automatic reapproval](reapproval.md#evidence-and-publication)).
 Each batch owns at most four areas and a `48 KiB` combined-document cap; up to
-sixteen attempts may be live. The ledger persists each area's measured byte
-size so journal validation reconstructs the deterministic partition without
-reopening guidance files; preparation and assigned reads still verify their
-exact bytes. The native coordinator accepts results in deterministic queue
+sixteen attempts may be live. A focus area larger than the cap fails
+preparation rather than becoming an uncapped singleton. The immutable plan
+persists each area's measured byte size; preparation and assigned reads still
+verify exact bytes. The native coordinator accepts results in deterministic queue
 order and completes immediately when that accepted prefix reaches a strong
 violation, without waiting for later in-flight batches.
 Recommendations and optional best practices do not trigger rejection.

@@ -186,26 +186,6 @@ enum Autoreapprove {
         #[arg(long, default_value = "12288")]
         limit: NonZeroUsize,
     },
-    /// Retire an attempt after an explicit dispatch or worker outcome.
-    ReconcileFocusAreaBatch {
-        #[command(flatten)]
-        input: WorkInput,
-        /// Digest copied from the immutable assignment snapshot.
-        #[arg(long)]
-        snapshot_digest: String,
-        /// Stable queue batch identifier.
-        #[arg(long)]
-        batch_id: String,
-        /// Current monotonic attempt identifier.
-        #[arg(long)]
-        attempt_id: String,
-        /// Digest copied from the immutable assignment.
-        #[arg(long)]
-        assignment_digest: String,
-        /// Reconciliation result.
-        #[arg(long, value_parser = ["failed", "uncertain", "abandoned"])]
-        outcome: String,
-    },
     /// Reserve one assessment worker or focus-area subtask before dispatch.
     StartWorker {
         #[command(flatten)]
@@ -482,6 +462,12 @@ enum Autoreapprove {
         /// One or more change id values.
         #[arg(long)]
         change_id: Vec<String>,
+        /// Reference returned as the next evidence cursor.
+        #[arg(long)]
+        continuation_reference: Option<String>,
+        /// Character offset within the continuation reference.
+        #[arg(long, default_value = "0")]
+        offset: usize,
     },
     /// Record concise grouped conclusions with native evidence bookkeeping.
     Conclude {
@@ -964,7 +950,6 @@ fn execute(
             | Autoreapprove::AdvanceFocusAreas { .. }
             | Autoreapprove::ReadFocusAreaBatch { .. }
             | Autoreapprove::ReadSelfAuthoredRequests { .. }
-            | Autoreapprove::ReconcileFocusAreaBatch { .. }
             | Autoreapprove::StartWorker { .. }
             | Autoreapprove::FocusAreas { .. }
             | Autoreapprove::ReadFocusArea { .. }
@@ -1368,36 +1353,6 @@ fn work(
                 limit,
             },
         ),
-        Autoreapprove::ReconcileFocusAreaBatch {
-            input,
-            snapshot_digest,
-            batch_id,
-            attempt_id,
-            assignment_digest,
-            outcome,
-        } => {
-            let outcome = match outcome.as_str() {
-                "failed" => crate::focus_areas::FocusAreaBatchReconcileOutcome::Failed,
-                "uncertain" => crate::focus_areas::FocusAreaBatchReconcileOutcome::Uncertain,
-                "abandoned" => crate::focus_areas::FocusAreaBatchReconcileOutcome::Abandoned,
-                _ => {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Invalid focus-area batch reconciliation outcome",
-                    ));
-                }
-            };
-            (
-                input,
-                WorkAction::ReconcileFocusAreaBatch {
-                    snapshot_digest,
-                    batch_id,
-                    attempt_id,
-                    assignment_digest,
-                    outcome,
-                },
-            )
-        }
         Autoreapprove::StartWorker {
             input,
             focus_area_subtask,
@@ -1503,6 +1458,7 @@ fn work(
                 batch_id,
                 attempt_id,
                 assignment_digest,
+                verdict_path: verdict_path.clone(),
                 verdict: parse_json_path::<FocusAreaBatchVerdictInput>(&verdict_path).map_err(
                     |error| {
                         crate::error::caused_by(
@@ -1654,11 +1610,15 @@ fn work(
             input,
             read_token,
             change_id,
+            continuation_reference,
+            offset,
         } => (
             input,
             WorkAction::ReadNext {
                 read_token,
                 changes: change_id,
+                continuation_reference,
+                offset,
             },
         ),
         Autoreapprove::Conclude {

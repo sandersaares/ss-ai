@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Read as _};
+use std::fs;
+use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
@@ -18,20 +18,18 @@ use crate::coverage::{TestGap, has_only_incidental_labels, test_memberships};
 use crate::model::{
     AuditSummary, Classification, ClassificationKind, ConsistencyDiagnostic, ContractProfile,
     EvidenceStatus, InventoryCorrection, JudgmentBasis, ModuleSummary, REPORT_SCHEMA_VERSION,
-    ScanDiagnostic, SemanticReview, SemanticReviewEntry, SemanticReviewInput, TestPerspective,
-    TraceRow, is_clarification_request_reason, is_undecidable_review_reason,
+    ScanDiagnostic, TestPerspective, TraceRow, is_clarification_request_reason,
+    is_undecidable_review_reason,
 };
 use crate::scan::digest;
 use crate::state::{
-    LoadedState, load_fresh, output_path, output_path_text, parse_json, reject_input_alias,
-    validate_source_snapshot, write_bytes, write_json,
+    LoadedState, load_fresh, output_path, output_path_text, parse_json, validate_source_snapshot,
+    write_bytes, write_json,
 };
 use crate::viewer::render;
 
 /// Keeps completion receipts useful without duplicating a complete gap inventory.
 const MAX_RECEIPT_GAP_IDENTITIES: usize = 25;
-/// Bounds semantic-review input reads before JSON parsing.
-const MAX_SEMANTIC_REVIEW_BYTES: u64 = 1024 * 1024;
 /// Versions the immutable report generation and committed pointer records.
 const REPORT_PUBLICATION_SCHEMA_VERSION: u32 = 1;
 /// Names the complete report payload checked before generation completion.
@@ -92,31 +90,10 @@ struct LatestReport {
     manifest_sha256: String,
 }
 
-/// Carries the semantic-review outcome into the shared summary model.
-struct SemanticReportGate {
-    /// Binds completion to the exact accepted semantic judgments.
-    judgment_journal_sha256: String,
-    /// Counts selected assertions whose counterexamples require review.
-    counterexample_review_count: usize,
-    /// Keeps evidence-free or template-shaped judgments structurally complete only.
-    review_required: bool,
-    /// Prevents path or template provenance from becoming a completed audit.
-    forbidden_shortcut: bool,
-}
-
 /// Validates exact classification coverage and emits durable audit reports.
 ///
 /// The returned paths identify a complete, immutable report generation.
 pub fn report(state_directory: &Path, clock: &dyn Clock) -> Result<String, AppError> {
-    report_with_review(state_directory, None, clock)
-}
-
-/// Emits a structural report and optionally proves selected semantic review.
-pub fn report_with_review(
-    state_directory: &Path,
-    semantic_review_path: Option<&Path>,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
     require_existing_directory(state_directory)?;
     let loaded = load_fresh(state_directory, clock)?;
     if loaded.journal.rows().len() != loaded.inventory.assertions.len() {
@@ -146,51 +123,6 @@ pub fn report_with_review(
             "pathPredictedJudgment" | "templatedJudgment"
         )
     });
-    if forbidden_shortcut && semantic_review_path.is_some() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Path-predicted or templated semantic judgments cannot be completed; initialize a fresh audit and rerun evidence selection",
-        ));
-    }
-    let stored_review_path = state_directory.join("semantic-review.json");
-    let review_path = if forbidden_shortcut {
-        None
-    } else if let Some(path) = semantic_review_path {
-        Some(path)
-    } else if stored_review_path.try_exists()? {
-        Some(stored_review_path.as_path())
-    } else {
-        None
-    };
-    let semantic_review = review_path
-        .map(|path| {
-            if semantic_review_path.is_some() {
-                read_semantic_review(path, &loaded, &consistency_diagnostics)
-            } else {
-                validate_stored_semantic_review(path, &loaded, &consistency_diagnostics)
-            }
-        })
-        .transpose()?;
-    if let Some(path) = semantic_review_path {
-        let review = semantic_review.as_ref().ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Validated semantic review is missing",
-            )
-        })?;
-        let serialized = to_vec_pretty(review)?;
-        if serialized.len() > usize::try_from(MAX_SEMANTIC_REVIEW_BYTES)? {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Serialized semantic review exceeds the bounded input size",
-            ));
-        }
-        _ = output_path_text(&stored_review_path)?;
-        reject_review_alias(path, &stored_review_path)?;
-        write_bytes(&stored_review_path, &serialized, clock)?;
-    }
-    let semantic_review_required =
-        counterexample_review_count > 0 && !forbidden_shortcut && semantic_review.is_none();
     let judgment_journal_sha256 = judgment_journal_digest(&loaded)?;
     let summary = build_summary(
         &loaded,
@@ -199,12 +131,9 @@ pub fn report_with_review(
         module_summaries(&trace),
         &gaps,
         consistency_diagnostics.len(),
-        SemanticReportGate {
-            judgment_journal_sha256,
-            counterexample_review_count,
-            review_required: semantic_review_required,
-            forbidden_shortcut,
-        },
+        judgment_journal_sha256,
+        counterexample_review_count,
+        forbidden_shortcut,
     );
     let summary_text = render_summary(&summary, &gaps, &loaded.inventory.diagnostics);
     let details_document = json!({
@@ -227,7 +156,6 @@ pub fn report_with_review(
         "diagnostics": loaded.inventory.diagnostics,
         "corrections": loaded.inventory.corrections,
         "consistencyDiagnostics": consistency_diagnostics,
-        "semanticReview": semantic_review,
     });
     let details_text = render_details(&DetailRender {
         audit_id: &loaded.state.audit_id,
@@ -310,7 +238,6 @@ pub fn report_with_review(
         "clarificationRequestCount": summary.clarification_request_count,
         "clarificationGroupCount": summary.clarification_group_count,
         "undecidableReviewCount": summary.undecidable_review_count,
-        "semanticReviewRequired": summary.semantic_review_required,
         "summaryJsonPath": output_path_text(&output_directory.join("summary.json"))?,
         "summaryPath": output_path_text(&output_directory.join("summary.md"))?,
         "detailsJsonPath": output_path_text(&output_directory.join("details.json"))?,
@@ -322,9 +249,9 @@ pub fn report_with_review(
 }
 
 /// Rejects structurally complete audits that lack semantic completion.
-pub(crate) fn require_semantic_complete(
+pub(crate) fn require_classifications_complete(
     loaded: &LoadedState,
-    state_directory: &Path,
+    _state_directory: &Path,
     side: &str,
 ) -> Result<(), AppError> {
     let trace = assertion_trace(loaded)?;
@@ -339,19 +266,6 @@ pub(crate) fn require_semantic_complete(
             ss_ai_runtime::ErrorKind::IncompleteState,
             format!("The {side} audit has path-predicted or templated semantic judgments"),
         ));
-    }
-    let review_required = diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.kind == "counterexampleReviewSample");
-    if review_required {
-        let review_path = state_directory.join("semantic-review.json");
-        if !review_path.try_exists()? {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::IncompleteState,
-                format!("The {side} audit is awaiting counterexample review"),
-            ));
-        }
-        _ = validate_stored_semantic_review(&review_path, loaded, &diagnostics)?;
     }
     Ok(())
 }
@@ -390,6 +304,10 @@ fn assertion_trace(loaded: &LoadedState) -> Result<Vec<TraceRow<'_>>, AppError> 
 }
 
 /// Computes the metrics shared by the human report, JSON summary and receipt.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "All report inputs stay explicit at the single immutable summary boundary"
+)]
 fn build_summary(
     loaded: &LoadedState,
     trace: &[TraceRow<'_>],
@@ -397,7 +315,9 @@ fn build_summary(
     modules: Vec<ModuleSummary>,
     gaps: &TestGaps<'_>,
     consistency_diagnostic_count: usize,
-    gate: SemanticReportGate,
+    judgment_journal_sha256: String,
+    counterexample_review_count: usize,
+    forbidden_shortcut: bool,
 ) -> AuditSummary {
     let mut languages: BTreeMap<&str, usize> = BTreeMap::new();
     for file in &loaded.inventory.files {
@@ -436,20 +356,17 @@ fn build_summary(
 
     AuditSummary {
         schema_version: REPORT_SCHEMA_VERSION,
-        status: if gate.review_required || gate.forbidden_shortcut {
+        status: if forbidden_shortcut {
             "reviewRequired".to_owned()
         } else {
             "complete".to_owned()
         },
-        next_action: if gate.forbidden_shortcut {
+        next_action: if forbidden_shortcut {
             "reinitialize".to_owned()
-        } else if gate.review_required {
-            "reviewCounterexamples".to_owned()
         } else {
             "complete".to_owned()
         },
-        final_response_allowed: !gate.review_required && !gate.forbidden_shortcut,
-        semantic_review_required: gate.review_required,
+        final_response_allowed: !forbidden_shortcut,
         audit_id: loaded.state.audit_id.clone(),
         snapshot_sha256: loaded.state.snapshot_sha256.clone(),
         content_sha256: loaded.state.content_sha256.clone(),
@@ -457,7 +374,7 @@ fn build_summary(
         tool_version: loaded.state.tool_version.clone(),
         rubric_version: loaded.state.rubric_version.clone(),
         contract_profile_sha256: loaded.state.contract_profile_sha256.clone(),
-        judgment_journal_sha256: gate.judgment_journal_sha256,
+        judgment_journal_sha256,
         repository_root: loaded.inventory.repository_root.clone(),
         repository_revision: loaded.inventory.repository_revision.clone(),
         scope_paths: loaded.inventory.scope_paths.clone(),
@@ -507,7 +424,7 @@ fn build_summary(
         diagnostic_count: loaded.inventory.diagnostics.len(),
         correction_count: loaded.inventory.corrections.len(),
         consistency_diagnostic_count,
-        counterexample_review_count: gate.counterexample_review_count,
+        counterexample_review_count,
         clarification_request_count,
         clarification_group_count,
         undecidable_review_count,
@@ -856,11 +773,6 @@ fn render_summary(
         output,
         "- Final response allowed: {}\n",
         summary.final_response_allowed
-    );
-    _ = writeln!(
-        output,
-        "- Semantic review required: {}",
-        summary.semantic_review_required
     );
     _ = writeln!(
         output,
@@ -1324,188 +1236,9 @@ fn render_details(input: &DetailRender<'_>) -> Result<String, AppError> {
     Ok(output)
 }
 
-/// Reads one LLM-authored counterexample review and stamps native audit bindings.
-fn read_semantic_review(
-    path: &Path,
-    loaded: &LoadedState,
-    diagnostics: &[ConsistencyDiagnostic],
-) -> Result<SemanticReview, AppError> {
-    let input: SemanticReviewInput =
-        parse_json(&read_semantic_review_bytes(path)?, "semantic review")?;
-    let review = SemanticReview {
-        schema_version: 1,
-        audit_id: loaded.state.audit_id.clone(),
-        snapshot_sha256: loaded.state.snapshot_sha256.clone(),
-        journal_sha256: judgment_journal_digest(loaded)?,
-        reviews: input
-            .reviews
-            .into_iter()
-            .map(|entry| SemanticReviewEntry {
-                assertion_id: entry.assertion_id,
-                counterexample: entry.counterexample,
-                disposition: "retained".to_owned(),
-            })
-            .collect(),
-    };
-    validate_semantic_review_record(review, loaded, diagnostics)
-}
-
-/// Validates the persisted counterexample review at a later report boundary.
-fn validate_stored_semantic_review(
-    path: &Path,
-    loaded: &LoadedState,
-    diagnostics: &[ConsistencyDiagnostic],
-) -> Result<SemanticReview, AppError> {
-    let review = parse_json(&read_semantic_review_bytes(path)?, "semantic review")?;
-    validate_semantic_review_record(review, loaded, diagnostics)
-}
-
-/// Verifies one complete review record against the active audit and sample.
-fn validate_semantic_review_record(
-    review: SemanticReview,
-    loaded: &LoadedState,
-    diagnostics: &[ConsistencyDiagnostic],
-) -> Result<SemanticReview, AppError> {
-    let required = diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.kind == "counterexampleReviewSample")
-        .flat_map(|diagnostic| diagnostic.assertion_ids.iter())
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    if required.is_empty() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Semantic review is not required for this assertion set",
-        ));
-    }
-    if review.schema_version != 1
-        || review.audit_id != loaded.state.audit_id
-        || review.snapshot_sha256 != loaded.state.snapshot_sha256
-        || review.journal_sha256 != judgment_journal_digest(loaded)?
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::StaleState,
-            "Semantic review does not match this audit, snapshot, and accepted judgment journal",
-        ));
-    }
-    let mut reviewed = BTreeSet::new();
-    for entry in &review.reviews {
-        if !required.contains(&entry.assertion_id) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!(
-                    "Semantic review contains assertion '{}' outside the required counterexample sample",
-                    entry.assertion_id
-                ),
-            ));
-        }
-        if entry.counterexample.trim().is_empty() {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!(
-                    "Semantic review assertion '{}' requires a concrete counterexample",
-                    entry.assertion_id
-                ),
-            ));
-        }
-        if entry.disposition != "retained" {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!(
-                    "Semantic review assertion '{}' has invalid disposition '{}'",
-                    entry.assertion_id, entry.disposition
-                ),
-            ));
-        }
-        if !reviewed.insert(entry.assertion_id.clone()) {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Semantic review repeats an assertion",
-            ));
-        }
-    }
-    if reviewed != required {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Semantic review must cover every assertion in the native counterexample sample",
-        ));
-    }
-    Ok(review)
-}
-
-/// Reads a bounded, regular semantic review file without following FIFOs.
-fn read_semantic_review_bytes(path: &Path) -> Result<Vec<u8>, AppError> {
-    // Do not open a known nonregular file: opening a FIFO could block.
-    if !path
-        .metadata()
-        .map_err(|error| {
-            ss_ai_runtime::caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Cannot inspect semantic review '{}'", path.display()),
-                error,
-            )
-        })?
-        .is_file()
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Semantic review must be a regular file",
-        ));
-    }
-    let file = File::open(path).map_err(|error| {
-        ss_ai_runtime::caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            format!("Cannot open semantic review '{}'", path.display()),
-            error,
-        )
-    })?;
-    let metadata = file.metadata().map_err(|error| {
-        ss_ai_runtime::caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            format!("Cannot inspect semantic review '{}'", path.display()),
-            error,
-        )
-    })?;
-    if !metadata.is_file() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Semantic review must be a regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_SEMANTIC_REVIEW_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| {
-            ss_ai_runtime::caused_by(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Cannot read semantic review '{}'", path.display()),
-                error,
-            )
-        })?;
-    if bytes.len() > usize::try_from(MAX_SEMANTIC_REVIEW_BYTES)? {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Semantic review exceeds the bounded input size",
-        ));
-    }
-    Ok(bytes)
-}
-
 /// Binds semantic review to the exact accepted classification journal.
 fn judgment_journal_digest(loaded: &LoadedState) -> Result<String, AppError> {
     Ok(digest(&to_vec_pretty(loaded.journal.rows())?))
-}
-
-/// Prevents a separate review path from aliasing the retained state record.
-fn reject_review_alias(input: &Path, retained: &Path) -> Result<(), AppError> {
-    let input = fs::canonicalize(input)?;
-    if retained.exists() {
-        let retained = fs::canonicalize(retained)?;
-        if retained == input {
-            return Ok(());
-        }
-    }
-    reject_input_alias(retained, &[&input])
 }
 
 fn consistency_diagnostics(

@@ -136,18 +136,19 @@ A question directed to the user is a hard suspension point. Ask it through the
 available user-input interface when possible. A delegated review that cannot
 ask the user must stop that dependent work and return control to its caller.
 
-When the review has a validated `ss-review-proactor` handoff, allocate a fresh
-`decisionId`, write the complete ordinary-session presentation to
-`{{REVIEW_STATE}}/proactor-decisions/<decisionId>.presentation.md`, and invoke
-the Stage 1 command in `pwsh-calls/proactor-decision.md`. The command binds
-and atomically registers the presentation and correlation envelope. The
-presentation contains the complete question and any suggested options. Return
-only its verified `promptPath` and the presentation path to the caller.
+When the review has a validated `ss-review-proactor` handoff, write the complete
+ordinary-session presentation to
+`{{REVIEW_STATE}}/<question-id>.presentation.md`, then invoke the Stage 1
+command in `pwsh-calls/proactor-decision.md`. Native code atomically registers
+one `pending-question.json` with a fresh request ID, the cycle ID, and the
+presentation digest. The presentation contains the complete question and any
+suggested options. Return the request ID, cycle ID, presentation digest, and
+presentation path to the caller.
 
 The caller displays the presentation verbatim, obtains the user's direct
 answer, invokes the Stage 2 command in `pwsh-calls/proactor-decision.md`, and
-relays the resulting `responsePath`. Parse that native response file directly
-before resuming dependent work; never reconstruct the answer from relay prose.
+relays the verbatim returned answer. Native code consumes the pending record
+once. Never reconstruct the answer from relay prose or create a response file.
 
 An ordinary delegated review has no proactor handoff and must not use the
 proactor decision paths or validators. When that review cannot prompt the user

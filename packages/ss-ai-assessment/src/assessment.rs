@@ -79,7 +79,7 @@ const DIRECT_CONTRACT: &str = concat!(
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Protocol {
-    DirectV2,
+    DirectV3,
 }
 
 /// One immutable inventory and its exact decision coverage belong to one captured snapshot.
@@ -101,7 +101,6 @@ pub struct Assessment {
     pub(crate) contexts: BTreeMap<String, SourceContext>,
     pub(crate) checkpoints: Checkpoints,
     documents: Vec<String>,
-    pub(crate) reads: BTreeMap<String, usize>,
     pub(crate) decisions: BTreeMap<String, Judgment>,
     #[serde(deserialize_with = "required_present")]
     pub(crate) focus_area_binding: Option<FocusAreaBinding>,
@@ -174,7 +173,6 @@ pub struct AssessmentState {
     handoffs: usize,
     checkpoint_progress: usize,
     documents: Vec<String>,
-    reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
     #[serde(deserialize_with = "required_optional")]
     focus_area_binding: Option<FocusAreaBinding>,
@@ -340,7 +338,6 @@ impl Assessment {
 #[derive(Clone)]
 pub(crate) struct MutableState {
     contexts: BTreeMap<String, SourceContext>,
-    reads: BTreeMap<String, usize>,
     decisions: BTreeMap<String, Judgment>,
     focus_area_verdicts: Vec<FocusAreaVerdict>,
     pending_synthesis: Option<PendingSynthesis>,
@@ -448,7 +445,6 @@ impl Assessment {
     pub(crate) fn snapshot_mutable(&self) -> MutableState {
         MutableState {
             contexts: self.contexts.clone(),
-            reads: self.reads.clone(),
             decisions: self.decisions.clone(),
             focus_area_verdicts: self.focus_area_verdicts.clone(),
             pending_synthesis: self.pending_synthesis.clone(),
@@ -468,7 +464,6 @@ impl Assessment {
     /// Restores mutable progress after an atomic operation fails.
     pub(crate) fn restore_mutable(&mut self, state: MutableState) {
         self.contexts = state.contexts;
-        self.reads = state.reads;
         self.decisions = state.decisions;
         self.focus_area_verdicts = state.focus_area_verdicts;
         self.pending_synthesis = state.pending_synthesis;
@@ -537,7 +532,6 @@ impl Assessment {
             handoffs: self.checkpoints.handoffs,
             checkpoint_progress: self.checkpoints.checkpoint_progress,
             documents: self.documents.clone(),
-            reads: self.reads.clone(),
             decisions: self.decisions.clone(),
             focus_area_binding: self.focus_area_binding.clone(),
             focus_area_verdicts: self.focus_area_verdicts.clone(),
@@ -590,7 +584,6 @@ impl Assessment {
                 checkpoint_progress: state.checkpoint_progress,
             },
             documents: state.documents,
-            reads: state.reads,
             decisions: state.decisions,
             focus_area_binding: state.focus_area_binding,
             focus_area_verdicts: state.focus_area_verdicts,
@@ -610,7 +603,7 @@ impl Assessment {
         // Immutable inventory, source evidence, and unit manifest are already
         // cryptographically bound by their respective digests.
         hash(&(
-            "ss-ai-assessment/state/v4",
+            "ss-ai-assessment/state/v5",
             (
                 self.protocol,
                 &self.snapshot_digest,
@@ -651,7 +644,7 @@ impl Assessment {
     /// captured digests before delivering evidence.
     pub fn read_token(&self) -> Result<String, AssessmentError> {
         hash(&(
-            "ss-ai-assessment/read/v2",
+            "ss-ai-assessment/read/v3",
             self.protocol,
             &self.snapshot_digest,
             &self.policy_digest,
@@ -675,7 +668,7 @@ impl Assessment {
         discussion: &str,
     ) -> Result<Value, AssessmentError> {
         let units = self.units_for_reference(reference)?;
-        let mut reads = self.reads.clone();
+        let mut reads = BTreeMap::new();
         let token = self.read_token()?;
         let state_token = self.state_token()?;
         let mut batches = Vec::new();
@@ -820,8 +813,7 @@ impl Assessment {
         {
             return Err(error::DuplicateBatchItem::classified());
         }
-        let previous_reads = self.reads.clone();
-        let result = (|| -> Result<Value, AssessmentError> {
+        (|| -> Result<Value, AssessmentError> {
             let mut items = Vec::new();
             for item in &request.items {
                 self.validate_reference(&item.reference)?;
@@ -868,7 +860,6 @@ impl Assessment {
                 else {
                     return Err(error);
                 };
-                self.reads = previous_reads.clone();
                 let page = self.read_page(
                     &item.reference,
                     item.offset,
@@ -882,11 +873,7 @@ impl Assessment {
                 check_response(&response)?;
             }
             Ok(response)
-        })();
-        if result.is_err() {
-            self.reads = previous_reads;
-        }
-        result
+        })()
     }
 
     /// Installs change judgments atomically after checking the original state.
@@ -959,7 +946,6 @@ impl Assessment {
                     self.checkpoints.aggregates.remove(&id);
                 }
             }
-            self.remove_obsolete_reads(policy, discussion);
             let mut items = Vec::new();
             for item in request.items {
                 let previous_digest = self.decisions.get(&item.id).map(hash).transpose()?;
@@ -1040,37 +1026,31 @@ impl Assessment {
                 .0
                 .checked_add(unit.total_characters)
                 .ok_or_else(error::InvalidUnitManifest::classified)?;
-            entry.1 &= self.unit_delivered(unit);
+            entry.1 &= Self::unit_delivered(unit);
         }
         let mut total = 0_usize;
         let mut delivered = 0_usize;
-        let mut next = None;
-        let mut visit = |reference: &str, length: usize| {
-            total = total.saturating_add(1);
-            if self.reads.get(reference).copied() == Some(length)
-                || manifest
-                    .get(reference)
-                    .is_some_and(|(_, complete)| *complete)
-            {
-                delivered = delivered.saturating_add(1);
-            } else if next.is_none() {
-                next = Some(json!({
-                    "reference": reference,
-                    "offset": self.reads.get(reference).copied().unwrap_or(0)
-                }));
+        let checks_index = self.check_index()?;
+        let mut visit = |reference: &str, length: usize| -> Result<(), AssessmentError> {
+            let content = self.content_indexed(reference, policy, discussion, &checks_index)?;
+            if content.chars().count() != length {
+                return Err(error::InvalidAssessmentBinding::classified());
             }
+            total = total.saturating_add(1);
+            delivered = delivered.saturating_add(1);
+            Ok(())
         };
-        visit("policy", policy.chars().count());
-        visit("discussion", discussion.chars().count());
+        visit("policy", policy.chars().count())?;
+        visit("discussion", discussion.chars().count())?;
         for change in &self.inventory.changes {
             let reference = format!("{}:patch", change.id);
             let (length, _) = manifest
                 .get(reference.as_str())
                 .ok_or_else(error::InvalidUnitManifest::classified)?;
-            visit(&reference, *length);
+            visit(&reference, *length)?;
         }
         for (reference, context) in &self.contexts {
-            visit(reference, context.character_count()?);
+            visit(reference, context.character_count()?)?;
         }
         let checks = self.check_records()?;
         let unresolved = checks
@@ -1082,7 +1062,7 @@ impl Assessment {
             .ok_or_else(error::InvalidAssessmentBinding::classified)?;
         object.insert("requiredDocumentCount".into(), json!(total));
         object.insert("deliveredRequiredDocumentCount".into(), json!(delivered));
-        object.insert("nextRequiredRead".into(), json!(next));
+        object.insert("nextRequiredRead".into(), Value::Null);
         object.insert(
             "discussionObservationRecorded".into(),
             json!(self.checkpoints.discussion.is_some()),
@@ -1241,7 +1221,7 @@ impl Assessment {
         let self_requests_digest =
             document_digest(&serde_json::to_string(&self_authored_request_document)?);
         Ok(Self {
-            protocol: Protocol::DirectV2,
+            protocol: Protocol::DirectV3,
             snapshot_digest: snapshot.to_owned(),
             policy_digest: policy.to_owned(),
             discussion_digest: document_digest(discussion),
@@ -1255,7 +1235,6 @@ impl Assessment {
             checkpoints,
             inventory,
             documents: DOCUMENTS.map(str::to_owned).to_vec(),
-            reads: BTreeMap::new(),
             decisions: BTreeMap::new(),
             focus_area_binding: None,
             focus_area_verdicts: Vec::new(),
@@ -1352,17 +1331,6 @@ impl Assessment {
                 Some(&checks),
             )?;
         }
-        for (reference, offset) in &self.reads {
-            self.validate_reference_indexed(reference, Some(&checks))?;
-            if *offset
-                > self
-                    .content_indexed(reference, policy_content, discussion, &checks)?
-                    .chars()
-                    .count()
-            {
-                return Err(error::ReadBeyondEvidence::classified());
-            }
-        }
         if self.complete {
             if self.partial.is_some() {
                 self.validate_partial(policy_content, discussion)?;
@@ -1452,9 +1420,9 @@ impl Assessment {
             "changeCount": self.inventory.changes.len(),
             "nextOffset": null, "changes": [],
             "documentReads": [
-                self.read_progress("policy", policy),
-                self.read_progress("discussion", discussion),
-                self.read_progress("self-requests", &self.self_authored_requests_json()?)
+                Self::read_progress("policy", policy),
+                Self::read_progress("discussion", discussion),
+                Self::read_progress("self-requests", &self.self_authored_requests_json()?)
             ],
             "pendingChangeCount": self.inventory.changes.len().saturating_sub(self.decisions.len()),
             "nextChangeOffset": self.inventory.changes.iter().position(|change| !self.decisions.contains_key(&change.id)),
@@ -1487,7 +1455,7 @@ impl Assessment {
                 if compact {
                     json!(side.map(|side| &side.path))
                 } else {
-                    json!(side.map(|side| self.side_summary(&change.id, name, side)))
+                    json!(side.map(|side| Self::side_summary(&change.id, name, side)))
                 }
             };
             let mut item = json!({
@@ -1497,7 +1465,7 @@ impl Assessment {
                 "oldLineCount": Self::source_line_count(change.old.as_ref()),
                 "newLineCount": Self::source_line_count(change.new.as_ref()),
                 "contentAvailable": change.content_available(),
-                "requiredPatch": self.read_progress(&format!("{}:patch", change.id), &source.document()?),
+                "requiredPatch": Self::read_progress(&format!("{}:patch", change.id), &source.document()?),
                 "hunkCount": source.hunks.len(),
                 "requestedContextCount": self.contexts.values().filter(|context| context.request.change_id == change.id).count(),
                 "nextContextReference": self.next_context(Some(&change.id))?,
@@ -1577,7 +1545,7 @@ impl Assessment {
 
     /// Selects inline metadata without changing the addressable binding.
     pub(crate) fn read_page(
-        &mut self,
+        &self,
         reference: &str,
         offset: usize,
         limit: usize,
@@ -1585,8 +1553,8 @@ impl Assessment {
         discussion: &str,
         allow_inline: bool,
     ) -> Result<Value, AssessmentError> {
-        let mut reads = std::mem::take(&mut self.reads);
-        let result = self.read_page_with_reads(
+        let mut reads = BTreeMap::new();
+        self.read_page_with_reads(
             &mut reads,
             reference,
             offset,
@@ -1594,9 +1562,7 @@ impl Assessment {
             policy,
             discussion,
             allow_inline,
-        );
-        self.reads = reads;
-        result
+        )
     }
 
     #[expect(
@@ -1623,8 +1589,8 @@ impl Assessment {
         let read_token = self.read_token()?;
         let content_digest = document_digest(&content);
         let total = content.chars().count();
-        let previous = reads.get(reference).copied().unwrap_or(0);
-        if offset > previous || offset > total {
+        let previous = reads.get(reference).copied().unwrap_or(offset);
+        if offset > total {
             return Err(error::NoncontiguousRead::classified());
         }
         // Bound the delivered JSON, not only raw characters: control characters and Unicode
@@ -1860,9 +1826,6 @@ impl Assessment {
         self.checkpoints
             .aggregates
             .insert(id.to_owned(), dependencies);
-        if replacing {
-            self.remove_obsolete_reads(policy, discussion);
-        }
         Ok(digest)
     }
 
@@ -2051,16 +2014,31 @@ impl Assessment {
         Ok(None)
     }
 
-    /// Empty documents still require an explicit read receipt.
+    /// Verifies that required evidence exists in the immutable prepared bundle.
     pub(crate) fn require_read(
         &self,
         reference: &str,
         content: &str,
     ) -> Result<(), AssessmentError> {
-        if self.reads.get(reference).copied() != Some(content.chars().count())
-            && !self.unit_coverage(reference)
-        {
-            return Err(error::IncompleteEvidenceReads::classified());
+        self.validate_reference(reference)?;
+        let actual = document_digest(content);
+        let expected = if reference == "discussion" {
+            Some(self.discussion_digest.clone())
+        } else if reference == "self-requests" {
+            Some(self.self_requests_digest.clone())
+        } else if let Some(context) = self.contexts.get(reference) {
+            Some(document_digest(context.content(&self.inventory)?))
+        } else if let Some(id) = reference.strip_suffix(":patch") {
+            let source = self
+                .source_evidence
+                .get(id)
+                .ok_or_else(error::UnknownChange::classified)?;
+            Some(document_digest(&source.document()?))
+        } else {
+            None
+        };
+        if expected.is_some_and(|expected| expected != actual) {
+            return Err(error::InvalidAssessmentBinding::classified());
         }
         Ok(())
     }
@@ -2084,10 +2062,10 @@ impl Assessment {
     }
 
     /// Exposes resumable delivery progress without returning captured source.
-    fn read_progress(&self, reference: &str, content: &str) -> Value {
-        json!({"reference": reference, "totalCharacters": content.chars().count(),
-            "readOffset": self.reads.get(reference),
-            "complete": self.require_read(reference, content).is_ok()})
+    fn read_progress(reference: &str, content: &str) -> Value {
+        let total = content.chars().count();
+        json!({"reference": reference, "totalCharacters": total,
+            "readOffset": total, "complete": true})
     }
 
     /// Bounds source-context requests using the same line definition as capture.
@@ -2099,10 +2077,10 @@ impl Assessment {
     }
 
     /// Makes absent, opaque, and unread text distinguishable before attempting a read.
-    fn side_summary(&self, id: &str, name: &str, side: &Side) -> Value {
+    fn side_summary(id: &str, name: &str, side: &Side) -> Value {
         let content = match &side.content {
             Content::Text { text } => json!({"kind": "text",
-                "progress": self.read_progress(&format!("{id}:{name}"), text)}),
+                "progress": Self::read_progress(&format!("{id}:{name}"), text)}),
             Content::Binary { size } => json!({"kind": "binary", "size": size}),
             Content::TooLarge { size } => json!({"kind": "tooLarge", "size": size}),
             Content::Submodule => json!({"kind": "submodule"}),
@@ -2402,7 +2380,7 @@ impl Assessment {
             &self.cumulative,
             &self.partial,
         );
-        hash(&("ss-ai-assessment/directV2", inputs))
+        hash(&("ss-ai-assessment/directV3", inputs))
     }
 
     pub(crate) fn validate_reference(&self, reference: &str) -> Result<(), AssessmentError> {

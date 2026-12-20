@@ -30,12 +30,13 @@ use crate::target::{Platform, Target};
 use crate::{Clock, Process};
 use ss_ai_assessment::{
     AssessmentEvidence, AssessmentState, BatchJudgmentRequest, BatchReadRequest, ContextRequest,
-    Disposition, FinalSynthesis, FocusAreaBatchVerdictInput, GroupedConclusions, Note, SourceSide,
+    Disposition, FinalSynthesis, FocusAreaBatchVerdict, FocusAreaBatchVerdictInput,
+    GroupedConclusions, Note, SourceSide,
 };
 use ss_ai_runtime::FileTransaction;
 
 /// Focus areas, examination budgets, and target projections require a fresh run schema.
-const RUN_SCHEMA: u32 = 25;
+const RUN_SCHEMA: u32 = 26;
 
 /// Durable metadata-only stage; recent candidates still require approval assessment.
 #[derive(Debug, Deserialize, Serialize)]
@@ -89,7 +90,7 @@ struct Entry {
     assessment_budget: Option<AssessmentBudget>,
     /// Write-once focus-area batch attempts and queue-order acceptance state.
     #[serde(deserialize_with = "required_optional")]
-    focus_area_batches: Option<focus_areas::FocusAreaBatchDispatch>,
+    focus_area_batches: Option<focus_areas::FocusAreaBatchPlan>,
     #[serde(deserialize_with = "required_optional")]
     execution_error: Option<Diagnostic>,
     #[serde(deserialize_with = "required_optional")]
@@ -1622,85 +1623,126 @@ fn assessment_budget_step_at(
 }
 
 /// Accepts completed batches only at the earliest unaccepted queue position.
+fn validate_assigned_focus_area_batch(
+    assessment: &Assessment,
+    batch: &focus_areas::FocusAreaBatchRecord,
+    input: &FocusAreaBatchVerdictInput,
+    policy: &str,
+    discussion: &str,
+) -> Result<FocusAreaBatchVerdict, AppError> {
+    if input.verdicts.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area batch verdict is empty",
+        ));
+    }
+    let submitted_ids = input
+        .verdicts
+        .iter()
+        .map(|verdict| verdict.focus_area_id.as_str())
+        .collect::<Vec<_>>();
+    let expected_ids = batch
+        .focus_areas
+        .iter()
+        .map(|area| area.focus_area_id.as_str())
+        .collect::<Vec<_>>();
+    if submitted_ids.len() > expected_ids.len()
+        || submitted_ids
+            .iter()
+            .zip(expected_ids.iter())
+            .any(|(submitted, expected)| submitted != expected)
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area batch verdict does not match its assigned queue prefix",
+        ));
+    }
+    let significant_index = input
+        .verdicts
+        .iter()
+        .position(|verdict| verdict.disposition == Disposition::Significant);
+    if significant_index.is_none() && submitted_ids.len() != expected_ids.len()
+        || significant_index.is_some_and(|index| {
+            index.saturating_add(1) != submitted_ids.len()
+                || input
+                    .verdicts
+                    .iter()
+                    .skip(index.saturating_add(1))
+                    .any(|verdict| verdict.disposition == Disposition::Significant)
+        })
+    {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Focus-area batch must cover the assignment or stop after its first significant verdict",
+        ));
+    }
+    assessment
+        .validate_focus_area_batch(input, policy, discussion)
+        .map_err(AppError::from)
+}
+
 fn accept_ready_focus_area_batches(
     assessment: &mut Assessment,
-    dispatch: &mut focus_areas::FocusAreaBatchDispatch,
+    plan: &focus_areas::FocusAreaBatchPlan,
+    path: &Path,
+    pull_request_id: u32,
     policy: &str,
     discussion: &str,
 ) -> Result<bool, AppError> {
-    let mut short_circuited = false;
-    while let Some(index) = dispatch
-        .batches
-        .iter()
-        .position(|batch| batch.accepted.is_none())
-    {
-        let batch = dispatch.batches.get_mut(index).ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Missing focus-area batch",
-            )
-        })?;
-        let Some(attempt) = batch.attempts.last() else {
-            break;
-        };
-        if attempt.state != focus_areas::FocusAreaBatchAttemptState::Completed {
+    let accepted_count = assessment.recorded_focus_area_count();
+    let mut queue_offset = 0_usize;
+    let mut short_circuited = assessment.digest.is_some();
+    for batch in &plan.batches {
+        let batch_len = batch.focus_areas.len();
+        if queue_offset.saturating_add(batch_len) <= accepted_count {
+            queue_offset = queue_offset.saturating_add(batch_len);
+            continue;
+        }
+        if short_circuited {
             break;
         }
-        let verdict = attempt.verdict.clone().ok_or_else(|| {
-            fail(
+        let Some(attempt) = focus_areas::latest_attempt(path, &plan.snapshot_digest, batch)? else {
+            break;
+        };
+        let verdict_bytes = match fs::read(&attempt.verdict_path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error.into()),
+        };
+        focus_areas::verify_attempt_assignment(
+            path,
+            pull_request_id,
+            &plan.snapshot_digest,
+            batch,
+            &attempt,
+        )?;
+        let published: FocusAreaBatchVerdict = serde_json::from_slice(&verdict_bytes)?;
+        let input = FocusAreaBatchVerdictInput {
+            verdicts: published
+                .verdicts
+                .iter()
+                .map(ss_ai_assessment::FocusAreaVerdictInput::from)
+                .collect(),
+        };
+        let verdict =
+            validate_assigned_focus_area_batch(assessment, batch, &input, policy, discussion)?;
+        if published != verdict {
+            return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
-                "Completed focus-area attempt omitted its verdict",
-            )
-        })?;
-        let accepted_before = assessment.recorded_focus_area_count();
+                "Published focus-area verdict does not match native validation",
+            ));
+        }
         let result = assessment
             .record_focus_area_batch(&verdict, policy, discussion)
             .map_err(AppError::from)?;
-        let accepted_count = assessment
-            .recorded_focus_area_count()
-            .saturating_sub(accepted_before);
-        batch.accepted = Some(focus_areas::FocusAreaBatchAccepted::Verdict);
-        batch.accepted_focus_area_ids = batch
-            .focus_areas
-            .iter()
-            .take(accepted_count)
-            .map(|area| area.focus_area_id.clone())
-            .collect();
-        batch.short_circuited_focus_area_ids = batch
-            .focus_areas
-            .iter()
-            .skip(accepted_count)
-            .map(|area| area.focus_area_id.clone())
-            .collect();
         short_circuited = result
             .get("shortCircuited")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if short_circuited {
-            for later in dispatch.batches.iter_mut().skip(index.saturating_add(1)) {
-                if later.accepted.is_none() {
-                    later.accepted = Some(focus_areas::FocusAreaBatchAccepted::ShortCircuited);
-                    later.short_circuited_focus_area_ids = later
-                        .focus_areas
-                        .iter()
-                        .map(|area| area.focus_area_id.clone())
-                        .collect();
-                }
-                if let Some(attempt) = later.attempts.last_mut()
-                    && matches!(
-                        attempt.state,
-                        focus_areas::FocusAreaBatchAttemptState::Dispatching
-                            | focus_areas::FocusAreaBatchAttemptState::Active
-                            | focus_areas::FocusAreaBatchAttemptState::Uncertain
-                            | focus_areas::FocusAreaBatchAttemptState::Completed
-                            | focus_areas::FocusAreaBatchAttemptState::Pending
-                    )
-                {
-                    attempt.state = focus_areas::FocusAreaBatchAttemptState::ShortCircuited;
-                }
-            }
             break;
         }
+        queue_offset = queue_offset.saturating_add(batch_len);
     }
     Ok(short_circuited)
 }
@@ -1708,7 +1750,7 @@ fn accept_ready_focus_area_batches(
 /// Projects queue, concurrency, and timer state without another journal round trip.
 fn focus_area_progress(
     assessment: &Assessment,
-    dispatch: &focus_areas::FocusAreaBatchDispatch,
+    plan: &focus_areas::FocusAreaBatchPlan,
     budget: &AssessmentBudget,
     run_dry: bool,
 ) -> Value {
@@ -1720,39 +1762,39 @@ fn focus_area_progress(
             .focus_area_count()
             .saturating_sub(accepted_focus_areas)
     };
-    let next_batch_id = dispatch
+    let next_batch_id = plan
         .batches
         .iter()
-        .find(|batch| batch.accepted.is_none())
+        .find(|batch| {
+            let prior_count = plan
+                .batches
+                .iter()
+                .take_while(|candidate| candidate.batch_id != batch.batch_id)
+                .map(|candidate| candidate.focus_areas.len())
+                .sum::<usize>();
+            prior_count.saturating_add(batch.focus_areas.len())
+                > assessment.recorded_focus_area_count()
+        })
         .map(|batch| batch.batch_id.as_str());
     json!({
         "checkedFocusAreas": accepted_focus_areas,
         "remainingFocusAreas": remaining_focus_areas,
         "nextBatchId": next_batch_id,
-        "pendingBatches": dispatch.batches.iter().filter(|batch| batch.accepted.is_none()).count(),
-        "acceptedBatches": dispatch.batches.iter().filter(|batch| batch.accepted == Some(focus_areas::FocusAreaBatchAccepted::Verdict)).count(),
-        "shortCircuitedBatches": dispatch.batches.iter().filter(|batch| batch.accepted == Some(focus_areas::FocusAreaBatchAccepted::ShortCircuited)).count(),
-        "activeBatches": dispatch.live_attempt_count(),
+        "pendingBatches": plan.batches.iter().filter(|batch| {
+            let prior_count = plan.batches.iter().take_while(|candidate| candidate.batch_id != batch.batch_id)
+                .map(|candidate| candidate.focus_areas.len()).sum::<usize>();
+            prior_count.saturating_add(batch.focus_areas.len()) > accepted_focus_areas
+        }).count(),
+        "acceptedBatches": plan.batches.iter().filter(|batch| {
+            let prior_count = plan.batches.iter().take_while(|candidate| candidate.batch_id != batch.batch_id)
+                .map(|candidate| candidate.focus_areas.len()).sum::<usize>();
+            prior_count.saturating_add(batch.focus_areas.len()) <= accepted_focus_areas
+        }).count(),
+        "shortCircuitedBatches": usize::from(assessment.digest.is_some() && remaining_focus_areas > 0),
+        "activeBatches": 0,
         "remainingBudgetMs": budget.remaining_budget_ms(),
         "status": if assessment.digest.is_some() { "complete" } else { assessment.status(run_dry) }
     })
-}
-
-/// Locates a persisted batch by its stable coordinator identifier.
-fn focus_area_batch_mut<'a>(
-    dispatch: &'a mut focus_areas::FocusAreaBatchDispatch,
-    batch_id: &str,
-) -> Result<&'a mut focus_areas::FocusAreaBatchRecord, AppError> {
-    dispatch
-        .batches
-        .iter_mut()
-        .find(|batch| batch.batch_id == batch_id)
-        .ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                format!("Unknown focus-area batch: {batch_id}"),
-            )
-        })
 }
 
 /// Reconciliation of an attempted effect never uses the new-publication phase.
@@ -1769,8 +1811,7 @@ fn phase_timing_kind(action: &WorkAction) -> PhaseTimingKind {
     match action {
         WorkAction::Prepare { .. } => PhaseTimingKind::Preparation,
         WorkAction::StartWorker { .. }
-        | WorkAction::AdvanceFocusAreas { .. }
-        | WorkAction::ReconcileFocusAreaBatch { .. } => PhaseTimingKind::Reservation,
+        | WorkAction::AdvanceFocusAreas { .. } => PhaseTimingKind::Reservation,
         WorkAction::ReadOnly(_)
         | WorkAction::ReadFocusAreaBatch { .. }
         | WorkAction::ReadSelfAuthoredRequests { .. }
@@ -1895,13 +1936,6 @@ pub(crate) enum WorkAction {
         offset: usize,
         limit: NonZeroUsize,
     },
-    ReconcileFocusAreaBatch {
-        snapshot_digest: String,
-        batch_id: String,
-        attempt_id: String,
-        assignment_digest: String,
-        outcome: focus_areas::FocusAreaBatchReconcileOutcome,
-    },
     StartWorker {
         focus_area_subtask: bool,
         focus_area_id: Option<String>,
@@ -1911,6 +1945,7 @@ pub(crate) enum WorkAction {
         batch_id: String,
         attempt_id: String,
         assignment_digest: String,
+        verdict_path: PathBuf,
         verdict: FocusAreaBatchVerdictInput,
     },
     View {
@@ -1961,6 +1996,8 @@ pub(crate) enum WorkAction {
     ReadNext {
         read_token: String,
         changes: Vec<String>,
+        continuation_reference: Option<String>,
+        offset: usize,
     },
     Conclude {
         request: GroupedConclusions,
@@ -2924,7 +2961,7 @@ pub(crate) fn work(
                 "Prepared assessment lacks a focus-area binding",
             )
         })?;
-        Some(focus_areas::FocusAreaBatchDispatch::prepare(
+        Some(focus_areas::FocusAreaBatchPlan::prepare(
             snapshot, binding,
         )?)
     } else {
@@ -2975,48 +3012,30 @@ pub(crate) fn work(
         WorkAction::Prepare { .. } => {
             assessment.preparation_summary(&run.policy.content, &discussion)?
         }
-        WorkAction::AdvanceFocusAreas {
-            skill_root,
-            executable,
-            max_concurrent,
-        } => {
+        WorkAction::AdvanceFocusAreas { skill_root, executable, max_concurrent } => {
             if !skill_root.is_absolute() || !executable.is_absolute() {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Skill root and executable must be absolute paths",
-                ));
+                return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, "Skill root and executable must be absolute paths"));
             }
             if assessment.digest.is_none()
-                && assessment
-                    .progress()
-                    .get("awaitingFocusAreaChecks")
-                    .and_then(Value::as_bool)
-                    != Some(true)
+                && assessment.progress().get("awaitingFocusAreaChecks").and_then(Value::as_bool) != Some(true)
             {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Focus-area batch advancement requires completed core synthesis",
-                ));
+                return Err(fail(ss_ai_runtime::ErrorKind::InvalidState, "Focus-area batch advancement requires completed core synthesis"));
             }
-            let dispatch = entry.focus_area_batches.as_mut().ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Prepare focus-area batches before advancing them",
-                )
+            let plan = entry.focus_area_batches.as_ref().ok_or_else(|| {
+                fail(ss_ai_runtime::ErrorKind::InvalidState, "Prepare focus-area batches before advancing them")
             })?;
             accept_ready_focus_area_batches(
                 assessment,
-                dispatch,
+                plan,
+                path,
+                number.get(),
                 &run.policy.content,
                 &discussion,
             )?;
             let budget = entry.assessment_budget.as_ref().ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Focus-area advancement requires a bounded run",
-                )
+                fail(ss_ai_runtime::ErrorKind::InvalidState, "Focus-area advancement requires a bounded run")
             })?;
-            let progress = focus_area_progress(assessment, dispatch, budget, run.dry_run);
+            let progress = focus_area_progress(assessment, plan, budget, run.dry_run);
             if assessment.digest.is_some() {
                 json!({
                     "action": "complete",
@@ -3027,97 +3046,81 @@ pub(crate) fn work(
                     "budget": budget.diagnostics()
                 })
             } else {
-                let concurrency = max_concurrent
-                    .get()
-                    .min(focus_areas::MAX_FOCUS_AREA_BATCH_WORKERS);
+                let concurrency = max_concurrent.get().min(focus_areas::MAX_FOCUS_AREA_BATCH_WORKERS);
+                let accepted = assessment.recorded_focus_area_count();
+                let mut queue_offset = 0_usize;
                 let mut assignments = Vec::new();
-                for batch in &dispatch.batches {
-                    if let Some(attempt) = batch.attempts.last()
-                        && attempt.state == focus_areas::FocusAreaBatchAttemptState::Dispatching
-                    {
-                        focus_areas::verify_attempt_assignment(
+                let mut active_attempts = Vec::new();
+                for batch in &plan.batches {
+                    let batch_end = queue_offset.saturating_add(batch.focus_areas.len());
+                    if batch_end <= accepted {
+                        queue_offset = batch_end;
+                        continue;
+                    }
+                    if assignments.len().saturating_add(active_attempts.len()) >= concurrency {
+                        break;
+                    }
+                    let existing_attempt = focus_areas::latest_attempt(path, snapshot, batch)?;
+                    if existing_attempt.as_ref().is_some_and(|attempt| {
+                        Path::new(&attempt.verdict_path).exists()
+                    }) {
+                        queue_offset = batch_end;
+                        continue;
+                    }
+                    if existing_attempt.as_ref().is_some_and(|attempt| {
+                        focus_areas::attempt_failure_path(attempt).exists()
+                    }) {
+                        // A validated failure marker explicitly retires this attempt;
+                        // allocate the next immutable revision below.
+                    } else if existing_attempt.as_ref().is_some_and(|attempt| {
+                        Path::new(&attempt.draft_verdict_path).exists()
+                    }) {
+                        active_attempts.push(json!({
+                            "batchId": batch.batch_id,
+                            "attemptId": existing_attempt.as_ref().map(|attempt| &attempt.attempt_id),
+                            "assignmentPath": existing_attempt.as_ref().map(|attempt| &attempt.assignment_path),
+                            "draftVerdictPath": existing_attempt.as_ref().map(|attempt| &attempt.draft_verdict_path)
+                        }));
+                        queue_offset = batch_end;
+                        continue;
+                    }
+                    let retry = existing_attempt
+                        .as_ref()
+                        .is_some_and(|attempt| focus_areas::attempt_failure_path(attempt).exists());
+                    let attempt = if let Some(attempt) = existing_attempt.filter(|_| !retry) {
+                        attempt
+                    } else {
+                        let reservation_status = {
+                            let budget = entry.assessment_budget.as_mut().ok_or_else(|| {
+                                fail(ss_ai_runtime::ErrorKind::InvalidState, "Focus-area reservation requires a bounded run")
+                            })?;
+                            let mut status = BudgetStatus::Available;
+                            for area in &batch.focus_areas {
+                                status = budget.reserve_focus_area_worker(&area.focus_area_id);
+                                if status != BudgetStatus::Available {
+                                    break;
+                                }
+                            }
+                            status
+                        };
+                        if reservation_status != BudgetStatus::Available {
+                            finish_state(&mut run);
+                            run.save(&journal)?;
+                            return Err(fail(ss_ai_runtime::ErrorKind::BudgetExceeded, "Focus-area batch worker reservation limit exhausted"));
+                        }
+                        focus_areas::publish_attempt_assignment(
                             path,
+                            clock,
                             number.get(),
                             snapshot,
                             batch,
-                            attempt,
-                        )?;
-                        assignments.push(json!({
-                            "runPath": path,
-                            "pullRequestId": number.get(),
-                            "snapshotDigest": snapshot,
-                            "batchId": batch.batch_id,
-                            "attemptId": attempt.attempt_id,
-                            "assignmentDigest": attempt.assignment_digest,
-                            "assignmentPath": attempt.assignment_path,
-                            "selfRequestCount": attempt.self_request_count,
-                            "selfRequestsDigest": attempt.self_requests_digest,
-                            "focusAreaIds": batch.focus_areas.iter().map(|area| &area.focus_area_id).collect::<Vec<_>>(),
-                            "dispatchPrompt": format!(
-                                "Assess focus-area batch for run {} PR {}. Read {} and assignment {} with ss-ai {}. Bind read and reconciliation to snapshot {} and assignment {}.",
-                                path.display(),
-                                number.get(),
-                                skill_root.join("focus-area-assessment.md").display(),
-                                attempt.assignment_path,
-                                executable.display(),
-                                snapshot,
-                                attempt.assignment_digest
-                            )
-                        }));
-                    }
-                }
-                let mut live = dispatch.live_attempt_count();
-                for batch in &mut dispatch.batches {
-                    if live >= concurrency {
-                        break;
-                    }
-                    if batch.accepted.is_some() {
-                        continue;
-                    }
-                    if batch.attempts.last().is_some_and(|attempt| {
-                        !matches!(
-                            attempt.state,
-                            focus_areas::FocusAreaBatchAttemptState::Failed
-                                | focus_areas::FocusAreaBatchAttemptState::Abandoned
-                        )
-                    }) {
-                        continue;
-                    }
-                    let reservation_status = {
-                        let budget = entry.assessment_budget.as_mut().ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Focus-area reservation requires a bounded run",
-                            )
-                        })?;
-                        let mut status = BudgetStatus::Available;
-                        for area in &batch.focus_areas {
-                            status = budget.reserve_focus_area_worker(&area.focus_area_id);
-                            if status != BudgetStatus::Available {
-                                break;
-                            }
-                        }
-                        status
+                            focus_areas::next_attempt_revision(path, snapshot, batch)?,
+                            assessment.self_request_count(),
+                            assessment.self_requests_digest(),
+                        )?
                     };
-                    if reservation_status != BudgetStatus::Available {
-                        finish_state(&mut run);
-                        run.save(&journal)?;
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::BudgetExceeded,
-                            "Focus-area batch worker reservation limit exhausted",
-                        ));
-                    }
-                    let revision = focus_areas::next_attempt_revision(path, snapshot, batch)?;
-                    let attempt = focus_areas::publish_attempt_assignment(
-                        path,
-                        number.get(),
-                        snapshot,
-                        batch,
-                        revision,
-                        assessment.self_request_count(),
-                        assessment.self_requests_digest(),
-                    )?;
-                    assignments.push(json!({
+                    focus_areas::verify_attempt_assignment(path, number.get(), snapshot, batch, &attempt)?;
+                    let assignment = json!({
                         "runPath": path,
                         "pullRequestId": number.get(),
                         "snapshotDigest": snapshot,
@@ -3125,605 +3128,176 @@ pub(crate) fn work(
                         "attemptId": attempt.attempt_id,
                         "assignmentDigest": attempt.assignment_digest,
                         "assignmentPath": attempt.assignment_path,
-                        "selfRequestCount": attempt.self_request_count,
-                        "selfRequestsDigest": attempt.self_requests_digest,
+                        "draftVerdictPath": attempt.draft_verdict_path,
+                        "verdictPath": attempt.verdict_path,
                         "focusAreaIds": batch.focus_areas.iter().map(|area| &area.focus_area_id).collect::<Vec<_>>(),
                         "dispatchPrompt": format!(
-                            "Assess focus-area batch for run {} PR {}. Read {} and assignment {} with ss-ai {}. Bind read and reconciliation to snapshot {} and assignment {}.",
-                            path.display(),
-                            number.get(),
-                            skill_root.join("focus-area-assessment.md").display(),
-                            attempt.assignment_path,
-                            executable.display(),
-                            snapshot,
-                            attempt.assignment_digest
+                            "Assess focus-area batch for run {} PR {}. Read {} and assignment {} with ss-ai {}. Write the worker draft to {} and bind native publication to snapshot {} and assignment {}.",
+                            path.display(), number.get(), skill_root.join("focus-area-assessment.md").display(),
+                            attempt.assignment_path, executable.display(), attempt.draft_verdict_path, snapshot, attempt.assignment_digest
                         )
-                    }));
-                    batch.attempts.push(attempt);
-                    live = live.saturating_add(1);
+                    });
+                    assignments.push(assignment.clone());
+                    active_attempts.push(assignment);
+                    queue_offset = batch_end;
                 }
-                let progress = focus_area_progress(
+                let mut progress = focus_area_progress(
                     assessment,
-                    dispatch,
+                    plan,
                     entry.assessment_budget.as_ref().ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Missing assessment budget",
-                        )
+                        fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing assessment budget")
                     })?,
                     run.dry_run,
                 );
-                let active_attempts = dispatch
-                    .batches
-                    .iter()
-                    .filter_map(|batch| {
-                        let attempt = batch.attempts.last()?;
-                        matches!(
-                            attempt.state,
-                            focus_areas::FocusAreaBatchAttemptState::Dispatching
-                                | focus_areas::FocusAreaBatchAttemptState::Active
-                                | focus_areas::FocusAreaBatchAttemptState::Uncertain
-                        )
-                        .then(|| {
-                            json!({
-                                "batchId": batch.batch_id,
-                                "attemptId": attempt.attempt_id,
-                                "snapshotDigest": snapshot,
-                                "assignmentDigest": attempt.assignment_digest,
-                                "assignmentPath": attempt.assignment_path,
-                                "selfRequestCount": attempt.self_request_count,
-                                "selfRequestsDigest": attempt.self_requests_digest
-                            })
-                        })
-                    })
-                    .collect::<Vec<_>>();
+                if let Some(object) = progress.as_object_mut() {
+                    object.insert("activeBatches".to_owned(), json!(assignments.len()));
+                }
                 json!({
                     "action": if assignments.is_empty() { "wait" } else { "dispatchBatches" },
                     "snapshotDigest": snapshot,
-                    "batches": assignments,
+                    "batches": assignments.clone(),
                     "activeAttempts": active_attempts,
                     "progress": progress,
                     "budget": entry.assessment_budget.as_ref().map(AssessmentBudget::diagnostics)
                 })
             }
-        }
-        WorkAction::ReadSelfAuthoredRequests {
-            attempt_id,
-            snapshot_digest,
-            batch_id,
-            assignment_digest,
-            offset,
-            limit,
-        } => {
-            if attempt_id.is_none() {
-                if snapshot_digest.is_some() || batch_id.is_some() || assignment_digest.is_some() {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Core self-request reads cannot carry focus-area attempt identity",
-                    ));
-                }
-                assessment.read(
-                    "self-requests",
-                    offset,
-                    limit.get().min(ss_ai_assessment::RESPONSE_BYTES),
-                    &run.policy.content,
-                    &discussion,
-                )?
-            } else {
-                let attempt_id = attempt_id.ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Missing focus-area attempt identity",
-                    )
-                })?;
-                let receipt_snapshot_digest = snapshot_digest.ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Focus-area self-request reads require a snapshot digest",
-                    )
-                })?;
-                if receipt_snapshot_digest != snapshot {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Self-request receipt is bound to a stale snapshot",
-                    ));
-                }
-                let batch_id = batch_id.ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Focus-area self-request reads require a batch identifier",
-                    )
-                })?;
-                let assignment_digest = assignment_digest.ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Focus-area self-request reads require an assignment digest",
-                    )
-                })?;
-                let dispatch = entry.focus_area_batches.as_mut().ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Missing focus-area batch dispatch",
-                    )
-                })?;
-                let batch_index = dispatch
-                    .batches
-                    .iter()
-                    .position(|batch| {
-                        batch
-                            .attempts
-                            .last()
-                            .is_some_and(|attempt| attempt.attempt_id == attempt_id)
-                    })
-                    .ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            format!("Unknown focus-area attempt: {attempt_id}"),
-                        )
-                    })?;
-                let batch = dispatch.batches.get_mut(batch_index).ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Missing focus-area batch",
-                    )
-                })?;
-                if batch.batch_id != batch_id {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Self-request receipt is bound to another batch",
-                    ));
-                }
-                {
-                    let attempt = batch.attempts.last().ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Focus-area attempt is missing",
-                        )
-                    })?;
-                    focus_areas::verify_attempt_assignment(
-                        path,
-                        number.get(),
-                        snapshot,
-                        batch,
-                        attempt,
-                    )?;
-                    if attempt.assignment_digest != assignment_digest {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Self-request receipt does not match the current assignment",
-                        ));
-                    }
-                }
-                let attempt = batch.attempts.last_mut().ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Focus-area attempt is missing",
-                    )
-                })?;
-                if attempt.self_request_count != assessment.self_request_count()
-                    || attempt.self_requests_digest != assessment.self_requests_digest()
-                    || !matches!(
-                        attempt.state,
-                        focus_areas::FocusAreaBatchAttemptState::Dispatching
-                            | focus_areas::FocusAreaBatchAttemptState::Active
-                            | focus_areas::FocusAreaBatchAttemptState::Uncertain
-                    )
-                {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Self-request receipt is stale or does not own an active attempt",
-                    ));
-                }
-                let page = assessment.read_self_authored_requests_page(
-                    offset,
-                    limit.get().min(ss_ai_assessment::RESPONSE_BYTES),
-                )?;
-                let delivered = page
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(str::chars)
-                    .map(Iterator::count)
-                    .ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Self-request page lacks delivered text",
-                        )
-                    })?;
-                focus_areas::record_self_request_delivery(
-                    attempt,
-                    &receipt_snapshot_digest,
-                    &batch_id,
-                    &attempt_id,
-                    &assignment_digest,
-                    offset,
-                    offset.saturating_add(delivered),
-                    assessment.self_authored_requests_json()?.chars().count(),
-                )?;
-                attempt.state = focus_areas::FocusAreaBatchAttemptState::Active;
-                page
-            }
-        }
-        WorkAction::ReadFocusAreaBatch {
-            snapshot_digest,
-            batch_id,
-            attempt_id,
-            assignment_digest,
-            offset,
-            limit,
-        } => {
-            if snapshot_digest != snapshot {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Focus-area read is bound to a stale snapshot",
-                ));
-            }
-            let batch = focus_area_batch_mut(
-                entry.focus_area_batches.as_mut().ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Missing focus-area batch dispatch",
-                    )
-                })?,
-                &batch_id,
-            )?;
-            let (response_attempt_id, response_assignment_digest) = {
-                let attempt = batch.attempts.last().ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Focus-area batch has no owned attempt",
-                    )
-                })?;
-                if attempt.attempt_id != attempt_id
-                    || attempt.assignment_digest != assignment_digest
-                {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Focus-area read is stale or does not match its assignment",
-                    ));
-                }
-                if !matches!(
-                    attempt.state,
-                    focus_areas::FocusAreaBatchAttemptState::Dispatching
-                        | focus_areas::FocusAreaBatchAttemptState::Active
-                        | focus_areas::FocusAreaBatchAttemptState::Uncertain
-                ) {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Focus-area batch attempt is not active",
-                    ));
-                }
-                focus_areas::verify_attempt_assignment(
-                    path,
-                    number.get(),
-                    snapshot,
-                    batch,
-                    attempt,
-                )?;
-                (
-                    attempt.attempt_id.clone(),
-                    attempt.assignment_digest.clone(),
-                )
-            };
-            if let Some(attempt) = batch.attempts.last_mut() {
-                attempt.state = focus_areas::FocusAreaBatchAttemptState::Active;
-            }
-            focus_areas::read_focus_area_batch(
-                batch,
-                snapshot,
-                &response_attempt_id,
-                &response_assignment_digest,
-                offset,
-                limit.get(),
-            )?
-        }
-        WorkAction::ReconcileFocusAreaBatch {
-            snapshot_digest,
-            batch_id,
-            attempt_id,
-            assignment_digest,
-            outcome,
-        } => {
-            if snapshot_digest != snapshot {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Focus-area reconciliation is bound to a stale snapshot",
-                ));
-            }
-            let batch = focus_area_batch_mut(
-                entry.focus_area_batches.as_mut().ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Missing focus-area batch dispatch",
-                    )
-                })?,
-                &batch_id,
-            )?;
-            let attempt = batch.attempts.last().ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Focus-area batch has no owned attempt",
-                )
-            })?;
-            if attempt.attempt_id != attempt_id || attempt.assignment_digest != assignment_digest {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Focus-area reconciliation is stale or does not match its assignment",
-                ));
-            }
-            focus_areas::verify_attempt_assignment(path, number.get(), snapshot, batch, attempt)?;
-            let attempt = batch.attempts.last_mut().ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Focus-area batch has no owned attempt",
-                )
-            })?;
-            if !matches!(
-                attempt.state,
-                focus_areas::FocusAreaBatchAttemptState::Dispatching
-                    | focus_areas::FocusAreaBatchAttemptState::Active
-                    | focus_areas::FocusAreaBatchAttemptState::Uncertain
-            ) {
-                let unchanged = matches!(
-                    (attempt.state, outcome),
-                    (
-                        focus_areas::FocusAreaBatchAttemptState::Failed,
-                        focus_areas::FocusAreaBatchReconcileOutcome::Failed
-                    ) | (
-                        focus_areas::FocusAreaBatchAttemptState::Abandoned,
-                        focus_areas::FocusAreaBatchReconcileOutcome::Abandoned
-                    ) | (
-                        focus_areas::FocusAreaBatchAttemptState::Uncertain,
-                        focus_areas::FocusAreaBatchReconcileOutcome::Uncertain
-                    )
-                );
-                if !unchanged {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Only a live focus-area batch attempt can be reconciled",
-                    ));
-                }
-            }
-            attempt.state = match outcome {
-                focus_areas::FocusAreaBatchReconcileOutcome::Failed => {
-                    focus_areas::FocusAreaBatchAttemptState::Failed
-                }
-                focus_areas::FocusAreaBatchReconcileOutcome::Uncertain => {
-                    focus_areas::FocusAreaBatchAttemptState::Uncertain
-                }
-                focus_areas::FocusAreaBatchReconcileOutcome::Abandoned => {
-                    focus_areas::FocusAreaBatchAttemptState::Abandoned
-                }
-            };
-            json!({
-                "batchId": batch.batch_id,
-                "attemptId": attempt.attempt_id,
-                "status": "reconciled",
-                "attemptState": attempt.state
-            })
-        }
-        WorkAction::RecordFocusAreaBatch {
-            batch_id,
-            attempt_id,
-            assignment_digest,
-            verdict,
-        } => {
-            let dispatch = entry.focus_area_batches.as_mut().ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "Missing focus-area batch dispatch",
-                )
-            })?;
-            let batch_index = dispatch
-                .batches
-                .iter()
-                .position(|batch| batch.batch_id == batch_id)
-                .ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        format!("Unknown focus-area batch: {batch_id}"),
-                    )
-                })?;
-            if dispatch
-                .batches
-                .get(batch_index)
-                .ok_or_else(|| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::InvalidState,
-                        "Missing focus-area batch",
-                    )
-                })?
-                .accepted
-                == Some(focus_areas::FocusAreaBatchAccepted::ShortCircuited)
+        }        WorkAction::ReadSelfAuthoredRequests { attempt_id, snapshot_digest, batch_id, assignment_digest, offset, limit } => {
+            if let (Some(attempt_id), Some(snapshot_digest), Some(batch_id), Some(assignment_digest)) =
+                (attempt_id.as_deref(), snapshot_digest.as_deref(), batch_id.as_deref(), assignment_digest.as_deref())
             {
-                json!({
+                let plan = entry.focus_area_batches.as_ref().ok_or_else(|| {
+                    fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing focus-area batch plan")
+                })?;
+                if snapshot_digest != snapshot {
+                    return Err(fail(ss_ai_runtime::ErrorKind::InvalidState, "Self-request read is bound to a stale snapshot"));
+                }
+                let batch = plan.batches.iter().find(|batch| batch.batch_id == batch_id)
+                    .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Unknown focus-area batch"))?;
+                let attempt = focus_areas::latest_attempt(path, snapshot, batch)?
+                    .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing focus-area attempt"))?;
+                if attempt.attempt_id != attempt_id || attempt.assignment_digest != assignment_digest {
+                    return Err(fail(ss_ai_runtime::ErrorKind::InvalidState, "Self-request read is stale or does not match its assignment"));
+                }
+                focus_areas::verify_attempt_assignment(path, number.get(), snapshot, batch, &attempt)?;
+            } else if attempt_id.is_some() || snapshot_digest.is_some() || batch_id.is_some() || assignment_digest.is_some() {
+                return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, "Focus-area self-request reads require complete assignment identity"));
+            }
+            assessment.read(
+                "self-requests", offset, limit.get().min(ss_ai_assessment::RESPONSE_BYTES),
+                &run.policy.content, &discussion,
+            )?
+        }        WorkAction::ReadFocusAreaBatch { snapshot_digest, batch_id, attempt_id, assignment_digest, offset, limit } => {
+            if snapshot_digest != snapshot {
+                return Err(fail(ss_ai_runtime::ErrorKind::InvalidState, "Focus-area read is bound to a stale snapshot"));
+            }
+            let plan = entry.focus_area_batches.as_ref().ok_or_else(|| {
+                fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing focus-area batch plan")
+            })?;
+            let batch = plan.batches.iter().find(|batch| batch.batch_id == batch_id)
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Unknown focus-area batch"))?;
+            let attempt = focus_areas::latest_attempt(path, snapshot, batch)?
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing focus-area attempt"))?;
+            if attempt.attempt_id != attempt_id || attempt.assignment_digest != assignment_digest {
+                return Err(fail(ss_ai_runtime::ErrorKind::InvalidState, "Focus-area read is stale or does not match its assignment"));
+            }
+            focus_areas::verify_attempt_assignment(path, number.get(), snapshot, batch, &attempt)?;
+            focus_areas::read_focus_area_batch(
+                batch, snapshot, &attempt.attempt_id, &attempt.assignment_digest, offset, limit.get(),
+            )?
+        }        WorkAction::RecordFocusAreaBatch { batch_id, attempt_id, assignment_digest, verdict_path, verdict } => {
+            if assessment.digest.is_some() {
+                return Ok(json!({
                     "status": "alreadyComplete",
                     "outcome": "shortCircuited",
                     "snapshotDigest": snapshot,
                     "assessmentDigest": assessment.digest
-                })
-            } else {
-                let idempotent = {
-                    let batch = dispatch.batches.get(batch_index).ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Missing focus-area batch",
-                        )
-                    })?;
-                    let attempt = batch.attempts.last().ok_or_else(|| {
-                        fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Focus-area batch has no owned attempt",
-                        )
-                    })?;
-                    if attempt.attempt_id != attempt_id
-                        || attempt.assignment_digest != assignment_digest
-                    {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Focus-area submission does not match the current snapshot and assignment attempt",
-                        ));
-                    }
-                    focus_areas::verify_attempt_assignment(
-                        path,
-                        number.get(),
-                        snapshot,
-                        batch,
-                        attempt,
-                    )?;
-                    if attempt.state != focus_areas::FocusAreaBatchAttemptState::Completed {
-                        false
-                    } else {
-                        let validated = assessment.validate_focus_area_batch(
-                            &verdict,
-                            &run.policy.content,
-                            &discussion,
-                        )?;
-                        attempt.verdict.as_ref() == Some(&validated)
-                    }
-                };
-                if idempotent {
-                    json!({
-                        "status": "alreadyComplete",
-                        "outcome": "recorded",
-                        "snapshotDigest": snapshot,
-                        "assessmentDigest": assessment.digest
-                    })
-                } else {
-                    if assessment.self_request_count() > 0
-                        && verdict.verdicts.iter().any(|verdict| {
-                            matches!(
-                                verdict.disposition,
-                                Disposition::Significant | Disposition::Uncertain
-                            ) || !verdict.self_authored_exemptions.is_empty()
-                        })
-                    {
-                        let batch = dispatch.batches.get(batch_index).ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Focus-area batch is missing",
-                            )
-                        })?;
-                        let attempt = batch.attempts.last().ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Focus-area batch has no owned attempt",
-                            )
-                        })?;
-                        if !focus_areas::complete_self_request_delivery(
-                            snapshot,
-                            batch,
-                            attempt,
-                            assessment.self_authored_requests_json()?.chars().count(),
-                        ) {
-                            return Err(fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Focus-area refusal requires complete journaled self-request delivery",
-                            ));
-                        }
-                    }
-                    let validated = assessment.validate_focus_area_batch(
-                        &verdict,
-                        &run.policy.content,
-                        &discussion,
-                    )?;
-                    let expected_ids = dispatch
-                        .batches
-                        .get(batch_index)
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Missing focus-area batch",
-                            )
-                        })?
-                        .focus_areas
-                        .iter()
-                        .map(|item| &item.focus_area_id);
-                    let submitted_ids = validated.verdicts.iter().map(|item| &item.focus_area_id);
-                    let full_batch = expected_ids.clone().count();
-                    let first_significant = validated
-                        .verdicts
-                        .iter()
-                        .position(|verdict| verdict.disposition == Disposition::Significant);
-                    let significant_terminates_batch = first_significant
-                        .is_some_and(|index| index == validated.verdicts.len().saturating_sub(1))
-                        && validated
-                            .verdicts
-                            .iter()
-                            .take(first_significant.unwrap_or(0))
-                            .all(|verdict| {
-                                matches!(
-                                    verdict.disposition,
-                                    Disposition::Insignificant | Disposition::Uncertain
-                                )
-                            });
-                    if submitted_ids.clone().count() > full_batch
-                        || submitted_ids.ne(expected_ids.take(validated.verdicts.len()))
-                        || (validated.verdicts.len() < full_batch && !significant_terminates_batch)
-                    {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "Focus-area batch verdicts must cover the assignment or a significant prefix",
-                        ));
-                    }
-                    let attempt = dispatch
-                        .batches
-                        .get_mut(batch_index)
-                        .and_then(|batch| batch.attempts.last_mut())
-                        .ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Focus-area batch has no owned attempt",
-                            )
-                        })?;
-                    if !matches!(
-                        attempt.state,
-                        focus_areas::FocusAreaBatchAttemptState::Dispatching
-                            | focus_areas::FocusAreaBatchAttemptState::Active
-                            | focus_areas::FocusAreaBatchAttemptState::Uncertain
-                    ) {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidState,
-                            "Focus-area batch attempt is not active",
-                        ));
-                    }
-                    attempt.verdict = Some(validated);
-                    attempt.state = focus_areas::FocusAreaBatchAttemptState::Completed;
-                    accept_ready_focus_area_batches(
-                        assessment,
-                        dispatch,
-                        &run.policy.content,
-                        &discussion,
-                    )?;
-                    if assessment.digest.is_some()
-                        && assessment.disposition() == Some(Disposition::Uncertain)
-                    {
-                        entry.execution_error = Some(Diagnostic {
-                            kind: ss_ai_runtime::ErrorKind::Service,
-                            message: "Source-change evaluation has unresolved substantive uncertainty; obtain a separate review".to_owned(),
-                        });
-                    }
-                    let progress = focus_area_progress(
-                        assessment,
-                        dispatch,
-                        entry.assessment_budget.as_ref().ok_or_else(|| {
-                            fail(
-                                ss_ai_runtime::ErrorKind::InvalidState,
-                                "Missing assessment budget",
-                            )
-                        })?,
-                        run.dry_run,
-                    );
-                    json!({
-                        "status": if assessment.digest.is_some() { "complete" } else { "recorded" },
-                        "snapshotDigest": snapshot,
-                        "assessmentDigest": assessment.digest,
-                        "error": entry.execution_error,
-                        "progress": progress
-                    })
-                }
+                }));
             }
-        }
-        WorkAction::StartWorker { .. } | WorkAction::ReadOnly(_) => {
+            let plan = entry.focus_area_batches.as_ref().ok_or_else(|| {
+                fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing focus-area batch plan")
+            })?;
+            let batch = plan.batches.iter().find(|batch| batch.batch_id == batch_id)
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidInput, "Unknown focus-area batch"))?;
+            let attempt = focus_areas::latest_attempt(path, snapshot, batch)?
+                .ok_or_else(|| fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing focus-area attempt"))?;
+            if attempt.attempt_id != attempt_id || attempt.assignment_digest != assignment_digest {
+                return Err(fail(ss_ai_runtime::ErrorKind::InvalidState, "Focus-area submission does not match the active attempt"));
+            }
+            let expected_draft = Path::new(&attempt.draft_verdict_path);
+            if verdict_path != expected_draft {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    "Focus-area verdict draft is not owned by the active attempt",
+                ));
+            }
+            focus_areas::verify_attempt_assignment(path, number.get(), snapshot, batch, &attempt)?;
+            let validated = match validate_assigned_focus_area_batch(
+                assessment,
+                batch,
+                &verdict,
+                &run.policy.content,
+                &discussion,
+            ) {
+                Ok(validated) => validated,
+                Err(error) => {
+                    let marker = FileTransaction::open(
+                        &focus_areas::attempt_failure_path(&attempt),
+                        clock,
+                    )?;
+                    if marker.read_bytes()?.is_none() {
+                        marker.write_bytes(
+                            &serde_json::to_vec(&json!({
+                                "snapshotDigest": snapshot,
+                                "batchId": batch.batch_id,
+                                "attemptId": attempt.attempt_id,
+                                "assignmentDigest": attempt.assignment_digest
+                            }))?,
+                        )?;
+                    }
+                    return Err(error);
+                }
+            };
+            let verdict_bytes = serde_json::to_vec(&validated)?;
+            let transaction = FileTransaction::open(Path::new(&attempt.verdict_path), clock)?;
+            match transaction.read_bytes()? {
+                Some(existing) => {
+                    let existing: FocusAreaBatchVerdict =
+                        serde_json::from_slice(&existing)?;
+                    if existing != validated {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::InvalidState,
+                            "Private focus-area verdict contains different semantic content",
+                        ));
+                    }
+                }
+                None => transaction.write_bytes(&verdict_bytes)?,
+            }
+            let short_circuited = accept_ready_focus_area_batches(
+                assessment, plan, path, number.get(), &run.policy.content, &discussion,
+            )?;
+            if assessment.digest.is_some() && assessment.disposition() == Some(Disposition::Uncertain) {
+                entry.execution_error = Some(Diagnostic {
+                    kind: ss_ai_runtime::ErrorKind::Service,
+                    message: "Source-change evaluation has unresolved substantive uncertainty; obtain a separate review".to_owned(),
+                });
+            }
+            let progress = focus_area_progress(
+                assessment,
+                plan,
+                entry.assessment_budget.as_ref().ok_or_else(|| {
+                    fail(ss_ai_runtime::ErrorKind::InvalidState, "Missing assessment budget")
+                })?,
+                run.dry_run,
+            );
+            json!({
+                "status": if assessment.digest.is_some() { "complete" } else { "recorded" },
+                "snapshotDigest": snapshot,
+                "assessmentDigest": assessment.digest,
+                "error": entry.execution_error,
+                "shortCircuited": short_circuited,
+                "progress": progress
+            })
+        }        WorkAction::StartWorker { .. } | WorkAction::ReadOnly(_) => {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidState,
                 "Action was not handled before dispatch",
@@ -3839,7 +3413,16 @@ pub(crate) fn work(
         WorkAction::ReadNext {
             read_token,
             changes,
-        } => assessment.read_next_for(&read_token, &changes, &run.policy.content, &discussion)?,
+            continuation_reference,
+            offset,
+        } => assessment.read_next_page(
+            &read_token,
+            &changes,
+            continuation_reference.as_deref(),
+            offset,
+            &run.policy.content,
+            &discussion,
+        )?,
         WorkAction::Conclude { request } => {
             assessment.conclude(request, &run.policy.content, &discussion)?
         }

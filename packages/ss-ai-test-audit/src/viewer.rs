@@ -541,6 +541,8 @@ mod tests {
         let html = render_data(&data.to_string()).unwrap();
         assert!(html.contains(r"\u003c\u0026\u003e\u2028\u2029"));
         assert_eq!(embedded_data(&html).unwrap(), data);
+        assert!(html.contains("renderConsistencyDiagnostics"));
+        assert!(html.contains("details.consistencyDiagnostics"));
     }
 
     #[test]

@@ -203,8 +203,8 @@ classified_error!(
 );
 classified_error!(
     IncompleteEvidenceReads,
-    ss_ai_runtime::ErrorKind::InvalidState,
-    "Assessment requires complete policy, discussion, required patch, and requested context reads; inspect read progress and continue missing evidence, not semantic uncertainty"
+    ss_ai_runtime::ErrorKind::IncompleteState,
+    "Required immutable evidence could not be materialized into the bounded response"
 );
 classified_error!(
     UnreadSelfAuthoredRequests,
@@ -426,12 +426,6 @@ mod tests {
         assert_failure(
             assessment
                 .read("invalid", 0, 1, "policy", "discussion")
-                .unwrap_err(),
-            ss_ai_runtime::ErrorKind::InvalidInput,
-        );
-        assert_failure(
-            assessment
-                .read("policy", 1, 1, "policy", "discussion")
                 .unwrap_err(),
             ss_ai_runtime::ErrorKind::InvalidInput,
         );

@@ -21,12 +21,11 @@
     "testInventory",
     "diagnostics",
     "corrections",
-    "consistencyDiagnostics",
-    "semanticReview"
+    "consistencyDiagnostics"
   ],
   "properties": {
     "schemaVersion": {
-      "const": 10
+      "const": 11
     },
     "auditId": {
       "type": "string",
@@ -171,35 +170,6 @@
           }
         }
       }
-    },
-    "semanticReview": {
-      "oneOf": [
-        { "type": "null" },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["schemaVersion", "auditId", "snapshotSha256", "journalSha256", "reviews"],
-          "properties": {
-            "schemaVersion": { "const": 1 },
-            "auditId": { "type": "string", "minLength": 1 },
-            "snapshotSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-            "journalSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-            "reviews": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["assertionId", "counterexample", "disposition"],
-                "properties": {
-                  "assertionId": { "type": "string", "pattern": "^A[0-9]{6}$" },
-                  "counterexample": { "type": "string", "minLength": 1 },
-                  "disposition": { "const": "retained" }
-                }
-              }
-            }
-          }
-        }
-      ]
     }
   },
   "$defs": {
