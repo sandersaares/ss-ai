@@ -45,9 +45,8 @@ inputs:
     `autoreapprove-worker:run-cold:focus-<focusAreaId>`,
     `autoreapprove-worker:run-warm:primary`, or
     `autoreapprove-worker:run-warm:focus-<focusAreaId>`. Name the cold
-    `ss-review-prep-nested` owner `cold-prep`. If nested dispatch is unavailable
-    and the owner returns scope-verification shard hand-backs, preserve every
-    persisted shard `attemptName` as the task name for its `ss-review-prep` leaf.
+    `ss-review-prep` grouping worker `cold-prep`. Use the direct Phase 1
+    assignment and do not dispatch nested preparation workers.
     Never dispatch preparation work for the warm session. Preserve every native
     artifact and do not edit generated focus-area or run records. Stop on a
     missing capability or blocker instead of simulating a worker or result.

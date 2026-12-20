@@ -77,7 +77,7 @@ Include every assigned finding with exactly one decision per identifier. Every
 Validate and atomically publish the complete staged plan:
 
 ```text
-ss-ai workflow plan-write --kind decisions --path "{{STAGING_DECISION_PATH}}" --draft-path "{{DRAFT_PATH}}" --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}"
+ss-ai workflow plan-write --kind decisions --path "{{OUTPUT_PATH}}" --draft-path "{{DRAFT_PATH}}" --shard-manifest-path "{{SHARD_MANIFEST_PATH}}" --shard-id "{{SHARD_ID}}"
 ```
 
 | Placeholder | Description |
@@ -85,15 +85,13 @@ ss-ai workflow plan-write --kind decisions --path "{{STAGING_DECISION_PATH}}" --
 | `FINDING_ID` | Identifier from the assigned shard. |
 | `DECISION` | `auto-approved` or `needs-audit`, selected under `auto-approval-rules.md`. |
 | `REASON` | Exact focus-area trace or a concrete explanation of the uncertain trace. |
-| `STAGING_DECISION_PATH` | Exact staging destination bound by the assignment. |
+| `OUTPUT_PATH` | Exact staging destination bound by the assignment. |
 | `DRAFT_PATH` | Temporary sibling JSON draft created with `create` or `apply_patch`. |
 | `SHARD_MANIFEST_PATH` | Exact active-pass shard manifest bound by the assignment. |
 | `SHARD_ID` | Assigned shard identifier. |
 
 Require `status: "Written"` and the assigned item count. A validation failure
 does not touch the staging path; repair the draft and retry in this context.
-Use `--allow-partial-subset` only when the coordinator explicitly converted a
-confirmed stopped assignment to partial recovery.
 
 # Step 5: stop
 

@@ -2,965 +2,3032 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Named definitions describe workflow records. Required envelopes distinguish unfinished or missing work from deliberately empty results.",
   "$defs": {
-    "inputHash": { "type": "string", "pattern": "^[A-F0-9]{64}$" },
-    "timestamp": { "type": "string", "format": "date-time" },
+    "inputHash": {
+      "type": "string",
+      "pattern": "^[A-F0-9]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
     "inputDiagnostics": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "counts"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "counts"
+      ],
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "firstActivityAtUtc": { "$ref": "#/$defs/timestamp" },
-        "completedAtUtc": { "$ref": "#/$defs/timestamp" },
+        "schemaVersion": {
+          "const": 1
+        },
+        "firstActivityAtUtc": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "completedAtUtc": {
+          "$ref": "#/$defs/timestamp"
+        },
         "counts": {
-          "type": "object", "additionalProperties": false,
-          "required": ["setupCalls", "repeatedSetupCalls", "documentReadCalls", "firstReadFailures", "malformedQueryFailures", "cursorRestarts"],
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "setupCalls",
+            "repeatedSetupCalls",
+            "documentReadCalls",
+            "firstReadFailures",
+            "malformedQueryFailures",
+            "cursorRestarts"
+          ],
           "properties": {
-            "setupCalls": { "type": "integer", "minimum": 0 },
-            "repeatedSetupCalls": { "type": "integer", "minimum": 0 },
-            "documentReadCalls": { "type": "integer", "minimum": 0 },
-            "firstReadFailures": { "type": "integer", "minimum": 0 },
-            "malformedQueryFailures": { "type": "integer", "minimum": 0 },
-            "cursorRestarts": { "type": "integer", "minimum": 0 }
+            "setupCalls": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "repeatedSetupCalls": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "documentReadCalls": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "firstReadFailures": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "malformedQueryFailures": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cursorRestarts": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         }
       }
     },
     "pullRequestIdentity": {
-      "type": "object", "additionalProperties": false,
-      "required": ["provider", "repository", "pullRequestId"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "repository",
+        "pullRequestId"
+      ],
       "properties": {
-        "provider": { "enum": ["gitHub", "azureDevOps"] },
-        "origin": { "$ref": "#/$defs/text" },
-        "repository": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/text" } },
-        "pullRequestId": { "type": "integer", "minimum": 1 }
+        "provider": {
+          "enum": [
+            "gitHub",
+            "azureDevOps"
+          ]
+        },
+        "origin": {
+          "$ref": "#/$defs/text"
+        },
+        "repository": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "pullRequestId": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     },
     "sharedDocument": {
-      "type": "object", "additionalProperties": false,
-      "required": ["id", "path", "sha256", "sizeBytes", "lineCount"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "sha256",
+        "sizeBytes",
+        "lineCount"
+      ],
       "properties": {
-        "id": { "enum": ["prompt", "scope", "focusArea", "focusAreaCatalog", "overview", "references", "workflowData", "queryRecipe", "rules"] },
-        "path": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
-        "sizeBytes": { "type": "integer", "minimum": 1 }, "lineCount": { "type": "integer", "minimum": 1 }
+        "id": {
+          "enum": [
+            "prompt",
+            "scope",
+            "focusArea",
+            "focusAreaCatalog",
+            "overview",
+            "references",
+            "workflowData",
+            "queryRecipe",
+            "rules"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "sha256": {
+          "$ref": "#/$defs/inputHash"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lineCount": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     },
     "reviewSource": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "sourceRoot", "originRepositoryRoot", "pinnedCommit", "pendingCommit", "headCommit", "diffCapturePath", "managedWorktree", "worktreeId", "worktreeRoot", "ownerSessionState", "generation", "state", "cleanedUp"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "kind",
+        "sourceRoot",
+        "originRepositoryRoot",
+        "pinnedCommit",
+        "pendingCommit",
+        "headCommit",
+        "diffCapturePath",
+        "managedWorktree",
+        "worktreeId",
+        "worktreeRoot",
+        "ownerSessionState",
+        "generation",
+        "state",
+        "cleanedUp"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "kind": { "enum": ["pinnedCommit", "workingTreeSnapshot", "directorySnapshot"] },
-        "sourceRoot": { "$ref": "#/$defs/text" },
-        "originRepositoryRoot": { "type": ["string", "null"], "pattern": "\\S" },
-        "pinnedCommit": { "type": ["string", "null"], "pattern": "\\S" },
-        "pendingCommit": { "type": ["string", "null"], "pattern": "\\S" },
-        "headCommit": { "type": ["string", "null"], "pattern": "\\S" },
-        "diffCapturePath": { "type": ["string", "null"], "pattern": "\\S" },
-        "managedWorktree": { "type": "boolean" },
-        "worktreeId": { "type": ["string", "null"], "pattern": "\\S" },
-        "worktreeRoot": { "type": ["string", "null"], "pattern": "\\S" },
-        "ownerSessionState": { "type": ["string", "null"], "pattern": "\\S" },
-        "generation": { "type": "integer", "minimum": 1 },
-        "state": { "enum": ["preparing", "ready", "refreshing", "cleaning", "cleaned"] },
-        "cleanedUp": { "type": "boolean" }
+        "schemaVersion": {
+          "const": 2
+        },
+        "kind": {
+          "enum": [
+            "pinnedCommit",
+            "workingTreeSnapshot",
+            "directorySnapshot"
+          ]
+        },
+        "sourceRoot": {
+          "$ref": "#/$defs/text"
+        },
+        "originRepositoryRoot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "pendingCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "headCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "diffCapturePath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "managedWorktree": {
+          "type": "boolean"
+        },
+        "worktreeId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "worktreeRoot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "ownerSessionState": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "state": {
+          "enum": [
+            "preparing",
+            "ready",
+            "refreshing",
+            "cleaning",
+            "cleaned"
+          ]
+        },
+        "cleanedUp": {
+          "type": "boolean"
+        }
       }
     },
     "workerAssignment": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "phase", "resume", "sourceRoot", "sourceGeneration", "pinnedCommit", "diagnosticsPath", "contextPath", "documents"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "phase",
+        "resume",
+        "sourceRoot",
+        "sourceGeneration",
+        "pinnedCommit",
+        "diagnosticsPath",
+        "contextPath",
+        "documents",
+        "outputPath"
+      ],
       "properties": {
-        "schemaVersion": { "const": 4 },
-        "phase": { "enum": ["references", "focusAreas", "focusAreasStage2", "overview", "filter", "review", "autoApprove", "writeup", "adjudicate"] },
-        "resume": { "type": "boolean" },
-        "sourceRoot": { "type": ["string", "null"], "minLength": 1, "pattern": "\\S" },
-        "sourceGeneration": { "type": ["integer", "null"], "minimum": 1 },
-        "pinnedCommit": { "type": ["string", "null"], "pattern": "\\S" },
-        "diagnosticsPath": { "$ref": "#/$defs/text" },
-        "contextPath": { "type": ["string", "null"] },
-        "groupId": { "$ref": "#/$defs/id" },
-        "manifestPath": { "$ref": "#/$defs/text" },
-        "shardManifestPath": { "$ref": "#/$defs/text" },
-        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
-        "reviewerId": { "$ref": "#/$defs/id" },
-        "progressPath": { "$ref": "#/$defs/text" },
-        "writeupId": { "$ref": "#/$defs/id" },
-        "stagingPath": { "$ref": "#/$defs/text" },
-        "candidatesPath": { "$ref": "#/$defs/text" },
-        "clusterIndices": {
-          "type": "array", "minItems": 1, "uniqueItems": true,
-          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        "schemaVersion": {
+          "const": 6
         },
-        "componentId": { "$ref": "#/$defs/id" },
-        "grouped": { "type": "boolean" },
-        "oversizedComponent": { "type": "boolean" },
-        "componentClusterCount": { "type": "integer", "minimum": 1 },
-        "componentFindingCount": { "type": "integer", "minimum": 1 },
-        "requiresCoordinatorReconciliation": { "type": "boolean" },
+        "phase": {
+          "enum": [
+            "references",
+            "focusAreas",
+            "focusAreasStage2",
+            "overview",
+            "filter",
+            "review",
+            "autoApprove",
+            "writeup",
+            "adjudicate"
+          ]
+        },
+        "resume": {
+          "type": "boolean"
+        },
+        "sourceRoot": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceGeneration": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        },
+        "diagnosticsPath": {
+          "$ref": "#/$defs/text"
+        },
+        "contextPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "groupId": {
+          "$ref": "#/$defs/id"
+        },
+        "manifestPath": {
+          "$ref": "#/$defs/text"
+        },
+        "shardManifestPath": {
+          "$ref": "#/$defs/text"
+        },
+        "shardId": {
+          "type": "string",
+          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "reviewerId": {
+          "$ref": "#/$defs/id"
+        },
+        "progressPath": {
+          "$ref": "#/$defs/text"
+        },
+        "writeupId": {
+          "$ref": "#/$defs/id"
+        },
+        "candidatesPath": {
+          "$ref": "#/$defs/text"
+        },
+        "clusterIndices": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "componentId": {
+          "$ref": "#/$defs/id"
+        },
+        "grouped": {
+          "type": "boolean"
+        },
+        "oversizedComponent": {
+          "type": "boolean"
+        },
+        "componentClusterCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "componentFindingCount": {
+          "type": "integer",
+          "minimum": 1
+        },
         "findingArtifactPaths": {
           "type": "object",
           "minProperties": 1,
-          "additionalProperties": { "$ref": "#/$defs/text" }
-        },
-        "continuationPath": { "type": "string", "minLength": 1, "pattern": "\\S" },
-        "sourceSnapshotPath": { "$ref": "#/$defs/text" },
-        "queuePath": { "$ref": "#/$defs/text" },
-        "documents": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/sharedDocument" } }
-      },
-      "allOf": [{
-        "if": {
-          "properties": { "phase": { "const": "focusAreasStage2" } },
-          "required": ["phase"]
-        },
-        "else": {
-          "properties": {
-            "sourceRoot": { "$ref": "#/$defs/text" },
-            "sourceGeneration": { "type": "integer", "minimum": 1 }
+          "additionalProperties": {
+            "$ref": "#/$defs/text"
           }
-        }
-      }, {
-        "if": { "properties": { "sourceRoot": { "type": "null" } }, "required": ["sourceRoot"] },
-        "then": {
-          "properties": {
-            "sourceGeneration": { "type": "null" },
-            "pinnedCommit": { "type": "null" }
-          }
-        }
-      }, {
-        "if": {
-          "properties": { "sourceGeneration": { "type": "null" } },
-          "required": ["sourceGeneration"]
         },
-        "then": { "properties": { "sourceRoot": { "type": "null" } } }
-      }, {
-        "if": { "properties": { "phase": { "enum": ["review", "writeup"] } }, "required": ["phase"] },
-        "then": { "required": ["reviewerId"] },
-        "else": { "not": { "required": ["reviewerId"] } }
-      }, {
-        "if": { "properties": { "phase": { "const": "review" } }, "required": ["phase"] },
-        "else": { "properties": { "resume": { "const": false } } }
-      }, {
-        "if": { "properties": { "phase": { "const": "filter" } }, "required": ["phase"] },
-        "then": { "required": ["groupId", "manifestPath"] },
-        "else": { "not": { "required": ["groupId"] } }
-      }, {
-        "if": { "properties": { "phase": { "const": "review" } }, "required": ["phase"] },
-        "then": { "required": ["manifestPath", "reviewerId", "progressPath"] },
-        "else": { "not": { "required": ["progressPath"] } }
-      }, {
-        "if": { "properties": { "phase": { "const": "writeup" } }, "required": ["phase"] },
-        "then": { "required": ["manifestPath", "reviewerId", "writeupId", "stagingPath", "queuePath"] },
-        "else": { "not": { "anyOf": [
-          { "required": ["writeupId"] },
-          { "required": ["stagingPath"] },
-          { "required": ["queuePath"] }
-        ] } }
-      }, {
-        "if": { "properties": { "phase": { "const": "adjudicate" } }, "required": ["phase"] },
-        "then": { "required": [
-          "candidatesPath", "clusterIndices", "componentId", "grouped",
-          "oversizedComponent", "componentClusterCount", "componentFindingCount",
-          "requiresCoordinatorReconciliation", "findingArtifactPaths"
-        ] },
-        "else": { "not": { "anyOf": [
-          { "required": ["candidatesPath"] },
-          { "required": ["clusterIndices"] },
-          { "required": ["componentId"] },
-          { "required": ["grouped"] },
-          { "required": ["oversizedComponent"] },
-          { "required": ["componentClusterCount"] },
-          { "required": ["componentFindingCount"] },
-          { "required": ["requiresCoordinatorReconciliation"] },
-          { "required": ["findingArtifactPaths"] }
-        ] } }
-      }, {
-        "if": { "properties": { "phase": { "enum": ["filter", "review", "autoApprove", "writeup", "adjudicate"] } }, "required": ["phase"] },
-        "else": { "not": { "required": ["manifestPath"] } }
-      }, {
-        "if": { "properties": { "phase": { "enum": ["focusAreas", "focusAreasStage2"] } }, "required": ["phase"] },
-        "else": { "not": { "required": ["continuationPath"] } }
-      }, {
-        "if": { "properties": { "phase": { "const": "focusAreasStage2" } }, "required": ["phase"] },
-        "then": { "required": ["sourceSnapshotPath"] }
-      }, {
-        "if": { "anyOf": [
-          { "properties": { "phase": { "const": "focusAreasStage2" } }, "required": ["phase"] },
-          { "properties": { "phase": { "const": "focusAreas" } }, "required": ["phase", "continuationPath"] }
-        ] },
-        "else": { "not": { "required": ["sourceSnapshotPath"] } }
-      }, {
-        "if": { "properties": { "phase": { "const": "autoApprove" } }, "required": ["phase"] },
-        "then": { "required": ["manifestPath", "shardManifestPath", "shardId"] },
-        "else": { "not": { "anyOf": [
-          { "required": ["shardManifestPath"] },
-          { "required": ["shardId"] }
-        ] } }
-      }]
-    },
-    "sharedReadPage": {
-      "type": "object", "additionalProperties": false,
-      "required": ["documentId", "sha256", "path", "sizeBytes", "lineCount", "contentOffset", "content", "contentLength", "nextOffset", "complete"],
-      "properties": {
-        "documentId": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
-        "path": { "$ref": "#/$defs/text" }, "sizeBytes": { "type": "integer", "minimum": 1 },
-        "lineCount": { "type": "integer", "minimum": 1 },
-        "contentOffset": { "type": "integer", "minimum": 0 }, "content": { "type": "string", "minLength": 1 },
-        "contentLength": { "type": "integer", "minimum": 1 },
-        "nextOffset": { "type": ["integer", "null"], "minimum": 1 }, "complete": { "type": "boolean" }
-      }
-    },
-    "sharedReadPackedPage": {
-      "type": "object", "additionalProperties": false,
-      "required": ["documents", "nextDocumentId", "nextOffset", "complete"],
-      "properties": {
+        "continuationPath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceSnapshotPath": {
+          "$ref": "#/$defs/text"
+        },
         "documents": {
-          "type": "array", "minItems": 1,
+          "type": "array",
+          "minItems": 1,
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["documentId", "sha256", "path", "sizeBytes", "lineCount", "contentOffset", "content", "contentLength", "complete"],
+            "$ref": "#/$defs/sharedDocument"
+          }
+        },
+        "outputPath": {
+          "$ref": "#/$defs/text"
+        },
+        "inputPath": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
             "properties": {
-              "documentId": { "$ref": "#/$defs/text" }, "sha256": { "$ref": "#/$defs/inputHash" },
-              "path": { "$ref": "#/$defs/text" }, "sizeBytes": { "type": "integer", "minimum": 1 },
-              "lineCount": { "type": "integer", "minimum": 1 },
-              "contentOffset": { "type": "integer", "minimum": 0 }, "content": { "type": "string", "minLength": 1 },
-              "contentLength": { "type": "integer", "minimum": 1 }, "complete": { "type": "boolean" }
+              "phase": {
+                "const": "focusAreasStage2"
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "properties": {
+              "sourceRoot": {
+                "$ref": "#/$defs/text"
+              },
+              "sourceGeneration": {
+                "type": "integer",
+                "minimum": 1
+              }
             }
           }
         },
-        "nextDocumentId": { "type": ["string", "null"] },
-        "nextOffset": { "type": ["integer", "null"], "minimum": 0 },
+        {
+          "if": {
+            "properties": {
+              "sourceRoot": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "sourceRoot"
+            ]
+          },
+          "then": {
+            "properties": {
+              "sourceGeneration": {
+                "type": "null"
+              },
+              "pinnedCommit": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "sourceGeneration": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "sourceGeneration"
+            ]
+          },
+          "then": {
+            "properties": {
+              "sourceRoot": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "review",
+                  "writeup"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "then": {
+            "required": [
+              "reviewerId"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "reviewerId"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "review"
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "properties": {
+              "resume": {
+                "const": false
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "filter"
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "then": {
+            "required": [
+              "groupId",
+              "manifestPath"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "groupId"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "review"
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "then": {
+            "required": [
+              "manifestPath",
+              "reviewerId",
+              "progressPath"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "progressPath"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "writeup"
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "then": {
+            "required": [
+              "manifestPath",
+              "reviewerId",
+              "writeupId"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "writeupId"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "adjudicate"
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "then": {
+            "required": [
+              "candidatesPath",
+              "clusterIndices",
+              "componentId",
+              "grouped",
+              "oversizedComponent",
+              "componentClusterCount",
+              "componentFindingCount",
+              "findingArtifactPaths"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "candidatesPath"
+                  ]
+                },
+                {
+                  "required": [
+                    "clusterIndices"
+                  ]
+                },
+                {
+                  "required": [
+                    "componentId"
+                  ]
+                },
+                {
+                  "required": [
+                    "grouped"
+                  ]
+                },
+                {
+                  "required": [
+                    "oversizedComponent"
+                  ]
+                },
+                {
+                  "required": [
+                    "componentClusterCount"
+                  ]
+                },
+                {
+                  "required": [
+                    "componentFindingCount"
+                  ]
+                },
+                {
+                  "required": [
+                    "findingArtifactPaths"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "filter",
+                  "review",
+                  "autoApprove",
+                  "writeup",
+                  "adjudicate"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "manifestPath"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "enum": [
+                  "focusAreas",
+                  "focusAreasStage2"
+                ]
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "continuationPath"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "focusAreasStage2"
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "then": {
+            "required": [
+              "sourceSnapshotPath"
+            ]
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "phase": {
+                    "const": "focusAreasStage2"
+                  }
+                },
+                "required": [
+                  "phase"
+                ]
+              },
+              {
+                "properties": {
+                  "phase": {
+                    "const": "focusAreas"
+                  }
+                },
+                "required": [
+                  "phase",
+                  "continuationPath"
+                ]
+              }
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "sourceSnapshotPath"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "phase": {
+                "const": "autoApprove"
+              }
+            },
+            "required": [
+              "phase"
+            ]
+          },
+          "then": {
+            "required": [
+              "manifestPath",
+              "shardManifestPath",
+              "shardId"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "shardManifestPath"
+                  ]
+                },
+                {
+                  "required": [
+                    "shardId"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "sharedReadPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documentId",
+        "sha256",
+        "path",
+        "sizeBytes",
+        "lineCount",
+        "contentOffset",
+        "content",
+        "contentLength",
+        "nextOffset",
+        "complete"
+      ],
+      "properties": {
+        "documentId": {
+          "$ref": "#/$defs/text"
+        },
+        "sha256": {
+          "$ref": "#/$defs/inputHash"
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lineCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "contentOffset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contentLength": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "nextOffset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      }
+    },
+    "sharedReadPackedPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documents",
+        "nextDocumentId",
+        "nextOffset",
+        "complete"
+      ],
+      "properties": {
+        "documents": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "documentId",
+              "sha256",
+              "path",
+              "sizeBytes",
+              "lineCount",
+              "contentOffset",
+              "content",
+              "contentLength",
+              "complete"
+            ],
+            "properties": {
+              "documentId": {
+                "$ref": "#/$defs/text"
+              },
+              "sha256": {
+                "$ref": "#/$defs/inputHash"
+              },
+              "path": {
+                "$ref": "#/$defs/text"
+              },
+              "sizeBytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "lineCount": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "contentOffset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "content": {
+                "type": "string",
+                "minLength": 1
+              },
+              "contentLength": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "complete": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "nextDocumentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nextOffset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
         "documentManifest": {
           "type": "array",
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["documentId", "path", "sizeBytes", "lineCount", "sha256"],
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "documentId",
+              "path",
+              "sizeBytes",
+              "lineCount",
+              "sha256"
+            ],
             "properties": {
-              "documentId": { "$ref": "#/$defs/text" }, "path": { "$ref": "#/$defs/text" },
-              "sizeBytes": { "type": "integer", "minimum": 1 },
-              "lineCount": { "type": "integer", "minimum": 1 },
-              "sha256": { "$ref": "#/$defs/inputHash" }
+              "documentId": {
+                "$ref": "#/$defs/text"
+              },
+              "path": {
+                "$ref": "#/$defs/text"
+              },
+              "sizeBytes": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "lineCount": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "sha256": {
+                "$ref": "#/$defs/inputHash"
+              }
             }
           }
         },
         "fileStatus": {
-          "oneOf": [{
-            "type": "object", "additionalProperties": false,
-            "required": ["progressPath", "progressExists"],
-            "properties": {
-              "progressPath": { "$ref": "#/$defs/text" },
-              "progressExists": { "type": "boolean" }
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "progressPath",
+                "progressExists"
+              ],
+              "properties": {
+                "progressPath": {
+                  "$ref": "#/$defs/text"
+                },
+                "progressExists": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "outputPath",
+                "outputExists",
+                "outputValidJson"
+              ],
+              "properties": {
+                "outputPath": {
+                  "$ref": "#/$defs/text"
+                },
+                "outputExists": {
+                  "type": "boolean"
+                },
+                "outputValidJson": {
+                  "type": "boolean"
+                }
+              }
             }
-          }, {
-            "type": "object", "additionalProperties": false,
-            "required": ["stagingPath", "stagingExists", "stagingValidJson"],
-            "properties": {
-              "stagingPath": { "$ref": "#/$defs/text" },
-              "stagingExists": { "type": "boolean" },
-              "stagingValidJson": { "type": "boolean" }
-            }
-          }]
+          ]
         },
-        "complete": { "type": "boolean" }
+        "complete": {
+          "type": "boolean"
+        }
       }
     },
     "queryOptions": {
-      "type": "object", "additionalProperties": false,
-      "required": ["query", "field", "files", "scope", "kind", "resolution", "threadId", "commentId", "authorship", "indexOnly", "text", "pageSize"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query",
+        "field",
+        "files",
+        "scope",
+        "kind",
+        "resolution",
+        "threadId",
+        "commentId",
+        "authorship",
+        "indexOnly",
+        "text",
+        "pageSize"
+      ],
       "properties": {
-        "query": { "enum": ["metadata", "threads", "comments", "search", "changes"] },
-        "field": { "type": "string" }, "files": { "type": "array", "items": { "$ref": "#/$defs/text" } },
-        "scope": { "enum": ["all", "files", "global"] }, "kind": { "type": "string" },
-        "resolution": { "type": "string" }, "threadId": { "type": "string" },
-        "commentId": { "type": "string" }, "authorship": { "type": "string" },
-        "indexOnly": { "type": "boolean" }, "text": { "type": "string" },
-        "pageSize": { "type": "integer", "minimum": 1, "maximum": 50 }
+        "query": {
+          "enum": [
+            "metadata",
+            "threads",
+            "comments",
+            "search",
+            "changes"
+          ]
+        },
+        "field": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "scope": {
+          "enum": [
+            "all",
+            "files",
+            "global"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "resolution": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": "string"
+        },
+        "commentId": {
+          "type": "string"
+        },
+        "authorship": {
+          "type": "string"
+        },
+        "indexOnly": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        },
+        "pageSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
       }
     },
     "queryPage": {
       "$comment": "Saved item shapes and content are validated by exact comparison with the canonical query projection before replay or continuation.",
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "query", "snapshotId", "totalCount", "items", "nextCursor", "complete"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "query",
+        "snapshotId",
+        "totalCount",
+        "items",
+        "nextCursor",
+        "complete"
+      ],
       "properties": {
-        "schemaVersion": { "const": 1 }, "query": { "$ref": "#/$defs/text" },
-        "snapshotId": { "$ref": "#/$defs/inputHash" }, "totalCount": { "type": "integer", "minimum": 0 },
-        "items": { "type": "array", "maxItems": 50, "items": { "type": "object" } },
-        "nextCursor": { "type": ["string", "null"] }, "complete": { "type": "boolean" }
+        "schemaVersion": {
+          "const": 1
+        },
+        "query": {
+          "$ref": "#/$defs/text"
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/inputHash"
+        },
+        "totalCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object"
+          }
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "complete": {
+          "type": "boolean"
+        }
       }
     },
     "queryRequest": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "path", "comparePath", "snapshotId", "baselineId", "options", "requestId", "diagnosticsPath", "lastPage", "lastPageCursor"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "path",
+        "comparePath",
+        "snapshotId",
+        "baselineId",
+        "options",
+        "requestId",
+        "diagnosticsPath",
+        "lastPage",
+        "lastPageCursor"
+      ],
       "properties": {
-        "schemaVersion": { "const": 1 }, "path": { "$ref": "#/$defs/text" },
-        "comparePath": { "type": ["string", "null"] }, "snapshotId": { "$ref": "#/$defs/inputHash" },
-        "baselineId": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/inputHash" }] }, "options": { "$ref": "#/$defs/queryOptions" },
-        "requestId": { "$ref": "#/$defs/inputHash" }, "diagnosticsPath": { "$ref": "#/$defs/text" },
-        "lastPage": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/queryPage" }] },
-        "lastPageCursor": { "type": ["string", "null"], "pattern": "^([A-F0-9]{64}:[0-9]+:[0-9]+)?$" }
+        "schemaVersion": {
+          "const": 1
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "comparePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshotId": {
+          "$ref": "#/$defs/inputHash"
+        },
+        "baselineId": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/inputHash"
+            }
+          ]
+        },
+        "options": {
+          "$ref": "#/$defs/queryOptions"
+        },
+        "requestId": {
+          "$ref": "#/$defs/inputHash"
+        },
+        "diagnosticsPath": {
+          "$ref": "#/$defs/text"
+        },
+        "lastPage": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/queryPage"
+            }
+          ]
+        },
+        "lastPageCursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^([A-F0-9]{64}:[0-9]+:[0-9]+)?$"
+        }
       },
-      "allOf": [{
-        "if": { "properties": { "lastPage": { "type": "null" } } },
-        "then": { "properties": { "lastPageCursor": { "type": "null" } } },
-        "else": { "properties": { "lastPageCursor": { "type": "string" } } }
-      }]
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "lastPage": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "lastPageCursor": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "lastPageCursor": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
     },
-    "text": { "type": "string", "pattern": "\\S" },
-    "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
     "inventoryEntry": {
-      "type": "object", "additionalProperties": false, "required": ["path", "sizeBytes", "change"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sizeBytes",
+        "change"
+      ],
       "properties": {
-        "path": { "$ref": "#/$defs/text" }, "sizeBytes": { "type": "integer", "minimum": 0 },
-        "change": { "enum": ["new", "modified", "deleted"] }
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "change": {
+          "enum": [
+            "new",
+            "modified",
+            "deleted"
+          ]
+        }
       }
     },
-    "inventory": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inventoryEntry" } },
+    "inventory": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/inventoryEntry"
+      }
+    },
     "fileGroup": {
-      "type": "object", "additionalProperties": false, "required": ["groupId", "files"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "files"
+      ],
       "properties": {
-        "groupId": { "$ref": "#/$defs/id" },
-        "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inventoryEntry" } }
+        "groupId": {
+          "$ref": "#/$defs/id"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/inventoryEntry"
+          }
+        }
       }
     },
-    "fileGroups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/fileGroup" } },
+    "fileGroups": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/fileGroup"
+      }
+    },
     "span": {
-      "type": "object", "additionalProperties": false,
-      "required": ["root", "path", "startLine", "endLine"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "path",
+        "startLine",
+        "endLine"
+      ],
       "properties": {
-        "root": { "enum": ["instruction-set-source", "instruction-set-raw"] },
-        "path": { "$ref": "#/$defs/text" },
-        "startLine": { "type": "integer", "minimum": 1 },
-        "endLine": { "type": "integer", "minimum": 1 }
+        "root": {
+          "enum": [
+            "instruction-set-source",
+            "instruction-set-raw"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     },
     "cluster": {
-      "type": "object", "additionalProperties": false, "required": ["findingIds"],
-      "properties": { "findingIds": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } } }
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingIds"
+      ],
+      "properties": {
+        "findingIds": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
     },
     "findingIndexEntry": {
-      "type": "object", "additionalProperties": false,
-      "required": ["id", "reviewerId", "focusArea", "title", "description", "recommendedAction", "anchorPath", "impactedPaths"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "reviewerId",
+        "focusArea",
+        "title",
+        "description",
+        "recommendedAction",
+        "anchorPath",
+        "impactedPaths"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/text" }, "reviewerId": { "$ref": "#/$defs/id" },
-        "focusArea": { "$ref": "#/$defs/text" }, "title": { "$ref": "#/$defs/text" },
-        "description": { "$ref": "#/$defs/text" }, "recommendedAction": { "$ref": "#/$defs/text" },
-        "anchorPath": { "$ref": "#/$defs/text" },
-        "impactedPaths": { "type": "array", "items": { "$ref": "#/$defs/text" } },
-        "followUpThreadId": { "$ref": "#/$defs/text" }
+        "id": {
+          "$ref": "#/$defs/text"
+        },
+        "reviewerId": {
+          "$ref": "#/$defs/id"
+        },
+        "focusArea": {
+          "$ref": "#/$defs/text"
+        },
+        "title": {
+          "$ref": "#/$defs/text"
+        },
+        "description": {
+          "$ref": "#/$defs/text"
+        },
+        "recommendedAction": {
+          "$ref": "#/$defs/text"
+        },
+        "anchorPath": {
+          "$ref": "#/$defs/text"
+        },
+        "impactedPaths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "followUpThreadId": {
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "findingIndex": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "findings"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "findings"
+      ],
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "findings": { "type": "array", "items": { "$ref": "#/$defs/findingIndexEntry" } }
+        "schemaVersion": {
+          "const": 1
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/findingIndexEntry"
+          }
+        }
       }
     },
     "merge": {
-      "type": "object", "additionalProperties": false,
-      "required": ["decision", "clusterIndices", "sourceFindingIds", "findingPath"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "clusterIndices",
+        "sourceFindingIds",
+        "findingPath"
+      ],
       "properties": {
-        "decision": { "const": "merge" },
         "clusterIndices": {
-          "type": "array", "minItems": 1, "uniqueItems": true,
-          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
         },
-        "sourceFindingIds": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
-        "findingPath": { "$ref": "#/$defs/text" }
-      }
-    },
-    "keepSeparate": {
-      "type": "object", "additionalProperties": false,
-      "required": ["decision", "clusterIndices", "findingIds", "reason"],
-      "properties": {
-        "decision": { "const": "keep-separate" },
-        "clusterIndices": {
-          "type": "array", "minItems": 1, "maxItems": 1, "uniqueItems": true,
-          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+        "sourceFindingIds": {
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
         },
-        "findingIds": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
-        "reason": { "$ref": "#/$defs/text" }
+        "findingPath": {
+          "$ref": "#/$defs/text"
+        }
       }
-    },
-    "mergeOutcome": {
-      "oneOf": [
-        { "$ref": "#/$defs/merge" },
-        { "$ref": "#/$defs/keepSeparate" }
-      ]
-    },
-    "keepSeparateDraft": {
-      "type": "object", "additionalProperties": false,
-      "required": ["decision", "clusterIndices", "reason"],
-      "properties": {
-        "decision": { "const": "keep-separate" },
-        "clusterIndices": {
-          "type": "array", "minItems": 1, "maxItems": 1, "uniqueItems": true,
-          "items": { "type": "integer", "minimum": 0, "maximum": 4294967295 }
-        },
-        "reason": { "$ref": "#/$defs/text" }
-      }
-    },
-    "mergeOutcomeDraft": {
-      "oneOf": [
-        { "$ref": "#/$defs/merge" },
-        { "$ref": "#/$defs/keepSeparateDraft" }
-      ]
     },
     "mergeClusterOutcomeFile": {
-      "type": "object", "additionalProperties": false,
-      "required": ["outcomes"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "merges"
+      ],
       "properties": {
-        "outcomes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/mergeOutcomeDraft" } }
+        "merges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/merge"
+          }
+        }
       }
     },
     "update": {
-      "type": "object", "additionalProperties": false, "required": ["findingId", "findingPath"],
-      "properties": { "findingId": { "$ref": "#/$defs/text" }, "findingPath": { "$ref": "#/$defs/text" } }
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingId",
+        "findingPath"
+      ],
+      "properties": {
+        "findingId": {
+          "$ref": "#/$defs/text"
+        },
+        "findingPath": {
+          "$ref": "#/$defs/text"
+        }
+      }
     },
     "removal": {
-      "type": "object", "additionalProperties": false, "required": ["findingId", "reason"],
-      "properties": { "findingId": { "$ref": "#/$defs/text" }, "reason": { "$ref": "#/$defs/text" } }
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingId",
+        "reason"
+      ],
+      "properties": {
+        "findingId": {
+          "$ref": "#/$defs/text"
+        },
+        "reason": {
+          "$ref": "#/$defs/text"
+        }
+      }
     },
     "decision": {
-      "type": "object", "additionalProperties": false, "required": ["findingId", "decision"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "findingId",
+        "decision"
+      ],
       "properties": {
-        "findingId": { "$ref": "#/$defs/text" },
-        "decision": { "enum": ["approved", "rejected", "dropped", "auto-approved", "needs-audit"] },
-        "reason": { "type": "string" }, "feedback": { "type": "string" }
+        "findingId": {
+          "$ref": "#/$defs/text"
+        },
+        "decision": {
+          "enum": [
+            "approved",
+            "rejected",
+            "dropped",
+            "auto-approved",
+            "needs-audit"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "feedback": {
+          "type": "string"
+        }
       }
     },
     "mergeCandidates": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "clusters"],
-      "properties": { "schemaVersion": { "const": 1 }, "clusters": { "type": "array", "items": { "$ref": "#/$defs/cluster" } } }
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "clusters"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "clusters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cluster"
+          }
+        }
+      }
     },
     "mergePlan": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "outcomes"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "merges"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "outcomes": { "type": "array", "items": { "$ref": "#/$defs/mergeOutcome" } }
+        "schemaVersion": {
+          "const": 3
+        },
+        "merges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/merge"
+          }
+        }
       }
     },
     "updates": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "updates"],
-      "properties": { "schemaVersion": { "const": 1 }, "updates": { "type": "array", "items": { "$ref": "#/$defs/update" } } }
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "updates"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "updates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/update"
+          }
+        }
+      }
     },
     "removals": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "removals"],
-      "properties": { "schemaVersion": { "const": 1 }, "removals": { "type": "array", "items": { "$ref": "#/$defs/removal" } } }
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "removals"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "removals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/removal"
+          }
+        }
+      }
     },
     "decisions": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "decisions"],
-      "properties": { "schemaVersion": { "const": 1 }, "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } } }
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "decisions"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "decisions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/decision"
+          }
+        }
+      }
     },
     "shardDecisionsInput": {
-      "type": "object", "additionalProperties": false, "required": ["decisions"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decisions"
+      ],
       "properties": {
         "decisions": {
           "type": "array",
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["findingId", "decision", "reason"],
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "findingId",
+              "decision",
+              "reason"
+            ],
             "properties": {
-              "findingId": { "$ref": "#/$defs/text" },
-              "decision": { "enum": ["auto-approved", "needs-audit"] },
-              "reason": { "$ref": "#/$defs/text" }
+              "findingId": {
+                "$ref": "#/$defs/text"
+              },
+              "decision": {
+                "enum": [
+                  "auto-approved",
+                  "needs-audit"
+                ]
+              },
+              "reason": {
+                "$ref": "#/$defs/text"
+              }
             }
           }
         }
       }
     },
     "classificationFileInput": {
-      "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sha256"
+      ],
       "properties": {
-        "path": { "$ref": "#/$defs/text" },
-        "sha256": { "$ref": "#/$defs/inputHash" }
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "sha256": {
+          "$ref": "#/$defs/inputHash"
+        }
       }
     },
     "classificationSourceBinding": {
-      "type": "object", "additionalProperties": false,
-      "required": ["kind", "sourceRoot", "sourceGeneration", "pinnedCommit"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "sourceRoot",
+        "sourceGeneration",
+        "pinnedCommit"
+      ],
       "properties": {
-        "kind": { "enum": ["pinnedCommit", "workingTreeSnapshot", "directorySnapshot"] },
-        "sourceRoot": { "$ref": "#/$defs/text" },
-        "sourceGeneration": { "type": "integer", "minimum": 1 },
-        "pinnedCommit": { "type": ["string", "null"], "pattern": "\\S" }
+        "kind": {
+          "enum": [
+            "pinnedCommit",
+            "workingTreeSnapshot",
+            "directorySnapshot"
+          ]
+        },
+        "sourceRoot": {
+          "$ref": "#/$defs/text"
+        },
+        "sourceGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "\\S"
+        }
       }
     },
     "classificationActivePass": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "passNumber", "passId", "manifestPath", "manifestSha256", "decisionsPath"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "passNumber",
+        "passId",
+        "manifestPath",
+        "manifestSha256",
+        "decisionsPath"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "passNumber": { "type": "integer", "minimum": 1 },
-        "passId": { "type": "string", "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
-        "manifestPath": { "$ref": "#/$defs/text" },
-        "manifestSha256": { "$ref": "#/$defs/inputHash" },
-        "decisionsPath": { "$ref": "#/$defs/text" }
+        "schemaVersion": {
+          "const": 2
+        },
+        "passNumber": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "passId": {
+          "type": "string",
+          "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "manifestPath": {
+          "$ref": "#/$defs/text"
+        },
+        "manifestSha256": {
+          "$ref": "#/$defs/inputHash"
+        },
+        "decisionsPath": {
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "classificationShard": {
-      "type": "object", "additionalProperties": false,
+      "type": "object",
+      "additionalProperties": false,
       "required": [
-        "shardId", "findingIds", "byteSize", "maxLineBytes", "sha256",
-        "oversizedSingleton", "shardInputPath", "stagingDecisionPath"
+        "shardId",
+        "findingIds",
+        "byteSize",
+        "maxLineBytes",
+        "sha256",
+        "oversizedSingleton",
+        "shardInputPath",
+        "outputDirectory"
       ],
       "properties": {
-        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
-        "findingIds": {
-          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        "shardId": {
+          "type": "string",
+          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
         },
-        "byteSize": { "type": "integer", "minimum": 1 },
-        "maxLineBytes": { "type": "integer", "minimum": 1 },
-        "sha256": { "$ref": "#/$defs/inputHash" },
-        "oversizedSingleton": { "type": "boolean" },
-        "shardInputPath": { "$ref": "#/$defs/text" },
-        "stagingDecisionPath": { "$ref": "#/$defs/text" }
+        "findingIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "byteSize": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxLineBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/inputHash"
+        },
+        "oversizedSingleton": {
+          "type": "boolean"
+        },
+        "shardInputPath": {
+          "$ref": "#/$defs/text"
+        },
+        "outputDirectory": {
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "classificationShardManifest": {
-      "type": "object", "additionalProperties": false,
+      "type": "object",
+      "additionalProperties": false,
       "required": [
-        "schemaVersion", "passId", "activePassPath", "decisionsPath", "sessionState", "source", "inputs",
-        "usedFocusAreaPaths", "maxItems", "maxBytes", "isComplete",
-        "remainingCount", "auditFindingIds", "shards"
+        "schemaVersion",
+        "passId",
+        "activePassPath",
+        "decisionsPath",
+        "sessionState",
+        "source",
+        "inputs",
+        "usedFocusAreaPaths",
+        "maxItems",
+        "maxBytes",
+        "isComplete",
+        "remainingCount",
+        "auditFindingIds",
+        "shards",
+        "upstreamArtifactDigest",
+        "passCommitPath"
       ],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "passId": { "type": "string", "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
-        "activePassPath": { "$ref": "#/$defs/text" },
-        "decisionsPath": { "$ref": "#/$defs/text" },
-        "sessionState": { "$ref": "#/$defs/text" },
-        "source": { "$ref": "#/$defs/classificationSourceBinding" },
+        "schemaVersion": {
+          "const": 3
+        },
+        "passId": {
+          "type": "string",
+          "pattern": "^pass-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "activePassPath": {
+          "$ref": "#/$defs/text"
+        },
+        "decisionsPath": {
+          "$ref": "#/$defs/text"
+        },
+        "sessionState": {
+          "$ref": "#/$defs/text"
+        },
+        "source": {
+          "$ref": "#/$defs/classificationSourceBinding"
+        },
         "inputs": {
-          "type": "object", "additionalProperties": false,
-          "required": ["artifact", "reviewWorkManifest", "historicalScope", "scope", "context", "focusAreas"],
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "artifact",
+            "reviewWorkManifest",
+            "historicalScope",
+            "scope",
+            "context",
+            "focusAreas"
+          ],
           "properties": {
-            "artifact": { "$ref": "#/$defs/classificationFileInput" },
-            "reviewWorkManifest": { "$ref": "#/$defs/classificationFileInput" },
-            "historicalScope": { "$ref": "#/$defs/classificationFileInput" },
-            "scope": { "$ref": "#/$defs/classificationFileInput" },
+            "artifact": {
+              "$ref": "#/$defs/classificationFileInput"
+            },
+            "reviewWorkManifest": {
+              "$ref": "#/$defs/classificationFileInput"
+            },
+            "historicalScope": {
+              "$ref": "#/$defs/classificationFileInput"
+            },
+            "scope": {
+              "$ref": "#/$defs/classificationFileInput"
+            },
             "context": {
               "oneOf": [
-                { "type": "null" },
-                { "$ref": "#/$defs/classificationFileInput" }
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/classificationFileInput"
+                }
               ]
             },
             "focusAreas": {
-              "type": "array", "items": { "$ref": "#/$defs/classificationFileInput" }
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/classificationFileInput"
+              }
             }
           }
         },
         "usedFocusAreaPaths": {
-          "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
         },
-        "maxItems": { "type": "integer", "minimum": 1 },
-        "maxBytes": { "type": "integer", "minimum": 1 },
-        "isComplete": { "type": "boolean" },
-        "remainingCount": { "type": "integer", "minimum": 0 },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "isComplete": {
+          "type": "boolean"
+        },
+        "remainingCount": {
+          "type": "integer",
+          "minimum": 0
+        },
         "auditFindingIds": {
-          "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
         },
-        "shards": { "type": "array", "items": { "$ref": "#/$defs/classificationShard" } }
+        "shards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/classificationShard"
+          }
+        },
+        "upstreamArtifactDigest": {
+          "$ref": "#/$defs/inputHash"
+        },
+        "passCommitPath": {
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "classificationShardInput": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "shardId", "findingIds", "findings"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "shardId",
+        "findingIds",
+        "findings"
+      ],
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "shardId": { "type": "string", "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$" },
-        "findingIds": {
-          "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/text" }
+        "schemaVersion": {
+          "const": 1
         },
-        "findings": { "type": "array", "minItems": 1, "items": { "type": "object" } }
+        "shardId": {
+          "type": "string",
+          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
+        },
+        "findingIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "findings": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object"
+          }
+        }
       }
     },
     "feedback": {
-      "type": "object", "additionalProperties": false, "required": ["responseId", "findingId", "text"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "responseId",
+        "findingId",
+        "text"
+      ],
       "properties": {
-        "responseId": { "$ref": "#/$defs/id" },
-        "findingId": { "$ref": "#/$defs/text" },
-        "text": { "$ref": "#/$defs/text" }
+        "responseId": {
+          "$ref": "#/$defs/id"
+        },
+        "findingId": {
+          "$ref": "#/$defs/text"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "auditFeedback": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "feedback"],
-      "properties": { "schemaVersion": { "const": 1 }, "feedback": { "type": "array", "items": { "$ref": "#/$defs/feedback" } } }
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "feedback"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "feedback": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/feedback"
+          }
+        }
+      }
     },
     "mergeApproval": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "pullRequestUrl", "approveMerge", "approvedSourceCommit"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "pullRequestUrl",
+        "approveMerge",
+        "approvedSourceCommit"
+      ],
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "pullRequestUrl": { "$ref": "#/$defs/text" },
-        "approveMerge": { "type": "boolean" },
-        "approvedSourceCommit": { "type": "string", "pattern": "^[0-9a-fA-F]{40,64}$" }
+        "schemaVersion": {
+          "const": 1
+        },
+        "pullRequestUrl": {
+          "$ref": "#/$defs/text"
+        },
+        "approveMerge": {
+          "type": "boolean"
+        },
+        "approvedSourceCommit": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{40,64}$"
+        }
       }
     },
     "assessment": {
-      "type": "object", "additionalProperties": false,
-      "required": ["groupId", "path", "disposition", "scope", "reason"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "path",
+        "disposition",
+        "scope",
+        "reason"
+      ],
       "properties": {
-        "groupId": { "$ref": "#/$defs/id" }, "path": { "$ref": "#/$defs/text" },
-        "disposition": { "enum": ["reviewed", "excluded"] },
-        "scope": { "type": "string" }, "reason": { "type": "string" }
+        "groupId": {
+          "$ref": "#/$defs/id"
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "disposition": {
+          "enum": [
+            "reviewed",
+            "excluded"
+          ]
+        },
+        "scope": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
       },
-      "allOf": [{
-        "if": { "properties": { "disposition": { "const": "excluded" } } },
-        "then": { "properties": { "scope": { "$ref": "#/$defs/text" }, "reason": { "$ref": "#/$defs/text" } } }
-      }]
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "disposition": {
+                "const": "excluded"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/text"
+              },
+              "reason": {
+                "$ref": "#/$defs/text"
+              }
+            }
+          }
+        }
+      ]
     },
     "filterFocusArea": {
-      "type": "object", "additionalProperties": false,
-      "required": ["focusAreaId", "title", "fileName", "focusAreaPath"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "focusAreaId",
+        "title",
+        "fileName",
+        "focusAreaPath"
+      ],
       "properties": {
-        "focusAreaId": { "$ref": "#/$defs/id" }, "title": { "$ref": "#/$defs/text" },
-        "fileName": { "$ref": "#/$defs/text" }, "focusAreaPath": { "$ref": "#/$defs/text" }
+        "focusAreaId": {
+          "$ref": "#/$defs/id"
+        },
+        "title": {
+          "$ref": "#/$defs/text"
+        },
+        "fileName": {
+          "$ref": "#/$defs/text"
+        },
+        "focusAreaPath": {
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "filterGroup": {
-      "type": "object", "additionalProperties": false,
-      "required": ["groupId", "fileCount", "files", "decisionPath"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "fileCount",
+        "files",
+        "inputPath",
+        "outputDirectory"
+      ],
       "properties": {
-        "groupId": { "$ref": "#/$defs/id" }, "fileCount": { "type": "integer", "minimum": 1 },
-        "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inventoryEntry" } },
-        "decisionPath": { "$ref": "#/$defs/text" }
+        "groupId": {
+          "$ref": "#/$defs/id"
+        },
+        "fileCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/inventoryEntry"
+          }
+        },
+        "inputPath": {
+          "$ref": "#/$defs/text"
+        },
+        "outputDirectory": {
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "reviewFilter": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "repositoryRoot", "sourceGeneration", "scopePath", "overviewPath", "includePreExisting", "repositoryInstructions", "inventoryPath", "fileGroupsPath", "focusAreaDirectory", "catalogPath", "queuePath", "decisionsDirectory", "sealedDecisionsPath", "focusAreas", "groups"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "repositoryRoot",
+        "sourceRoot",
+        "pinnedCommit",
+        "sourceGeneration",
+        "upstreamArtifactDigest",
+        "scopePath",
+        "overviewPath",
+        "includePreExisting",
+        "repositoryInstructions",
+        "inventoryPath",
+        "fileGroupsPath",
+        "focusAreaDirectory",
+        "catalogPath",
+        "inputsDirectory",
+        "outputsDirectory",
+        "sealedDecisionsPath",
+        "focusAreas",
+        "groups"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "repositoryRoot": { "$ref": "#/$defs/text" }, "sourceGeneration": { "type": "integer", "minimum": 1 },
-        "scopePath": { "$ref": "#/$defs/text" },
-        "overviewPath": { "$ref": "#/$defs/text" }, "includePreExisting": { "type": "boolean" },
-        "repositoryInstructions": { "type": "boolean" }, "inventoryPath": { "$ref": "#/$defs/text" },
-        "fileGroupsPath": { "$ref": "#/$defs/text" }, "focusAreaDirectory": { "$ref": "#/$defs/text" },
-        "catalogPath": { "$ref": "#/$defs/text" },
-        "queuePath": { "$ref": "#/$defs/text" }, "decisionsDirectory": { "$ref": "#/$defs/text" },
-        "sealedDecisionsPath": { "$ref": "#/$defs/text" },
-        "historicalPullRequest": { "$ref": "#/$defs/pullRequestIdentity" },
-        "preparation": {
-          "type": "object", "additionalProperties": false, "required": ["sessionState", "identity"],
-          "properties": { "sessionState": { "$ref": "#/$defs/text" }, "identity": { "$ref": "#/$defs/text" } }
+        "schemaVersion": {
+          "const": 3
         },
-        "focusAreas": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterFocusArea" } },
-        "groups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterGroup" } }
+        "repositoryRoot": {
+          "$ref": "#/$defs/text"
+        },
+        "sourceGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scopePath": {
+          "$ref": "#/$defs/text"
+        },
+        "overviewPath": {
+          "$ref": "#/$defs/text"
+        },
+        "includePreExisting": {
+          "type": "boolean"
+        },
+        "repositoryInstructions": {
+          "type": "boolean"
+        },
+        "inventoryPath": {
+          "$ref": "#/$defs/text"
+        },
+        "fileGroupsPath": {
+          "$ref": "#/$defs/text"
+        },
+        "focusAreaDirectory": {
+          "$ref": "#/$defs/text"
+        },
+        "catalogPath": {
+          "$ref": "#/$defs/text"
+        },
+        "sealedDecisionsPath": {
+          "$ref": "#/$defs/text"
+        },
+        "historicalPullRequest": {
+          "$ref": "#/$defs/pullRequestIdentity"
+        },
+        "preparation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "sessionState",
+            "identity"
+          ],
+          "properties": {
+            "sessionState": {
+              "$ref": "#/$defs/text"
+            },
+            "identity": {
+              "$ref": "#/$defs/text"
+            }
+          }
+        },
+        "focusAreas": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/filterFocusArea"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/filterGroup"
+          }
+        },
+        "sourceRoot": {
+          "$ref": "#/$defs/text"
+        },
+        "upstreamArtifactDigest": {
+          "$ref": "#/$defs/text"
+        },
+        "inputsDirectory": {
+          "$ref": "#/$defs/text"
+        },
+        "outputsDirectory": {
+          "$ref": "#/$defs/text"
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "filterGroupQueue": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "items", "claimed"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "kind",
+        "items",
+        "claimed"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 }, "kind": { "const": "filterGroups" },
+        "schemaVersion": {
+          "const": 2
+        },
+        "kind": {
+          "const": "filterGroups"
+        },
         "items": {
           "type": "array",
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["groupId", "fileCount", "decisionPath"],
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "groupId",
+              "fileCount",
+              "decisionPath"
+            ],
             "properties": {
-              "groupId": { "$ref": "#/$defs/id" },
-              "fileCount": { "type": "integer", "minimum": 1 },
-              "decisionPath": { "$ref": "#/$defs/text" }
+              "groupId": {
+                "$ref": "#/$defs/id"
+              },
+              "fileCount": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "decisionPath": {
+                "$ref": "#/$defs/text"
+              }
             }
           }
         },
         "claimed": {
           "type": "array",
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["groupId", "decisionPath", "attemptName", "attemptDirectory", "assignmentPath", "claimedAtUtc"],
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "groupId",
+              "decisionPath",
+              "attemptName",
+              "attemptDirectory",
+              "assignmentPath",
+              "claimedAtUtc"
+            ],
             "properties": {
-              "groupId": { "$ref": "#/$defs/id" },
-              "decisionPath": { "$ref": "#/$defs/text" },
-              "attemptName": { "type": ["string", "null"], "pattern": "^\\S+$" },
-              "attemptDirectory": { "type": ["string", "null"] },
-              "assignmentPath": { "type": ["string", "null"] },
-              "claimedAtUtc": { "$ref": "#/$defs/text" }
+              "groupId": {
+                "$ref": "#/$defs/id"
+              },
+              "decisionPath": {
+                "$ref": "#/$defs/text"
+              },
+              "attemptName": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^\\S+$"
+              },
+              "attemptDirectory": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "assignmentPath": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "claimedAtUtc": {
+                "$ref": "#/$defs/text"
+              }
             },
-            "allOf": [{
-              "oneOf": [
-                {
-                  "properties": {
-                    "attemptName": { "type": "null" },
-                    "attemptDirectory": { "type": "null" },
-                    "assignmentPath": { "type": "null" }
+            "allOf": [
+              {
+                "oneOf": [
+                  {
+                    "properties": {
+                      "attemptName": {
+                        "type": "null"
+                      },
+                      "attemptDirectory": {
+                        "type": "null"
+                      },
+                      "assignmentPath": {
+                        "type": "null"
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "attemptName": {
+                        "$ref": "#/$defs/text"
+                      },
+                      "attemptDirectory": {
+                        "$ref": "#/$defs/text"
+                      },
+                      "assignmentPath": {
+                        "$ref": "#/$defs/text"
+                      }
+                    }
                   }
-                },
-                {
-                  "properties": {
-                    "attemptName": { "$ref": "#/$defs/text" },
-                    "attemptDirectory": { "$ref": "#/$defs/text" },
-                    "assignmentPath": { "$ref": "#/$defs/text" }
-                  }
-                }
-              ]
-            }]
+                ]
+              }
+            ]
           }
         }
       }
     },
     "filterDecisionItem": {
-      "type": "object", "additionalProperties": false,
-      "required": ["focusAreaId", "relevant", "reason"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "focusAreaId",
+        "relevant",
+        "reason"
+      ],
       "properties": {
-        "focusAreaId": { "$ref": "#/$defs/id" }, "relevant": { "type": "boolean" },
-        "reason": { "$ref": "#/$defs/text" }
+        "focusAreaId": {
+          "$ref": "#/$defs/id"
+        },
+        "relevant": {
+          "type": "boolean"
+        },
+        "reason": {
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "filterDecision": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "groupId", "inspectedFileContents", "decisions"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "groupId",
+        "inspectedFileContents",
+        "decisions"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "groupId": { "$ref": "#/$defs/id" }, "inspectedFileContents": { "type": "boolean" },
-        "decisions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterDecisionItem" } }
+        "schemaVersion": {
+          "const": 2
+        },
+        "groupId": {
+          "$ref": "#/$defs/id"
+        },
+        "inspectedFileContents": {
+          "type": "boolean"
+        },
+        "decisions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/filterDecisionItem"
+          }
+        }
       }
     },
     "sealedFilterDecisions": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "focusAreas", "groups"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "focusAreas",
+        "groups"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 },
+        "schemaVersion": {
+          "const": 2
+        },
         "focusAreas": {
-          "type": "array", "minItems": 1,
+          "type": "array",
+          "minItems": 1,
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["focusAreaId", "fileName"],
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "focusAreaId",
+              "fileName"
+            ],
             "properties": {
-              "focusAreaId": { "$ref": "#/$defs/id" }, "fileName": { "$ref": "#/$defs/text" }
+              "focusAreaId": {
+                "$ref": "#/$defs/id"
+              },
+              "fileName": {
+                "$ref": "#/$defs/text"
+              }
             }
           }
         },
         "groups": {
-          "type": "array", "minItems": 1,
+          "type": "array",
+          "minItems": 1,
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["groupId", "files", "inspectedFileContents", "decisions"],
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "groupId",
+              "files",
+              "inspectedFileContents",
+              "decisions"
+            ],
             "properties": {
-              "groupId": { "$ref": "#/$defs/id" },
-              "files": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/inventoryEntry" } },
-              "inspectedFileContents": { "type": "boolean" },
-              "decisions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/filterDecisionItem" } }
+              "groupId": {
+                "$ref": "#/$defs/id"
+              },
+              "files": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/inventoryEntry"
+                }
+              },
+              "inspectedFileContents": {
+                "type": "boolean"
+              },
+              "decisions": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/filterDecisionItem"
+                }
+              }
             }
           }
         }
       }
     },
     "coverageMeasurement": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "mode", "processLaunches", "persistenceProcessLaunches", "elapsedMilliseconds"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "mode",
+        "processLaunches",
+        "persistenceProcessLaunches",
+        "elapsedMilliseconds"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "mode": { "enum": ["PerFile", "Batch"] },
-        "processLaunches": { "type": "integer", "minimum": 0 },
-        "persistenceProcessLaunches": { "type": "integer", "minimum": 0 },
-        "elapsedMilliseconds": { "type": "number", "minimum": 0 }
+        "schemaVersion": {
+          "const": 2
+        },
+        "mode": {
+          "enum": [
+            "PerFile",
+            "Batch"
+          ]
+        },
+        "processLaunches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "persistenceProcessLaunches": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "elapsedMilliseconds": {
+          "type": "number",
+          "minimum": 0
+        }
       }
     },
     "assessmentBatch": {
-      "type": "object", "additionalProperties": false,
-      "required": ["groupId", "assessments", "findingIds", "pendingFindings"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "assessments",
+        "findingIds",
+        "pendingFindings"
+      ],
       "properties": {
-        "groupId": { "$ref": "#/$defs/id" },
-        "assessments": { "type": "array", "items": { "$ref": "#/$defs/assessment" } },
-        "findingIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
+        "groupId": {
+          "$ref": "#/$defs/id"
+        },
+        "assessments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assessment"
+          }
+        },
+        "findingIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
         "pendingFindings": {
           "type": "array",
-          "items": { "$ref": "#/$defs/text" }
+          "items": {
+            "$ref": "#/$defs/text"
+          }
         }
       }
     },
     "batchReceipt": {
-      "type": "object", "additionalProperties": false,
-      "required": ["groupId", "sha256", "artifactPath", "findingIds", "writeupIds"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "groupId",
+        "sha256",
+        "artifactPath",
+        "findingIds",
+        "writeupIds"
+      ],
       "properties": {
-        "groupId": { "$ref": "#/$defs/id" },
-        "sha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" },
-        "artifactPath": { "$ref": "#/$defs/text" },
-        "findingIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/text" } },
-        "writeupIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } }
+        "groupId": {
+          "$ref": "#/$defs/id"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9A-F]{64}$"
+        },
+        "artifactPath": {
+          "$ref": "#/$defs/text"
+        },
+        "findingIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "writeupIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        }
       }
     },
     "reviewAssignment": {
-      "type": "object", "additionalProperties": false,
-      "required": ["reviewerId", "focusAreaId", "focusArea", "shardIndex", "shardCount", "assignedGroupIds", "fileGroupQueuePath", "dispatch"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reviewerId",
+        "focusAreaId",
+        "focusArea",
+        "shardIndex",
+        "shardCount",
+        "assignedGroupIds",
+        "inputPath",
+        "outputDirectory",
+        "dispatch"
+      ],
       "properties": {
-        "reviewerId": { "$ref": "#/$defs/id" },
-        "focusAreaId": { "$ref": "#/$defs/id" },
-        "focusArea": { "$ref": "#/$defs/text" },
-        "shardIndex": { "type": "integer", "minimum": 1 },
-        "shardCount": { "type": "integer", "minimum": 1 },
-        "assignedGroupIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
-        "fileGroupQueuePath": { "$ref": "#/$defs/text" },
-        "dispatch": { "enum": ["review", "excluded"] },
-        "artifactPath": { "$ref": "#/$defs/text" }
+        "reviewerId": {
+          "$ref": "#/$defs/id"
+        },
+        "focusAreaId": {
+          "$ref": "#/$defs/id"
+        },
+        "focusArea": {
+          "$ref": "#/$defs/text"
+        },
+        "shardIndex": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "shardCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "assignedGroupIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "dispatch": {
+          "enum": [
+            "review",
+            "excluded"
+          ]
+        },
+        "artifactPath": {
+          "$ref": "#/$defs/text"
+        },
+        "inputPath": {
+          "$ref": "#/$defs/text"
+        },
+        "outputDirectory": {
+          "$ref": "#/$defs/text"
+        }
       },
       "dependentRequired": {
-        "artifactPath": ["dispatch"]
+        "artifactPath": [
+          "dispatch"
+        ]
       }
     },
     "reviewWork": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "repositoryRoot", "sourceGeneration", "inventoryPath", "fileGroupsPath", "focusAreaQueuePath", "filterManifestPath", "filterDecisionsPath", "scopePath", "overviewPath", "includePreExisting", "repositoryInstructions", "reviewers"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "repositoryRoot",
+        "sourceGeneration",
+        "inventoryPath",
+        "fileGroupsPath",
+        "filterManifestPath",
+        "filterDecisionsPath",
+        "scopePath",
+        "overviewPath",
+        "includePreExisting",
+        "repositoryInstructions",
+        "reviewers",
+        "reviewDetectionPath",
+        "writeupManifestPath",
+        "findingsIndexPath",
+        "inputsDirectory",
+        "outputsDirectory",
+        "writeupOutputsDirectory",
+        "sourceRoot",
+        "pinnedCommit",
+        "upstreamArtifactDigest"
+      ],
       "properties": {
-        "schemaVersion": { "const": 4 },
-        "inventoryPath": { "$ref": "#/$defs/text" },
-        "fileGroupsPath": { "$ref": "#/$defs/text" },
-        "focusAreaQueuePath": { "$ref": "#/$defs/text" },
-        "filterManifestPath": { "$ref": "#/$defs/text" },
-        "filterDecisionsPath": { "$ref": "#/$defs/text" },
-        "scopePath": { "$ref": "#/$defs/text" },
-        "overviewPath": { "$ref": "#/$defs/text" },
-        "includePreExisting": { "type": "boolean" },
-        "repositoryInstructions": { "type": "boolean" },
-        "historicalPullRequest": { "$ref": "#/$defs/pullRequestIdentity" },
-        "reviewers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/reviewAssignment" } },
-        "repositoryRoot": { "$ref": "#/$defs/text" },
-        "sourceGeneration": { "type": "integer", "minimum": 1 }
-      }
-    },
-    "fileGroupJournal": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "assignedGroupIds", "detectionStatus", "items", "inProgress", "completedGroupIds", "assessments", "batchReceipts", "pendingWriteups", "repairWriteupIds"],
-      "properties": {
-        "schemaVersion": { "const": 7 }, "kind": { "const": "fileGroups" },
-        "assignedGroupIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
-        "detectionStatus": { "enum": ["open", "complete"] },
-        "items": { "type": "array", "items": { "$ref": "#/$defs/fileGroup" } },
-        "inProgress": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/fileGroup" }] },
-        "completedGroupIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
-        "assessments": { "type": "array", "items": { "$ref": "#/$defs/assessment" } },
-        "failure": { "type": ["string", "null"], "pattern": "\\S" },
-        "batchReceipts": { "type": "array", "items": { "$ref": "#/$defs/batchReceipt" } },
-        "pendingWriteups": {
+        "schemaVersion": {
+          "const": 5
+        },
+        "inventoryPath": {
+          "$ref": "#/$defs/text"
+        },
+        "fileGroupsPath": {
+          "$ref": "#/$defs/text"
+        },
+        "filterManifestPath": {
+          "$ref": "#/$defs/text"
+        },
+        "filterDecisionsPath": {
+          "$ref": "#/$defs/text"
+        },
+        "scopePath": {
+          "$ref": "#/$defs/text"
+        },
+        "overviewPath": {
+          "$ref": "#/$defs/text"
+        },
+        "includePreExisting": {
+          "type": "boolean"
+        },
+        "repositoryInstructions": {
+          "type": "boolean"
+        },
+        "historicalPullRequest": {
+          "$ref": "#/$defs/pullRequestIdentity"
+        },
+        "reviewers": {
           "type": "array",
+          "minItems": 1,
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["writeupId", "groupId", "assessment", "status", "findingId"],
-            "properties": {
-              "writeupId": { "$ref": "#/$defs/id" }, "groupId": { "$ref": "#/$defs/id" },
-              "assessment": { "$ref": "#/$defs/text" },
-              "status": { "enum": ["pending", "materialized"] },
-              "findingId": { "type": ["string", "null"] },
-              "originalAssessmentSha256": { "$ref": "#/$defs/inputHash" }
-            },
-            "allOf": [
-              {
-                "if": { "properties": { "status": { "const": "pending" } } },
-                "then": { "properties": { "findingId": { "type": "null" } } }
-              },
-              {
-                "if": { "properties": { "status": { "const": "materialized" } } },
-                "then": { "properties": { "findingId": { "$ref": "#/$defs/text" } } }
-              }
-            ]
+            "$ref": "#/$defs/reviewAssignment"
           }
         },
-        "repairWriteupIds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } }
+        "repositoryRoot": {
+          "$ref": "#/$defs/text"
+        },
+        "sourceGeneration": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reviewDetectionPath": {
+          "$ref": "#/$defs/text"
+        },
+        "writeupManifestPath": {
+          "$ref": "#/$defs/text"
+        },
+        "findingsIndexPath": {
+          "$ref": "#/$defs/text"
+        },
+        "inputsDirectory": {
+          "$ref": "#/$defs/text"
+        },
+        "outputsDirectory": {
+          "$ref": "#/$defs/text"
+        },
+        "writeupOutputsDirectory": {
+          "$ref": "#/$defs/text"
+        },
+        "sourceRoot": {
+          "$ref": "#/$defs/text"
+        },
+        "upstreamArtifactDigest": {
+          "$ref": "#/$defs/text"
+        },
+        "pinnedCommit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "findingArtifact": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "kind", "reviewerId", "focusArea", "findings", "writeupReceipts"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "kind",
+        "reviewerId",
+        "focusArea",
+        "findings"
+      ],
       "properties": {
-        "schemaVersion": { "const": 3 }, "kind": { "const": "reviewer" },
-        "reviewerId": { "$ref": "#/$defs/id" }, "focusArea": { "$ref": "#/$defs/text" },
-        "findings": { "type": "array", "items": { "type": "object" } },
-        "removed": { "type": "array", "items": { "type": "object" } },
-        "writeupReceipts": {
+        "schemaVersion": {
+          "const": 4
+        },
+        "kind": {
+          "const": "reviewer"
+        },
+        "reviewerId": {
+          "$ref": "#/$defs/id"
+        },
+        "focusArea": {
+          "$ref": "#/$defs/text"
+        },
+        "findings": {
           "type": "array",
           "items": {
-            "type": "object", "additionalProperties": false,
-            "required": ["writeupId", "findingId", "contentSha256"],
-            "properties": {
-              "writeupId": { "$ref": "#/$defs/id" }, "findingId": { "$ref": "#/$defs/text" },
-              "contentSha256": { "$ref": "#/$defs/inputHash" }
-            }
+            "type": "object"
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "object"
           }
         }
       }
     },
     "referrer": {
-      "type": "object", "additionalProperties": false,
-      "required": ["parentId", "source", "scope", "declarations"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parentId",
+        "source",
+        "scope",
+        "declarations"
+      ],
       "properties": {
-        "parentId": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/id" }] },
-        "source": { "$ref": "#/$defs/span" },
-        "counterpart": { "$ref": "#/$defs/span" },
-        "scope": { "$ref": "#/$defs/text" },
-        "declarations": { "type": "array", "items": { "$ref": "#/$defs/span" } }
+        "parentId": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/id"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/span"
+        },
+        "counterpart": {
+          "$ref": "#/$defs/span"
+        },
+        "scope": {
+          "$ref": "#/$defs/text"
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/span"
+          }
+        }
       },
       "$comment": "Direct provenance binds to immutable materialized instructions; nested provenance binds to the parent's frozen expanded output.",
-      "allOf": [{
-        "if": { "properties": { "parentId": { "type": "null" } } },
-        "then": { "properties": { "source": { "properties": { "root": { "const": "instruction-set-source" } } } } },
-        "else": { "properties": { "source": { "properties": { "root": { "const": "instruction-set-raw" } } } } }
-      }]
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "parentId": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "source": {
+                "properties": {
+                  "root": {
+                    "const": "instruction-set-source"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "source": {
+                "properties": {
+                  "root": {
+                    "const": "instruction-set-raw"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "referenceInput": {
-      "type": "object", "additionalProperties": false, "required": ["id", "uri", "referrers"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "uri",
+        "referrers"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/id" }, "uri": { "$ref": "#/$defs/text" },
-        "referrers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/referrer" } }
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "uri": {
+          "$ref": "#/$defs/text"
+        },
+        "referrers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/referrer"
+          }
+        }
       }
     },
     "referenceOutput": {
       "oneOf": [
-        { "$ref": "#/$defs/text" },
+        {
+          "$ref": "#/$defs/text"
+        },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["path", "startLine", "endLine"],
+          "required": [
+            "path",
+            "startLine",
+            "endLine"
+          ],
           "properties": {
-            "path": { "$ref": "#/$defs/text" },
-            "startLine": { "type": "integer", "minimum": 1 },
-            "endLine": { "type": "integer", "minimum": 1 }
+            "path": {
+              "$ref": "#/$defs/text"
+            },
+            "startLine": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "endLine": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         }
       ]
     },
     "focusAreasContinuation": {
-      "type": "object", "additionalProperties": false,
-      "required": ["schemaVersion", "preparationIdentity", "generationId", "preparationState", "sourceSnapshotPath", "continuationStage", "validatedOutcome"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "preparationIdentity",
+        "generationId",
+        "preparationState",
+        "sourceSnapshotPath",
+        "continuationStage",
+        "validatedOutcome"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 },
-        "preparationIdentity": { "$ref": "#/$defs/id" },
-        "generationId": { "$ref": "#/$defs/id" },
-        "preparationState": { "type": "string", "minLength": 1 },
-        "sourceSnapshotPath": { "type": "string", "minLength": 1 },
-        "continuationStage": { "enum": ["referenceExpansion", "chapterCategorization", "mapAssembly", "scopeVerificationShard", "scopeVerificationFinalizer", "publication"] },
+        "schemaVersion": {
+          "const": 2
+        },
+        "preparationIdentity": {
+          "$ref": "#/$defs/id"
+        },
+        "generationId": {
+          "$ref": "#/$defs/id"
+        },
+        "preparationState": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceSnapshotPath": {
+          "type": "string",
+          "minLength": 1
+        },
+        "continuationStage": {
+          "enum": [
+            "referenceExpansion",
+            "chapterCategorization",
+            "mapAssembly",
+            "scopeVerificationShard",
+            "scopeVerificationFinalizer",
+            "publication"
+          ]
+        },
         "validatedOutcome": {
           "oneOf": [
             {
-              "type": "object", "additionalProperties": false,
-              "required": ["kind", "path", "sha256"],
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "path",
+                "sha256"
+              ],
               "properties": {
-                "kind": { "const": "artifactPath" },
-                "path": { "type": "string", "minLength": 1 },
-                "sha256": { "type": "string", "pattern": "^[0-9A-F]{64}$" }
+                "kind": {
+                  "const": "artifactPath"
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9A-F]{64}$"
+                }
               }
             },
             {
-              "type": "object", "additionalProperties": false,
-              "required": ["kind", "stage", "outcome", "itemId"],
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "stage",
+                "outcome",
+                "itemId"
+              ],
               "properties": {
-                "kind": { "const": "statusSummary" },
-                "stage": { "enum": ["referenceExpansion", "chapterCategorization", "mapAssembly", "scopeVerificationShard", "scopeVerificationFinalizer", "publication"] },
-                "outcome": { "enum": ["completed", "verifiedClean", "needsRepair", "emptyConfirmed"] },
-                "itemId": { "$ref": "#/$defs/id" }
+                "kind": {
+                  "const": "statusSummary"
+                },
+                "stage": {
+                  "enum": [
+                    "referenceExpansion",
+                    "chapterCategorization",
+                    "mapAssembly",
+                    "scopeVerificationShard",
+                    "scopeVerificationFinalizer",
+                    "publication"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "completed",
+                    "verifiedClean",
+                    "needsRepair",
+                    "emptyConfirmed"
+                  ]
+                },
+                "itemId": {
+                  "$ref": "#/$defs/id"
+                }
               }
             },
             {
-              "type": "object", "additionalProperties": false,
-              "required": ["kind", "batchManifestPath", "batchManifestSha256", "generationId", "stage", "outcome", "completedCount", "needsRepairCount"],
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "batchManifestPath",
+                "batchManifestSha256",
+                "generationId",
+                "stage",
+                "outcome",
+                "completedCount",
+                "needsRepairCount"
+              ],
               "properties": {
-                "kind": { "const": "leafBatch" },
-                "batchManifestPath": { "type": "string", "minLength": 1 },
-                "batchManifestSha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
-                "generationId": { "$ref": "#/$defs/id" },
-                "stage": { "enum": ["referenceExpansion", "chapterCategorization", "scopeVerificationShard", "scopeVerificationFinalizer"] },
-                "outcome": { "enum": ["completed", "verifiedClean", "needsRepair", "emptyConfirmed"] },
-                "completedCount": { "type": "integer", "minimum": 0 },
-                "needsRepairCount": { "type": "integer", "minimum": 0 }
+                "kind": {
+                  "const": "leafBatch"
+                },
+                "batchManifestPath": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "batchManifestSha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-fA-F]{64}$"
+                },
+                "generationId": {
+                  "$ref": "#/$defs/id"
+                },
+                "stage": {
+                  "enum": [
+                    "referenceExpansion",
+                    "chapterCategorization",
+                    "scopeVerificationShard",
+                    "scopeVerificationFinalizer"
+                  ]
+                },
+                "outcome": {
+                  "enum": [
+                    "completed",
+                    "verifiedClean",
+                    "needsRepair",
+                    "emptyConfirmed"
+                  ]
+                },
+                "completedCount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "needsRepairCount": {
+                  "type": "integer",
+                  "minimum": 0
+                }
               }
             }
           ]
@@ -968,34 +3035,163 @@
       }
     },
     "referenceResult": {
-      "type": "object", "additionalProperties": false, "required": ["referenceId", "outputs", "error"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "referenceId",
+        "outputs",
+        "error"
+      ],
       "properties": {
-        "referenceId": { "$ref": "#/$defs/id" },
-        "outputs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/referenceOutput" } },
-        "error": { "type": ["string", "null"] }
+        "referenceId": {
+          "$ref": "#/$defs/id"
+        },
+        "outputs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/referenceOutput"
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "reference": {
-      "type": "object", "additionalProperties": false,
-      "required": ["id", "uri", "referrers", "state", "outputs", "error"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "uri",
+        "referrers",
+        "state",
+        "outputs",
+        "error"
+      ],
       "properties": {
-        "id": { "$ref": "#/$defs/id" }, "uri": { "$ref": "#/$defs/text" },
-        "referrers": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/referrer" } },
-        "state": { "enum": ["Pending", "Complete", "Failed"] },
-        "outputs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/referenceOutput" } },
-        "error": { "type": ["string", "null"] }
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "uri": {
+          "$ref": "#/$defs/text"
+        },
+        "referrers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/referrer"
+          }
+        },
+        "state": {
+          "enum": [
+            "Pending",
+            "Complete",
+            "Failed"
+          ]
+        },
+        "outputs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/referenceOutput"
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       },
       "allOf": [
-        { "if": { "properties": { "state": { "const": "Pending" } } }, "then": { "properties": { "outputs": { "maxItems": 0 }, "error": { "type": "null" } } } },
-        { "if": { "properties": { "state": { "const": "Complete" } } }, "then": { "properties": { "outputs": { "minItems": 1 }, "error": { "type": "null" } } } },
-        { "if": { "properties": { "state": { "const": "Failed" } } }, "then": { "properties": { "outputs": { "maxItems": 0 }, "error": { "$ref": "#/$defs/text" } } } }
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "Pending"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "outputs": {
+                "maxItems": 0
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "Complete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "outputs": {
+                "minItems": 1
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "Failed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "outputs": {
+                "maxItems": 0
+              },
+              "error": {
+                "$ref": "#/$defs/text"
+              }
+            }
+          }
+        }
       ]
     },
     "expansion": {
-      "type": "object", "additionalProperties": false, "required": ["schemaVersion", "state", "references"],
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "state",
+        "references"
+      ],
       "properties": {
-        "schemaVersion": { "const": 2 }, "state": { "enum": ["Unknown", "Complete", "Degraded"] },
-        "references": { "type": "array", "items": { "$ref": "#/$defs/reference" } }
+        "schemaVersion": {
+          "const": 2
+        },
+        "state": {
+          "enum": [
+            "Unknown",
+            "Complete",
+            "Degraded"
+          ]
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        }
       }
     }
   }

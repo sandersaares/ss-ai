@@ -51,6 +51,9 @@ boundaries, so direct internal callers receive the same invariant.
 The flattened local-workflow clap graph separates contiguous command families
 into small sibling groups so generated command builders and help expansion keep
 bounded debug stack frames.
+
+**Implementation guardrail:** Add a persisted state file, lock, or schema
+field only when an external or final-outcome invariant depends on it.
 Provider command parsing runs on a dedicated bounded larger stack because the
 flattened clap graph exceeds the default executable main stack on Windows.
 Parsed values return to the caller's thread before provider operations begin.
@@ -58,111 +61,64 @@ Classification JSON uses the context package's duplicate-preserving parser befor
 materializing a batch, so conflicting properties cannot disappear before validation.
 Local finding operations use the shared runtime transactions to preserve
 accepted updates and artifact history.
-Focus-area generation keeps reference expansion, authored maps, rendered
-artifacts, and scope verification inside one private `fa/g-<8-hex>/`
-generation directory. Deterministic skeleton generation writes
-`skeletons/sk-<digest>.json` before committing its path and SHA-256 to the
-active generation authority. Categorization assignments use a write-once
-manifest and carry bounded file references rather than inline chapter lists.
-Assembly renders once into `a-<8-hex>/` and commits
-`assembly-current.json` last. Publication copies verified output into
-`fa/p-<8-hex>/`; cache restore writes into `fa/c-<8-hex>/`. Readers select
-only the revision committed in schema version 4 `focus-area-generation.json`,
-so interrupted revisions remain inert. No focus-area publication renames or
-deletes directory trees inside session state.
-Every focus-area lock acquisition follows one top-down order: the session
-`focus-area-cache-operation` lock, the session `focus-areas` lock, the
-generation `focus-area-cache-operation` lock, the generation `focus-areas`
-lock, the generation `focus-area-map.json` lock, and finally the generation
-`scope-verification.json` lock. Writers never acquire a parent-session lock
-after a generation-local lock. Each operation retains only the locks needed
-for its complete transaction and uses shared mode for validation reads.
-The runtime `rename_directory` helper is restricted to external roots, such as
-the cache, report-tool installation, and managed worktree roots. Session-state
-publication uses direct write-once directory creation and file transactions.
-Its Windows directory-only access-denied retry does not extend the narrower
-single-file `FileTransaction` retry policy.
-The owner can reopen only the active unpublished generation. Reopening uses the
-generation and session lock order and removes the prior verification record so
-old findings cannot survive repaired expansion. Reference outputs retain
-independent whole-file and fragment-qualified section claims. A map inspection
-holds a shared generation lock and paginates stable chapter order; rendered
-comparison also takes the shared artifact lock in publication order.
-Verification records append digest-bound chapter observations transactionally.
-The latest observation is effective, and opposite verdicts require explicit
-adjudication. Target chapter digests bind incremental shards while rendered
-comparison remains category-wide. Record resolves assignment authority after
-loading the coherent map and before opening the verification transaction, so
-assignment bytes use the existing shared lock hierarchy and cannot weaken the
-verification file's append transaction.
-The publication verifier trusts the committed assembly digest and checks the
-schema version, active generation, clean verdict, and map digest without
-rehashing or re-rendering immutable assembly outputs. Publication rehashes the
-source and copied output trees to detect changes during staging and validation.
-The orchestrator-owned snapshot command writes copied sources into one fresh
-`is/<8-hex>/` revision, writes schema version 2
-`instruction-source-snapshot.json` at the session root, and then commits schema
-version 4 `focus-area-source-identity.json` with the source-root mappings. A
-successful snapshot binds identity even for an empty source tree. Restore
-rejects an empty input unless the `ss-autoreapprove` caller recognizes
-`externalFileCount == 0` and skips restore and generation; `ss-review` always
-retains built-in guidance. Schema version 4 `focus-area-generation.json` stores
-`restoreStatus` and the `RestoreOutcome` transition from `pending` to either
-`hit` or `confirmedMiss`; invalidating a restored hit also produces
-`confirmedMiss`. It also binds the source revision, publication revision, and
-relative publication directory. Before publication or restoration supersedes
-an active generation, the generation operation lock commits
-`generation-seal.json`; generation-local mutators reject sealed work without
-acquiring a parent session lock. Diagnostics reach durable storage before
-`confirmedMiss`, so `worker-assignment --phase focusAreas` and
-`begin-focus-area-generation --preparation-identity` can atomically reject a
-pending restore, hit, stale identity, or non-continuation active generation.
-`begin-focus-area-generation` accepts a sealed generation only when the active
-record has no committed publication; it leaves the sealed generation and any
-partial publication directory in place and commits a new private generation.
-Initial focus-area assignment preparation and retained-state continuation in
-`worker_input.rs` validate their bindings under the same exclusive
-`OperationLock` used by snapshot, restore, validation, and generation start.
-This mutual exclusion prevents those paths from observing or publishing
-different transition records for one preparation identity.
-The semantic filter module publishes an immutable snapshot directory and a
-group queue with generated `decision-NNNN.json` targets. Every decision
-mutation acquires `seal.lock` before its per-decision lock; sealing retains the
-same outer lock while validating every snapshot and consolidating one
-write-once `sealed-decisions.json`. Review-work copies that sealed record into
-its own directory and uses the validated handoff to bind reviewer inputs to
-its focus areas, inventory, groups, and reviewer journals. This
-separates worker relevance judgments from deterministic coverage validation.
-Read-only status follows the same synchronization order: filter inspection
-retains the shared seal fence, while detection and writeup inspection opens the
-artifact before its journal and releases each reviewer pair before continuing.
-Status classification uses strict validation for completion and leaves pending
-receipts as replayable in-flight work.
-Consolidation validates the candidate snapshot and merge outcome plan inside
-the output transaction, then checks cluster-level adjudication completeness
-before publication. This keeps incomplete or inconsistent Phase 3 decisions
-from partially replacing a consolidated artifact.
+Phase 1 keeps one immutable copy of each direct or retrieved source in a
+private `fa/g-<8-hex>/` generation. `focus_area_index.rs` parses YAML
+frontmatter, preamble, heading ancestry, and exact offsets. It resolves local
+links relative to the referring document directory and records compact
+candidate edges with retrieval and fragment status. A traversal cap records
+`truncated`; no later grouping step can turn truncated discovery into a
+complete publication.
+
+One `ss-review-prep` worker writes `focus-area-groups.json` into the private
+generation. `focus_area_groups.rs` validates stable IDs, complete normative
+coverage, exclusions, path scope syntax, and alternative-specific overrides.
+`focus_area_render.rs` resolves every complete applicability chain, renders
+verbatim source bytes, and emits the focus documents plus `catalog.json`.
+`PublishFocusAreas` is the only validation and publication boundary for the
+grouping record. It never dispatches a verification worker.
+
+Schema version 5 `focus-area-generation.json` commits a preparation, source
+identity, restore lookup key, active generation, and final publication pointer.
+Writers hold the session `focus-area-cache-operation` lock and publish complete
+`p-<8-hex>` or `c-<8-hex>` directories before changing that pointer. The
+publication receipt hashes the immutable index, resolved target bytes,
+grouping bytes, rendered documents, and catalog. The cache lookup key remains
+separate and contains the source snapshot, mode, grouping schema, and native
+inputs. A catalog with `degraded: true` is not restored as a complete cache hit.
+
+Instruction snapshot publication still invalidates active state before source
+discovery and commits one immutable `is/<8-hex>/` source identity last. Direct
+workers read the generation-local snapshot copy and write their own private
+`focus-area-groups.json`. The semantic filter module writes immutable group
+inputs and private output directories. Aggregation retains the seal fence while
+it selects valid attempts and publishes `sealed-decisions.json` once.
+Review-work copies that sealed record and binds reviewer inputs to focus areas,
+inventory, groups, and the verified source. Status reads attempts without
+changing workflow state.
+Consolidation validates the candidate snapshot and schema-version-3 merge-only
+plan inside the output transaction. Before publication, it validates every
+positive merge, full source coverage for each merge, publication destination,
+and absence of overlapping source IDs.
 Candidate validation performs a coarse thread-ID comparison from the compact
 finding index and rejects any individual cluster above the finding cap.
 Adjudicator preparation then recomputes connected components from validated
 immutable candidates. It uses one grouped assignment only when both component
-caps hold; otherwise it creates one unit per cluster with scalar component
-identity and reconciliation metadata. Selection retries must authorize the
+caps hold; otherwise it creates one bounded unit per cluster with scalar
+component identity. Selection retries must authorize the
 complete bounded component, so retry preparation cannot silently narrow a
 grouped unit. Merge and source-backed synthesis validation compares the full
 thread and opening-comment pair, reconciles omitted homogeneous reply targets,
 and validates each final consolidated or synthesized target against optional
 capture context before publication.
-Adjudicator draft ingestion parses each strict outcome document once, validates
-assignment and destination authority against its in-memory items, and commits
-those exact typed items in one plan transaction. Buffered component records
-merge with prior pending state. Explicit coordinator reconciliation expands the
-component's pending assignment authority, requires full component coverage, and
-removes only the resolved records after plan publication. The same manifest
-retains canonical assignment paths, complete component clusters, and a SHA-256
-digest of the canonical outcomes. Receipt-backed retries validate that authority
-and confirm exact plan membership before returning without a new append.
-Worker input preparation validates the schema-version-4 envelope and
+Adjudicator draft ingestion parses each strict `{ "merges": [...] }` document
+once, validates assignment and destination authority against its in-memory
+items, and requires every candidate cluster assignment to produce an output.
+An empty array is explicit; an absent or invalid file fails the aggregation.
+The coordinator supplies all unit outputs in one call, and native code rejects
+overlapping source IDs with the exact sorted conflicts before committing the
+aggregate. It keeps no pending file, buffered draft, component receipt, or
+reconciliation digest. Worker input preparation validates the schema-version-6
+envelope and
 phase-specific paths before publishing the prompt, workflow data, and assignment
 as one retained attempt. For `focusAreasStage2`, the source authority is
 optional only when no source expectations or repository instructions were
@@ -172,76 +128,29 @@ publication. Compact dispatch construction is shared by every phase. The packed
 reader validates immutable document metadata, includes
 manifest metadata only on the initial page, and accounts for that envelope when
 selecting the largest UTF-16-safe slice.
-Source-dependent preparation retains the `VerifiedReviewSource` shared lock,
-then validates the manifest or seal before acquiring any queue, claims, or
-classification-pass transaction; the dispatch-ledger transaction follows those
-transactions. Retaining the source guard through publication keeps the
-verified authority immutable, while this ordering prevents a worker from
-holding dispatch state while waiting for source verification.
+Source-dependent preparation retains the verified shared source lock while it
+validates each manifest and publishes immutable phase inputs. Native code never
+reads shared runtime state. Workers write exclusive attempt files
+inside their manifest-owned output directory.
 
-The reusable dispatch-ledger module persists a closed schema version 2 keyed by
-`DispatchPool`. Filter preparation uses `<state>/filter-groups`, reviewer
-preparation uses the review-work authority directory, and writeup preparation
-uses `<state>/writeups`; each initializes an empty authority-bound ledger
-before its first durable claim. Preparation retains the source guard, then the
-coordinator queue or claims transaction, then the ledger transaction. It
-publishes queue claims before the ledger and recovers missing ledger rows from
-those durable claims on the next open. Replacement preparation retains the
-queue or claims transaction through queue supersession, retirement of the old
-attempt, and the replacement ledger commit. A missing ledger over existing
-claims is rejected rather than migrated. Recovered batches reuse the next
-monotonic batch identity and a deterministic canonical receipt.
+The reusable `private_outputs` module parses attempt files in deterministic
+ordinal order, ignores unrelated temporary files, and supports create-new worker
+publication plus coordinator-owned write-once aggregation. A phase status call
+returns bounded completed, missing, and invalid item identifiers. An aggregate
+publication reads an existing output as authority and writes no competing bytes.
+Interrupted aggregation resumes from the same valid attempts.
 
-Phase 5 uses one cumulative ledger at the classification-shards root rather
-than a ledger inside each pass directory. Each batch and attempt stores its
-immutable pass, and every batch stores the exact pass-manifest digest. Changing
-the active pass rebinds only the ledger's current authority; it never removes
-earlier attempts. The barrier and reservation count therefore include every
-pass. Classification claims are ledger-authoritative, so an assignment
-published before its ledger transaction is an unreferenced harmless orphan,
-while a ledger write cannot disappear behind later pass activation. Phase 5
-attempt names combine pass, shard, and pass-local ordinal identities.
+Autoreapproval focus-area workers follow the same boundary. The run stores
+only immutable batch inputs; each attempt owns one write-once assignment and
+private verdict path. The coordinator reads the accepted queue prefix and
+short-circuits on the first significant verdict. No attempt-state ledger is
+part of the shared run journal.
 
-Ledger transitions validate the batch receipt and immutable attempt-to-agent
-mapping in one atomic transaction. Runtime names are correlated when supplied;
-otherwise the ledger records that correlation as unverified. Binding requests
-reject duplicate attempts or agents before mutation. Runtime-name reconciliation
-can bind only claimed attempts, so terminal and uncertain states cannot be
-resurrected. Failure records carry attempt-local evidence, and reconciliation
-compares that identity before applying a failure. Routine ledger reads and
-writes check schema compatibility and each operation's pool, authority, claim,
-pass, capacity, and transition invariants. Full-ledger integrity scanning is
-reserved for explicit `validate-dispatch-ledger` recovery diagnostics.
-
-Reconciliation snapshots authority and queue evidence, releases filesystem
-locks before inspecting runtime or journal state, and reacquires the ledger
-transaction before any explicit apply. Read-only inspection returns an in-memory
-empty projection when both the ledger and claims are absent. O(1)-bounded
-diagnostic pages use exclusive-after cursors derived from the last processed
-attempt, while the façade drains every page and returns aggregate counts.
-`peakOccupiedSlots` tracks the largest durable reservation count.
-
-The `advance-review` façade calls these same primitives for filter groups,
-reviewers, writeups, and classification shards. Its pure
-planner produces `RunTasks`, `WaitForTasks`, `NeedReconciliation`,
-`NeedAgentJudgment`, or `PhaseComplete`. An abandoned or otherwise incomplete
-claimed reviewer with no live reservation and no queued work produces
-`NeedAgentJudgment`; diagnostics use capped samples and durable journal paths.
-Only explicit durable transitions are written, and `advance-journal.json`
-retains the action digest and decision reason so interrupted coordinator ticks
-can replay deterministically.
-File status probes open the target before inspecting metadata, distinguish a
-missing path from access and file-type failures, and parse staging JSON as an
-observational result. Assignment and startup commands do not create or lock
-those observed files.
-Writeup preparation reuses the whole-manifest detection barrier and canonical
-artifact-before-journal validation. Adjudicator preparation parses cluster
-proposals, builds an exact finding-to-artifact table, and emits no separate
-component artifact. The cluster reader accepts multiple indices, deduplicates
-the union deterministically, and includes per-cluster membership in its version
-2 response. Both batch commands
-allocate deterministic attempt directories and enforce the serialized batch
-budget without introducing coordinator queue claims.
+Phase 5 verifies the source, active pass, and all immutable digests again while
+it holds the `audit-decisions.json` transaction. It appends only non-conflicting
+policy decisions. If the journal contains a human verdict for a finding, the
+late worker request fails and leaves that verdict unchanged. The pass commit is
+published after every shard has committed or replayed.
 Instruction-source publication writes the active identity-bound root mapping
 with an atomic file transaction. The shared session operation lock protects
 validation, invalidation, source-tree publication, and mapping adoption.
@@ -393,136 +302,34 @@ identity rules without requiring a selection journal.
 
 ## File-backed workflow inputs
 
-`ss-ai-review-workflow` exposes typed inventory and group readers from
-`file_inventory.rs`. The inventory builder retains the shared verified-source
-lock through Git or filesystem enumeration and atomic publication. Change
-inventories use `ss-ai-git` name-status records with batched endpoint object
-sizes; existing-state inventories recursively enumerate regular files and skip
-`.git` and symlinks. Grouping uses stable path ordering, bounded directory
-buckets, and greedy adjacent merges. Review-work and semantic-filter readers
-deserialize these deterministic files directly into `InventoryEntry` and
-`FileGroup`; they do not inspect JSON values field by field.
+`ss-ai-review-workflow` reads deterministic inventory and grouping files into
+`InventoryEntry` and `FileGroup`. The inventory operation retains verified source
+authority through publication. Phase 2A, Phase 2B, Phase 2C, and Phase 5 then use
+the same manifest-input-output shape.
 
-`focus_area_leaf.rs` keeps assignment schema version 2 and batch-manifest
-schema version 3. Batch manifests omit `model`; `FocusAreaLeafHandbackRequest`
-schema version 1 carries an O(1) authority envelope for required nested
-dispatch. Batch validation accepts either a manifest directly or a hand-back
-path, binds the exact manifest digest, and rejects stale generation identity.
-`learning.rs` validates proposal bytes under the operation lock before resolving
-approved selections and adjustments into a schema-version-1
-`ApprovedLearningPlan`.
+A phase manifest contains exact verified source authority, the upstream sealed
+artifact digest, and item descriptors. Preparation writes each item descriptor
+to `inputs/<item-id>.json` and creates a private `outputs/<item-id>/` directory.
+Assignments carry the installed skill root, absolute executable, source binding,
+and selected immutable input. `worker_input.rs` does not allocate queue claims,
+capacity reservations, or runtime dispatch records.
 
-`completion.rs` verifies Phase 1 inventory, Phase 2 filter and review-work
-barriers, consolidated findings, policy classification, source cleanup, and the
-selected terminal destination. It aggregates failures into one invalid-state
-diagnostic. Paused and escalated checks remain structured observational reports.
+Workers publish `attempt-<n>.json` with exclusive creation. The coordinator
+selects the first valid attempt for an item and never treats malformed or absent
+files as successful negative decisions. Status calls are read-only. Aggregate
+commands publish `sealed-decisions.json`, `review-detection.json`,
+`writeup-manifest.json`, `findings-index.json`, or `pass-commit.json` once.
+After publication, resumes ignore later attempts.
 
-`ss-ai-git` detects promisor remotes and prefetches raw-diff blob object IDs
-through an authenticated batched `cat-file` request. It then repeats the object
-check with promisor fetching disabled, so `prepare-source` cannot hand a
-partial clone to isolated workers while required blobs remain missing.
+Phase 2B aggregate input contains only `excludedFiles` and `assessments`. Phase
+2C aggregate input contains one formatted finding. Reviewer artifacts use one
+schema version 4 record and no journal replay receipts. Phase 3 continues to use
+its connected-component planning while PR 3 retains the existing explicit
+empty-versus-missing worker distinction.
 
-`ss-ai-test-audit` materializes schema-version-1 `audit-assignment` envelopes
-from a validated active audit, exported batch, contract profile, skill root, and
-selected worker authority. `proactor.rs` materializes repository schedules,
-handoffs, prompts, responses, and schema-version-2 retained decision state. The
-state records every consumed prompt identifier so an older prompt cannot reopen
-after a later decision. These native outputs are parsed directly by consumers;
-`workflow_input.rs` remains limited to unavoidable LLM-authored merge outcomes,
-authorship batches, and revalidation selections.
-
-Workflow producers write immutable, typed files with an explicit
-`schemaVersion`. Native readers deserialize these records into the same Rust
-types where the workflow uses a typed boundary. Other readers deserialize
-`serde_json::Value` and check the exact current `schemaVersion` before applying
-record-specific checks. Semantic validation remains at external and LLM-authored
-input boundaries, while readers preserve freshness and active-state checks and
-destructive paths preserve ownership checks. Publishers use atomic file
-transactions. Read-modify-write operations retain the applicable sibling locks
-for the complete transaction. Incompatible records fail without migration or
-state changes.
-
-Coordinators pass artifact paths instead of variable-sized payloads to
-subagents. `worker_input` builds `worker-assignment` schema version 4 for the
-Phase 1 preparation roles, `filter`, `review`, `autoApprove`, and `writeup`.
-Phase-specific required and forbidden fields keep an assignment limited to its
-authority. `worker_input` validates `autoApprove` assignments against the
-active pass, review-work manifest, scope, and selected shard before resolving
-the shard placeholders. Readers use direct schema-versioned
-`worker-assignment` records. `FocusAreasContinuation` readers retain
-active-generation and drained-batch checks without repeating validation of the
-immutable assignment shape. Rolling-pool preparation shares assignment
-creation with single-item recovery. `prepare-next-writeups` pages the pending
-manifest queue, allocates deterministic attempts, and returns only bounded
-descriptors and compact dispatch prompts.
-The canonical compact builder selects OS-native PowerShell or POSIX quoting and
-emits only one bootstrap command. Writeup claim replay validates against the
-same builder. `worker-document --all` writes `firstActivityAtUtc` atomically and
-write-once to the attempt's diagnostics record. Review status combines durable
-claim/completion windows with that value to compute read-only concurrency and
-latency telemetry without changing queue schemas.
-
-Instruction snapshot publication invalidates active preparation and source
-identity before discovery, then writes one immutable `is/<8-hex>/` revision.
-It atomically writes the version 2 `instruction-source-snapshot.json` and
-commits the version 4 `focus-area-source-identity.json` last. Failed or
-uncommitted revisions remain inert on disk.
-Focus-area generation keeps an exact copy in its private generation and
-reads `ss-ai`-written snapshot and identity records directly under the
-operation lock. Readers check schema compatibility, active identity, and
-source-tree freshness without recounting live-tree files or rehashing
-`instruction-source-snapshot.json`. The
-`FocusAreasContinuation` version 2 reader accepts only tagged typed outcomes and
-has no version 1 recovery path. Reference expansion, chapter categorization,
-category-verification shards, and whole-map finalization use dedicated strict
-leaf-assignment files. Batch preparation validates assignment digests and
-cross-item invariants, then compares existing active journals while the
-generation lock is retained. Ready pages re-establish shared authority once and
-verify only the immutable assignment bytes they return. Batch preparation publishes the sibling ownership journal before its manifest
-activation marker. Under the retained generation lock, preparation reuses exact
-immutable batches and rejects work still owned by another live batch. Dispatch
-intent rechecks the assignment and verification binding, then enforces
-generation-wide exclusive ownership and the 16-slot live-capacity boundary
-before mutating the journal. Every transition after `intent` matches the
-attempt token, while the journal retains each attempt's complete timestamp
-window for latency, vacancy, and empty-pool telemetry.
-Reconciliation follows bounded verification-status pages, reuses the checked
-snapshot across shard items, and validates durable stage artifacts before
-writing continuation after the drain barrier. A completed reconciliation
-atomically writes schema version 4 outcome counts, outcome kind, map digest, and
-timestamp into the sibling dispatch journal. Schema version 4 verification
-attempts retain a distinct round record for each `(roundId, mapSha256,
-selectionMode, selectionSha256)` identity and retain all earlier attempts.
-The active round must match the current top-level tuple, and every attempt must
-reference a retained round. Focus-area batch manifests and dispatch journals
-use direct schema-versioned reads. Transition checks retain round freshness,
-drain barriers, exclusive ownership, and live-capacity enforcement. When a map
-changes, preparation inspects active
-finalizers and prior-round shard journals before publishing a new attempts
-record; prior-digest shards must be completed and durably reconciled, while
-same-digest shards use ordinary reconciliation. Map repair validates removal
-identities and replacement conflicts before mutation, removes requested
-chapters before replacement merging, then prunes unused categories in the same
-file transaction.
-`list-used-focus-areas` pages unique reviewer-used paths in manifest order,
-validates every serialized page against the output budget including empty
-pages, and binds each continuation page to the first page's `manifestSha256`.
-
-Phase 9 uses the same boundary in both directions. Proposal validation derives
-document and per-proposal digests from `learning-proposals.json`. The
-document records `reviewedRepositoryPath` for reviewed-repository authority and
-`skillRepositoryPath` for skill-owned edits; skill targets must belong to the
-declared repository. The `approved-learning-plan` validator binds every approved
-edit to those exact digests, source-root authority, target repository, and
-target file. A worker that applies learning receives the plan path and cannot
-derive authority from conversation-local edits.
-
-Each deterministic consumer validates the LLM-authored input it actually
-accepts. Typed records use `deny_unknown_fields`, derive trusted identities and
-digests from immutable inputs, and verify references, uniqueness, and role
-boundaries before mutation. Command docs remain the user-facing argument
-surface; skills do not reproduce these checks with ad hoc JSON projection.
-
+Shared human journals and provider operations continue to use retained locks
+and transaction fences. Add a persisted file, lock, or schema field only when
+an external or final-outcome invariant depends on it.
 ## Implementation topics
 
 Read the topics relevant to the responsibility being changed:
@@ -590,33 +397,32 @@ bounded batches. `advance-focus-areas` can reserve up to sixteen live attempts.
 Each assignment has a monotonic write-once revision under
 `fa-batches/<snapshot>/`, and the journal owns authority for the current
 attempt. The assignment carries the run path and PR ID. `read-focus-area-batch`,
-`record-focus-area-batch`, and `reconcile-focus-area-batch` bind the snapshot,
-assignment digest, batch ID, and attempt ID; stale ownership is rejected.
-Queue-order acceptance completes immediately on a `significant` strong-violation
-verdict and short-circuits later live or pending work; otherwise the native
-state machine folds all batch verdicts when the final item finishes
+`record-focus-area-batch` binds the snapshot, assignment digest, batch ID,
+attempt ID, and private verdict path; stale ownership is rejected. Queue-order
+acceptance completes immediately on a `significant` strong-violation verdict
+and stops consuming later worker files; otherwise the coordinator folds all
+batch verdicts when the final item finishes
 (see [automatic reapproval](reapproval.md#evidence-and-publication)).
 Unresolved concerns prevent renewal even with a favorable label. Atomic batch requests
 stage all reads or judgments against a state token before committing, reducing
 round trips without allowing partial results. Earlier run schemas require a
 fresh run and assessment; existing files are left untouched.
 Source-context batches register known ranges in one transaction, without
-recording unread text as delivered. Batch read responses put their common
+recording semantic progress. Batch read responses put their common
 snapshot and read token in the shared envelope rather than repeating them for
 each evidence page. They omit repeated progress and unit IDs already carried by
 page references; progress remains available from assessment metadata.
-The semantic state token excludes read receipts so independent deliveries do
-not invalidate a pending judgment batch. Judgment submission checks the current
-receipts under the same transaction that records the judgments.
+The semantic state token binds judgments and required evidence identities.
+Evidence views do not change the semantic transaction.
 
 The shared dependency reader validates citations and bindings at recording and
 reload boundaries. Replacements invalidate transitive dependent records. The
-cumulative judgment binds final judgments, discussion, and any recorded obligations;
-read receipts establish delivery only. The review run persists time, work, and
+cumulative judgment binds final judgments, discussion, and any recorded obligations.
+The review run persists time, work, and
 worker reservations before work so recovery cannot renew those budgets.
 
-Automatic reapproval protocol `DirectV2` persists assessment state under
-`ss-ai-assessment/state/v4` and read bindings under `ss-ai-assessment/read/v2`.
+Automatic reapproval protocol `DirectV3` persists assessment state under
+`ss-ai-assessment/state/v5`; evidence preparation is complete and content bound.
 During preparation, `discussion.rs` projects provider responses into closed
 GitHub and Azure DevOps structs, then writes one immutable
 `self-requests/<snapshot>.json` document before committing the assessment
@@ -632,13 +438,11 @@ the before tip; unavailable ancestry leaves the commit chronology
 unproven. Azure DevOps uses the earliest provider iteration whose source commit
 contains the fixing commit by Git ancestry.
 
-`read-self-authored-requests` is a journal mutation, not a read-only query.
-Core delivery advances the assessment's exact `self-requests` receipt. A focus
-attempt journals a union of character ranges bound to the snapshot digest,
-assignment digest, batch ID, and attempt ID, while the assignment binds the
-request digest. `Significant` and `Uncertain` focus verdicts, exemption-bearing
-`Insignificant` verdicts, and core refusals fail when the required complete
-receipt is absent. Every accepted
+Native preparation materializes the complete self-request document before a
+refusal can complete. Focus attempts receive the bound extraction through the
+immutable assignment and request reader. `Significant` and `Uncertain` focus
+verdicts, exemption-bearing `Insignificant` verdicts, and core refusals fail
+closed when that evidence bundle is incomplete. Every accepted
 exception validates the provider ID, authenticated account, canonical change,
 and eligible chronology against the immutable extraction. The request digest,
 policy digest, and all persisted exemptions participate in the final decision

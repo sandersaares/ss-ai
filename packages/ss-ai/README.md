@@ -33,16 +33,12 @@ success, except `--help` and `--version`. Failures return a nonzero exit status.
 Most write diagnostics to stderr without a JSON result. Publication commands
 also emit durable partial outcomes when a transaction needs intervention.
 
-Phase 1 focus-area leaf work uses
-`workflow prepare-focus-area-leaf-batch`,
-`validate-focus-area-leaf-batch`,
-`record-focus-area-leaf-dispatch`, and
-`reconcile-focus-area-leaf-batch`. The commands persist an immutable typed
-manifest and a sibling ownership journal, bound dispatch ownership to 16
-concurrent slots, require the exact `attemptToken` returned by `intent` for
-later ownership transitions, distinguish incomplete observations from
-verified repair evidence, and emit `FocusAreasContinuation` schema version 2
-only after drain and durable reconciliation.
+Phase 1 runs `snapshot-instructions`, `restore-focus-area-cache`,
+`begin-focus-area-generation`, `index-focus-area-sources`, one direct
+`worker-assignment --phase focusAreas`, and `publish-focus-areas`. The publisher
+is the sole native validation and rendering boundary. It commits a verbatim
+publication and `catalog.json`, while degraded publications remain unavailable
+as complete cache hits.
 
 ```powershell
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" `
@@ -378,16 +374,11 @@ and build provenance; native code never executes audited code. Checked-in help
 declarations must state execution limitations. Help can prove the displayed
 surface, not runtime parser acceptance.
 
-A profile-backed report can return `reviewCounterexamples` after structural
-coverage. The reviewer supplies a semantic review for the bounded
-`counterexampleReviewSample`, then reruns `report` with
-`--semantic-review-path`. The review includes the report receipt's
-`judgmentJournalSha256`; native code retains and embeds the accepted record.
-Plain later reports and completed-audit comparisons reuse only that exact
-review. Path-predicted and templated judgments instead return
+`counterexampleReviewSample` is a non-blocking report diagnostic. Path-predicted
+and templated judgments return
 `reinitialize` and require fresh semantic evidence selection.
 
-Use `test-audit render-viewer` to rewrap a compatible schema-10 report's
+Use `test-audit render-viewer` to rewrap a compatible schema-11 report's
 existing embedded data in the current offline viewer without rereading the
 checkout or changing the audit records.
 All rates are descriptive; the command does not score test quality. Rust is
@@ -479,349 +470,49 @@ saved request when another field is needed.
 
 ## Local finding workflow
 
-The `workflow` commands maintain finding artifacts, finding plans, audit records,
-and approved projections without provider authentication. A finding artifact
-stores a reviewer's recommendations and their lifecycle state. Finding plans
-describe proposed operations on findings.
-The reviewer's file-group journal records the worker's coverage progress and
-assessments; it is separate from the session-state and host journals.
-`fileGroupJournal` schema version 7 retains `assignedGroupIds`, durable
-`pendingWriteups`, `repairWriteupIds`, and `detectionStatus`. `assessmentBatch`
-schema version 3 carries `pendingFindings`, while reviewer artifacts use schema
-version 3 with tool-owned `writeupReceipts` and no reviewer-level status field.
-Review startup combines artifact initialization, journal initialization, and
-the first group claim:
+The local review workflow keeps deterministic inputs and outputs in manifest
+scoped directories. Phase commands never use shared runtime dispatch queues.
 
-```powershell
-ss-ai workflow start-review --output-directory "{{DIRECTORY}}" `
-  --reviewer-id "{{REVIEWER_ID}}" --focus-area "{{FOCUS_AREA}}" `
-  --inventory-path "{{INVENTORY_PATH}}" --file-groups-path "{{GROUPS_PATH}}" `
-  --queue-path "{{QUEUE_PATH}}" --resume
-```
+`create-review-filter` writes immutable group inputs and output directories.
+Workers publish `outputs/<group-id>/attempt-<n>.json`. `review-status --phase
+filter` reports valid, missing, and invalid items. `aggregate-review-phase
+--phase filter` publishes `sealed-decisions.json` once.
 
-`complete-review-batch` accepts `--claim-next` and
-`--complete-when-exhausted`. Exhausting a shard signs off Phase 2B by setting
-`detectionStatus: "complete"` even when it retains pending writeups. A resumed
-already-exhausted shard can use `complete-review-detection`. A batch with new
-`pendingFindings` allocates stable writeup identifiers once; retries recover
-them. `validate-review-work --phase detection` verifies the whole-manifest
-Phase 2B barrier. After detection signoff, `list-pending-writeups` exposes
-compact identifiers and `get-pending-writeup` reads one assessment. The list
-defaults to 25 entries and exposes stable cursors and completion. `enqueue-writeup`
-adds a completed-group repair or clarifies an existing pending assessment.
+`create-review-work` consumes the sealed filter and creates one immutable input
+and private output directory per reviewer shard. `prepare-review-workers` lists
+the direct assignments. Each reviewer writes only `excludedFiles` and
+`assessments`; an empty assessment list is a valid completed review. The
+coordinator runs `review-status --phase detection` and then
+`aggregate-review-phase --phase detection`, which publishes
+`review-detection.json` and `writeup-manifest.json`.
 
-The writeup append path supplies `--queue-path` and `--writeup-id`; reviewer
-artifacts reject unreceipted appends. It publishes the finding and a
-`{ writeupId, findingId, contentSha256 }` receipt before marking the journal
-writeup materialized. Identical interrupted retries recover the original
-finding; conflicting content is rejected. `validate-review-work --phase
-writeups` requires every pending writeup to be materialized and a one-to-one
-bijection among batch and repair identifiers, journal entries, receipts, and
-findings. It rejects an artifact-first receipt until the same staged payload is
-replayed to update the journal. See the
-[finding-plan guide](../../skills/ss-review/data-guides/finding-plans.md) and
-[review-coverage guide](../../skills/ss-review/data-guides/review-coverage.md)
-for the record formats. For example:
+`prepare-writeup-workers` lists one assignment per candidate. A writeup worker
+publishes one formatted finding as an exclusive attempt file. The coordinator
+runs `review-status --phase writeups` and `aggregate-review-phase --phase
+writeups`, which publishes `findings-index.json` once. Reviewer artifacts use
+schema version 4 and contain findings plus removal history without replay
+receipts.
 
-```powershell
-#Requires -Version 7.6
+Phase 5 uses the same model. `prepare-classification-shards` returns immutable
+shard inputs and private output directories. `review-status --phase
+classification` reports progress, and `aggregate-review-phase --phase
+classification` publishes `pass-commit.json`. Commit safety rechecks source
+authority, active-pass identity, and the decision journal under the journal
+lock. A conflicting human verdict always remains unchanged.
 
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
+After any write-once aggregate exists, later status and aggregate calls return
+that authority and ignore late attempts. A competing attempt using an existing
+ordinal fails without replacing accepted bytes.
 
-ss-ai workflow initialize-finding --output-directory "{{DIRECTORY}}" `
-  --reviewer-id "{{REVIEWER_ID}}" --focus-area "{{FOCUS_AREA}}"
-ss-ai workflow plan-initialize --kind updates --path "{{PLAN_PATH}}"
-```
+The `workflow --help` output lists the retained finding lifecycle, validation,
+index, consolidation, audit, and publication commands. `workflow
+verify-complete` verifies terminal durable evidence. Pass `--mode ordinary` with
+a destination, or `--mode self-review` with `--combined-report-path`.
+Paused and escalated checks use a nonblank `--pause-reason`.
 
-The `workflow --help` output lists the finding lifecycle, audit, projection,
-rendering, validation, index, candidate, consolidation, and plan commands.
-Use `workflow build-file-inventory` with `--mode change` for a pinned committed
-range or `--mode existing-state` for a materialized snapshot. The output
-defaults to `file-inventory.json` beneath session state. Use
-`workflow group-file-inventory` to emit the default sibling
-`file-inventory-grouped.json`. Both commands publish typed records atomically
-and require `--replace` for an existing destination. `change` inventories use
-`--base-commit` and default their head to the verified pinned commit.
-
-`workflow prepare-focus-area-leaf-handback` writes a schema-version-1 hand-back
-for a nonempty live batch. `validate-focus-area-leaf-batch` accepts either
-`--batch-manifest-path` or `--handback-path`; when both are supplied their
-canonical identities must agree. Batch manifest schema version 3 omits
-`model`. The installed `ss-review-prep` profile selects the model, while the
-manifest still binds `agentType`, `reasoningEffort`, and `contextTier`.
-
-`workflow build-learning-plan` combines verbatim `--proposal-id` choices and
-an optional adjustments JSON array into `approved-learning-plan.json`. Native
-code binds proposal digests, resolves any user-selected target, verifies the
-instruction-source authority, and atomically rejects duplicates, unknown
-proposals, unauthorized targets, and stale proposal bytes.
-
-`workflow verify-complete` verifies terminal durable evidence. Pass
-`--mode ordinary` with a destination and optional Markdown report path, or
-`--mode self-review` with `--combined-report-path`. `--expected-state paused`
-and `--expected-state escalated` require a nonblank `--pause-reason` and report
-completed and incomplete phases without requiring downstream work.
-`workflow create-review-filter` copies the scope, overview, inventory, groups,
-and focus areas and emits one collision-free decision target per file group.
-The command requires `--session-state` and rejects a `--repository-root` that
-differs from the verified source root. With session state, the command resolves
-the active focus-area publication and `--focus-area-directory` is optional.
-Callers may supply it only for a standalone directory outside the session's
-managed `fa/` tree.
-Workers claim that queue with `next-review-item`, receive a `filter` phase
-assignment, and persist complete matrix rows with
-`workflow record-filter-decision`. Normal worker recording is write-once.
-`--replace --group-id` permits coordinator repair before sealing.
-`workflow validate-review-filter --seal` validates every pair and publishes the
-immutable `sealed-decisions.json` handoff.
-`workflow review-status --phase filter|detection|writeups --manifest-path`
-provides a bounded, read-only progress report. Filter status retains the shared
-seal fence. Detection and writeup status read artifacts before journals and
-report replayable claims as incomplete work rather than corruption. The
-`dispatchTelemetry` field reports claim/completion totals, concurrency, startup
-latency, vacancy latency, and empty-pool gaps without changing dispatch state.
-
-`workflow create-review-work --filter-manifest-path` consumes only that sealed
-handoff. It copies the decisions into `review-work/filter-decisions.json`.
-The optional positive integer
-`--max-groups-per-reviewer N` caps pending groups per reviewer shard and
-defaults to `2`.
-
-When a focus area has `M` pending groups above the cap, initialization emits
-`K = ceil(M / max_groups_per_reviewer)` balanced shards named
-`focus-NNN-p01` through `focus-NNN-pKK`. Each assignment keeps
-`focusAreaId: "focus-NNN"` and carries `shardIndex`, `shardCount`, and
-`assignedGroupIds`. Mixed groups retain their prepared file exclusions in the
-owning shard; wholly excluded groups belong to `p01`. When `M` is within the
-cap, including `M == 0`, initialization emits one unsuffixed `focus-NNN` entry
-with shard index and count `1`. `reviewWork` uses schema version `4` and
-requires `focusAreaId`, `shardIndex`, `shardCount`, and `assignedGroupIds`;
-`fileGroupJournal` version `7` also requires `assignedGroupIds` and
-`detectionStatus`.
-
-Groups excluded by the sealed semantic matrix are pre-completed as per-file
-assessments in shard `1`. A focus area with no relevant group has one
-`dispatch: "excluded"` reviewer, a detection-complete empty shard, and no
-dispatch queue entry. Review work with `dispatchCount == 0` remains valid and can proceed
-through validation and self-review delivery without reviewer dispatch.
-
-Each shard enters the Phase 2 rolling pool independently with its own reviewer
-handle, private queue, artifact, and `(reviewerId, writeupId)` tracking. The
-manifest gate waits for every shard. A worker assigned to a multi-shard focus
-area receives its shard index, shard count, and assigned group count, and reviews
-only its private queue while retaining the complete inventory and supporting
-context for cross-file analysis. The `filterGroups` and `focusAreas`
-coordinator queues use schema version 2 with `items` and `claimed`. Batch
-dispatch uses `workflow prepare-next-filter-groups` and
-`workflow prepare-next-reviewers`; each returned item includes a deterministic
-attempt name, fresh attempt directory, assignment path, and compact dispatch
-prompt. A replacement prepared by `workflow worker-assignment` updates the
-matching claim in place rather than dequeuing the item again.
-Each of `filter-groups`, `reviewers`, `writeups`, and
-`classification-shards` has a native dispatch ledger. `advance-review`
-returns one bounded next action and owns reservation-cap planning for the
-selected pool. `bind-dispatch`, `resolve-dispatch`, `reconcile-dispatch`, and
-`validate-dispatch-ledger` use the same `--pool` and immutable manifest
-authority.
-`workflow worker-assignment --skill-root` names an existing installed
-`ss-review` skill directory; a file or the `ss-ai` executable is not a valid
-skill root.
-
-Review source commands bind every downstream review operation to one durable
-session-owned source root:
-
-```powershell
-ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
-  --kind pinnedCommit --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" `
-  --commit "{{COMMIT}}" [--base-commit "{{BASE_COMMIT}}"] `
-  [--worktree-root "{{WORKTREE_ROOT}}"] `
-  [--reuse-existing] [--refresh]
-
-ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
-  --kind workingTreeSnapshot --source-root "{{SOURCE_ROOT}}" `
-  --origin-repository-root "{{ORIGIN_REPOSITORY_ROOT}}" `
-  --head-commit "{{HEAD_COMMIT}}" [--diff-capture-path "{{DIFF_CAPTURE_PATH}}"]
-
-ss-ai workflow prepare-source --session-state "{{SESSION_STATE}}" `
-  --kind directorySnapshot --source-root "{{SOURCE_ROOT}}"
-
-ss-ai workflow verify-source --session-state "{{SESSION_STATE}}" `
-  [--expected-commit "{{EXPECTED_COMMIT}}"] `
-  [--expected-generation "{{EXPECTED_GENERATION}}"]
-
-ss-ai workflow cleanup-source --session-state "{{SESSION_STATE}}"
-
-ss-ai workflow prune-worktrees [--worktree-root "{{WORKTREE_ROOT}}"]
-```
-
-`prepare-source`, `verify-source`, and `cleanup-source` return the complete
-`review-source.json` record. Its fields are `schemaVersion`, `kind`,
-`sourceRoot`, `originRepositoryRoot`, `pinnedCommit`, `pendingCommit`,
-`headCommit`, `diffCapturePath`, `managedWorktree`, `worktreeId`,
-`worktreeRoot`, `ownerSessionState`, `generation`, `state`, and `cleanedUp`.
-The schema version is `2`; kind values are `pinnedCommit`,
-`workingTreeSnapshot`, and `directorySnapshot`; state values are `preparing`,
-`ready`, `refreshing`, `cleaning`, and `cleaned`. Optional identity and path
-fields serialize as JSON `null` when they do not apply. Pinned preparation
-uses an external `w-<16-lowercase-hex>` worktree under `--worktree-root` or the
-platform data root unless `--reuse-existing` can retain a clean origin checkout
-already at the requested commit. The external root must not resolve inside
-session state. For pinned change reviews on a partial clone, supply
-`--base-commit` so preparation prefetches and verifies every blob needed by
-that committed range before worker use (existing-state reviews omit
-`--base-commit`).
-Cleanup is idempotent. `prune-worktrees` removes only provably
-abandoned clean detached worktrees and reports unverifiable paths in
-`manualCleanupRequired` without forcing their removal.
-
-Every worker assignment includes `SOURCE_ROOT`, `SOURCE_GENERATION`, and
-`PINNED_COMMIT` when the source is pinned. Workers read repository source only
-through `SOURCE_ROOT` and never change checkout state.
-
-`workflow list-pending-writeups --queue-path` retains private-journal
-pagination through `nextAfter` and requires that shard's detection signoff.
-Manifest mode accepts `--manifest-path` with optional repeated `--reviewer-id`
-and follows stable `writeup:<reviewerId>:<writeupId>` cursor pages. Without a
-reviewer selection, it verifies the whole-manifest detection barrier before
-returning pending writeups. Batch preparation and manifest listing use
-the 16 KiB inline response envelope and return a file-delivery descriptor when
-the complete result cannot fit inline.
-Authored finding content, feedback, and plan items are supplied in UTF-8 files.
-Use the
-[finding structure](../../skills/ss-review/review.md#finding-structure) for
-authored findings and the finding-plan guide for plan items. Phase 2C completion requires the reviewer's file-group journal to contain a
-materialized entry and matching artifact receipt for every writeup. The review
-workflow separately checks manifest-based coverage. The [audit guide](../../skills/ss-review/data-guides/audit.md)
-describes decision and feedback records. Policy classification does not grant
-user or merge approval, and rendering does not publish or approve findings.
-
-`mergePlan` uses `schemaVersion: 2` and an `outcomes` array. Each item records a
-`merge` with candidate cluster indices, source finding IDs, and a finding path,
-or a `keep-separate` decision with candidate cluster indices, finding IDs, and a
-reason. The `keep-separate` finding IDs exactly match the union of finding IDs
-from its single claimed candidate cluster. Its `clusterIndices` contains
-exactly one index. Every candidate cluster requires a recorded outcome; an empty
-outcomes array is valid only for an empty candidate
-cluster list. `consolidate-findings` requires the candidate plan path and
-validates candidate IDs, complete cluster coverage, merge connectivity, and
-merge-plan conflicts before it writes the consolidated artifact. With
-`--context-path`, it also validates every final `followUp`, including a reply
-destination inherited by a merge, against the captured discussion.
-`finding-index` and `consolidate-findings` accept `--manifest-path`; when
-provided, they enforce the whole-manifest Phase 2C writeup gate before reading
-reviewer artifacts. Omitting it preserves standalone local operation.
-
-`workflow read-cluster-findings` reads one validated candidate cluster or an
-explicit set of persisted finding IDs without assuming that filenames identify
-findings. `workflow remove-finding --require-subsumed` accepts a removals plan
-only when every requested source is named by a surviving `synthesis` finding;
-it rejects the full batch without changing `findings.json` when any source
-lacks that replacement. Omit the flag for pre-audit freshness retirement of
-fixed or invalidated findings. `workflow list-removed-findings` pages
-consolidated removal history. With `--index-path`, each result resolves original
-reviewer provenance and names unresolved source IDs; without it, source fields
-are omitted.
-
-```powershell
-ss-ai workflow consolidate-findings `
-  --reviewer-directory "{{REVIEWER_DIRECTORY}}" `
-  --candidates-path "{{CANDIDATES_PATH}}" `
-  --plan-path "{{MERGE_PLAN_PATH}}" `
-  --output-path "{{OUTPUT_PATH}}" `
-  --manifest-path "{{MANIFEST_PATH}}" `
-  --context-path "{{CONTEXT_PATH}}"
-```
-
-Omit `--context-path` for a review without a pull request.
-
-An incomplete adjudication fails without writing the output and reports the
-missing cluster indices and finding IDs. Adjudicate and append those outcomes
-before retrying. On success, the command reports `outputPath`, `findingCount`,
-`mergedCount`, `carriedOverCount`, `candidateClusterCount`, and
-`keptSeparateCount`.
-
-`ss-ai workflow audit-add-decisions` accepts either `--plan-path` for a decision
-batch or `--item-path` for one decision object. An individual decision accepts
-surrounding whitespace and mixed case in its `decision` value; the journal
-stores the canonical lowercase value. Decision plans and journals use the
-canonical vocabulary. The policy classification restriction applies to either
-input. `--audit-feedback-path` accepts exactly one decision from `--item-path`
-or a single-item `--plan-path`, rejects inline `feedback`, and cannot combine
-with `--policy-classification`.
-
-`ss-ai workflow plan-write --kind KIND --path PATH --draft-path DRAFT`
-validates every item and publishes a complete plan atomically. Validation
-resolves relative finding paths, rejects duplicate or conflicting items, and
-never replaces a destination that contains different content. Exact retries
-succeed without changing the plan.
-
-Phase 5 uses `audit-prepare-classification-shards` to reserve one fresh
-`pass-NNN` directory and publish immutable bounded shard inputs. The command
-requires `--session-state` and accepts `--artifact-path`, `--decisions-path`, `--manifest-path`,
-`--scope-path`, `--output-directory`, and optional `--context-path`.
-`--max-items` defaults to `20`; `--max-bytes` defaults to `65536`. A finding
-that exceeds the byte target becomes a singleton shard. The manifest binds the
-artifact, review-work manifest, scope, optional capture, deduplicated reviewed
-focus-area snapshots, destination journal, shard digests, and staging paths.
-Version 2 also binds the historical scope and verified source generation.
-Publishing `active-pass.json` retires the previous pass only after all shard and
-manifest files exist.
-
-Workers publish their decision draft with `plan-write --kind decisions`
-and the matching `--shard-manifest-path` and `--shard-id`. Shard plans require
-exact finding coverage, policy-only verdicts, a trimmed non-empty `reason`, no
-`recordedUtc`, and no feedback. `--allow-partial-subset` permits a non-empty
-proper subset for stopped-worker recovery. Validation failure leaves the
-staging destination absent.
-
-The coordinator commits a staged plan with `audit-add-decisions
---policy-classification --shard-manifest-path PATH --shard-id ID`. Commit
-acquires the source lock first, the active-pass lock second, and the
-decision-journal lock third. While holding those locks, it re-reads the
-manifest and verifies the active source and pass,
-destination paths, all bound input digests, and the exact shard payload. Exact
-retries return the finding in `replayed` without appending another row;
-conflicting history rejects the complete transaction. Non-shard calls retain
-the existing append-only override behavior. `audit-poll-classification` and
-shard preparation use the 16 KiB bounded output envelope and spill oversized
-JSON for complete subsequent reads.
-
-`ss-ai workflow validate-findings --path "{{DIRECTORY}}"` reports validation
-in `isValid`; repeat `--reviewer-id` for the expected reviewers. Add
-`--fail-on-invalid` to make an invalid result exit nonzero. The report is
-emitted on standard output; without that switch, an invalid report leaves the
-exit status successful.
-The publication path validates overview text when it freezes the publication
-snapshot, rejecting empty, placeholder-bearing, or private-path content without
-requiring a fixed heading layout.
-
-`ss-ai workflow prepare-markdown` validates and renders an artifact or approved
-finding set supplied with `--path`, writing to `--output-directory`. Repeat
-`--finding-id` or supply comma-separated identifiers to select findings; omit
-it to render all. Optional
-`--combined-path` and `--audit-document-path` select additional outputs, and
-`--overview-path` prepends an overview to the audit document. Use
-`--destination tracker`; `--context-path` is valid only for that destination.
-For self-review, `--policy-decisions-path` validates a completed Phase 5 policy
-classification journal for the exact consolidated `findings.json` supplied
-through `--path`. Supply the completed `audit-decisions.json` produced for
-that artifact; matching finding IDs alone do not establish that relationship. The
-journal must classify every current finding as `auto-approved` or `needs-audit`,
-and its complete history must contain only those policy outcomes, with no
-human verdict even if a later policy decision superseded it. These checks cover
-the full artifact when `--finding-id` filters the output. Self-review still
-delivers `needs-audit` findings without running the otherwise-required human
-audit, so both their individual files and the combined report prepend the
-existing low-confidence warning. The
-[self-review rendering recipe](../../skills/ss-review/self-review.md) shows the
-complete workflow.
-The result includes `auditDocumentUri` when an audit document is requested.
-Rendered finding headings and tracker titles use the canonical `<id>: <title>`
-prefix. Writeup inputs contain only the title text; audit documents quote the
-destination-specific rendering without adding a second identifier label.
-
+Source commands bind every downstream phase to one verified session-owned source
+root. Use `prepare-source` to acquire the authority and `verify-source` before
+preparing a phase manifest.
 ## Proactor workflow envelopes
 
 `workflow prepare-repository-schedule` materializes an ordered, schema-version-1
@@ -831,16 +522,12 @@ absolute and bound values.
 
 `workflow prepare-proactor-handoff` derives identity from a confirmed selection
 journal instead of accepting independently supplied repository, target, tenant,
-or session values. `workflow prepare-proactor-prompt` registers one pending decision in
-`proactor-decisions/state.json`; `workflow record-proactor-response`
-validates and consumes the exact pending prompt and presentation. State schema
-version 2 retains every consumed prompt identifier and rejects older prompts
-after later decisions have consumed them. A retained sibling lock serializes
-each state transition. Commands return schema-version-1 schedule, handoff, and
-response envelopes plus a schema-version-2 prompt envelope and digests for
-direct typed consumption. The prompt's immutable Markdown presentation carries
-the complete user-facing request; the response preserves a nonblank UTF-8
-answer verbatim. Consumers parse these deterministic envelopes directly.
+or session values. `workflow prepare-pending-question` writes one
+`pending-question.json` with a fresh request ID, cycle ID, and presentation
+digest. `consume-pending-question` validates and consumes that record exactly
+once. `retire-pending-question` invalidates only the same retained request.
+A retained sibling lock serializes each state transition, and consumers parse
+the deterministic records directly.
 
 ## Final pull request review
 
@@ -1029,68 +716,22 @@ without interpreting applicability on the agent's behalf. Snapshot commands
 persist the active source identity in the session directory; restore infers it
 from `--session-state` and persists the active `preparationIdentity` and
 resolved cache options. On a cache miss, `begin-focus-area-generation` uses
-`--session-state` and the exact `--preparation-identity`, then returns the isolated
-preparation `sessionState` and `generationId`. Supply this preparation path and
-authored input paths explicitly to the map and expansion commands.
-`update-focus-area-expansion` supports `initialize`, `register`, `complete`,
-`fail`, `read`, and `finalize`; register and outcome operations require a typed
-JSON input file. A read may select a reference using `--reference-id`.
-`reopen-focus-area-expansion` selects the active unpublished generation and
-optionally fences it with `--generation-id`, changes finalized expansion from
-`Complete` or `Degraded` to `Unknown`, and invalidates prior scope verification.
-`update-focus-area-map` supports `append`, `replace`, `remove`, and `regroup`.
-Replace accepts repeatable `--remove-chapter-id` values when a repair merges
-chapters into a retained chapter; removal happens atomically before replacement.
-Remove requires one or more repeatable `--chapter-id` values, never creates a
-missing map directory, and prunes categories with no chapters. Removing every
-chapter is invalid; use the explicit `empty` operation for an intentionally
-empty map. Regroup accepts its category title inline or through `--title-path`;
-a file-backed title may end in one LF or CRLF line ending. `validate-focus-area-map` checks a worker
-map; `--complete` also requires complete coverage. `assemble-focus-areas`
-validates finalized expansion and the complete map before rendering documents
-within the preparation directory and returns the assembled map's `mapSha256`
-and rendered-output identity `outputsSha256`.
-`inspect-focus-area-map` provides bounded `summary`, `chapters`, and `compare`
-inspection, with category, chapter, paging, limit, and optional resolved-text
-selection. `update-focus-area-verification` supports `status`, `record`, and
-`reset`; record merges chapter observations for the active chapter digest and
-can set the whole-map verdict, omissions, summary, and empty-map confirmation.
-In assignment-backed verification generations, record accepts
-`--assignment-path` or resolves the immutable assignment from the canonical
-`--input-path`; stale, unrelated, and out-of-scope results are rejected.
-Parallel shards use `appendOmissions` to retain and
-order-deduplicate additions; `omissions` replaces or clears the complete list.
-Record rejects a bare `needsRepair` submission without a current defect or
-omission, preserves the existing summary on partial records, and requires a
-fresh nonblank summary for a clean verdict. Status exposes `omissions` and
-`summary`; its defect counts include only current chapters with matching current
-digests. Removed chapter records are pruned when recording. The command derives and compares the active map and rendered-output digests
-before storing the verdict. Omitting `omissions` in a later
-batch preserves the prior list, so callers submit an explicit empty list to
-clear it. Status reports the output digest plus whether the staged rendered
-outputs still match the map. After semantic verification,
-`publish-focus-area-generation` infers the active generation from
-`--session-state`, requires `scope-verification.json` with a matching clean
-verdict bound to the final map and rendered-output digests, then independently
-validates the staged preparation, publishes it, and records its receipt.
-Publication and cache-restore receipts carry `focusAreaDirectory`,
-`categoriesPath`, `rawDirectory`, `sourceDirectory`, and `revisionId`. These
-paths identify immutable `fa/p-<8-hex>/` or `fa/c-<8-hex>/` revisions.
-Each source snapshot writes directly into one fresh `is/<8-hex>/` directory and
-commits schema version 2 `instruction-source-snapshot.json` before schema
-version 4 `focus-area-source-identity.json`. Active generation work writes
-into `fa/g-<8-hex>/`; each assembly uses `fa/g-<8-hex>/a-<8-hex>/`.
-`assembly-current.json` and `generation-seal.json` use schema version 1.
-Schema version 4 `focus-area-generation.json` commits the validated publication
-or restore last. These identities are write-once, so incomplete revisions stay
-inert without replacing or deleting another directory.
+`--session-state` and the exact `--preparation-identity`. The
+`index-focus-area-sources` command snapshots frontmatter, preamble, heading
+ancestry, offsets, and compact link edges into the generation. A single direct
+`focusAreas` worker writes `focus-area-groups.json`. `publish-focus-areas`
+validates that one record, resolves complete applicability chains, renders
+verbatim `focus-<id>.md` documents, writes `catalog.json`, and commits the active
+publication pointer. There is no separate grouping validation, leaf, map,
+assembly, or scope-verification command.
 
-Scope-verification attempts use schema version 4 and retain every verification
-round and attempt. Leaf dispatch journals use schema version 4 and record
-durable batch reconciliation for completed drains. A repair that changes the
-map digest can start another targeted round only after every prior active shard
-has drained and reconciled; stale dispatches, cursors, and validations reject
-against the newly active round.
+Each source snapshot writes directly into one fresh `is/<8-hex>/` directory and
+commits its source record before the schema version 5 source identity. Active
+work writes beneath `fa/g-<8-hex>/`; local publications use `fa/p-<8-hex>/` and
+cache restores use `fa/c-<8-hex>/`. Schema version 5
+`focus-area-generation.json` commits the validated publication or restore last.
+Degraded publications remain usable for ordinary review but cannot become a
+complete autoreapproval cache hit.
 Artifact validation and cache storage both infer the active preparation
 identity from `--session-state`. Cache storage also loads the persisted cache
 options from `--session-state` and requires the publication receipt. Each command emits a JSON result or fails without falling
@@ -1116,7 +757,7 @@ record before it activates schema version 4
 `focus-area-source-identity.json`; directory presence alone never authorizes
 consumers.
 
-`ss-ai workflow worker-assignment` prepares an immutable schema-version-4
+`ss-ai workflow worker-assignment` prepares an immutable schema-version-6
 assignment using the active skill directory supplied with `--skill-root`.
 The supported phases are `references`, `focusAreas`, `overview`, `filter`,
 `review`, `writeup`, and `adjudicate`. The result contains the
@@ -1130,26 +771,24 @@ policy. The assignment result also contains one verified `source` object.
 `adjudicate` accepts `--candidates-path`, `--cluster-index`, and
 `--reviewer-directory`. `--scope-path` is optional when a manifest supplies
 the canonical scope. `prepare-writeup-assignments` consumes required,
-repeatable `--item <reviewerId:writeupId>` values. `prepare-adjudicator-assignments`
+repeatable `--item <reviewerId:writeupId>` values and reserves each explicit
+retry in that writeup item's manifest-owned output directory.
+`prepare-adjudicator-assignments`
 accepts repeatable `--cluster-index` values and prepares every cluster when
 none are supplied. Connected overlapping clusters become one bounded
-assignment; oversized components fall back to per-cluster assignments with
-scalar reconciliation metadata. `read-cluster-findings` accepts repeated
+assignment; oversized components fall back to bounded per-cluster assignments
+with one scalar component identity. `read-cluster-findings` accepts repeated
 `--cluster-index` or comma-separated `--cluster-indices` and returns their
 deduplicated union with cluster membership metadata. Both preparation commands
 accept `--max-bytes` and `--context-path`.
 `ingest-adjudicator-drafts` accepts the authoritative candidate and merge
-plans, a pending-reconciliation path, and repeated `--draft-path` values.
-Each draft must retain its sibling assignment. The command appends independent
-bounded-component outcomes atomically and buffers oversized or overlapping
-drafts in the pending manifest without replacing entries from earlier batches.
-After the coordinator writes one complete reconciled outcome for a buffered
-component beside one of its pending assignments, `--allow-reconciled` commits
-that exact typed draft and removes the component from the pending manifest. The
-manifest retains a receipt binding the component's canonical assignment paths,
-complete cluster set, and canonical outcome digest. Retrying the same committed
-draft returns zero newly ingested drafts, while a changed assignment, cluster
-set, or outcome payload is rejected.
+plans and every assigned `--draft-path`. Each draft retains its sibling
+assignment and contains `{ "merges": [...] }`; an empty array explicitly keeps
+all assigned findings separate. The command rejects missing, corrupt, invalid,
+or incomplete assignments. It appends all positive merges atomically to an
+empty schema-version-3 merge plan and reports exact source finding ID conflicts
+across split components. `consolidate-findings` accepts the same repeated
+`--draft-path` values and validates them before publication.
 For a replacement `focusAreas` assignment, `--continuation-path` must identify
 the active generation's preparation identity, generation ID, and canonical
 preparation directory.
@@ -1164,19 +803,17 @@ If a host rejects a page, retry the same cursor with `--max-bytes` in the
 reloads. Canonical pull request
 captures use the local review context queries instead of the document reader.
 Every delivered document includes `path`, `sizeBytes`, and `lineCount`. The
-initial packed page additionally includes `documentManifest`; review and
-writeup assignments include observational `fileStatus` for their progress or
-staging path. These observations do not lock the file and may change.
+initial packed page additionally includes `documentManifest`; assignments
+include observational `fileStatus` for their exact private `outputPath`.
+These observations do not lock the file and may change.
 If the manifest prevents the first page from fitting within the requested
 budget, `worker-document --all` returns the standard file-delivery descriptor
 for a complete initial packed page; consume it with `read-spill`, then continue
 from its cursor.
 
-`start-review --progress-path` returns live `progressPath` and
-`progressExists` fields. `get-pending-writeup --staging-path` returns
-`stagingPath`, `stagingExists`, and `stagingValidJson`. Callers open progress
-or staging files only when the latest corresponding observation reports that
-they exist and, for replay, contain valid JSON.
+Each assignment reports `outputPath`, `outputExists`, and `outputValidJson`.
+Callers open a worker output only when the latest observation reports that it
+exists and contains valid JSON.
 
 `ss-ai workflow learning-summary` projects manifest and instruction-source
 mapping, audit decisions and feedback, removed findings, diagnostics, and
@@ -1380,7 +1017,7 @@ indeterminate decisions; obtain fresh evidence in a new run.
 The installed `ss-autoreapprove` command recipes cover the shared
 `workflow snapshot-instructions` preparation commands, `prepare`, `start-worker`,
 `focus-areas`, `advance-focus-areas`, `read-focus-area-batch`,
-`record-focus-area-batch`, `reconcile-focus-area-batch`, `assessment`,
+`record-focus-area-batch`, `assessment`,
 `read-next`, `read`, `read-batch`, `read-change-evidence`,
 `read-source-range`, `source-context`, `source-context-batch`, `units`, `unit-read-plan`,
 `read-units`, `checkpoint`, `conclude`, `synthesize`, `record-focus-area`,
@@ -1550,7 +1187,8 @@ and optional `--previous-digest`. It requires complete reads of the check,
 its originating record, exact supporting evidence, and requested context.
 Read `judgment:CHANGE_ID`, `discussion-note`, `check:ID`, and
 `resolution:ID` through the same bounded reader.
-A semantic record shown in metadata is not its dedicated read receipt.
+Metadata identifies persisted semantic records; the native evidence bundle
+remains the authority for source availability.
 
 `checkpoint` accepts planned handoff only after newly completed immutable work.
 It returns scalar progress. Replay and replacement do not increase

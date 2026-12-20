@@ -23,7 +23,6 @@ use ohno::AppError;
 use serde_json::Value;
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_generation;
-use ss_ai_review_workflow::focus_area_map::{MapOperation, update as update_map};
 use ss_ai_review_workflow::instruction_sources::{
     InstructionSourceMode, InstructionSourceOptions, InstructionSourceSnapshot,
     RepositoryInstructionSources, SNAPSHOT_RECORD_FILE, read_instruction_source_snapshot,
@@ -340,7 +339,7 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
         let cache_identity = session.join("focus-area-cache-identity.json");
         if !cache_identity.exists() {
             // Seed a current record so setup succeeds before the test advances its schema.
-            fs::write(&cache_identity, br#"{"schemaVersion":4,"key":null}"#).unwrap();
+            fs::write(&cache_identity, br#"{"schemaVersion":5,"key":null}"#).unwrap();
         }
         let path = session.join(incompatible);
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -363,35 +362,6 @@ fn incompatible_session_records_prevent_snapshot_invalidation() {
         }
         assert_eq!(fs::read(guidance).unwrap(), before_guidance);
     }
-}
-
-#[test]
-fn incompatible_generation_seal_preserves_source_identity_during_snapshot_refresh() {
-    let workspace = Workspace::new("incompatible-generation-seal");
-    let session = workspace.0.join("session");
-    workspace.snapshot(None).unwrap();
-    let generation = begin_preparation(&session);
-    let identity_path = session.join("focus-area-source-identity.json");
-    let identity_before = fs::read(&identity_path).unwrap();
-    fs::write(
-        Path::new(&generation.session_state).join("generation-seal.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "schemaVersion": 2,
-            "generationId": generation.generation_id,
-            "sealed": true,
-            "publicationRevisionId": null
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let error = workspace.snapshot(None).unwrap_err();
-
-    assert_eq!(
-        classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-    assert_eq!(fs::read(identity_path).unwrap(), identity_before);
 }
 
 #[test]
@@ -515,7 +485,7 @@ fn missing_review_source_checkout_retires_previous_snapshot() {
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
     assert_eq!(
         classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 }
 
@@ -801,7 +771,7 @@ fn stages_explicit_repository_files_without_discovering_other_sources() {
         &fs::read(workspace.0.join("session/focus-area-source-identity.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(identity["schemaVersion"], 4);
+    assert_eq!(identity["schemaVersion"], 5);
     assert_eq!(identity["roots"].as_array().unwrap().len(), 0);
     assert_eq!(identity["repositoryRoot"]["prefix"], repository.prefix);
     assert!(snapshot_is_current(
@@ -975,7 +945,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
     assert_eq!(
         classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 
     let generation = begin_preparation(&session);
@@ -984,7 +954,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
     assert_eq!(
         classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 
     let active = workspace.snapshot(Some("instructions")).unwrap();
@@ -1015,7 +985,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
     assert_eq!(
         classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 
     workspace.snapshot(Some("instructions")).unwrap();
@@ -1036,7 +1006,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
     assert_eq!(
         classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 
     workspace.snapshot(Some("instructions")).unwrap();
@@ -1057,7 +1027,7 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
     assert_eq!(
         classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
+        ss_ai_runtime::ErrorKind::InvalidState
     );
 
     workspace.snapshot(Some("instructions")).unwrap();
@@ -1068,49 +1038,8 @@ fn each_snapshot_attempt_invalidates_the_active_generation() {
         focus_area_generation::publish(&session, &generation.generation_id, &NoWait).unwrap_err();
     assert_eq!(
         classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
+        ss_ai_runtime::ErrorKind::InvalidState
     );
-}
-
-#[test]
-fn snapshot_refresh_seals_and_rejects_writes_to_the_superseded_generation() {
-    let workspace = Workspace::new("generation-seal");
-    workspace.put("instructions/AGENTS.md", b"original");
-    let session = workspace.0.join("session");
-    workspace.snapshot(Some("instructions")).unwrap();
-    let superseded = begin_preparation(&session);
-    let preparation = Path::new(&superseded.session_state);
-    let seal = preparation.join("generation-seal.json");
-    assert!(preparation.is_dir());
-    assert!(!seal.exists());
-
-    workspace.snapshot(Some("instructions")).unwrap();
-
-    assert!(seal.is_file());
-    let active: Value =
-        serde_json::from_slice(&fs::read(session.join("focus-area-generation.json")).unwrap())
-            .unwrap();
-    assert!(active["generationId"].is_null());
-    let error = update_map(
-        preparation,
-        &preparation.join("focus-area-map.json"),
-        MapOperation::Append(
-            serde_json::to_vec(&serde_json::json!({
-                "categories": [],
-                "chapters": []
-            }))
-            .unwrap(),
-        ),
-        &NoWait,
-    )
-    .unwrap_err();
-    assert_eq!(
-        classification(&error),
-        ss_ai_runtime::ErrorKind::StaleGeneration
-    );
-
-    let replacement = begin_preparation(&session);
-    assert_ne!(replacement.generation_id, superseded.generation_id);
 }
 
 #[test]

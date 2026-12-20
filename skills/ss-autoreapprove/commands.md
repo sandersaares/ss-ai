@@ -23,7 +23,6 @@ PowerShell serialization or quote-escaping tutorials.
 | `SOURCE_DIRECTORY` | Exact `sourceDirectory` returned by `snapshot-instructions`. |
 | `REPOSITORY_SCHEDULE_PATH` | Absolute output path of the natively materialized multi-repository `repository-schedule-plan` file. Omit this input for a convenient single-repository scalar invocation. |
 | `FOCUS_ASSIGNMENT_OUTPUT` | Fresh absolute output directory for the Stage 2 worker assignment. |
-| `CONTINUATION_PATH` | Absolute retained `FocusAreasContinuation` v2 path used only when replacing a Stage 2 owner. |
 | `FOCUS_AREA_ID` | Next focus-area identifier returned by `focus-areas`. |
 | `POLICY` | Absolute path to this installed skill's `significance.md`. |
 | `TENANT` | User-selected Azure tenant for the active repository; supplied once to `discover` (omit when not supplied) and persisted in `RUN`. |
@@ -105,39 +104,25 @@ ss-ai workflow validate-focus-area-artifacts --session-state "{{FOCUS_AREAS_SESS
 
 `CACHE_DIRECTORY` is the absolute
 `~/.copilot/cache/ss-review/focus-areas/v1` path. Run validation only after a
-`Hit`. On a miss, or after validation confirms `cache: "Miss"` with
-`reason: "ValidationFailed"`, create the Stage 2 assignment. Do not copy roots
+`Hit`. on a miss, or after validation confirms `cache: "Miss"` with
+`reason: "ValidationFailed"`, begin and index a generation, then create one
+direct grouping assignment. Do not copy roots
 or `workflowData` into the dispatch. The orchestrator retains the immutable
 `preparationIdentity` and original `FOCUS_AREAS_SESSION`. The native
 assignment binds the persisted source snapshot and workflow data:
 
 ```powershell
-ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}"
+ss-ai workflow begin-focus-area-generation --session-state "{{FOCUS_AREAS_SESSION}}" --preparation-identity "{{PREPARATION_IDENTITY}}"
+ss-ai workflow index-focus-area-sources --session-state "{{FOCUS_AREAS_SESSION}}" --generation-id "{{GENERATION_ID}}"
+ss-ai workflow worker-assignment --phase focusAreas --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}"
 ```
-
-For a replacement Stage 2 owner, use the otherwise identical command with
-`--continuation-path`:
-
-```powershell
-ss-ai workflow worker-assignment --phase focusAreasStage2 --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}" --continuation-path "{{CONTINUATION_PATH}}"
-```
-
-The first launch omits this argument and starts the retained generation with
-`begin-focus-area-generation`.
-Replacement dispatch resumes the retained `preparationState` and
-`continuationStage` directly. Neither form reruns snapshotting, begins a new
-generation on replacement, restores a cache, or weakens the degraded-expansion
-approval prohibition.
 
 Read the result's `assignmentPath` and `dispatchPrompt`, retain the immutable
 assignment path, and forward `dispatchPrompt` verbatim to
-`ss-review-prep-nested` with the fixed role and bounded execution settings. Do
+`ss-review-prep` with the fixed role and bounded execution settings. Do
 not summarize, truncate, rewrite, or replace the generated prompt with only
-the assignment path. On initial dispatch, require the assignment's
-`sourceSnapshotPath` to match the retained Stage 1 `snapshotPath` from
-`snapshot-instructions`. On replacement dispatch, require
-`sourceSnapshotPath` to match the validated continuation's generation-local
-`sourceSnapshotPath`. A failure is a Stage 2 preparation failure and blocks
+the assignment path. Require the assignment's `sourceSnapshotPath` to match the retained snapshot.
+A failure is a Phase 1 preparation failure and blocks
 `prepare`.
 
 For an inspected snapshot, prepare and reserve in one tool call. Focus-area
@@ -170,29 +155,10 @@ ss-ai autoreapprove advance-focus-areas @scope --skill-root '{{SKILL_ROOT}}' --e
 | `SKILL_ROOT` | Absolute installed `ss-autoreapprove` skill root. |
 | `SS_AI` | Absolute resolved `ss-ai` executable path. |
 
-`dispatchBatches` can reserve up to sixteen live attempts. `wait` means all
-capacity remains active; `activeAttempts` carries every live attempt's batch
-ID, attempt ID, snapshot digest, assignment digest, and assignment path for
-recovery. Re-calling the command safely re-emits interrupted `Dispatching`
-attempts. Pass only the returned assignment path and bounded identifiers in
-each worker prompt.
-
-When a dispatch or worker outcome is uncertain, reconcile its exact identifiers:
-
-```powershell
-ss-ai autoreapprove reconcile-focus-area-batch @scope --snapshot-digest '{{SNAPSHOT}}' --batch-id '{{BATCH_ID}}' --attempt-id '{{ATTEMPT_ID}}' --assignment-digest '{{ASSIGNMENT_DIGEST}}' --outcome '{{OUTCOME}}'
-```
-
-| Placeholder | Description |
-| --- | --- |
-| `SNAPSHOT` | Snapshot digest copied from the immutable assignment. |
-| `BATCH_ID` | Stable batch identifier returned by `advance-focus-areas`. |
-| `ATTEMPT_ID` | Current monotonic attempt identifier. |
-| `ASSIGNMENT_DIGEST` | Canonical assignment digest returned by `advance-focus-areas`. |
-| `OUTCOME` | Explicit `failed`, `uncertain`, or `abandoned` reconciliation outcome. |
-
-`OUTCOME` accepts `failed`, `uncertain`, or `abandoned`; failed and abandoned
-attempts free capacity for a fresh monotonic revision. Stop after an inline
+`dispatchBatches` can create up to sixteen immutable assignments in parallel.
+Each worker owns a distinct private verdict path and cannot overwrite another
+attempt. Re-calling the command re-emits the same immutable assignments and
+accepts completed private outputs in queue order. Stop after an inline
 response reports `status: "complete"`. Later workers may report
 `alreadyComplete` with `outcome: "shortCircuited"` after an earlier accepted
 queue prefix establishes significance. Only a completed native assessment may
@@ -218,8 +184,9 @@ retained run. Worker inventory, context bindings, digests, document reads, and
 tokens belong to `assessment`, not preparation.
 In assessment metadata, `readToken` identifies immutable
 evidence and registered context; `stateToken` identifies the current semantic
-assessment state. Independent evidence reads do not change it, but a judgment
-still requires the current evidence receipts. Reserve each worker with `start-worker` before
+assessment state. Native preparation fails unless every required evidence
+document is complete and serializable. Evidence reads provide bounded views and
+do not mutate assessment state. Reserve each worker with `start-worker` before
 dispatch; its returned `assessmentBudget` shows reservations and limits.
 Follow `nextOffset` through the assessment inventory, even when a page contains
 fewer changes than requested. Use each change's `oldLineCount` and
@@ -235,13 +202,13 @@ Use distinct references and positive limits. The response has `items`, a
 `stateToken`, and the `readToken`. Obtain progress from `assessment` when needed.
 Each item carries its own `nextOffset` and `contentDigest`. Multiple batches
 may use the same read token
-for independent references without waiting for receipt updates. A continuation
+for independent references. A continuation
 of a mutable semantic record must also supply the preceding `contentDigest`;
 ordinary `read` accepts only its first page, so use `read-batch` for further
 pages. Registering source context changes the read token; use the new token
 returned by `source-context`. A batch
-whose combined response exceeds the native limit fails without committing any
-receipts; retry smaller batches. If a batch rejects a token after context was
+whose combined response exceeds the native limit fails without changing state;
+retry smaller batches. If a batch rejects a token after context was
 registered, use `assessment` to get the current token and retry undelivered
 pages at the same offsets in the same worker. This is not snapshot staleness.
 If the host truncates a successful response,
@@ -251,16 +218,14 @@ proceeding. Repeated pages do not prove that the worker understood them.
 `unit-read-plan` returns windows selected from actual serialized unit responses,
 including escaped text and metadata. Follow `nextOffset` to enumerate the plan;
 the returned `after` and `count` values select independent windows for
-`read-units`. The plan records no evidence receipts. A unit that does not fit
+`read-units`. The plan records no mutable delivery state. A unit that does not fit
 entirely in its window reports `nextOffset`; continue it with `read-batch`.
 Read any binding not included inline. If context registration changes the read
 token, acquire the new token and retry undelivered windows.
 
-`documentReads` reports `reference`, `totalCharacters`, nullable `readOffset`,
-and `complete` for policy and discussion. Each present source side exposes its
-`content.kind`; text includes the same `content.progress` fields. Null read
-offset means no receipt, including for an empty document. Use this progress
-to find missing work, not to infer another worker's knowledge.
+`documentReads` reports the complete bounded document bundle for policy,
+discussion, and source sides. Use semantic judgment progress, not delivery
+progress, to determine remaining work.
 `pendingChangeCount` and `nextChangeOffset` locate unjudged source.
 Reading assessment metadata after completion does not consume the assessment
 budget. Native completion freezes assessment time even if the parent observes
@@ -316,14 +281,13 @@ extraction through native paging:
 | `OFFSET` | Character offset from the preceding `nextOffset`. |
 | `LIMIT` | Positive character limit; native output remains bounded to 16 KiB. |
 
-Stop if the command reports a stale snapshot or malformed receipt. Continue
-until `complete` is true; native delivery receipts, not copied bodies or
-booleans, establish inspection. Core refusals may use complete `discussion` or
+Stop if the command reports a stale snapshot or malformed evidence. Continue
+until `complete` is true. Core refusals may use complete `discussion` or
 `self-requests` delivery. A zero request count permits skipping this read.
 
-Repeating `prepare` preserves reads and judgments. A replacement worker follows
-the inventory and reacquires the evidence it needs; earlier receipts do not
-establish that worker's knowledge. Retain judgments unless deliberately
+Repeating `prepare` preserves judgments. A replacement worker follows
+the immutable inventory and evidence bundle and selects the evidence it needs.
+Retain judgments unless deliberately
 replacing them with their current digests. Never edit the run JSON or recreate
 the assessment to resume it. Direct `assessmentProgress` reports required
 document and context delivery separately from changed-path judgments.

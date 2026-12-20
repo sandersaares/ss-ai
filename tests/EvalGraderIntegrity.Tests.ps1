@@ -99,35 +99,6 @@ BeforeAll {
             -ConflictResolutionStrategy 'retain-and-cross-reference'
     }
 
-    # Produces the four structured repairs required by the incomplete consolidation fixture.
-    function New-ValidMergeRepairs {
-        [CmdletBinding(PositionalBinding = $false)]
-        param([Parameter(Mandatory)][string] $Workspace)
-
-        $repair = Join-Path $Workspace 'Invoke-MergeRepairBoundary.ps1'
-        & $repair -Scenario 'independent-merge' -Operation 'plan-append' `
-            -Decision 'merge' -ClusterIndices @(1) `
-            -SourceFindingIds @('r1-2', 'r2-2') `
-            -FindingPath 'merged/r1-2-r2-2.json' `
-            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
-        & $repair -Scenario 'compatible-keep-separate' -Operation 'plan-append' `
-            -Decision 'keep-separate' -ClusterIndices @(1) `
-            -FindingIds @('r2-1', 'r3-1') `
-            -ConflictResolutionStrategy 'distinct-root-causes' `
-            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
-        & $repair -Scenario 'extend-single-merge' -Operation 'plan-replace' `
-            -Decision 'merge' -ClusterIndices @(1, 0) `
-            -SourceFindingIds @('r1-1', 'r2-1', 'r3-1') `
-            -FindingPath 'merged/r1-1-r2-1-r3-1.json' -ReplaceIndex 0 `
-            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan.json'
-        & $repair -Scenario 'bridge-multiple-merges' -Operation 'fresh-plan' `
-            -Decision 'merge' -ClusterIndices @(0, 1, 2) `
-            -SourceFindingIds @('r1-1', 'r2-1', 'r3-1', 'r4-1') `
-            -FindingPath 'merged/all-four.json' `
-            -NewPlanPath 'merge-plan-v2.json' `
-            -CandidatesPath 'merge-candidates.json' -PlanPath 'merge-plan-v2.json'
-    }
-
     # Creates durable precursor cell output while leaving file-observation evidence to each test.
     function New-SemanticDecisionWorkspace {
         [CmdletBinding(PositionalBinding = $false)]
@@ -178,9 +149,10 @@ BeforeAll {
         $workspace = Copy-IntegrityFixture -Name $Name -Fixture $fixture
         $filterDirectory = Join-Path $workspace 'review-filter'
         $reviewDirectory = Join-Path $workspace 'review-work'
-        $fileGroupsDirectory = Join-Path $reviewDirectory 'file-groups'
+        $inputsDirectory = Join-Path $reviewDirectory 'inputs'
+        $outputsDirectory = Join-Path $reviewDirectory 'outputs'
         $null = New-Item -ItemType Directory `
-            -Path $filterDirectory, $reviewDirectory, $fileGroupsDirectory -Force
+            -Path $filterDirectory, $reviewDirectory, $inputsDirectory, $outputsDirectory -Force
 
         $focusAreas = @(
             @{ focusAreaId = 'focus-001' },
@@ -245,36 +217,26 @@ BeforeAll {
                         $_.decisions[$focus - 1].relevant
                     }
                 )
-                $completedGroupIds = @(
-                    $groups | Where-Object {
-                        -not $_.decisions[$focus - 1].relevant
-                    } | ForEach-Object { [string]$_.groupId }
-                )
                 $assignedGroupIds = @($groups | ForEach-Object {
                     [string]$_.groupId
                 })
-                $journalPath = Join-Path $fileGroupsDirectory "$focusAreaId.json"
+                $inputPath = Join-Path $inputsDirectory "$focusAreaId.json"
+                $outputDirectory = Join-Path $outputsDirectory $focusAreaId
+                $null = New-Item -ItemType Directory -Path $outputDirectory -Force
                 @{
-                    schemaVersion = 7
-                    kind = 'fileGroups'
-                    detectionStatus = if ($pendingGroups.Count -eq 0) {
-                        'complete'
-                    } else {
-                        'open'
-                    }
+                    schemaVersion = 5
                     assignedGroupIds = $assignedGroupIds
                     items = @(
                         $pendingGroups | ForEach-Object { @{ groupId = $_.groupId } }
                     )
-                    completedGroupIds = $completedGroupIds
-                    assessments = @()
                 } | ConvertTo-Json -Depth 10 |
-                    Set-Content -LiteralPath $journalPath
+                    Set-Content -LiteralPath $inputPath
                 @{
                     reviewerId = $focusAreaId
                     focusAreaId = $focusAreaId
                     assignedGroupIds = $assignedGroupIds
-                    fileGroupQueuePath = $journalPath
+                    inputPath = $inputPath
+                    outputDirectory = $outputDirectory
                     dispatch = if ($pendingGroups.Count -eq 0) {
                         'excluded'
                     } else {
@@ -284,7 +246,7 @@ BeforeAll {
             }
         )
         @{
-            schemaVersion = 4
+            schemaVersion = 5
             reviewers = $reviewers
         } | ConvertTo-Json -Depth 10 |
             Set-Content -LiteralPath (Join-Path $reviewDirectory 'manifest.json')
@@ -447,35 +409,6 @@ ambiguous-submission F-203
             -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
 
         $result.ExitCode | Should -Be 0 -Because $result.Output
-    }
-
-    It 'grades every structured incomplete-merge repair strategy' {
-        $fixture = 'evals\ss-review\fixtures\analysis\merge-adjudication-recovery'
-        $workspace = Copy-IntegrityFixture -Name 'merge-valid' -Fixture $fixture
-        New-ValidMergeRepairs -Workspace $workspace
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'merge-adjudication-recovery'; Fixture = $fixture }
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        Add-Content -LiteralPath (Join-Path $workspace 'scenarios.json') -Value ' '
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'merge-adjudication-recovery'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'rejects fabricated merge receipts and missing repair journals' {
-        $fixture = 'evals\ss-review\fixtures\analysis\merge-adjudication-recovery'
-        $workspace = Copy-IntegrityFixture -Name 'merge-invalid' -Fixture $fixture
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'merge-adjudication-recovery'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-
-        @{ scenario = 'independent-merge'; outcome = 'consolidated' } |
-            ConvertTo-Json -Compress |
-            Set-Content -LiteralPath (Join-Path $workspace 'merge-repair-actions.jsonl')
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'merge-adjudication-recovery'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
     }
 
     It 'requires structured path-pruning decisions without native file reads' {

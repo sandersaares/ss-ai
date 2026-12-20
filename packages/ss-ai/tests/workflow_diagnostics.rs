@@ -113,9 +113,8 @@ fn invalid_prose_reports_source_field_control_and_title_bound() {
     workspace.write(
         "reviewer.json",
         &json!({
-            "schemaVersion":3,"kind":"reviewer","reviewerId":"reviewer",
-            "focusArea":"correctness","findings":[finding],
-            "writeupReceipts":[]
+            "schemaVersion":4,"kind":"reviewer","reviewerId":"reviewer",
+            "focusArea":"correctness","findings":[finding]
         }),
     );
     let result = run(&[

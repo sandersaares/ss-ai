@@ -44,13 +44,12 @@ fn disjoint_merges_may_reuse_a_candidate_cluster_without_conflicting_findings() 
     fs::write(
         reviewers.join("reviewer.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 3,
+            "schemaVersion": 4,
             "kind": "reviewer",
             "reviewerId": "reviewer-1",
             "focusArea": "focus.md",
             "findings": reviewer_findings,
-            "removed": [],
-            "writeupReceipts": []
+            "removed": []
         }))
         .unwrap(),
     )
@@ -64,12 +63,13 @@ fn disjoint_merges_may_reuse_a_candidate_cluster_without_conflicting_findings() 
     fs::write(
         attempt.join("assignment.json"),
         serde_json::to_vec(&json!({
-            "schemaVersion": 4,
+            "schemaVersion": 6,
             "phase": "adjudicate",
             "resume": false,
             "sourceRoot": root,
             "sourceGeneration": 1,
             "pinnedCommit": null,
+            "outputPath": attempt.join("attempt-1.json"),
             "diagnosticsPath": root.join("input-diagnostics.json"),
             "contextPath": null,
             "candidatesPath": candidates,
@@ -79,7 +79,6 @@ fn disjoint_merges_may_reuse_a_candidate_cluster_without_conflicting_findings() 
             "oversizedComponent": false,
             "componentClusterCount": 1,
             "componentFindingCount": 4,
-            "requiresCoordinatorReconciliation": false,
             "findingArtifactPaths": {
                 "A": reviewer_path,
                 "B": reviewer_path,
@@ -132,15 +131,13 @@ fn disjoint_merges_may_reuse_a_candidate_cluster_without_conflicting_findings() 
         .unwrap();
     }
     let valid = json!({
-        "outcomes": [
+        "merges": [
             {
-                "decision": "merge",
                 "clusterIndices": [0],
                 "sourceFindingIds": ["A", "B"],
                 "findingPath": merge_ab
             },
             {
-                "decision": "merge",
                 "clusterIndices": [0],
                 "sourceFindingIds": ["C", "D"],
                 "findingPath": merge_cd
@@ -153,75 +150,139 @@ fn disjoint_merges_may_reuse_a_candidate_cluster_without_conflicting_findings() 
     let result = findings::ingest_adjudicator_drafts(
         &candidates,
         &plan,
-        &root.join("pending-reconciliation.json"),
         std::slice::from_ref(&draft_path),
-        false,
         &clock,
     )
     .unwrap();
-    assert_eq!(result.get("autoIngestedCount").unwrap(), 1);
+    assert_eq!(result.get("ingestedDraftCount").unwrap(), 1);
     let plan = workflow_plan::read(workflow_plan::PlanKind::MergePlan, &plan, &clock).unwrap();
     assert_eq!(plan.items().len(), 2);
 
-    for (name, outcomes, diagnostic) in [
-        (
-            "overlapping-source",
-            json!([
+    fs::write(
+        &draft_path,
+        serde_json::to_vec(&json!({ "merges": [] })).unwrap(),
+    )
+    .unwrap();
+    let empty_plan = root.join("empty-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &empty_plan, &clock).unwrap();
+    let consolidated = root.join("consolidated.json");
+    let result = findings::consolidate_result_from_adjudicator_drafts(
+        &reviewers,
+        &candidates,
+        &empty_plan,
+        std::slice::from_ref(&draft_path),
+        &consolidated,
+        None,
+        None,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(result.merged_count, 0);
+    assert_eq!(result.carried_over_count, 4);
+
+    for (name, corrupt) in [("missing", false), ("corrupt", true)] {
+        let bad_draft = attempt.join(format!("{name}.json"));
+        if corrupt {
+            fs::write(&bad_draft, b"{").unwrap();
+        }
+        let bad_plan = root.join(format!("{name}-plan.json"));
+        workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &bad_plan, &clock).unwrap();
+        let bad_output = root.join(format!("{name}-consolidated.json"));
+        let error = findings::consolidate_result_from_adjudicator_drafts(
+            &reviewers,
+            &candidates,
+            &bad_plan,
+            std::slice::from_ref(&bad_draft),
+            &bad_output,
+            None,
+            None,
+            &clock,
+        )
+        .unwrap_err();
+        assert_eq!(
+            ss_ai_runtime::classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidInput
+        );
+        assert!(!bad_output.exists());
+    }
+    let positional_plan = root.join("positional-plan.json");
+    workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &positional_plan, &clock)
+        .unwrap();
+    let positional_draft = attempt.join("positional.json");
+    fs::write(&positional_draft, b"[[]]").unwrap();
+    let positional_error = findings::consolidate_result_from_adjudicator_drafts(
+        &reviewers,
+        &candidates,
+        &positional_plan,
+        std::slice::from_ref(&positional_draft),
+        &root.join("positional-consolidated.json"),
+        None,
+        None,
+        &clock,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{positional_error:?}").contains("must be a JSON object"),
+        "{positional_error:?}"
+    );
+    let positional_merge_draft = attempt.join("positional-merge.json");
+    fs::write(
+        &positional_merge_draft,
+        br#"{"merges":[[0,["A","B"],"merged.json"]]}"#,
+    )
+    .unwrap();
+    let positional_merge_error = findings::consolidate_result_from_adjudicator_drafts(
+        &reviewers,
+        &candidates,
+        &positional_plan,
+        std::slice::from_ref(&positional_merge_draft),
+        &root.join("positional-merge-consolidated.json"),
+        None,
+        None,
+        &clock,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{positional_merge_error:?}").contains("merge entries must be JSON objects"),
+        "{positional_merge_error:?}"
+    );
+
+    fs::write(root.join("merge-ac.json"), fs::read(&merge_ab).unwrap()).unwrap();
+    fs::write(
+        &draft_path,
+        serde_json::to_vec(&json!({
+            "merges": [
                 {
-                    "decision": "merge",
                     "clusterIndices": [0],
                     "sourceFindingIds": ["A", "B"],
                     "findingPath": merge_ab
                 },
                 {
-                    "decision": "merge",
                     "clusterIndices": [0],
                     "sourceFindingIds": ["A", "C"],
                     "findingPath": root.join("merge-ac.json")
                 }
-            ]),
-            "finding 'A' is claimed more than once",
-        ),
-        (
-            "merge-and-separate",
-            json!([
-                {
-                    "decision": "merge",
-                    "clusterIndices": [0],
-                    "sourceFindingIds": ["A", "B"],
-                    "findingPath": merge_ab
-                },
-                {
-                    "decision": "keep-separate",
-                    "clusterIndices": [0],
-                    "reason": "Keep the cluster independent."
-                }
-            ]),
-            "clusterIndex 0 is claimed more than once",
-        ),
-    ] {
-        if name == "overlapping-source" {
-            fs::write(root.join("merge-ac.json"), fs::read(&merge_ab).unwrap()).unwrap();
-        }
-        fs::write(
-            &draft_path,
-            serde_json::to_vec(&json!({ "outcomes": outcomes })).unwrap(),
-        )
-        .unwrap();
-        let plan = root.join(format!("{name}-plan.json"));
-        workflow_plan::initialize(workflow_plan::PlanKind::MergePlan, &plan, &clock).unwrap();
-        let error = findings::ingest_adjudicator_drafts(
-            &candidates,
-            &plan,
-            &root.join(format!("{name}-pending.json")),
-            std::slice::from_ref(&draft_path),
-            false,
-            &clock,
-        )
-        .unwrap_err();
-        assert!(
-            format!("{error:?}").contains(diagnostic),
-            "{name}: {error:?}"
-        );
-    }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let overlapping_plan = root.join("overlapping-plan.json");
+    workflow_plan::initialize(
+        workflow_plan::PlanKind::MergePlan,
+        &overlapping_plan,
+        &clock,
+    )
+    .unwrap();
+    let error = findings::ingest_adjudicator_drafts(
+        &candidates,
+        &overlapping_plan,
+        std::slice::from_ref(&draft_path),
+        &clock,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{error:?}").contains("finding 'A' is claimed more than once"),
+        "{error:?}"
+    );
 }

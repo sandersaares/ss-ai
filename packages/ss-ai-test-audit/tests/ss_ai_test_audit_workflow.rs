@@ -22,7 +22,7 @@ use ss_ai_runtime::{Clock, NativeProcess, Process, ProcessOutput};
 use ss_ai_test_audit::{
     advance, compare, initialize, initialize_from_diff, initialize_from_diff_comparison,
     initialize_from_refs, initialize_with_corrections, initialize_with_profile, inspect_evidence,
-    next_batch, record_batch, reinitialize, report, report_with_review, review_candidates, search,
+    next_batch, record_batch, reinitialize, report, review_candidates, search,
     search_many, submit,
 };
 use tempfile::{Builder, TempDir};
@@ -140,35 +140,7 @@ fn initialize_fixture(repository: &Path, state: &Path) -> String {
 /// Supplies retained counterexample review for comparison fixtures.
 fn retain_semantic_review(state: &Path) {
     let receipt: Value = from_str(&report(state, &FixedClock).unwrap()).unwrap();
-    if receipt["nextAction"] == "complete" {
-        return;
-    }
-    let details: Value =
-        from_slice(&fs::read(receipt["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    let assertion_ids = details["consistencyDiagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|diagnostic| diagnostic["kind"] == "counterexampleReviewSample")
-        .unwrap()["assertionIds"]
-        .as_array()
-        .unwrap()
-        .clone();
-    let review_path = state.join("semantic-review-input.json");
-    fs::write(
-        &review_path,
-        to_vec_pretty(&json!({
-            "reviews": assertion_ids.into_iter().map(|assertion_id| json!({
-                "assertionId": assertion_id,
-                "counterexample": "A conforming implementation can use different private mechanics.",
-            })).collect::<Vec<_>>()
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let completed: Value =
-        from_str(&report_with_review(state, Some(&review_path), &FixedClock).unwrap()).unwrap();
-    assert_eq!(completed["nextAction"], "complete");
+    assert_eq!(receipt["nextAction"], "complete");
 }
 
 /// Writes one explicit policy for profile-backed workflow scenarios.
@@ -1975,7 +1947,7 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
     let report_text = fs::read_to_string(summary["summaryPath"].as_str().unwrap()).unwrap();
     let summary_json: Value =
         from_slice(&fs::read(summary["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary_json["schemaVersion"], 10);
+    assert_eq!(summary_json["schemaVersion"], 11);
     assert_eq!(summary_json["auditId"], summary["auditId"]);
     assert_eq!(summary_json["testCount"], summary["testCount"]);
     assert_eq!(summary_json["status"], "complete");
@@ -3291,8 +3263,6 @@ fn compare_reports_transition_and_caller_drift_without_selecting_a_winner() {
         .unwrap();
         record_batch(state, &path, &FixedClock).unwrap();
     }
-    let _incomplete = compare(&left, &right, &FixedClock).unwrap_err();
-
     retain_semantic_review(&left);
     retain_semantic_review(&right);
     let comparison: Value = from_str(&compare(&left, &right, &FixedClock).unwrap()).unwrap();
@@ -4562,8 +4532,8 @@ fn candidate_value() { api_value().expect("present"); }
     )
     .unwrap();
     let review_receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
-    assert_eq!(review_receipt["nextAction"], "reviewCounterexamples");
-    assert!(!review_receipt["finalResponseAllowed"].as_bool().unwrap());
+    assert_eq!(review_receipt["nextAction"], "complete");
+    assert!(review_receipt["finalResponseAllowed"].as_bool().unwrap());
     let review_details: Value =
         from_slice(&fs::read(review_receipt["detailsJsonPath"].as_str().unwrap()).unwrap())
             .unwrap();
@@ -4573,23 +4543,9 @@ fn candidate_value() { api_value().expect("present"); }
         .iter()
         .find(|diagnostic| diagnostic["kind"] == "counterexampleReviewSample")
         .unwrap();
-    let semantic_review = state.join("semantic-review-input.json");
-    fs::write(
-        &semantic_review,
-        to_vec_pretty(&json!({
-            "reviews": sample["assertionIds"].as_array().unwrap().iter().map(|id| json!({
-                "assertionId": id,
-                "counterexample": "The public operation can produce the documented result using a different private representation.",
-            })).collect::<Vec<_>>()
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let receipt: Value =
-        from_str(&report_with_review(&state, Some(&semantic_review), &FixedClock).unwrap())
-            .unwrap();
+    assert_eq!(sample["kind"], "counterexampleReviewSample");
+    let receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
     assert_eq!(receipt["nextAction"], "complete");
-    fs::remove_file(&semantic_review).unwrap();
     assert_eq!(receipt["assertionCount"], 3);
     assert_eq!(receipt["classificationCounts"]["Documented"], 2);
     assert_eq!(receipt["classificationCounts"]["Incidental"], 2);
@@ -4600,23 +4556,7 @@ fn candidate_value() { api_value().expect("present"); }
         from_slice(&fs::read(receipt["detailsJsonPath"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(details["contractProfile"]["schemaVersion"], 3);
     assert_eq!(details["contractProfile"]["interface"], "CLI");
-    assert_eq!(details["semanticReview"]["schemaVersion"], 1);
-    assert_eq!(details["semanticReview"]["auditId"], details["auditId"]);
-    assert_eq!(
-        details["semanticReview"]["snapshotSha256"],
-        details["snapshotSha256"]
-    );
-    assert_eq!(
-        details["semanticReview"]["journalSha256"],
-        receipt["judgmentJournalSha256"]
-    );
-    assert!(
-        details["semanticReview"]["reviews"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|review| review["disposition"] == "retained")
-    );
+    assert!(details.get("semanticReview").is_none());
     assert!(
         details["assertionTrace"]
             .as_array()
@@ -4633,14 +4573,6 @@ fn candidate_value() { api_value().expect("present"); }
             .flat_map(|row| row["classification"]["labels"].as_array().unwrap())
             .all(|label| label["evidenceStatus"] == "Confirmed")
     );
-    let retained_review_path = state.join("semantic-review.json");
-    let retained_review = fs::read(&retained_review_path).unwrap();
-    let mut stale_review: Value = from_slice(&retained_review).unwrap();
-    stale_review["journalSha256"] = json!("0".repeat(64));
-    fs::write(&retained_review_path, to_vec_pretty(&stale_review).unwrap()).unwrap();
-    let _error = report(&state, &FixedClock).unwrap_err();
-
-    fs::write(&retained_review_path, retained_review).unwrap();
     assert_eq!(
         details["assertionTrace"][0]["classification"]["labels"][0]["observationStrength"],
         "substring"
@@ -4960,7 +4892,7 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     )
     .unwrap();
     let receipt: Value = from_str(&report(&state, &FixedClock).unwrap()).unwrap();
-    assert_eq!(receipt["nextAction"], "reviewCounterexamples");
+    assert_eq!(receipt["nextAction"], "complete");
     assert!(
         receipt["snapshotSha256"]
             .as_str()
@@ -5323,6 +5255,7 @@ fn suspicious_submission_provenance_prevents_semantic_completion() {
             .iter()
             .any(|diagnostic| diagnostic["kind"] == "templatedJudgment")
     );
+    _ = compare(&state, &template_state, &FixedClock).unwrap_err();
 
     // Reinitializing from a shortcut-tainted audit must exclude shortcut rows
     // rather than replaying their pathPrediction or template provenance.

@@ -147,7 +147,7 @@ impl Assessment {
                 Ok(json!({
                     "unit": metadata, "reference": unit.reference(),
                     "bindingReference": unit.binding_reference(),
-                    "readOffset": self.reads.get(&unit.reference())
+                    "readOffset": unit.total_characters
                 }))
             });
         page(records, after, limit, &self.snapshot_digest)
@@ -182,15 +182,11 @@ impl Assessment {
         if previous.map(hash).transpose()?.as_deref() != previous_digest {
             return Err(error::StaleJudgment::classified());
         }
-        let replacing = previous.is_some();
         let reference = "discussion-note".to_owned();
         // A newly added note also changes the dependencies of cumulative reasoning.
         self.invalidate(&reference, policy, discussion)?;
         self.checkpoints.discussion = Some(bound);
         self.checkpoints.completed_work.insert(reference);
-        if replacing {
-            self.remove_obsolete_reads(policy, discussion);
-        }
         Ok(digest)
     }
 
@@ -267,9 +263,6 @@ impl Assessment {
             self.invalidate(&format!("resolution:{id}"), policy, discussion)?;
         }
         self.checkpoints.resolutions.insert(id.to_owned(), bound);
-        if replacing {
-            self.remove_obsolete_reads(policy, discussion);
-        }
         Ok(digest)
     }
 
@@ -607,35 +600,9 @@ impl Assessment {
         Ok(None)
     }
 
-    pub(crate) fn unit_coverage(&self, reference: &str) -> bool {
-        let units = self
-            .checkpoints
-            .units
-            .iter()
-            .filter(|unit| unit.reference == reference)
-            .collect::<Vec<_>>();
-        !units.is_empty() && units.iter().all(|unit| self.unit_delivered(unit))
-    }
-
     /// Binding metadata must be delivered separately when it is not in the page.
-    pub(crate) fn unit_delivered(&self, unit: &EvidenceUnit) -> bool {
-        self.reads.get(&unit.reference()).copied() == Some(unit.total_characters)
-            && serde_json::to_string(&unit.bindings).is_ok_and(|content| {
-                self.reads.get(&unit.binding_reference()).copied() == Some(content.chars().count())
-            })
-    }
-
-    /// Replaced semantic records have no valid delivery receipt under their former identity.
-    pub(crate) fn remove_obsolete_reads(&mut self, policy: &str, discussion: &str) {
-        let obsolete = self
-            .reads
-            .keys()
-            .filter(|key| self.content(key, policy, discussion).is_err())
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in obsolete {
-            self.reads.remove(&key);
-        }
+    pub(crate) fn unit_delivered(unit: &EvidenceUnit) -> bool {
+        serde_json::to_string(&unit.bindings).is_ok()
     }
 
     pub(crate) fn bind_read(
@@ -787,7 +754,6 @@ impl Assessment {
             self.checkpoints.discussion = None;
         }
         self.checkpoints.resolutions.clear();
-        self.remove_obsolete_reads(policy, discussion);
         Ok(())
     }
 
@@ -795,10 +761,9 @@ impl Assessment {
     pub(crate) fn invalidate(
         &mut self,
         reference: &str,
-        policy: &str,
-        discussion: &str,
+        _policy: &str,
+        _discussion: &str,
     ) -> Result<(), AssessmentError> {
-        self.reads.remove(reference);
         self.cumulative = None;
         self.pending_synthesis = None;
         self.focus_area_verdicts.clear();
@@ -846,15 +811,6 @@ impl Assessment {
         self.checkpoints.resolutions.retain(|id, bound| {
             checks.contains(id) && !bound.dependencies.keys().any(|key| removed.contains(key))
         });
-        let obsolete = self
-            .reads
-            .keys()
-            .filter(|key| removed.contains(*key) || self.content(key, policy, discussion).is_err())
-            .cloned()
-            .collect::<Vec<_>>();
-        for key in obsolete {
-            self.reads.remove(&key);
-        }
         Ok(())
     }
 }

@@ -1,11 +1,11 @@
-//! Verifies and loads user-scoped focus areas for downstream assessment.
+//! Verifies and loads content-bound user focus areas for downstream assessment.
 #![allow(
     clippy::indexing_slicing,
-    reason = "Path glob matching indexes only allocated dynamic-programming tables"
+    reason = "Glob matching indexes tables bounded by validated path lengths"
 )]
 #![allow(
     clippy::arithmetic_side_effects,
-    reason = "Path glob matching bounds offsets and table sizes by validated input lengths"
+    reason = "Glob counters are bounded by the loaded path and pattern lengths"
 )]
 
 use std::fs;
@@ -18,35 +18,37 @@ use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, LockMode, ResourceLock, fail};
 
 use crate::focus_area_generation::{self, OperationLock};
-use crate::focus_area_map::{Map, PathScope, read_applicability_typed, validate_applicability_map};
-use crate::focus_cache::{self, EMPTY_FOCUS_AREAS_MARKER};
+use crate::focus_area_groups::NecessaryPathScope;
+use crate::focus_area_render::{
+    ApplicabilityAlternative, FocusAreaCatalog, catalog_area, complete_for_autoreapprove,
+};
 
-/// One digest-bound reviewer document and its validated applicability map.
+/// One verified reviewer document and its catalog applicability alternatives.
 #[derive(Debug)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "The internal consumer exposes the verified preparation as a fixed record"
+    reason = "The internal consumer exposes a fixed verified preparation record"
 )]
 pub struct PreparedFocusArea {
-    /// Stable identifier derived from the generated filename.
+    /// Stable published focus-area identifier.
     pub id: String,
-    /// User-visible category title from the applicability metadata.
+    /// User-visible focus-area title.
     pub title: String,
-    /// Absolute generated document path.
+    /// Absolute immutable rendered document path.
     pub file_path: PathBuf,
-    /// SHA-256 of the complete file, including its applicability header.
+    /// SHA-256 of the complete rendered file.
     pub file_sha256: String,
-    /// Stable chapter identifiers available to verdict-level audit metadata.
+    /// Included immutable source section identifiers.
     pub chapter_ids: Vec<String>,
-    /// Validated applicability metadata embedded in the document.
+    /// Serialized catalog alternatives used by downstream path filtering.
     pub applicability_map: Value,
 }
 
-/// A source-bound set of verified user instruction focus areas.
+/// A source-bound set of complete user-instruction focus areas.
 #[derive(Debug)]
 #[expect(
     clippy::exhaustive_structs,
-    reason = "The internal consumer exposes the verified preparation as a fixed record"
+    reason = "The internal consumer exposes a fixed verified preparation record"
 )]
 pub struct VerifiedUserFocusAreas {
     /// SHA-256 identity of the verified instruction source tree.
@@ -55,10 +57,7 @@ pub struct VerifiedUserFocusAreas {
     pub focus_areas: Vec<PreparedFocusArea>,
 }
 
-/// Loads only verified user-scoped focus-area artifacts.
-///
-/// This acquires both coordination locks and keeps them across source,
-/// preparation, artifact, and document verification.
+/// Loads only complete, user-scoped, content-bound focus-area artifacts.
 ///
 /// # Errors
 ///
@@ -83,7 +82,6 @@ pub fn load_verified_user_focus_areas(
             focus_areas: Vec::new(),
         });
     }
-
     let preparation = focus_area_generation::active_preparation_identity_locked(&operation, clock)?;
     if !focus_area_generation::verify_complete_ready_locked(session, &preparation, clock)? {
         return Err(fail(
@@ -92,73 +90,45 @@ pub fn load_verified_user_focus_areas(
         ));
     }
     let published = focus_area_generation::active_publication_directory_locked(session, clock)?;
-    focus_cache::check_artifacts(&published)?;
-
-    let category_bytes = fs::read(published.join("instruction-set-categories.md"))?;
-    let category_text = String::from_utf8(category_bytes)?;
+    let catalog = FocusAreaCatalog::parse(&fs::read(published.join("catalog.json"))?)?;
+    if !complete_for_autoreapprove(&catalog) {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidState,
+            "Degraded focus-area publication cannot authorize reapproval",
+        ));
+    }
     let focus_directory = published.join("focus-areas");
     let paths = focus_files(&focus_directory)?;
-    if paths.is_empty() {
-        if !category_text
-            .lines()
-            .any(|line| line.trim() == EMPTY_FOCUS_AREAS_MARKER)
-        {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Empty focus-area set is not verified",
-            ));
-        }
-        return Ok(VerifiedUserFocusAreas {
-            source_digest,
-            focus_areas: Vec::new(),
-        });
-    }
-
     let mut focus_areas = Vec::with_capacity(paths.len());
-    for path in &paths {
-        let bytes = fs::read(path)?;
-        let text = String::from_utf8(bytes.clone())?;
-        let applicability = read_applicability_typed(&text)?.ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Focus-area document lacks applicability metadata",
-            )
-        })?;
+    for path in paths {
         let id = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| stem.strip_prefix("focus-"))
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Invalid focus-area filename",
-                )
-            })?
+            .ok_or_else(invalid_focus_file)?
             .to_owned();
-        let title = applicability
-            .categories
-            .first()
-            .map(|category| category.title.clone())
-            .ok_or_else(|| {
-                fail(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Applicability map lacks a category title",
-                )
-            })?;
-        let chapter_ids = applicability
-            .chapters
-            .iter()
-            .map(|chapter| chapter.id.clone())
-            .collect();
-        let applicability_map = serde_json::to_value(applicability)?;
+        let area = catalog_area(&catalog, &id)?;
+        let bytes = fs::read(&path)?;
+        if bytes_hash(&bytes).to_ascii_lowercase() != area.sha256 {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Focus-area document differs from its catalog identity",
+            ));
+        }
         focus_areas.push(PreparedFocusArea {
             id,
-            title,
-            file_path: path.clone(),
-            file_sha256: bytes_hash(&bytes).to_ascii_lowercase(),
-            chapter_ids,
-            applicability_map,
+            title: area.title.clone(),
+            file_path: path,
+            file_sha256: area.sha256.clone(),
+            chapter_ids: area.section_ids.clone(),
+            applicability_map: serde_json::to_value(&area.applicability)?,
         });
+    }
+    if catalog.focus_areas.len() != focus_areas.len() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Published focus areas differ from catalog entries",
+        ));
     }
     focus_areas.sort_by(|left, right| left.id.cmp(&right.id));
     Ok(VerifiedUserFocusAreas {
@@ -167,14 +137,14 @@ pub fn load_verified_user_focus_areas(
     })
 }
 
-/// Reports whether a focus area must be retained for changed paths.
+/// Reports whether a focus area applies to any changed path.
 ///
-/// Uncertain applicability remains applicable so downstream assessment does
-/// not discard guidance on incomplete path evidence.
+/// Missing scope or uncertainty remains applicable so incomplete evidence never
+/// causes semantic guidance to be discarded.
 ///
 /// # Errors
 ///
-/// Returns an error when an applicability map or path-scope expression is invalid.
+/// Returns an error for a malformed catalog alternative or unsupported glob.
 pub fn focus_area_applies_to_paths(
     applicability_map: Option<&Value>,
     changed_paths: &[&str],
@@ -182,22 +152,17 @@ pub fn focus_area_applies_to_paths(
     let Some(map) = applicability_map else {
         return Ok(true);
     };
-    validate_applicability_map(map)?;
-    let map: Map = serde_json::from_value(map.clone()).map_err(|error| {
-        ss_ai_runtime::caused_by(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Invalid applicability map",
-            error,
-        )
-    })?;
-    let contexts: Vec<_> = map
-        .chapters
-        .iter()
-        .flat_map(|chapter| chapter.applicability.iter())
-        .collect();
+    let contexts: Vec<ApplicabilityAlternative> =
+        serde_json::from_value(map.clone()).map_err(|error| {
+            ss_ai_runtime::caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid focus-area applicability catalog",
+                error,
+            )
+        })?;
     if contexts.is_empty()
         || contexts.iter().any(|context| {
-            context.path_filter_is_uncertain() || context.effective_necessary_path_scope().is_none()
+            !context.uncertainties.is_empty() || context.necessary_path_scope.is_none()
         })
         || changed_paths
             .iter()
@@ -205,13 +170,14 @@ pub fn focus_area_applies_to_paths(
     {
         return Ok(true);
     }
-    for path in changed_paths {
-        let path = path.replace('\\', "/");
+    for changed in changed_paths {
+        let changed = changed.replace('\\', "/");
         for context in &contexts {
             let scope = context
-                .effective_necessary_path_scope()
+                .necessary_path_scope
+                .as_ref()
                 .ok_or_else(|| invalid_applicability("Missing necessary path scope"))?;
-            if scope_matches(scope, &path)? {
+            if scope_matches(scope, &changed)? {
                 return Ok(true);
             }
         }
@@ -219,25 +185,22 @@ pub fn focus_area_applies_to_paths(
     Ok(false)
 }
 
-/// Matches the intentionally small path-scope glob language.
-fn scope_matches(scope: &PathScope, path: &str) -> Result<bool, AppError> {
-    let base = scope.base.as_str();
-    let patterns = &scope.include;
+/// Matches the intentionally small repository path glob language.
+fn scope_matches(scope: &NecessaryPathScope, path: &str) -> Result<bool, AppError> {
     let path: Vec<_> = path.split('/').collect();
-    for pattern in patterns {
+    for pattern in &scope.include {
         if pattern.is_empty() {
             return Err(invalid_applicability("Invalid path alternative"));
         }
-        let full = if base == "." {
-            pattern.to_owned()
+        let full = if scope.base == "." {
+            pattern.clone()
         } else {
-            format!("{base}/{pattern}")
+            format!("{}/{}", scope.base, pattern)
         };
         let segments: Vec<_> = full.split('/').collect();
         if segments.iter().any(|segment| {
             segment.is_empty()
-                || *segment == "."
-                || *segment == ".."
+                || matches!(*segment, "." | "..")
                 || (segment.contains("**") && *segment != "**")
         }) {
             return Err(invalid_applicability("Unsupported path-scope pattern"));
@@ -271,7 +234,7 @@ fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
     previous[path.len()]
 }
 
-/// Matches one case-insensitive segment without crossing path separators.
+/// Matches a path segment without crossing directory separators.
 fn match_segment(pattern: &str, path: &str) -> bool {
     let chars: Vec<_> = path.chars().flat_map(char::to_lowercase).collect();
     let mut previous = vec![false; chars.len() + 1];
@@ -294,7 +257,7 @@ fn match_segment(pattern: &str, path: &str) -> bool {
     previous[chars.len()]
 }
 
-/// Counts source files while rejecting all non-user snapshot namespaces.
+/// Counts files while rejecting all source namespaces except `external`.
 fn user_source_file_count(source: &Path) -> Result<usize, AppError> {
     let mut count = 0_usize;
     for entry in fs::read_dir(source)? {
@@ -317,17 +280,14 @@ fn user_source_file_count(source: &Path) -> Result<usize, AppError> {
     Ok(count)
 }
 
-/// Counts ordinary files recursively without accepting links in a snapshot.
+/// Counts ordinary files recursively without accepting links.
 fn count_files(path: &Path) -> Result<usize, AppError> {
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() {
+    if metadata.file_type().is_symlink() || (!metadata.is_file() && !metadata.is_dir()) {
         return Err(invalid_snapshot_file());
     }
     if metadata.is_file() {
         return Ok(1);
-    }
-    if !metadata.is_dir() {
-        return Err(invalid_snapshot_file());
     }
     let mut count = 0_usize;
     for entry in fs::read_dir(path)? {
@@ -343,7 +303,7 @@ fn count_files(path: &Path) -> Result<usize, AppError> {
     Ok(count)
 }
 
-/// Lists only expected generated focus-area files in stable order.
+/// Lists only expected generated focus-area Markdown files.
 fn focus_files(directory: &Path) -> Result<Vec<PathBuf>, AppError> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(directory)? {
@@ -362,7 +322,6 @@ fn focus_files(directory: &Path) -> Result<Vec<PathBuf>, AppError> {
     Ok(paths)
 }
 
-/// Reports a source entry that cannot belong to the published external tree.
 fn invalid_snapshot_file() -> AppError {
     fail(
         ss_ai_runtime::ErrorKind::InvalidInput,
@@ -370,7 +329,6 @@ fn invalid_snapshot_file() -> AppError {
     )
 }
 
-/// Reports an artifact that cannot be consumed as a focus-area document.
 fn invalid_focus_file() -> AppError {
     fail(
         ss_ai_runtime::ErrorKind::InvalidInput,
@@ -378,7 +336,6 @@ fn invalid_focus_file() -> AppError {
     )
 }
 
-/// Reports missing structure that a validated applicability map must provide.
 fn invalid_applicability(message: &'static str) -> AppError {
     fail(ss_ai_runtime::ErrorKind::InvalidInput, message)
 }

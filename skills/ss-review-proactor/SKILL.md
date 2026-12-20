@@ -352,7 +352,7 @@ identifiers needed to invoke `ss-review`.
 Invoke `ss-review` with `target.webUrl` as the PR scope. Before delegating the
 whole review, establish that the destination can dispatch and track the
 background runtime task workers that `ss-review` requires, through the
-installed `ss-review-prep`, `ss-review-prep-nested`, `ss-review-worker`, and
+installed `ss-review-prep`, `ss-review-worker`, and
 `ss-review-writeup` custom agent profiles and with every required model,
 reasoning-effort, context-tier, and mode setting. This capability includes
 independent finding writeup tasks and focus-area leaf tasks that the Phase 1
@@ -372,40 +372,25 @@ active and return here at stage 5 after `ss-review` phase 9 completes. The
 review workflow verifies the active claim immediately before remote
 publication.
 
-When delegated `ss-review` reaches a human decision gate, it allocates a fresh
-`decisionId`, writes the immutable
-`<decisionId>.presentation.md`, and calls
-`ss-ai workflow prepare-proactor-prompt` to materialize
-`<decisionId>.prompt.json` beneath
-`{{REVIEW_STATE}}/proactor-decisions/`. After the user answers, this primary
-session calls `ss-ai workflow record-proactor-response` to write the sibling
-`<decisionId>.response.json`. The directory's
-`state.json` records the active pending prompt and consumed prompt/response
-digests; validation rejects replays and never reuses an accepted `decisionId`.
-The prompt binds `cycleId`,
-the fresh identifier, the materialized handoff and its SHA-256 digest, stage,
-and presentation path and presentation SHA-256 digest. The delegate receives
-the typed prompt path
-from the native receipt and returns that path and presentation path to this
-primary session. Parse the `ss-ai`-written prompt directly; do not run
-another validator on this deterministic envelope.
+When delegated `ss-review` reaches a human decision gate, it writes the
+immutable presentation in the review-state directory and calls
+`ss-ai workflow prepare-pending-question`. Native code writes one
+`pending-question.json` containing only a fresh `requestId`, `cycleId`, and
+the presentation SHA-256 digest, then returns those correlation values.
 The primary session alone opens the user-input loop. Before replaying the
 presentation or using retained prompt state, run the active-reservation
 `review check` and require its target to match the handoff's active cycle.
-Render `presentationPath` verbatim and in order, then accept only the real
+Render the presentation verbatim and in order, then accept only the real
 user's direct exact answer. The presentation carries the complete question and
 any suggested options; the deterministic prompt does not duplicate them.
 
-Pass the answer to `ss-ai workflow record-proactor-response` as text or an
-answer file. The command binds the answer to the exact pending prompt and
-presentation, writes the response atomically, and consumes the pending
-decision. Relay the returned response path and bounded identifiers to the
-delegate. The delegate parses that exact `ss-ai`-written file directly before
-resuming dependent work. Never reconstruct the presentation from memory, reuse a
-`decisionId`, accept an answer to stale bytes, or permit an intermediary to
-answer. The response preserves the accepted nonblank UTF-8 text verbatim. A
-repeated hand-back uses the same immutable pending prompt while the
-decision is unresolved; a new presentation gets a new unique decision.
+Pass the answer and exact correlation values to
+`ss-ai workflow consume-pending-question`. Native code consumes the record
+atomically and returns the accepted nonblank UTF-8 answer verbatim. A mismatch
+deletes the stale pending record. On interruption, call
+`ss-ai workflow retire-pending-question`; the next presentation receives a
+fresh request identity. Never reconstruct the presentation from memory,
+accept an answer to stale bytes, or permit an intermediary to answer.
 
 Loop authority remains in this primary session. Delegates may return a
 prompt/response request or validated completion, but cannot select another

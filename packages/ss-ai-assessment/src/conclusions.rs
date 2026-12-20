@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use crate::SelfAuthoredExemption;
 use crate::assessment::{
-    DISCUSSION_SEPARATOR, RESPONSE_BYTES, check_response, compact_batch_page, hash,
+    DISCUSSION_SEPARATOR, RESPONSE_BYTES, check_response, compact_batch_page, document_digest,
+    hash,
 };
 use crate::error::{self, AssessmentError};
 use crate::focus_areas::PendingSynthesis;
@@ -109,16 +110,6 @@ impl Assessment {
                 .is_some_and(|suffix| suffix.chars().all(|c| c.is_ascii_digit()))
         {
             return Ok(format!("{}:{side}", self.exact_change(id)?));
-        }
-        Ok(reference.to_owned())
-    }
-
-    /// Evidence pages use the same snapshot-scoped references as inventory.
-    fn short_reference(&self, reference: &str) -> Result<String, AssessmentError> {
-        if let Some((id, suffix)) = reference.split_once(':')
-            && self.inventory.changes.iter().any(|change| change.id == id)
-        {
-            return Ok(format!("{}:{suffix}", self.short_change(id)?));
         }
         Ok(reference.to_owned())
     }
@@ -312,7 +303,7 @@ impl Assessment {
         policy: &str,
         discussion: &str,
     ) -> Result<Value, AssessmentError> {
-        self.read_next_for(read_token, &[], policy, discussion)
+        self.read_next_page(read_token, &[], None, 0, policy, discussion)
     }
 
     /// Selects relevant changes while native code owns their evidence continuations.
@@ -320,6 +311,19 @@ impl Assessment {
         &mut self,
         read_token: &str,
         changes: &[String],
+        policy: &str,
+        discussion: &str,
+    ) -> Result<Value, AssessmentError> {
+        self.read_next_page(read_token, changes, None, 0, policy, discussion)
+    }
+
+    /// Delivers one bounded evidence page and a cursor for the next page.
+    pub fn read_next_page(
+        &mut self,
+        read_token: &str,
+        changes: &[String],
+        continuation_reference: Option<&str>,
+        offset: usize,
         policy: &str,
         discussion: &str,
     ) -> Result<Value, AssessmentError> {
@@ -357,74 +361,101 @@ impl Assessment {
             })
             .chain(selected.is_empty().then(|| "discussion".to_owned()))
             .collect::<Vec<_>>();
-        let previous_reads = self.reads.clone();
-        let result = (|| -> Result<Value, AssessmentError> {
-            let mut response = json!({"snapshotDigest": self.snapshot_digest, "readToken": read_token, "items": []});
-            for reference in references {
-                let content = self.content(&reference, policy, discussion)?;
-                if self.require_read(&reference, &content).is_ok() {
-                    continue;
-                }
-                let offset = self.reads.get(&reference).copied().unwrap_or(0);
-                let Some(candidate) =
-                    self.append_required_page(&response, &reference, offset, policy, discussion)?
-                else {
-                    break;
-                };
-                response = candidate;
+        let continuation_index = continuation_reference
+            .map(|reference| {
+                references
+                    .iter()
+                    .position(|candidate| candidate == reference)
+                    .ok_or_else(error::InvalidReference::classified)
+            })
+            .transpose()?
+            .unwrap_or(0);
+        let mut items = Vec::new();
+        for (index, reference) in references.iter().enumerate().skip(continuation_index) {
+            let content = self.content(reference, policy, discussion)?;
+            let current_offset = if index == continuation_index { offset } else { 0 };
+            if content.is_empty() {
+                // Empty documents are complete evidence, but retain an explicit
+                // digest-bound item so the bundle cannot silently omit them.
+                let item = json!({
+                    "reference": reference,
+                    "offset": current_offset,
+                    "nextOffset": null,
+                    "totalCharacters": 0,
+                    "complete": true,
+                    "text": "",
+                    "contentDigest": document_digest(&content)
+                });
+                items.push(item);
+            } else {
+                let page = self.read_page(
+                    reference,
+                    current_offset,
+                    RESPONSE_BYTES,
+                    policy,
+                    discussion,
+                    false,
+                )?;
+                items.push(compact_batch_page(page)?);
             }
-            check_response(&response)?;
-            Ok(response)
-        })();
-        if result.is_err() {
-            self.reads = previous_reads;
+            let candidate = json!({
+                "snapshotDigest": self.snapshot_digest,
+                "readToken": read_token,
+                "items": items.clone()
+            });
+            if check_response(&candidate).is_err() {
+                items.pop();
+                if items.is_empty() {
+                    return Err(error::IncompleteEvidenceReads::classified());
+                }
+                break;
+            }
+            // A partial document owns the continuation cursor. Continuing to a later
+            // document would let a short peer fit before the unread suffix is delivered.
+            if items
+                .last()
+                .and_then(|item| item.get("nextOffset"))
+                .is_some_and(|offset| !offset.is_null())
+            {
+                break;
+            }
         }
-        result
+        if items.is_empty() {
+            return Err(error::IncompleteEvidenceReads::classified());
+        }
+        let last_item = items.last();
+        let last_reference = last_item
+            .and_then(|item| item.get("reference"))
+            .and_then(Value::as_str);
+        let next_reference = if last_item
+            .and_then(|item| item.get("nextOffset"))
+            .and_then(Value::as_u64)
+            .is_some()
+        {
+            last_reference.map(str::to_owned)
+        } else {
+            let delivered =
+                last_reference.ok_or_else(error::IncompleteEvidenceReads::classified)?;
+            references
+                .iter()
+                .position(|reference| reference == delivered)
+                .and_then(|position| references.get(position.saturating_add(1)))
+                .cloned()
+        };
+        let next_offset = items
+            .last()
+            .and_then(|item| item.get("nextOffset"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let response = json!({
+            "snapshotDigest": self.snapshot_digest,
+            "readToken": read_token,
+            "items": items,
+            "nextReference": next_reference,
+            "nextOffset": next_offset
+        });
+        check_response(&response)?;
+        Ok(response)
     }
 
-    /// Fit a trial page without copying the complete captured source per document.
-    fn append_required_page(
-        &mut self,
-        response: &Value,
-        reference: &str,
-        offset: usize,
-        policy: &str,
-        discussion: &str,
-    ) -> Result<Option<Value>, AssessmentError> {
-        let previous_reads = self.reads.clone();
-        let mut limit = RESPONSE_BYTES;
-        loop {
-            let page = self.read_page(reference, offset, limit, policy, discussion, false)?;
-            let mut page = compact_batch_page(page)?;
-            page.as_object_mut()
-                .ok_or_else(error::InvalidAssessmentBinding::classified)?
-                .insert("reference".into(), json!(self.short_reference(reference)?));
-            let mut candidate = response.clone();
-            let items = candidate
-                .get_mut("items")
-                .and_then(Value::as_array_mut)
-                .ok_or_else(error::InvalidAssessmentBinding::classified)?;
-            let has_prefix = !items.is_empty();
-            items.push(page);
-            match check_response(&candidate) {
-                Ok(()) => return Ok(Some(candidate)),
-                Err(failure) => {
-                    // Trial receipts remain private until their entire response
-                    // fits. Restore only this unpublished trial, never live state.
-                    self.reads.clone_from(&previous_reads);
-                    if has_prefix {
-                        return Ok(None);
-                    }
-                    if limit == 1 {
-                        return Err(failure);
-                    }
-                }
-            }
-            // Geometric shrinking reaches a fitting page or a single-character
-            // failure without relying on elapsed time or a caller's byte estimate.
-            let next_limit = limit.div_ceil(2);
-            debug_assert!(next_limit < limit && next_limit > 0);
-            limit = next_limit;
-        }
-    }
 }

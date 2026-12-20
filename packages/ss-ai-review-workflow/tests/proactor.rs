@@ -10,14 +10,17 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
+use std::thread;
 
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_review_workflow::proactor::{
-    LoopMode, PROACTOR_USER_PROMPT_SCHEMA_VERSION, PrepareProactorHandoffOptions,
-    PrepareProactorPromptOptions, PrepareRepositoryScheduleOptions, RecordProactorResponseOptions,
-    SelectionMode, prepare_proactor_handoff, prepare_proactor_prompt, prepare_repository_schedule,
-    record_proactor_response,
+    ConsumePendingQuestionOptions, LoopMode, PreparePendingQuestionOptions,
+    PrepareProactorHandoffOptions, PrepareRepositoryScheduleOptions, RetirePendingQuestionOptions,
+    SelectionMode,
+    consume_pending_question, prepare_pending_question, prepare_proactor_handoff,
+    prepare_repository_schedule, retire_pending_question,
 };
 use ss_ai_runtime::{SystemClock, classification};
 use tempfile::tempdir;
@@ -26,9 +29,8 @@ use tempfile::tempdir;
 fn setup_cycle(root: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let checkout = root.join("checkout");
     let review_state = root.join("review-state");
-    let decisions = review_state.join("proactor-decisions");
     fs::create_dir_all(&checkout).unwrap();
-    fs::create_dir_all(&decisions).unwrap();
+    fs::create_dir_all(&review_state).unwrap();
     let journal = root.join("selection-journal.json");
     write_journal(&journal, 4, "confirmed");
     let claim = root.join("claim-message.md");
@@ -254,316 +256,209 @@ fn prepare_proactor_handoff_rejects_incompatible_unconfirmed_and_stale_journals(
 }
 
 #[test]
-fn prepare_prompt_and_record_response_consume_and_replay_exact_decision() {
+fn pending_question_is_single_use_and_bound_to_request_cycle_and_presentation() {
     let root = tempdir().unwrap();
     let (handoff, review_state) = prepare_handoff(root.path());
-    let decisions = review_state.join("proactor-decisions");
-    let presentation = decisions.join("decision-1.presentation.md");
+    let presentation = review_state.join("question.md");
     fs::write(&presentation, "# Decision\n\nApprove?").unwrap();
     let clock = SystemClock::default();
-    let prompt = prepare_proactor_prompt(
-        &PrepareProactorPromptOptions {
+    let pending = prepare_pending_question(
+        &PreparePendingQuestionOptions {
             handoff_path: &handoff,
-            decision_id: "decision-1",
-            stage: "publication",
             presentation_path: &presentation,
-            output_path: None,
         },
         &clock,
     )
     .unwrap();
-    let prompt_record: Value =
-        serde_json::from_slice(&fs::read(&prompt.prompt_path).unwrap()).unwrap();
-    assert_eq!(
-        prompt_record["schemaVersion"],
-        PROACTOR_USER_PROMPT_SCHEMA_VERSION
-    );
-    assert!(prompt_record.get("question").is_none());
-    assert!(prompt_record.get("choices").is_none());
-    assert!(prompt_record.get("allowFreeform").is_none());
-    let state: Value =
-        serde_json::from_slice(&fs::read(decisions.join("state.json")).unwrap()).unwrap();
-    assert_eq!(state["pending"]["decisionId"], "decision-1");
-    let repeated = prepare_proactor_prompt(
-        &PrepareProactorPromptOptions {
-            handoff_path: &handoff,
-            decision_id: "decision-1",
-            stage: "publication",
-            presentation_path: &presentation,
-            output_path: None,
-        },
-        &clock,
-    )
-    .unwrap();
-    assert_eq!(repeated.prompt_sha256, prompt.prompt_sha256);
+    let pending_path = Path::new(&pending.pending_question_path);
+    let record: Value = serde_json::from_slice(&fs::read(pending_path).unwrap()).unwrap();
+    assert_eq!(record["requestId"], pending.request_id);
+    assert_eq!(record["cycleId"], "cycle-1");
+    assert_eq!(record.as_object().unwrap().len(), 4);
 
-    let response = record_proactor_response(
-        &RecordProactorResponseOptions {
-            prompt_path: Path::new(&prompt.prompt_path),
-            answer: " Approve ",
-            output_path: None,
+    let consumed = consume_pending_question(
+        &ConsumePendingQuestionOptions {
+            pending_question_path: pending_path,
+            request_id: &pending.request_id,
+            cycle_id: &pending.cycle_id,
+            presentation_sha256: &pending.presentation_sha256,
+            answer: "  Approve  ",
         },
         &clock,
     )
     .unwrap();
-    let consumed: Value =
-        serde_json::from_slice(&fs::read(decisions.join("state.json")).unwrap()).unwrap();
-    assert_eq!(consumed["pending"], Value::Null);
-    assert_eq!(consumed["lastConsumed"]["decisionId"], "decision-1");
-    assert_eq!(response.decision_id, "decision-1");
-    let response_record: Value =
-        serde_json::from_slice(&fs::read(&response.response_path).unwrap()).unwrap();
-    assert_eq!(response_record["answer"], " Approve ");
-    let replay = record_proactor_response(
-        &RecordProactorResponseOptions {
-            prompt_path: Path::new(&prompt.prompt_path),
-            answer: " Approve ",
-            output_path: None,
+    assert_eq!(consumed.answer, "  Approve  ");
+    assert!(!pending_path.exists());
+    assert!(consume_pending_question(
+        &ConsumePendingQuestionOptions {
+            pending_question_path: pending_path,
+            request_id: &pending.request_id,
+            cycle_id: &pending.cycle_id,
+            presentation_sha256: &pending.presentation_sha256,
+            answer: "Approve",
         },
         &clock,
-    )
-    .unwrap();
-    assert_eq!(replay.response_sha256, response.response_sha256);
-    assert!(
-        record_proactor_response(
-            &RecordProactorResponseOptions {
-                prompt_path: Path::new(&prompt.prompt_path),
-                answer: "Reject",
-                output_path: None,
-            },
-            &clock,
-        )
-        .is_err()
-    );
+    ).is_err());
 }
 
 #[test]
-fn prepare_prompt_rejects_pending_conflict_and_invalid_layout() {
+fn pending_question_mismatch_retires_before_fresh_request() {
     let root = tempdir().unwrap();
     let (handoff, review_state) = prepare_handoff(root.path());
-    let decisions = review_state.join("proactor-decisions");
-    let first = decisions.join("decision-1.presentation.md");
-    fs::write(&first, "Question").unwrap();
-    let clock = SystemClock::default();
-    prepare_proactor_prompt(
-        &PrepareProactorPromptOptions {
-            handoff_path: &handoff,
-            decision_id: "decision-1",
-            stage: "publication",
-            presentation_path: &first,
-            output_path: None,
-        },
-        &clock,
-    )
-    .unwrap();
-    let second = decisions.join("decision-2.presentation.md");
-    fs::write(&second, "Question").unwrap();
-    assert!(
-        prepare_proactor_prompt(
-            &PrepareProactorPromptOptions {
-                handoff_path: &handoff,
-                decision_id: "decision-2",
-                stage: "publication",
-                presentation_path: &second,
-                output_path: None,
-            },
-            &clock,
-        )
-        .is_err()
-    );
-    assert!(
-        prepare_proactor_prompt(
-            &PrepareProactorPromptOptions {
-                handoff_path: &handoff,
-                decision_id: "../escape",
-                stage: "publication",
-                presentation_path: &first,
-                output_path: None,
-            },
-            &clock,
-        )
-        .is_err()
-    );
-    assert!(
-        prepare_proactor_prompt(
-            &PrepareProactorPromptOptions {
-                handoff_path: &handoff,
-                decision_id: "decision-3",
-                stage: "publication",
-                presentation_path: &root.path().join("wrong.md"),
-                output_path: None,
-            },
-            &clock,
-        )
-        .is_err()
-    );
-}
-
-#[test]
-fn consumed_prompt_identifiers_cannot_reopen_older_decisions() {
-    let root = tempdir().unwrap();
-    let (handoff, review_state) = prepare_handoff(root.path());
-    let decisions = review_state.join("proactor-decisions");
-    let first_presentation = decisions.join("decision-1.presentation.md");
-    let second_presentation = decisions.join("decision-2.presentation.md");
-    fs::write(&first_presentation, "First question").unwrap();
-    fs::write(&second_presentation, "Second question").unwrap();
-    let clock = SystemClock::default();
-    let first = prepare_proactor_prompt(
-        &PrepareProactorPromptOptions {
-            handoff_path: &handoff,
-            decision_id: "decision-1",
-            stage: "publication",
-            presentation_path: &first_presentation,
-            output_path: None,
-        },
-        &clock,
-    )
-    .unwrap();
-    record_proactor_response(
-        &RecordProactorResponseOptions {
-            prompt_path: Path::new(&first.prompt_path),
-            answer: "Yes",
-            output_path: None,
-        },
-        &clock,
-    )
-    .unwrap();
-    let second = prepare_proactor_prompt(
-        &PrepareProactorPromptOptions {
-            handoff_path: &handoff,
-            decision_id: "decision-2",
-            stage: "publication",
-            presentation_path: &second_presentation,
-            output_path: None,
-        },
-        &clock,
-    )
-    .unwrap();
-    record_proactor_response(
-        &RecordProactorResponseOptions {
-            prompt_path: Path::new(&second.prompt_path),
-            answer: "Yes",
-            output_path: None,
-        },
-        &clock,
-    )
-    .unwrap();
-
-    assert!(
-        prepare_proactor_prompt(
-            &PrepareProactorPromptOptions {
-                handoff_path: &handoff,
-                decision_id: "decision-1",
-                stage: "publication",
-                presentation_path: &first_presentation,
-                output_path: None,
-            },
-            &clock,
-        )
-        .is_err()
-    );
-    assert!(
-        record_proactor_response(
-            &RecordProactorResponseOptions {
-                prompt_path: Path::new(&first.prompt_path),
-                answer: "Yes",
-                output_path: None,
-            },
-            &clock,
-        )
-        .is_err()
-    );
-    let state: Value =
-        serde_json::from_slice(&fs::read(decisions.join("state.json")).unwrap()).unwrap();
-    assert_eq!(state["schemaVersion"], 2);
-    assert_eq!(
-        state["consumedPromptIds"],
-        json!(["decision-1", "decision-2"])
-    );
-}
-
-#[test]
-fn record_response_enforces_external_answer_and_immutable_presentation() {
-    let root = tempdir().unwrap();
-    let (handoff, review_state) = prepare_handoff(root.path());
-    let decisions = review_state.join("proactor-decisions");
-    let presentation = decisions.join("decision-1.presentation.md");
+    let presentation = review_state.join("question.md");
     fs::write(&presentation, "Question").unwrap();
     let clock = SystemClock::default();
-    let prompt = prepare_proactor_prompt(
-        &PrepareProactorPromptOptions {
+    let first = prepare_pending_question(
+        &PreparePendingQuestionOptions {
             handoff_path: &handoff,
-            decision_id: "decision-1",
-            stage: "publication",
             presentation_path: &presentation,
-            output_path: None,
         },
         &clock,
     )
     .unwrap();
-    for answer in ["", "[Skipped by user]"] {
-        assert!(
-            record_proactor_response(
-                &RecordProactorResponseOptions {
-                    prompt_path: Path::new(&prompt.prompt_path),
-                    answer,
-                    output_path: None,
-                },
-                &clock,
-            )
-            .is_err()
-        );
-    }
-    fs::write(&presentation, "Changed").unwrap();
-    assert!(
-        record_proactor_response(
-            &RecordProactorResponseOptions {
-                prompt_path: Path::new(&prompt.prompt_path),
-                answer: "Yes",
-                output_path: None,
-            },
-            &clock,
-        )
-        .is_err()
-    );
+    assert!(consume_pending_question(
+        &ConsumePendingQuestionOptions {
+            pending_question_path: Path::new(&first.pending_question_path),
+            request_id: &first.request_id,
+            cycle_id: &first.cycle_id,
+            presentation_sha256: "stale-presentation",
+            answer: "Yes",
+        },
+        &clock,
+    ).is_err());
+    assert!(!Path::new(&first.pending_question_path).exists());
+
+    let second = prepare_pending_question(
+        &PreparePendingQuestionOptions {
+            handoff_path: &handoff,
+            presentation_path: &presentation,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert_ne!(first.request_id, second.request_id);
+    retire_pending_question(
+        &RetirePendingQuestionOptions {
+            pending_question_path: Path::new(&second.pending_question_path),
+            request_id: &second.request_id,
+            cycle_id: &second.cycle_id,
+            presentation_sha256: &second.presentation_sha256,
+        },
+        &clock,
+    )
+    .unwrap();
+    assert!(!Path::new(&second.pending_question_path).exists());
 }
 
 #[test]
-fn record_response_preserves_verbatim_answer() {
+fn concurrent_consumption_has_exactly_one_winner() {
     let root = tempdir().unwrap();
     let (handoff, review_state) = prepare_handoff(root.path());
-    let presentation = review_state
-        .join("proactor-decisions")
-        .join("decision-freeform.presentation.md");
-    fs::write(&presentation, "Describe the chosen action.").unwrap();
+    let presentation = review_state.join("question.md");
+    fs::write(&presentation, "Question").unwrap();
     let clock = SystemClock::default();
-    let prompt = prepare_proactor_prompt(
-        &PrepareProactorPromptOptions {
+    let pending = prepare_pending_question(
+        &PreparePendingQuestionOptions {
             handoff_path: &handoff,
-            decision_id: "decision-freeform",
-            stage: "publication",
             presentation_path: &presentation,
-            output_path: None,
         },
         &clock,
     )
     .unwrap();
-    let response = record_proactor_response(
-        &RecordProactorResponseOptions {
-            prompt_path: Path::new(&prompt.prompt_path),
-            answer: "  Wait for the user to reopen the review.  ",
-            output_path: None,
+    let barrier = Arc::new(Barrier::new(2));
+    let spawn = || {
+        let barrier = Arc::clone(&barrier);
+        let path = pending.pending_question_path.clone();
+        let request_id = pending.request_id.clone();
+        let cycle_id = pending.cycle_id.clone();
+        let presentation_sha256 = pending.presentation_sha256.clone();
+        thread::spawn(move || {
+            barrier.wait();
+            consume_pending_question(
+                &ConsumePendingQuestionOptions {
+                    pending_question_path: Path::new(&path),
+                    request_id: &request_id,
+                    cycle_id: &cycle_id,
+                    presentation_sha256: &presentation_sha256,
+                    answer: "Yes",
+                },
+                &SystemClock::default(),
+            )
+        })
+    };
+    let first = spawn();
+    let second = spawn();
+    let results = [first.join().unwrap(), second.join().unwrap()];
+    let successes = results
+        .into_iter()
+        .flatten()
+        .count();
+    assert_eq!(successes, 1);
+}
+
+#[test]
+fn stale_replay_does_not_retire_a_newer_question() {
+    let root = tempdir().unwrap();
+    let (handoff, review_state) = prepare_handoff(root.path());
+    let presentation = review_state.join("question.md");
+    fs::write(&presentation, "Question").unwrap();
+    let clock = SystemClock::default();
+    let first = prepare_pending_question(
+        &PreparePendingQuestionOptions {
+            handoff_path: &handoff,
+            presentation_path: &presentation,
+        },
+        &clock,
+    )
+    .unwrap();
+    retire_pending_question(
+        &RetirePendingQuestionOptions {
+            pending_question_path: Path::new(&first.pending_question_path),
+            request_id: &first.request_id,
+            cycle_id: &first.cycle_id,
+            presentation_sha256: &first.presentation_sha256,
+        },
+        &clock,
+    )
+    .unwrap();
+    let second = prepare_pending_question(
+        &PreparePendingQuestionOptions {
+            handoff_path: &handoff,
+            presentation_path: &presentation,
         },
         &clock,
     )
     .unwrap();
 
-    assert_eq!(response.decision_id, "decision-freeform");
-    let persisted: Value =
-        serde_json::from_slice(&fs::read(response.response_path).unwrap()).unwrap();
-    assert_eq!(
-        persisted["answer"],
-        "  Wait for the user to reopen the review.  "
-    );
+    assert!(consume_pending_question(
+        &ConsumePendingQuestionOptions {
+            pending_question_path: Path::new(&second.pending_question_path),
+            request_id: &first.request_id,
+            cycle_id: &first.cycle_id,
+            presentation_sha256: &first.presentation_sha256,
+            answer: "No",
+        },
+        &clock,
+    )
+    .is_err());
+    assert!(Path::new(&second.pending_question_path).exists());
+}
+
+#[test]
+fn retirement_rejects_an_arbitrary_regular_file_without_deleting_it() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("pending-question.json");
+    fs::write(&path, b"not a pending question").unwrap();
+
+    assert!(retire_pending_question(
+        &RetirePendingQuestionOptions {
+            pending_question_path: &path,
+            request_id: "request",
+            cycle_id: "cycle",
+            presentation_sha256: "digest",
+        },
+        &SystemClock::default(),
+    )
+    .is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"not a pending question");
 }

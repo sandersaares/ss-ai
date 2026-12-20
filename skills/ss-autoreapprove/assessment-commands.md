@@ -25,21 +25,20 @@ files with `view`. This removes nested shell quoting.
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
 & '{{SS_AI}}' autoreapprove assessment @scope --after "{{AFTER}}" --compact --limit 100
-& '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}"
-& '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}" --change-id "{{CHANGE}}"
+& '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}" --continuation-reference "{{NEXT_REFERENCE}}" --offset "{{OFFSET}}"
+& '{{SS_AI}}' autoreapprove read-next @scope --read-token "{{READ_TOKEN}}" --change-id "{{CHANGE}}" --continuation-reference "{{NEXT_REFERENCE}}" --offset "{{OFFSET}}"
 & '{{SS_AI}}' autoreapprove unit-read-plan @scope --reference discussion --after "{{AFTER}}" --limit 100
 & '{{SS_AI}}' autoreapprove read-units @scope --reference discussion --after "{{AFTER}}" --count "{{COUNT}}" --read-token "{{READ_TOKEN}}"
 & '{{SS_AI}}' autoreapprove read-self-authored-requests @scope --offset "{{OFFSET}}" --limit "{{LIMIT}}"
 & '{{SS_AI}}' autoreapprove source-context-batch @scope --batch-path '{{CONTEXT_PATH}}'
 ```
 
-Follow inventory `nextOffset`. `read-next` derives bounded batches and offsets,
-returning exact text, short change references, content digests, receipts, and
-continuation metadata.
+Follow `nextReference` and `nextOffset` from every response. Omit both cursor
+arguments for the first request. `read-next` derives one bounded evidence batch,
+returning exact text, short change references, content digests, and a cursor for
+the next page. Reuse the same cursor after a transient host interruption.
 Repeat `--change-id` to select specific changes and their requested context.
-Native code selects offsets even for targeted delivery. With a selection,
-`items: []` means that selection is delivered; without one, it means no required
-text remains undelivered. Neither means semantic work is complete.
+Do not assume semantic completion from an empty or completed page.
 Do not combine separately bounded tool outputs.
 
 A context batch is an array such as

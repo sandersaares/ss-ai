@@ -137,8 +137,8 @@ When delegating bounded evidence or classification work, use
 active audit state with [Prepare an audit assignment](commands.md#prepare-an-audit-assignment).
 The native command validates the active state, immutable `Batch`, contract
 profile, installed skill root, authority, and all destination paths before it
-atomically publishes the assignment. Its receipt supplies the assignment path
-and SHA-256 digest, so do not author or hash assignment JSON separately.
+atomically publishes the assignment. The command emits the assignment object
+directly; do not author or hash assignment JSON separately.
 
 Select the assignment authority from the worker's bounded role:
 
@@ -149,11 +149,11 @@ Select the assignment authority from the worker's bounded role:
   the assigned immutable batch and write the contract-shaped submission. Supply
   `--submission-output-path`.
 
-Pass only the assignment path, its `assignmentSha256`, expected `auditId`,
-expected `batchFingerprint`, expected `workerAuthority`, and the authoritative
-paths needed to consume it in the minimal runtime bootstrap prompt. The worker
-parses the assignment directly as the current version, checks the trusted
-bootstrap identity, and then reads the named artifacts. A failed validation is
+Pass only the assignment path plus independently trusted `auditId`,
+`batchFingerprint`, and `authority`, with the authoritative paths needed to
+consume it in the minimal runtime bootstrap prompt. The worker parses the
+assignment directly as the current version, checks those values, and then reads
+the named artifacts. A failed validation is
 an input-contract blocker; do not reinterpret the envelope or fall back to
 inline values.
 
@@ -218,7 +218,6 @@ After `submit`, report progress as `Classified C of T assertions; R remain. The 
 | `next-batch` | Finish candidate review and discovery reconciliation. If a reviewed exclusion requires `reinitialize`, run it and follow the receipt's `nextAction`; otherwise export the assertion batch. |
 | `continue` | Read the returned or top-level `displayPath`, retain its `batchPath`, and classify it in the same invocation. After recovery-only `record-batch`, call `next-batch` instead. |
 | `report` | Run Stage 4. First finish Stage 2 when a zero-assertion pre-batch transition caused this directive. |
-| `reviewCounterexamples` | Review every `counterexampleReviewSample` assertion, write the semantic review, and rerun `report --semantic-review-path`. |
 | `reinitialize` | When `report` returns this directive for `pathPredictedJudgment` or `templatedJudgment`, or semantic judgments need revision, run a fresh `initialize` in a new empty state directory and freshly select semantic evidence instead. When a reviewed exclusion-only inventory correction applies, run `reinitialize` into a new empty state directory and follow the returned `nextAction` rather than assuming a batch remains. |
 | `complete` | Emit the completed summary only when final `report` set `finalResponseAllowed: true`. |
 
@@ -230,7 +229,7 @@ Only a continuation-gate blocker authorizes an incomplete response. Preserve the
 
 # Stage 4: validate and emit reports
 
-Run [Emit final reports](commands.md#emit-final-reports). `nextAction: "reviewCounterexamples"` is not complete.
+Run [Emit final reports](commands.md#emit-final-reports).
 
 Resolve every high-priority `consistencyDiagnostics`, including `missingClarificationRequests`. Treat medium and low diagnostics as calibration prompts. A repeated short rationale still needs a discriminating premise. Never edit a completed journal or report: revise judgments with a fresh `initialize` in a new empty state directory and freshly selected evidence.
 
@@ -238,7 +237,7 @@ Investigate broad citation reuse, one rationale used for unlike predicates, and
 analogous predicates with different labels. Revise only after selecting fresh
 evidence against the immutable snapshot.
 
-For `counterexampleReviewSample`, write [semantic-review.schema.json](schemas/semantic-review.schema.json) with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file). Cover every sampled assertion with counterexample prose and rerun `report --semantic-review-path`. Native code stamps audit, snapshot, journal, and retained-disposition fields. Fresh `initialize` in a new empty state directory is required when an alternative invalidates a judgment or for `pathPredictedJudgment` and `templatedJudgment`; semantic review cannot waive that reselection.
+Treat `counterexampleReviewSample` as a non-blocking diagnostic for inspection and calibration. Fresh `initialize` in a new empty state directory is required when an alternative invalidates a judgment or for `pathPredictedJudgment` and `templatedJudgment`.
 
 Review `manualClarificationReview` independently of label agreement. Never relabel solely to close the queue.
 

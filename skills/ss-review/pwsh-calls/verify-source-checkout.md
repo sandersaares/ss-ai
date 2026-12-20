@@ -1,8 +1,8 @@
 # Stage 1: verify the coordinator-owned source
 
-Run this only for a source-dependent dispatch that does not use
-`prepare-next-*`, `prepare-writeup-assignments`,
-`prepare-adjudicator-assignments`, or `worker-assignment`. Those commands must
+Run this only for a source-dependent dispatch that does not use a
+phase prepare command, `prepare-writeup-assignments`,
+`prepare-adjudicator-assignments`, or `worker-assignment`. Those commands
 receive `--expected-commit` and `--expected-generation` directly and perform
 verification atomically before claiming work. Run this standalone form at most
 once per turn:

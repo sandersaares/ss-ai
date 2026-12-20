@@ -158,34 +158,16 @@ user-scoped focus-area session for the invocation:
    worker assignment binds the persisted source snapshot and materializes the
    required focus-area guide.
 4. Restore from `~/.copilot/cache/ss-review/focus-areas/v1` and retain the
-   returned `preparationIdentity`. On `Hit`, validate the restored artifacts
-   and skip Stage 2 dispatch only when validation succeeds. On any durable
-   `Miss`, or a confirmed `ValidationFailed` transition, continue to Stage 2.
-5. Create an assignment with `ss-ai workflow worker-assignment
-   --phase focusAreasStage2`, passing the original `FOCUS_AREAS_SESSION`, the
-   fresh worker output directory, authoritative absolute `SKILL_ROOT`, and
-   resolved absolute `ss-ai` executable path through the assignment contract.
-   On initial dispatch, require the assignment's `sourceSnapshotPath` to equal
-   the retained Stage 1 `snapshotPath` and its Stage 1 binding to retain
-   `preparationIdentity`. On replacement dispatch, require
-   `sourceSnapshotPath` to equal the validated continuation's generation-local
-   `sourceSnapshotPath`.
-   Dispatch `ss-review-prep-nested` with the returned `dispatchPrompt` forwarded
-   verbatim, together with the fixed role and bounded execution settings.
-   Retain the immutable `assignmentPath`; never replace the generated prompt
-   with only that path. Its recipes use absolute paths under `SKILL_ROOT`.
-   - On first launch, omit `--continuation-path`. The assignment validates
-     `{{FOCUS_AREAS_SESSION}}/instruction-source-snapshot.json` against the
-     active locked snapshot identity and directs the owner to begin Stage 2
-     with `begin-focus-area-generation --preparation-identity`.
-   - On replacement-owner recovery, pass `--continuation-path` for the retained
-     `FocusAreasContinuation` v2 file. The replacement resumes directly at the
-     persisted `continuationStage` in `preparationState`; it never starts a new
-     generation.
-   - Both launch forms never rerun `snapshot-instructions` or
-     `restore-focus-area-cache`; Stage 1 remains owned by this orchestrator.
-6. Treat failed or degraded reference expansion as incomplete preparation.
-   Do not call `prepare`, approve, or publish a needs-review notice.
+   returned `preparationIdentity`. Accept only a complete cache hit. A degraded
+   entry is a miss and cannot authorize autoreapproval.
+5. On a miss, run `begin-focus-area-generation` and
+   `index-focus-area-sources`. Dispatch one `ss-review-prep` worker with a direct
+   `focusAreas` assignment. Forward its verbatim prompt and retain the private
+   `focus-area-groups.json` path. The worker never dispatches a child, renders
+   source text, or validates its own grouping.
+6. Run `publish-focus-areas` as the sole grouping validation and rendering
+   command. Require `expansionComplete: true`, `degraded: false`, and a
+   user-instructions-only source snapshot before calling `prepare`.
 
 Cached and uncached focus-area preparation remains outside every PR's time
 budget. `prepare` starts a PR's budget only after it has loaded and validated
@@ -309,8 +291,8 @@ The primary worker receives native-sized evidence batches, records concise
 grouped conclusions using snapshot-bound short references, and submits one core
 `synthesize` without a public-API classification. A significant core outcome
 completes immediately. The assessment includes `selfRequestCount` and
-`selfRequestsDigest`; when the count is nonzero, native complete delivery of
-either core discussion or the self-request extraction gates every refusal.
+`selfRequestsDigest`; native evidence preparation includes the complete
+discussion or request extraction before a refusal can complete.
 Workers record auditable exemptions only for exact eligible request IDs and
 canonical changes.
 
@@ -319,33 +301,28 @@ When `synthesize` returns `status: "awaitingFocusAreaChecks"`, atomically call
 deterministic queue into batches of at most four focus areas, with a `48 KiB`
 combined-document cap, and returns every ready assignment, digest, and absolute
 artifact path in one response. Each assignment binds the same request count and
-digest. A focus-area worker must bind every
-`read-self-authored-requests` receipt to the assignment's snapshot, batch,
-attempt, and assignment digest before submitting `significant`, `uncertain`, or
-any exemption-bearing verdict. Clean `insignificant` batches skip this
-requirement when they rely on no exemption. Dispatch one fresh
+digest and owns a private verdict file. Workers read the complete request
+extraction before submitting `significant`, `uncertain`, or exemption-bearing
+verdicts. Dispatch one fresh
 `ss-autoreapprove-focus-area-worker` for each returned assignment using the
 custom agent profile `ss-autoreapprove-worker` with `model: "gpt-6.2-sol"`,
 `reasoning_effort: "medium"`, and `context_tier: "default"`.
 
 Give each worker only the installed skill root, resolved absolute `ss-ai`
-executable, run path, PR ID, and immutable assignment path returned by
-`advance-focus-areas`; reference [the batch assignment guide](focus-area-assessment.md)
-by absolute path. Do not copy focus-area IDs, digests, instruction text, PR
-diffs, or unbounded change lists into the prompt.
+executable, run path, PR ID, immutable assignment path, and its exact
+`draftVerdictPath` returned by `advance-focus-areas`; the same draft path is
+also bound inside the assignment payload. Reference [the batch assignment
+guide](focus-area-assessment.md) by absolute path. Do not copy focus-area IDs,
+digests, instruction text, PR diffs, or unbounded change lists into the prompt.
 
 Call `advance-focus-areas` again when workers complete or after a dispatch
-interruption. Unacknowledged `Dispatching` attempts are re-emitted idempotently.
-After an uncertain worker exit, call `reconcile-focus-area-batch` with the
-returned snapshot digest, batch ID, attempt ID, and assignment digest; `failed`
-or `abandoned` frees the slot for a fresh monotonic attempt. Never overwrite an
-assignment artifact.
+interruption. Immutable assignments are re-emitted idempotently, and workers
+publish only to their per-attempt private verdict path. Never overwrite an
+assignment or another attempt's verdict.
 
 Native code accepts completed batches only in queue order. As soon as an
 accepted prefix reaches a `significant` focus-area verdict, it completes the PR
-assessment immediately and marks later pending or in-flight work
-`ShortCircuited`. Stop dispatching and accept `alreadyComplete` /
-`shortCircuited` responses from later workers. A completed `uncertain` verdict
+assessment immediately and stops consuming later private outputs. A completed `uncertain` verdict
 does not stop the sequence because a later significant verdict still takes
 precedence.
 
@@ -360,8 +337,12 @@ Wait for the worker and verify its completion and digest using native `results`.
 Do not finish the run or report a final result while an assigned worker is
 still active. Consume its completion and perform stage 4 before ending the run.
 A delivered tool result is not command success. A stopped or interrupted
-worker leaves unfinished work, not permission. If the worker exits prematurely,
-confirm it has ended before a replacement starts; use the same assignment,
+worker leaves unfinished work, not permission. If a batch worker exits
+prematurely or `record-focus-area-batch` rejects a malformed or invalid draft,
+confirm the old worker has ended and call `advance-focus-areas`; native code
+preserves any rejected draft and allocates a fresh immutable attempt revision
+(or re-emits the existing assignment if no draft was written). For a primary
+worker replacement, use the same assignment,
 model, snapshot, and run path. Do not pass semantic conclusions or conduct the
 assessment in the orchestrator. Do not create a new run, refresh, or notify to
 recover unfinished work. A completed significant or uncertain assessment follows

@@ -91,7 +91,7 @@ fn spill_envelope_preserves_claim_batch_identity() {
     let directory = tempdir().unwrap();
 
     let envelope: serde_json::Value = serde_json::from_str(
-        &emit_bounded_json(&value, directory.path(), "prepare-next-reviewers", 1).unwrap(),
+        &emit_bounded_json(&value, directory.path(), "prepare-review-workers", 1).unwrap(),
     )
     .unwrap();
 
@@ -101,7 +101,7 @@ fn spill_envelope_preserves_claim_batch_identity() {
         envelope["path"]
             .as_str()
             .unwrap()
-            .contains("prepare-next-reviewers-batch-0042-")
+            .contains("prepare-review-workers-batch-0042-")
     );
 }
 

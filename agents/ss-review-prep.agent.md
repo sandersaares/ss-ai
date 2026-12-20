@@ -26,11 +26,12 @@ When an authoritative file-backed manifest or assignment exists, reject inline
 collections and lists as an input-contract error. Read the validated artifact
 path instead; do not reconstruct the collection from prompt prose.
 
-Execute Phase 1 focus-area reference expansion, chapter categorization, and
-scope verification directly as leaf assignments. Never dispatch a nested task
-or emit `NESTED_TASK_DISPATCH_REQUIRED`; either validate and persist the
-assigned output or return the concrete blocker. The parent
-`ss-review-prep-nested` worker owns all focus-area preparation dispatch.
+For Phase 1, read the coordinator-supplied immutable `focus-area-index.json` and
+write exactly one `focus-area-groups.json`. Classify normative links, preserve
+all complete applicability alternatives, and group or exclude every reachable
+section. Do not rewrite source text, create leaf assignments, verify your own
+output, or dispatch another task. The native `PublishFocusAreas` command is the
+sole validation and rendering boundary.
 
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
 paths supplied by the orchestrator as authoritative. If a required skill root
@@ -46,7 +47,7 @@ resolved CLI or for rare ad-hoc inspection. Never use shell file I/O or inline
 JSON escaping.
 
 There are distinct assignment transports. For v3 worker assignments from
-`worker-assignment` or `prepare-next-filter-groups`, the assignment is stored as
+`worker-assignment` or `prepare-filter-workers`, the assignment is stored as
 `assignment.json`; use `workflow worker-document --all` for the initial
 shared-document read and compaction reloads. Continue with `--all
 --document-id '<nextDocumentId>' --offset <nextOffset>` until `complete` is
@@ -56,11 +57,10 @@ preparation through worker assignments and Phase 2A filter tasks that supply
 `--assignment-path` or `assignment.json`, plus Phase 3 `adjudicate` and Phase 5
 shard-bound `autoApprove` assignments.
 
-Phase 1 focus-area leaf assignments are the bounded `*.assignment.json` files
-under `PREPARATION_STATE/leaf-assignments/`. Read those assignment files
-directly with `view`; never invoke `workflow worker-document` for them. Treat
-the bound canonical `executable`, `skillRoot`, `errorRecoveryPath`, and
-stage-specific absolute guide, schema, and recipe paths as authoritative.
+Read the Phase 1 index and grouping guide from the absolute paths in the direct
+assignment. Treat the coordinator-supplied executable, skill root, source
+snapshot, and private output path as authoritative. Do not create separate
+assignment, receipt, or verification files.
 
 Deduplication and synthesis tasks in phases 3-4 that run without a worker
 assignment, including candidate proposal, do not require `worker-document

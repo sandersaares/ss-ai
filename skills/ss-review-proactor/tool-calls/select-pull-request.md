@@ -2,8 +2,9 @@
 ss-ai workflow prepare-repository-schedule --output-path "{{REPOSITORY_SCHEDULE_PATH}}" {{REPOSITORY_ARGUMENTS}}
 ss-ai review select --repository-url "{{REPOSITORY_URL}}" --session-id "{{SESSION_ID}}" --state-path "{{STATE_PATH}}" --claim-message-path "{{CLAIM_MESSAGE_PATH}}" --selection-mode "{{SELECTION_MODE}}"
 ss-ai workflow prepare-proactor-handoff --journal-path "{{STATE_PATH}}" --checkout-path "{{CHECKOUT_PATH}}" --review-state-path "{{REVIEW_STATE_PATH}}" --cycle-id "{{CYCLE_ID}}" --claim-message-path "{{CLAIM_MESSAGE_PATH}}" --selection-mode fifo --loop-mode "{{LOOP_MODE}}" --output-path "{{HANDOFF_PATH}}" {{OPTIONAL_LOOP_INSTRUCTION_ARGUMENT}}
-ss-ai workflow prepare-proactor-prompt --handoff-path "{{HANDOFF_PATH}}" --decision-id "{{DECISION_ID}}" --stage "{{STAGE}}" --presentation-path "{{PRESENTATION_PATH}}" --output-path "{{PENDING_PROMPT_PATH}}"
-ss-ai workflow record-proactor-response --prompt-path "{{PENDING_PROMPT_PATH}}" --answer-file "{{ANSWER_PATH}}" --output-path "{{PROMPT_RESPONSE_PATH}}"
+ss-ai workflow prepare-pending-question --handoff-path "{{HANDOFF_PATH}}" --presentation-path "{{PRESENTATION_PATH}}"
+ss-ai workflow consume-pending-question --pending-question-path "{{PENDING_QUESTION_PATH}}" --request-id "{{REQUEST_ID}}" --cycle-id "{{CYCLE_ID}}" --presentation-sha256 "{{PRESENTATION_SHA256}}" --answer-file "{{ANSWER_PATH}}"
+ss-ai workflow retire-pending-question --pending-question-path "{{PENDING_QUESTION_PATH}}" --request-id "{{REQUEST_ID}}" --cycle-id "{{CYCLE_ID}}" --presentation-sha256 "{{PRESENTATION_SHA256}}"
 ss-ai review confirm --state-path "{{STATE_PATH}}"
 ss-ai review check --state-path "{{STATE_PATH}}"
 ss-ai review complete --state-path "{{STATE_PATH}}" --reviewed-source-commit "{{REVIEWED_SOURCE_COMMIT}}"
@@ -36,8 +37,9 @@ Placeholders to replace:
 | `CLAIM_MESSAGE_PATH` | Absolute path of a text file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), containing the stage 2 announcement adapted to the current user's communication policy, without protocol markers. Required only for `review select`. |
 | `SELECTION_MODE` | Resolved mode for the complete invocation: `available` by default, or `assigned` to require an assignment without an active submitted review. Accepted only by `review select`. |
 | `HANDOFF_PATH` | Absolute output path of `{{REVIEW_STATE}}/proactor-handoff.json`, which references the active selection journal and claim-message file. |
-| `PENDING_PROMPT_PATH` | Absolute path of `{{REVIEW_STATE}}/proactor-decisions/<decisionId>.prompt.json`. |
-| `PROMPT_RESPONSE_PATH` | Absolute path of `{{REVIEW_STATE}}/proactor-decisions/<decisionId>.response.json`. |
+| `PENDING_QUESTION_PATH` | Absolute path `{{REVIEW_STATE}}/pending-question.json`. |
+| `REQUEST_ID` | Fresh request identity returned by `prepare-pending-question`. |
+| `PRESENTATION_SHA256` | SHA-256 digest returned for the displayed presentation. |
 | `REVIEWED_SOURCE_COMMIT` | Exact final source revision the review evaluated, retained from its maintained artifacts. Required only for `review complete`. |
 | `TENANT` | Optional Azure tenant for the active repository, resolved from an explicit value or the authenticated Azure CLI account in stage 1. Accepted only by `review select`. |
 
@@ -75,18 +77,14 @@ Before any delegated review, materialize `HANDOFF_PATH`. Stop on a nonzero exit.
 Pass the returned path, not these variable-sized or
 identity-bearing values inline, to the delegate.
 
-For a delegated human decision, materialize `PENDING_PROMPT_PATH` before
-presenting it. Run `review check` and require the matching active target before
-presentation or replay. After the real user answers, use the native response
-command to create `PROMPT_RESPONSE_PATH`; it verifies the same cycle, unique
-decision, prompt bytes, and presentation digest. The response stores the
-user's nonblank UTF-8 answer verbatim. Relay only
-that returned path to the delegate. Parse native prompt and response envelopes
-directly. Do not resume a prompt, response, or review from stale retained
-files. The decision-state transaction retains one active decision and the
-consumed prompt/response digests in
-`{{REVIEW_STATE}}/proactor-decisions/state.json`; exact replay is idempotent,
-while stale or reused decision identities are rejected.
+For a delegated human decision, materialize `PENDING_QUESTION_PATH` before
+presenting it. The native record contains only `requestId`, `cycleId`, and
+`presentationSha256`. Run `review check` and require the matching active target
+before presentation or replay. After the real user answers, consume the pending
+question with those exact values; native code deletes it atomically and returns
+the nonblank UTF-8 answer verbatim. A mismatch deletes the stale record. On an
+interruption or dismissal, retire it explicitly before preparing a fresh
+request. Relay only the returned answer to the delegate.
 
 When abandoning a confirmed reservation whose pull request closed before
 publication, run `ss-ai review abandon --state-path "{{STATE_PATH}}"`. The

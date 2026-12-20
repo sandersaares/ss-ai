@@ -118,13 +118,9 @@ fn prepare_assignment_writes_both_authority_envelopes_and_receipts() {
         String::from_utf8_lossy(&semantic.stderr)
     );
     let semantic_receipt: Value = from_slice(&semantic.stdout).unwrap();
-    assert_eq!(semantic_receipt["schemaVersion"], 1);
+    assert_eq!(semantic_receipt["schemaVersion"], 2);
     assert_eq!(semantic_receipt["authority"], "semanticClassification");
-    assert!(
-        semantic_receipt["assignmentSha256"]
-            .as_str()
-            .is_some_and(|value| value.len() == 64)
-    );
+    assert!(semantic_receipt.get("assignmentSha256").is_none());
     let semantic_assignment: Value = from_slice(&fs::read(&semantic_output).unwrap()).unwrap();
     assert_eq!(
         semantic_assignment["submissionOutputPath"],
@@ -401,7 +397,7 @@ fn executable_accepts_multi_query_search_and_compact_submit() {
     assert_eq!(report["finalResponseAllowed"], true);
     let summary: Value =
         from_slice(&fs::read(report["summaryJsonPath"].as_str().unwrap()).unwrap()).unwrap();
-    assert_eq!(summary["schemaVersion"], 10);
+    assert_eq!(summary["schemaVersion"], 11);
     assert_eq!(summary["testCount"], report["testCount"]);
     assert_eq!(summary["classificationCounts"]["Documented"], 1);
     let summary_text = fs::read_to_string(report["summaryPath"].as_str().unwrap()).unwrap();

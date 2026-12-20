@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Value, json};
-use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, NativeProcess};
 
 use crate::completion::{VerifyCompleteOptions, verify_terminal_mode};
@@ -14,7 +13,6 @@ use crate::report_tools;
 use crate::review_filter::{self, CreateOptions, PreparationBinding};
 use crate::review_work;
 use crate::source_checkout::{PrepareSourceOptions, SourceCheckoutKind, prepare_source};
-use crate::worker_input;
 
 /// Verifies only terminal completion authority for integration fixtures.
 ///
@@ -187,139 +185,44 @@ pub fn create_review_work_with_preparation(
             .ok_or_else(|| invalid("Filter creation did not return a manifest"))?,
     );
     let manifest: Value = review_filter::read_manifest(&manifest_path, clock)?;
-    let source_root = manifest
-        .get("repositoryRoot")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("Filter manifest lacks a repository root"))?
-        .to_owned();
-    let source_generation = manifest
-        .get("sourceGeneration")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| invalid("Filter manifest lacks a source generation"))?;
-    let queue = PathBuf::from(
-        created
-            .get("queuePath")
+    for group in manifest
+        .get("groups")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("Filter manifest lacks groups"))?
+    {
+        let group_id = group
+            .get("groupId")
             .and_then(Value::as_str)
-            .ok_or_else(|| invalid("Filter creation did not return a queue"))?,
-    );
-    loop {
-        let claimed = review_work::next(&queue, clock)?;
-        if claimed.get("exhausted").and_then(Value::as_bool) == Some(true) {
-            break;
-        }
-        let group_id = claimed
-            .get("item")
-            .and_then(|item| item.get("groupId"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("Claimed filter group lacks an ID"))?;
-        let decisions: Vec<_> = manifest
+            .ok_or_else(|| invalid("Filter group lacks ID"))?;
+        let decisions = manifest
             .get("focusAreas")
             .and_then(Value::as_array)
             .ok_or_else(|| invalid("Filter manifest lacks focus areas"))?
             .iter()
             .map(|focus| {
                 json!({
-                    "focusAreaId": focus["focusAreaId"],
-                    "relevant": true,
-                    "reason": "Integration fixture selects every valid focus area."
+                    "focusAreaId":focus["focusAreaId"],
+                    "relevant":true,
+                    "reason":"Integration fixture selects every valid focus area."
                 })
             })
-            .collect();
-        let draft = json!({
-            "schemaVersion": 2,
-            "groupId": group_id,
-            "inspectedFileContents": false,
-            "decisions": decisions
-        });
-        let attempt = prefix.join(format!("attempt-{group_id}"));
-        fs::create_dir_all(&attempt).map_err(|error| {
-            ss_ai_runtime::caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot create review test assignment",
-                error,
-            )
-        })?;
-        let draft_path = attempt.join("decision.json");
-        fs::write(&draft_path, serde_json::to_vec(&draft)?).map_err(|error| {
-            ss_ai_runtime::caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot write review test decision",
-                error,
-            )
-        })?;
-        let prompt_path = attempt.join("prompt.md");
-        let workflow_data_path = attempt.join("workflow-data.md");
-        fs::write(&prompt_path, "# Filter prompt\n").map_err(|error| {
-            ss_ai_runtime::caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot write review test prompt",
-                error,
-            )
-        })?;
-        fs::write(&workflow_data_path, "# Filter workflow data\n").map_err(|error| {
-            ss_ai_runtime::caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot write review test workflow data",
-                error,
-            )
-        })?;
-        let document = |id: &str, path: &Path| -> Result<Value, AppError> {
-            let bytes = fs::read(path).map_err(|error| {
-                ss_ai_runtime::caused_by(
-                    ss_ai_runtime::ErrorKind::Io,
-                    format!("Cannot read review test document {}", path.display()),
-                    error,
-                )
-            })?;
-            let text = std::str::from_utf8(&bytes).map_err(|error| {
-                ss_ai_runtime::caused_by(
-                    ss_ai_runtime::ErrorKind::InvalidInput,
-                    "Review test document is not UTF-8",
-                    error,
-                )
-            })?;
-            Ok(json!({
-                "id": id,
-                "path": path,
-                "sha256": bytes_hash(&bytes),
-                "sizeBytes": bytes.len(),
-                "lineCount": text.chars().filter(|character| *character == '\n').count()
-                    .saturating_add(1)
-            }))
-        };
-        let assignment_path = attempt.join("assignment.json");
-        let assignment = json!({
-            "schemaVersion": worker_input::ASSIGNMENT_SCHEMA_VERSION,
-            "phase": "filter",
-            "resume": false,
-            "sourceRoot": source_root,
-            "sourceGeneration": source_generation,
-            "pinnedCommit": null,
-            "diagnosticsPath": attempt.join("input-diagnostics.json"),
-            "contextPath": null,
-            "groupId": group_id,
-            "manifestPath": manifest_path,
-            "documents": [
-                document("prompt", &prompt_path)?,
-                document("scope", Path::new(manifest.get("scopePath").and_then(Value::as_str).ok_or_else(|| invalid("Filter manifest lacks scope"))?))?,
-                document("workflowData", &workflow_data_path)?,
-                document("focusAreaCatalog", Path::new(manifest.get("catalogPath").and_then(Value::as_str).ok_or_else(|| invalid("Filter manifest lacks catalog"))?))?,
-                document("overview", Path::new(manifest.get("overviewPath").and_then(Value::as_str).ok_or_else(|| invalid("Filter manifest lacks overview"))?))?
-            ]
-        });
-        fs::write(&assignment_path, serde_json::to_vec(&assignment)?).map_err(|error| {
-            ss_ai_runtime::caused_by(
-                ss_ai_runtime::ErrorKind::Io,
-                "Cannot write review test assignment",
-                error,
-            )
-        })?;
-        review_filter::record_decision(
-            &manifest_path,
-            &draft_path,
-            Some(&assignment_path),
-            false,
-            None,
+            .collect::<Vec<_>>();
+        let output_directory = Path::new(
+            group
+                .get("outputDirectory")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("Filter group lacks output directory"))?,
+        );
+        crate::private_outputs::publish_attempt(
+            output_directory,
+            "",
+            1,
+            &json!({
+                "schemaVersion":3,
+                "groupId":group_id,
+                "inspectedFileContents":false,
+                "decisions":decisions
+            }),
             clock,
         )?;
     }

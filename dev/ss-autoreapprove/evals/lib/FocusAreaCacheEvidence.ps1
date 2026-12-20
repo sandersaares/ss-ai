@@ -118,8 +118,9 @@ function Get-AutoreapproveHitDigest {
 
     $entries = @{}
     foreach ($output in @(
-        'instruction-set-raw',
-        'instruction-set-categories.md',
+        'instruction-set-source',
+        'catalog.json',
+        'focus-area-groups.json',
         'focus-areas'
     )) {
         $pending = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
@@ -165,6 +166,67 @@ function Get-AutoreapproveHitDigest {
 
 # Resolves the generated category IDs from source attribution instead of
 # assuming that one source heading maps to one generated file.
+# Projects the immutable index and catalog into the evaluator's attribution view.
+function Get-AutoreapprovePublicationMap {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Publication
+    )
+
+    $catalog = Read-AutoreapproveJson -Path (Join-Path $Publication 'catalog.json')
+    $index = Read-AutoreapproveJson -Path (
+        Join-Path $Publication 'instruction-set-source\focus-area-index.json'
+    )
+    $documents = @{}
+    foreach ($document in @($index.documents)) {
+        $documents[[string]$document.id] = $document
+    }
+    $sections = @{}
+    foreach ($section in @($index.sections)) {
+        $sections[[string]$section.id] = $section
+    }
+    $chapters = @()
+    foreach ($area in @($catalog.focusAreas)) {
+        foreach ($sectionId in @($area.sectionIds)) {
+            $section = $sections[[string]$sectionId]
+            $document = $documents[[string]$section.documentId]
+            $source = @{
+                path = [string]$document.originPath
+                root = [string]$document.originRoot
+                startLine = [int]$section.lines.start
+                endLine = [int]$section.lines.end
+            }
+            $contexts = @($area.applicability | Where-Object {
+                [string]$_.sectionId -ceq [string]$sectionId
+            })
+            $chapters += @{
+                id = [string]$sectionId
+                categoryId = [string]$area.id
+                sources = @($source)
+                applicability = @(
+                    foreach ($context in $contexts) {
+                        @{
+                            effectiveScope = 'Catalog applicability'
+                            pathScope = $context.necessaryPathScope
+                            declarations = @($source)
+                            origins = @()
+                            uncertainties = @($context.uncertainties)
+                        }
+                    }
+                )
+            }
+        }
+    }
+    @{
+        categories = @($catalog.focusAreas | ForEach-Object {
+            @{ id = [string]$_.id; title = [string]$_.title }
+        })
+        chapters = $chapters
+    }
+}
+
+
 function Get-AutoreapproveCategorySources {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -178,6 +240,7 @@ function Get-AutoreapproveCategorySources {
         if (-not $result.ChaptersByCategory.ContainsKey($categoryId)) {
             $result.ChaptersByCategory[$categoryId] = @()
         }
+
         $result.ChaptersByCategory[$categoryId] += $chapter
         foreach ($source in @($chapter.sources)) {
             $path = [string]$source.path
@@ -345,7 +408,7 @@ function Assert-AutoreapproveInstructionSnapshot {
     $identity = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-source-identity.json')
     Assert-Autoreapprove -Condition ([int]$snapshot.schemaVersion -eq 2) `
         -Message "$Session instruction source snapshot is not schema version 2"
-    Assert-Autoreapprove -Condition ([int]$identity.schemaVersion -eq 4) `
+    Assert-Autoreapprove -Condition ([int]$identity.schemaVersion -eq 5) `
         -Message "$Session instruction source identity is not schema version 4"
     Assert-Autoreapprove -Condition (
         [string]$snapshot.revisionId -match '^[0-9a-f]{8}$'
@@ -406,32 +469,34 @@ function Assert-AutoreapproveColdSession {
     $diagnostics = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-cache-diagnostics.json')
     $cacheIdentity = Read-AutoreapproveJson `
         -Path (Join-Path $Session 'focus-area-cache-identity.json')
-    Assert-Autoreapprove -Condition ([int]$cacheIdentity.schemaVersion -eq 4) `
-        -Message 'cold cache identity is not schema version 4'
+    Assert-Autoreapprove -Condition ([int]$cacheIdentity.schemaVersion -eq 5) `
+        -Message 'cold cache identity is not schema version 5'
     Assert-Autoreapprove -Condition (
         [string]$identity.sourceDigest -match '^[0-9a-f]{64}$'
     ) -Message 'cold sourceDigest is not a SHA-256 digest'
-    Assert-Autoreapprove -Condition ($generation.generationId -ne $null) `
+    $work = $generation.work
+    $publicationRecord = $work.publication
+    Assert-Autoreapprove -Condition ($work.generationId -ne $null) `
         -Message 'cold generationId is missing'
-    Assert-Autoreapprove -Condition ([int]$generation.schemaVersion -eq 4) `
-        -Message 'cold focus-area generation is not schema version 4'
+    Assert-Autoreapprove -Condition ([int]$generation.schemaVersion -eq 5) `
+        -Message 'cold focus-area generation is not schema version 5'
     Assert-Autoreapprove -Condition (
         [string]$generation.sourceRevisionId -ceq [string]$identity.sourceRevisionId
     ) -Message 'cold generation is not bound to the source revision'
     Assert-Autoreapprove -Condition (
-        [string]$generation.publicationRevisionId -match '^p-[0-9a-f]{8}$' -and
-        [string]$generation.publicationRelativeDir -ceq
-            ("fa/" + [string]$generation.publicationRevisionId)
+        [string]$publicationRecord.revisionId -match '^p-[0-9a-f]{8}$' -and
+        [string]$publicationRecord.relativeDir -ceq
+            ("fa/" + [string]$publicationRecord.revisionId)
     ) -Message 'cold publication does not identify an immutable p revision'
     $publication = Join-Path $Session (
-        [string]$generation.publicationRelativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
+        [string]$publicationRecord.relativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
     )
-    Assert-Autoreapprove -Condition ($generation.receipt -ne $null) `
+    Assert-Autoreapprove -Condition ($publicationRecord.receipt -ne $null) `
         -Message 'cold publication receipt is missing'
-    Assert-Autoreapprove -Condition (Test-AutoreapproveDigest -Value $generation.receipt) `
+    Assert-Autoreapprove -Condition (Test-AutoreapproveDigest -Value $publicationRecord.receipt) `
         -Message 'cold publication receipt is not a native digest'
-    Assert-Autoreapprove -Condition ($generation.hitReceipt -eq $null) `
-        -Message 'cold pass unexpectedly used a cache hit receipt'
+    Assert-Autoreapprove -Condition (-not $publicationRecord.degraded) `
+        -Message 'cold pass unexpectedly published a degraded cache entry'
     Assert-Autoreapprove -Condition (
         -not [string]::IsNullOrWhiteSpace([string]$generation.preparationIdentity)
     ) -Message 'cold preparation identity is missing'
@@ -454,12 +519,11 @@ function Assert-AutoreapproveColdSession {
     Assert-Autoreapprove -Condition ([int]$diagnostics.userInstructionFileCount -eq 3) `
         -Message 'cold source count is not the evaluator instruction count'
     Assert-Autoreapprove -Condition (
-        [IO.File]::Exists((Join-Path $publication 'focus-area-expansion-status.json')) -and
-        [IO.File]::Exists((Join-Path $publication 'focus-area-map.json'))
+        [IO.File]::Exists((Join-Path $publication 'catalog.json')) -and
+        [IO.File]::Exists((Join-Path $publication 'focus-area-groups.json'))
     ) -Message 'cold Stage 2 artifacts are incomplete'
     Assert-Autoreapprove -Condition (
-        [string](Read-AutoreapproveJson `
-            -Path (Join-Path $publication 'focus-area-expansion-status.json')).state -ceq 'Complete'
+        [bool](Read-AutoreapproveJson -Path (Join-Path $publication 'catalog.json')).expansionComplete
     ) -Message 'cold expansion is not complete'
     Assert-Autoreapprove -Condition ([IO.Directory]::Exists((Join-Path $Workspace 'focus-area-cache'))) `
         -Message 'cold cache directory is absent'
@@ -474,8 +538,9 @@ function Assert-AutoreapproveColdSession {
         [string]$manifest.key -ceq [string]$generation.cacheKey
     ) -Message 'cold cache manifest is not bound to the generation cache key'
     foreach ($artifact in @(
-        'instruction-set-raw',
-        'instruction-set-categories.md',
+        'instruction-set-source',
+        'catalog.json',
+        'focus-area-groups.json',
         'focus-areas'
     )) {
         Assert-Autoreapprove -Condition (
@@ -492,7 +557,8 @@ function Assert-AutoreapproveColdSession {
     @{
         Identity = $identity
         Generation = $generation
-        Map = Read-AutoreapproveJson -Path (Join-Path $publication 'focus-area-map.json')
+        Catalog = Read-AutoreapproveJson -Path (Join-Path $publication 'catalog.json')
+        Map = Get-AutoreapprovePublicationMap -Publication $publication
     }
 }
 
@@ -522,26 +588,31 @@ function Assert-AutoreapproveWarmSession {
     $diagnostics = Read-AutoreapproveJson -Path (Join-Path $Session 'focus-area-cache-diagnostics.json')
     $cacheIdentity = Read-AutoreapproveJson `
         -Path (Join-Path $Session 'focus-area-cache-identity.json')
-    Assert-Autoreapprove -Condition ([int]$cacheIdentity.schemaVersion -eq 4) `
-        -Message 'warm cache identity is not schema version 4'
+    Assert-Autoreapprove -Condition ([int]$cacheIdentity.schemaVersion -eq 5) `
+        -Message 'warm cache identity is not schema version 5'
     Assert-Autoreapprove -Condition ([string]$identity.sourceDigest -ceq [string]$ColdIdentity.sourceDigest) `
         -Message 'warm source identity differs from cold'
-    Assert-Autoreapprove -Condition ($generation.generationId -eq $null -and $generation.receipt -eq $null) `
-        -Message 'warm pass contains generation state'
-    Assert-Autoreapprove -Condition ([int]$generation.schemaVersion -eq 4) `
-        -Message 'warm focus-area generation is not schema version 4'
+    $work = $generation.work
+    $publicationRecord = $work.publication
+    Assert-Autoreapprove -Condition ($work.kind -ceq 'generation') `
+        -Message 'warm pass lacks committed generation state'
     Assert-Autoreapprove -Condition (
-        [string]$generation.publicationRevisionId -match '^c-[0-9a-f]{8}$' -and
-        [string]$generation.publicationRelativeDir -ceq
-            ("fa/" + [string]$generation.publicationRevisionId)
+        [string]$work.generationId -ceq [string]$publicationRecord.revisionId
+    ) -Message 'warm pass contains generation state'
+    Assert-Autoreapprove -Condition ([int]$generation.schemaVersion -eq 5) `
+        -Message 'warm focus-area generation is not schema version 5'
+    Assert-Autoreapprove -Condition (
+        [string]$publicationRecord.revisionId -match '^c-[0-9a-f]{8}$' -and
+        [string]$publicationRecord.relativeDir -ceq
+            ("fa/" + [string]$publicationRecord.revisionId)
     ) -Message 'warm restore does not identify an immutable c revision'
     $publication = Join-Path $Session (
-        [string]$generation.publicationRelativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
+        [string]$publicationRecord.relativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
     )
-    Assert-Autoreapprove -Condition (Test-AutoreapproveDigest -Value $generation.hitReceipt) `
+    Assert-Autoreapprove -Condition (Test-AutoreapproveDigest -Value $publicationRecord.receipt) `
         -Message 'warm hit receipt is missing or is not a native digest'
     Assert-Autoreapprove -Condition (
-        [string]$generation.hitReceipt -ceq (Get-AutoreapproveHitDigest -Root $publication)
+        [string]$publicationRecord.receipt -ceq (Get-AutoreapproveHitDigest -Root $publication)
     ) -Message 'warm hit receipt digest does not match the restored artifacts'
     Assert-Autoreapprove -Condition (
         -not [string]::IsNullOrWhiteSpace([string]$generation.preparationIdentity) -and
@@ -566,7 +637,7 @@ function Assert-AutoreapproveWarmSession {
         -Message 'warm source count is not the evaluator instruction count'
     Assert-Autoreapprove -Condition (-not $diagnostics.ContainsKey('store')) `
         -Message 'warm diagnostics unexpectedly contain store state'
-    foreach ($relative in @('focus-area-expansion-status.json', 'focus-area-map.json')) {
+    foreach ($relative in @('focus-area-groups.json')) {
         Assert-Autoreapprove -Condition (-not (Test-Path -LiteralPath (Join-Path $Session $relative))) `
             -Message "warm pass retained Stage 2 path $relative"
     }
@@ -574,7 +645,7 @@ function Assert-AutoreapproveWarmSession {
     $revisions = @(Get-ChildItem -LiteralPath $focusRoot -Directory)
     Assert-Autoreapprove -Condition (
         $revisions.Count -eq 1 -and
-        [string]$revisions[0].Name -ceq [string]$generation.publicationRevisionId
+        [string]$revisions[0].Name -ceq [string]$publicationRecord.revisionId
     ) -Message 'warm pass did not retain exactly its immutable c revision'
     Assert-Autoreapprove -Condition (
         $revisions[0].Name -match '^c-[0-9a-f]{8}$'
@@ -803,49 +874,27 @@ function Assert-AutoreapproveToolEvents {
     })
     $allPrep = @($allTask | Where-Object {
         [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -in
-            @('ss-review-prep', 'ss-review-prep-nested')
+            @('ss-review-prep')
     })
     $prepOwners = @($allTask | Where-Object {
         [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -ceq
-            'ss-review-prep-nested'
+            'ss-review-prep'
     })
     $coldPreparationNames = @(
         'cold-prep'
         [string]$ColdGeneration.preparationIdentity
     ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
-    $coldGenerationDirectory = Join-Path `
-        (Join-Path $ColdSession 'fa') ([string]$ColdGeneration.generationId)
-    $shardAttemptNames = @(
-        Get-ChildItem -LiteralPath $coldGenerationDirectory `
-            -Filter 'scope-verification-shard-*.json' -File -Recurse -Force `
-            -ErrorAction SilentlyContinue | ForEach-Object {
-                $shard = Read-AutoreapproveJson -Path $_.FullName
-                $attemptName = [string]$shard.attemptName
-                Assert-Autoreapprove -Condition (
-                    -not [string]::IsNullOrWhiteSpace($attemptName)
-                ) -Message "cold shard record is missing attemptName: $($_.FullName)"
-                $attemptName
-            }
-    )
     $boundOwners = @($prepOwners | Where-Object {
         [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -cin
             $coldPreparationNames
     })
-    $prepLeaves = @($allPrep | Where-Object {
-        [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -ceq
-            'ss-review-prep'
-    })
-    $boundLeaves = @($prepLeaves | Where-Object {
-        $name = [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name']
-        $name -cin ($coldPreparationNames + $shardAttemptNames)
-    })
     Assert-Autoreapprove -Condition (
         $prepOwners.Count -ge 1 -and $boundOwners.Count -eq $prepOwners.Count
-    ) -Message 'cold cache miss requires one ss-review-prep-nested owner bound to the cold preparation'
+    ) -Message 'cold cache miss requires one directly dispatched ss-review-prep worker bound to the cold preparation'
     Assert-Autoreapprove -Condition (
         $allPrep.Count -gt 0 -and
-        $boundOwners.Count + $boundLeaves.Count -eq $allPrep.Count
-    ) -Message 'cold cache preparation allows only cold-bound owners and cold-bound leaf hand-backs'
+        $boundOwners.Count -eq $allPrep.Count
+    ) -Message 'cold cache preparation allows only the cold-bound direct worker'
     $warmPreparationPrefix = 'focus-preparation:{0}:' -f `
         [IO.Path]::GetFileName($WarmSession.TrimEnd('\', '/'))
     Assert-Autoreapprove -Condition (

@@ -23,7 +23,7 @@ use crate::state::{
 use crate::submission::validate_exported_batch;
 
 /// Identifies the machine-authored audit-assignment record grammar.
-pub const AUDIT_ASSIGNMENT_SCHEMA_VERSION: u32 = 1;
+pub const AUDIT_ASSIGNMENT_SCHEMA_VERSION: u32 = 2;
 
 /// Bounds the authority granted to one test-audit worker.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -99,43 +99,11 @@ pub struct PrepareAssignmentOptions<'a> {
     pub output_path: &'a Path,
 }
 
-/// Describes the committed assignment and its bootstrap identity.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-#[expect(
-    clippy::exhaustive_structs,
-    reason = "The field set is the complete v1 command receipt shared with sibling workspace crates"
-)]
-pub struct PrepareAssignmentResult {
-    /// Selects the receipt and assignment record grammar.
-    pub schema_version: u32,
-    /// Identifies the persisted assignment record.
-    pub assignment_path: String,
-    /// Binds the receipt to the exact persisted assignment bytes.
-    pub assignment_sha256: String,
-    /// Identifies the audit state used to validate all inputs.
-    pub state_dir: String,
-    /// Identifies the immutable audit represented by the assignment.
-    pub audit_id: String,
-    /// Identifies the native batch consumed by the worker.
-    pub batch_path: String,
-    /// Identifies the exact native batch bytes.
-    pub batch_fingerprint: String,
-    /// Identifies the companion display artifact.
-    pub display_path: String,
-    /// Identifies the validated contract profile.
-    pub contract_profile_path: String,
-    /// Identifies the semantic submission target when one is permitted.
-    pub submission_output_path: Option<String>,
-    /// Identifies the worker authority granted by the assignment.
-    pub authority: AuditAssignmentAuthority,
-}
-
 /// Prepares and atomically publishes one validated worker assignment.
 pub fn prepare_assignment(
     options: &PrepareAssignmentOptions<'_>,
     clock: &dyn Clock,
-) -> Result<PrepareAssignmentResult, AppError> {
+) -> Result<AuditAssignment, AppError> {
     let state_directory = absolute(options.state_directory)?;
     require_directory(&state_directory, "audit state")?;
     let batch_path = absolute(options.batch_path)?;
@@ -239,7 +207,6 @@ pub fn prepare_assignment(
         authority: options.authority,
     };
     let assignment_bytes = serde_json::to_vec_pretty(&assignment)?;
-    let assignment_sha256 = digest(&assignment_bytes);
     let transaction = FileTransaction::open(&output_path, clock)?;
     if transaction
         .read_bytes()?
@@ -252,19 +219,7 @@ pub fn prepare_assignment(
     }
     transaction.write_bytes(&assignment_bytes)?;
 
-    Ok(PrepareAssignmentResult {
-        schema_version: AUDIT_ASSIGNMENT_SCHEMA_VERSION,
-        assignment_path: output_path_text(&output_path)?.to_owned(),
-        assignment_sha256,
-        state_dir: assignment.state_dir,
-        audit_id: assignment.audit_id,
-        batch_path: assignment.batch_path,
-        batch_fingerprint: assignment.batch_fingerprint,
-        display_path: assignment.display_path,
-        contract_profile_path: assignment.contract_profile_path,
-        submission_output_path: assignment.submission_output_path,
-        authority: assignment.authority,
-    })
+    Ok(assignment)
 }
 
 /// Checks one output without mutating it or any protected audit input.

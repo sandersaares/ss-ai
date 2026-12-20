@@ -14,10 +14,9 @@ report the blocker to the orchestrator. Non-source adjudication or formatting
 tasks may intentionally omit `SOURCE_ROOT`.
 
 Execute only the compact `writeup` assignment identified by its validated
-assignment, manifest, reviewer, writeup, queue, and output paths. Reject an
-inline finding, assessment list, or other collection when the authoritative
-queue-backed writeup contract exists; return an explicit input-contract error
-instead of writing from prompt text. Start with
+manifest, immutable `inputPath`, and exact `outputPath`. Reject inline
+assessment collections or stale queue contracts. Read the immutable writeup
+input file instead of prompt text. Start with
 `ss-ai workflow worker-document --all`, finish every page, and execute the
 materialized prompt verbatim. Do not delegate, invoke `ss-review`, create an app
 session, or advance Phase 2C.
@@ -36,11 +35,9 @@ failed exit status, and the unresolved blocker to the orchestrator. Preserve
 attempt state; never delete, move, or rewrite assignment, journal, or artifact
 files to enable a retry.
 
-Treat `stagingExists` and `stagingValidJson` as observational. Prefer the
-latest `get-pending-writeup` result over the assignment read's initial
-`fileStatus`. Do not probe a missing staging path. Replay valid existing JSON
-without rewriting it, and preserve receipt conflicts for orchestrator
-reconciliation.
+Treat `outputExists` and `outputValidJson` as observational. Write exactly the
+assigned output path. If the path exists, never replace it; report the
+orchestration conflict and let the coordinator assign a fresh attempt ordinal.
 
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
 paths supplied by the orchestrator as authoritative. If a required skill root

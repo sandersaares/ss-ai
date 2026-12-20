@@ -34,8 +34,8 @@ Read the assignment once, then read every assigned focus-area document through:
 | `LIMIT` | Positive bounded page size; use the default unless the host truncates output. |
 
 Follow `nextOffset` until the reader reports `complete: true`. Native code
-verifies every file digest and changes this attempt from `dispatching` to
-`active`. Read the PR diff once through the complete-comparison reader:
+verifies every file digest without recording read progress. Read the PR diff
+once through the complete-comparison reader:
 
 ```powershell
 & '{{SS_AI}}' autoreapprove read-change-evidence --state-path '{{RUN}}' --pull-request-id '{{PR}}' --offset '{{OFFSET}}' --limit '{{LIMIT}}'
@@ -53,13 +53,10 @@ submitting `significant` or `uncertain`:
 & '{{SS_AI}}' autoreapprove read-self-authored-requests --state-path '{{RUN}}' --pull-request-id '{{PR}}' --snapshot-digest '{{SNAPSHOT_DIGEST}}' --batch-id '{{BATCH_ID}}' --attempt-id '{{ATTEMPT_ID}}' --assignment-digest '{{ASSIGNMENT_DIGEST}}' --offset '{{OFFSET}}' --limit '{{LIMIT}}'
 ```
 
-Continue until `complete: true`. Every page carries the snapshot, batch,
-attempt, and assignment identity from the immutable assignment. Native code
-journals exact character ranges against that complete binding and rejects a
-receipt from a replacement assignment. A copied body or worker assertion does
-not replace this receipt. A zero count permits skipping the command and a
-clean `insignificant` verdict does not require it unless the worker relies on
-an exemption.
+Continue until `complete: true`. Every page carries the immutable snapshot,
+batch, attempt, and assignment identity. A zero count permits skipping the
+command; a clean `insignificant` verdict does not require it unless the worker
+relies on an exemption.
 
 # Stage 3: assess the assigned focus-area prefix
 
@@ -99,17 +96,18 @@ Write one verdict in assignment order for every focus area:
 }
 ```
 
-Record the file through the attempt-bound command:
+Write the worker draft to the private `draftVerdictPath` returned with the
+assignment, then submit it through the attempt-bound command:
 
 ```powershell
-& '{{SS_AI}}' autoreapprove record-focus-area-batch --state-path '{{RUN}}' --pull-request-id '{{PR}}' --batch-id '{{BATCH_ID}}' --attempt-id '{{ATTEMPT_ID}}' --assignment-digest '{{ASSIGNMENT_DIGEST}}' --verdict-path '{{VERDICT_PATH}}'
+& '{{SS_AI}}' autoreapprove record-focus-area-batch --state-path '{{RUN}}' --pull-request-id '{{PR}}' --batch-id '{{BATCH_ID}}' --attempt-id '{{ATTEMPT_ID}}' --assignment-digest '{{ASSIGNMENT_DIGEST}}' --verdict-path '{{DRAFT_VERDICT_PATH}}'
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `FOCUS_AREA_ID` | One focus-area identifier in assignment order. |
 | `ASSIGNMENT_DIGEST` | SHA-256 from the immutable assignment envelope. |
-| `VERDICT_PATH` | Absolute path to the batch verdict JSON. |
+| `DRAFT_VERDICT_PATH` | Per-attempt worker draft path from `advance-focus-areas`. |
 
 Do not repeat the snapshot or focus-area digests in the worker file. Native code
 derives both values from the active assessment and immutable assignment.
@@ -117,8 +115,14 @@ derives both values from the active assessment and immutable assignment.
 For a `significant` verdict, include a `violations` item and exact native
 evidence reference. For `insignificant` and `uncertain`, use an empty violations
 array. If native code returns `alreadyComplete` with
-`outcome: "shortCircuited"`, retain that result as successful completion; a
+`outcome: "shortCircuited"`, retain that result as successful completion; an
 earlier queue position already established significance.
+
+If `record-focus-area-batch` rejects a malformed or invalid draft, native code
+preserves the draft untouched and records an attempt-failure marker so the
+coordinator can call `advance-focus-areas` to allocate a fresh immutable retry
+attempt. Do not overwrite a rejected draft or fabricate an `uncertain` verdict
+to work around validation failure.
 
 Return the PR ID, snapshot digest, batch ID, attempt ID, native status,
 disposition, and concise rationale. Do not return source text. The summary must

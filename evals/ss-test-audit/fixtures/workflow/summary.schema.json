@@ -7,7 +7,6 @@
     "status",
     "nextAction",
     "finalResponseAllowed",
-    "semanticReviewRequired",
     "auditId",
     "snapshotSha256",
     "contentSha256",
@@ -43,18 +42,17 @@
   ],
   "properties": {
     "schemaVersion": {
-      "const": 10
+      "const": 11
     },
     "status": {
       "enum": ["complete", "reviewRequired"]
     },
     "nextAction": {
-      "enum": ["complete", "reviewCounterexamples", "reinitialize"]
+      "enum": ["complete", "reinitialize"]
     },
     "finalResponseAllowed": {
       "type": "boolean"
     },
-    "semanticReviewRequired": { "type": "boolean" },
     "auditId": {
       "type": "string",
       "minLength": 1
@@ -311,21 +309,19 @@
       "properties": {
         "status": { "const": "complete" },
         "nextAction": { "const": "complete" },
-        "finalResponseAllowed": { "const": true },
-        "semanticReviewRequired": { "const": false }
+        "finalResponseAllowed": { "const": true }
       },
       "required": [
         "status",
         "nextAction",
-        "finalResponseAllowed",
-        "semanticReviewRequired"
+        "finalResponseAllowed"
       ]
     },
     {
       "properties": {
         "status": { "const": "reviewRequired" },
         "nextAction": {
-          "enum": ["reviewCounterexamples", "reinitialize"]
+          "enum": ["reinitialize"]
         },
         "finalResponseAllowed": { "const": false }
       },

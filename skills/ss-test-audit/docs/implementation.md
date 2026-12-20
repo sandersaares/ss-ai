@@ -418,14 +418,10 @@ roles, exposing additions, removals, and admissibility or scope changes before
 profiles are compared by semantic citation transitions.
 
 Profile-backed reports sample evidence-free rows into a bounded
-`counterexampleReviewSample` diagnostic. The first report remains
-`reviewRequired` until an audit-, snapshot-, and accepted-journal-bound
-semantic review covers the sample with concrete alternatives. Native code
-retains the validated review and embeds it in details; later reports and
-comparisons reuse only that exact review. The review can retain a judgment, but
-it cannot rewrite it. `pathPrediction` and `template` judgment provenance create
-high-priority blockers and require a fresh semantic audit rather than an
-attestation. This gate separates structural coverage from semantic completion.
+`counterexampleReviewSample` diagnostic for inspection and calibration. The
+sample does not block report or comparison completion. `pathPrediction` and
+`template` judgment provenance create high-priority blockers and require a
+fresh semantic audit with newly selected evidence.
 
 ## Failure and coverage semantics
 

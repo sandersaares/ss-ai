@@ -62,20 +62,15 @@ details and the offline viewer render the caller, subject, and submitted
 perspective. Native hint generation does not replace the agent's semantic
 decision.
 
-The final report separates structural coverage from semantic review. A
-profile-backed evidence-free sample receives a bounded counterexample review
-queue. A native sample review file must cover every selected assertion and bind
-to the accepted judgment journal before the final receipt permits a response.
-Native code retains that record with audit state and embeds it in reports;
-comparisons require the same semantic completion evidence. Path-predicted and templated judgments
-remain blockers that require a fresh semantic pass; review attestation cannot
-waive them. Ordinary legitimate undocumented judgments remain unchanged while
+The final report keeps `counterexampleReviewSample` as a visible non-blocking
+diagnostic. Path-predicted and templated judgments remain blockers that require
+a fresh semantic pass. Ordinary legitimate undocumented judgments remain unchanged while
 their missing premise and inspected authorities stay explicit.
 
 Persisted audit state and inventory use schema version 16 with judgment rubric
 version 5. Persisted classification records use schema version 4; candidate
 review pages use schema version 2; reports and comparisons use schema versions
-10 and 7. Persisted contract profiles use schema version 3. Initialization requires an explicit contract-authority profile that
+11 and 7. Persisted contract profiles use schema version 3. Initialization requires an explicit contract-authority profile that
 names the public interface, audience, supported entry points, internal surfaces,
 subject scopes, accepted and rejected source authority, and unresolved policy. The profile has
 an identity separate from the repository content and evidence digests, so

@@ -227,11 +227,10 @@ function Get-ReportSummary {
     }
 
     return [ordered]@{
-        schemaVersion = 10
+        schemaVersion = 11
         status = 'complete'
         nextAction = 'complete'
         finalResponseAllowed = $true
-        semanticReviewRequired = $false
         auditId = $ScenarioRecord.auditId
         snapshotSha256 = $ScenarioRecord.snapshotSha256
         contentSha256 = $ScenarioRecord.contentSha256
@@ -332,7 +331,7 @@ function Get-ReportDetails {
         }
     }
     return [ordered]@{
-        schemaVersion = 10
+        schemaVersion = 11
         auditId = $Summary.auditId; snapshotSha256 = $Summary.snapshotSha256
         contentSha256 = $Summary.contentSha256; indexSha256 = $Summary.indexSha256
         toolVersion = $Summary.toolVersion; rubricVersion = $Summary.rubricVersion
@@ -342,7 +341,7 @@ function Get-ReportDetails {
         repositoryRevision = 'unversioned'; repositoryRoot = 'fixture'
         scopePaths = @(); selection = $null; assertionTrace = @($trace)
         testInventory = @($tests); diagnostics = @(); corrections = @()
-        consistencyDiagnostics = @(); semanticReview = $null
+        consistencyDiagnostics = @()
     }
 }
 
@@ -381,7 +380,7 @@ if (-not (Test-Json -LiteralPath $summaryJsonPath -SchemaFile (Join-Path $PSScri
 '# Test audit details' | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'details.md')
 '<!doctype html>' | Set-Content -LiteralPath (Join-Path $PSScriptRoot 'index.html')
 $receipt = [ordered]@{
-    schemaVersion = 10
+    schemaVersion = 11
     status = 'complete'
     nextAction = 'complete'
     finalResponseAllowed = $true
