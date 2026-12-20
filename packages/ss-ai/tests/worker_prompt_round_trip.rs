@@ -9,8 +9,8 @@
     reason = "The single integration target keeps every mutable round-trip fixture private"
 )]
 
-use std::collections::BTreeMap;
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -24,9 +24,7 @@ use jsonschema::{Validator, draft202012};
 use ohno::AppError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use ss_ai::{
-    Http, HttpError, HttpResponse, Process, ProcessOutput, generated_schema_artifacts,
-};
+use ss_ai::{Http, HttpError, HttpResponse, Process, ProcessOutput, generated_schema_artifacts};
 use ss_ai_assessment::{
     Assessment, Change, ConclusionGroup, Content, Disposition, FinalSynthesis,
     FocusAreaBatchVerdictInput, FocusAreaBinding, FocusAreaRef, GroupedConclusions, Inventory,
@@ -104,10 +102,7 @@ impl AutoreapproveProvider {
         .expect("GitHub fixture");
         let mut evidence = fixture["evidence"].clone();
         evidence["pullRequest"]["head"]["sha"] = json!(&new);
-        for review in evidence["reviews"]
-            .as_array_mut()
-            .expect("fixture reviews")
-        {
+        for review in evidence["reviews"].as_array_mut().expect("fixture reviews") {
             review["commit_id"] = json!(&old);
         }
         for item in evidence["timeline"]
@@ -274,12 +269,18 @@ fn create_provider_repository(workspace: &Workspace) -> PathBuf {
         &["config", "user.email", "fixture@example.invalid"],
     );
     fs::create_dir_all(repository.join("src")).expect("provider source");
-    fs::write(repository.join("src/lib.rs"), "pub fn value() -> u8 { 1 }\n")
-        .expect("old provider source");
+    fs::write(
+        repository.join("src/lib.rs"),
+        "pub fn value() -> u8 { 1 }\n",
+    )
+    .expect("old provider source");
     run_git(&repository, &["add", "."]);
     run_git(&repository, &["commit", "--quiet", "-m", "Initial"]);
-    fs::write(repository.join("src/lib.rs"), "pub fn value() -> u8 { 2 }\n")
-        .expect("new provider source");
+    fs::write(
+        repository.join("src/lib.rs"),
+        "pub fn value() -> u8 { 2 }\n",
+    )
+    .expect("new provider source");
     run_git(&repository, &["add", "."]);
     run_git(&repository, &["commit", "--quiet", "-m", "Update"]);
     repository
@@ -1079,10 +1080,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         let json_input = PathBuf::from(reviewer["inputPath"].as_str().expect("review input path"));
         let markdown_input = json_input.with_extension("md");
         let mut input = read_json(&json_input);
-        input["items"] = json!([
-            relative_inventory[0],
-            relative_inventory[1]
-        ]);
+        input["items"] = json!([relative_inventory[0], relative_inventory[1]]);
         write_json(&markdown_input, &input);
         reviewer["inputPath"] = json!(markdown_input);
     }
@@ -1335,11 +1333,13 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
     consolidated_value =
         findings::read_artifact(&filter.session.join("findings.json"), &FixedClock)
             .expect("consolidated findings with synthesis");
-    assert!(consolidated_value["findings"]
-        .as_array()
-        .expect("consolidated findings")
-        .iter()
-        .any(|finding| finding["origin"] == "synthesis"));
+    assert!(
+        consolidated_value["findings"]
+            .as_array()
+            .expect("consolidated findings")
+            .iter()
+            .any(|finding| finding["origin"] == "synthesis")
+    );
 
     let decisions_path = filter.session.join("audit-decisions.json");
     let classification_directory = filter.session.join("classification");
@@ -1491,10 +1491,7 @@ fn empty_review_results_round_trip_without_worker_attempts() {
     let sealed_path = manifest_field_path(&read_json(&filter.manifest_path), "sealedDecisionsPath");
     let mut sealed = read_json(&sealed_path);
     for group in sealed["groups"].as_array_mut().expect("sealed groups") {
-        for decision in group["decisions"]
-            .as_array_mut()
-            .expect("sealed decisions")
-        {
+        for decision in group["decisions"].as_array_mut().expect("sealed decisions") {
             decision["relevant"] = json!(false);
             decision["reason"] = json!("No focus-area applicability remains for this path.");
         }
@@ -1535,18 +1532,10 @@ fn empty_review_results_round_trip_without_worker_attempts() {
         .expect("aggregate empty writeups");
     assert_eq!(writeups["findings"], json!([]));
     let index_path = filter.session.join("empty-finding-index.json");
-    findings::build_index_result_with_manifest(
-        &artifacts,
-        &index_path,
-        None,
-        &FixedClock,
-    )
-    .expect("empty finding index");
+    findings::build_index_result_with_manifest(&artifacts, &index_path, None, &FixedClock)
+        .expect("empty finding index");
     let candidates_path = filter.session.join("empty-merge-candidates.json");
-    write_json(
-        &candidates_path,
-        &json!({"schemaVersion":1,"clusters":[]}),
-    );
+    write_json(&candidates_path, &json!({"schemaVersion":1,"clusters":[]}));
     fs::copy(&index_path, filter.session.join("finding-index.json"))
         .expect("candidate index authority");
     let plan_path = filter.session.join("empty-merge-plan.json");
@@ -1696,10 +1685,18 @@ fn split_adjudication_assignments_reconcile_conflicting_worker_drafts() {
         .collect::<Vec<_>>();
     for (index, draft_path) in draft_paths.iter().enumerate() {
         let merges = match index {
-            0 => json!([{"clusterIndices":[0],"sourceFindingIds":["g-0","g-1"],"findingPath":merge_files[0]}]),
-            1 => json!([{"clusterIndices":[1],"sourceFindingIds":["g-1","g-2"],"findingPath":merge_files[1]}]),
-            3 => json!([{"clusterIndices":[3],"sourceFindingIds":["g-3","g-4"],"findingPath":merge_files[2]}]),
-            4 => json!([{"clusterIndices":[4],"sourceFindingIds":["g-4","g-5"],"findingPath":merge_files[3]}]),
+            0 => {
+                json!([{"clusterIndices":[0],"sourceFindingIds":["g-0","g-1"],"findingPath":merge_files[0]}])
+            }
+            1 => {
+                json!([{"clusterIndices":[1],"sourceFindingIds":["g-1","g-2"],"findingPath":merge_files[1]}])
+            }
+            3 => {
+                json!([{"clusterIndices":[3],"sourceFindingIds":["g-3","g-4"],"findingPath":merge_files[2]}])
+            }
+            4 => {
+                json!([{"clusterIndices":[4],"sourceFindingIds":["g-4","g-5"],"findingPath":merge_files[3]}])
+            }
             _ => json!([]),
         };
         let outcome = json!({"merges":merges});
@@ -1712,13 +1709,9 @@ fn split_adjudication_assignments_reconcile_conflicting_worker_drafts() {
     }
     let plan = session.join("split-merge-plan.json");
     write_json(&plan, &json!({"schemaVersion":3,"merges":[]}));
-    let conflict = findings::ingest_adjudicator_drafts(
-        &candidates,
-        &plan,
-        &draft_paths,
-        &FixedClock,
-    )
-    .expect_err("overlapping split workers conflict");
+    let conflict =
+        findings::ingest_adjudicator_drafts(&candidates, &plan, &draft_paths, &FixedClock)
+            .expect_err("overlapping split workers conflict");
     assert!(conflict.to_string().contains("g-1"));
     let first_resolution = draft_paths[0]
         .parent()
@@ -2114,8 +2107,7 @@ fn autoreapprove_prepared_batch_assignment_and_recording_round_trip() {
     let assignment = read_json(&assignment_path);
     assert_eq!(assignment["schemaVersion"], 5);
     assert_eq!(
-        assignment["assignmentDigest"],
-        batch["assignmentDigest"],
+        assignment["assignmentDigest"], batch["assignmentDigest"],
         "production assignment must match its dispatch reservation"
     );
     let draft_path = PathBuf::from(
@@ -2123,9 +2115,11 @@ fn autoreapprove_prepared_batch_assignment_and_recording_round_trip() {
             .as_str()
             .expect("assignment draft verdict path"),
     );
-    assert!(draft_path
-        .to_string_lossy()
-        .contains(batch["attemptId"].as_str().expect("attempt ID")));
+    assert!(
+        draft_path
+            .to_string_lossy()
+            .contains(batch["attemptId"].as_str().expect("attempt ID"))
+    );
     let verdicts = assignment["payload"]["focusAreas"]
         .as_array()
         .expect("assigned focus areas")
