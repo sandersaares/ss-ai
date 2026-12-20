@@ -109,8 +109,12 @@ Keep a light touch. Do NOT build, test or run the code under review - your analy
 Apply the pre-existing finding authorization from the assignment and
 `scope.md` according to the review mode. In a change review, an excluded
 pre-existing-finding policy means that findings must concern behavior changed
-by the recorded comparison; narrow claims to that behavior or omit them. In
-an existing-state review, the complete selected content is eligible regardless
+by the recorded comparison; narrow claims to that behavior or omit them. When
+pre-existing findings are excluded, verify the pre-change baseline before
+flagging lines touched only by file moves, target consolidations, or
+mechanical path or import rerooting; unchanged patterns carried across a move
+or reroot remain pre-existing and out of scope. In an existing-state review,
+the complete selected content is eligible regardless
 of a nominal pre-existing-finding setting because there is no recorded change
 against which to classify content as pre-existing. When `Pre-existing findings:
 included` is explicit, existing defects are eligible in either mode. A state
