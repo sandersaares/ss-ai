@@ -13,9 +13,25 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, BatchJudgmentRequest, BatchReadRequest, Change, Content, ContextRequest,
-    Disposition, FocusAreaBinding, Inventory, Judgment, Note, Side, SourceSide, change_id,
+    Disposition, FocusAreaBinding, Inventory, Judgment, SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+    SelfAuthoredRequestDocument, Side, SourceSide, change_id,
 };
 use ss_ai_runtime::{FileTransaction, SystemClock, fail, read_bytes};
+
+fn empty_self_authored_requests(snapshot: &str, discussion: &str) -> SelfAuthoredRequestDocument {
+    SelfAuthoredRequestDocument {
+        schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+        snapshot_digest: snapshot.to_owned(),
+        discussion_digest: format!("{:x}", Sha256::digest(discussion.as_bytes())),
+        authenticated_account_id: String::new(),
+        approval_anchor_review_id: String::new(),
+        approval_anchor_timestamp: String::new(),
+        commit_timestamps: BTreeMap::new(),
+        change_commits: BTreeMap::new(),
+        requests: Vec::new(),
+        excluded_chronology_diagnostics: Vec::new(),
+    }
+}
 
 /// Named options mirror the production operations without exposing service effects.
 #[derive(Debug, Parser)]
@@ -182,7 +198,6 @@ fn execute(arguments: &Arguments, state: &mut State) -> Result<Value, AppError> 
             arguments.after,
             arguments.limit.get().min(100),
         )?,
-        "checks" => assessment.checks(arguments.after, arguments.limit.get().min(100))?,
         "read" => assessment.read(
             required(arguments.reference.as_deref())?,
             arguments.offset,
@@ -219,18 +234,8 @@ fn execute(arguments: &Arguments, state: &mut State) -> Result<Value, AppError> 
             policy,
             discussion,
         )?,
-        "note" => {
-            json!({"noteDigest":assessment.note(required(arguments.unit_id.as_deref())?, Note {
-            observations: required(arguments.observations.as_deref())?.to_owned(),
-            interfaces: required(arguments.interfaces.as_deref())?.to_owned(),
-            concerns: arguments.concern.clone(), interactions: arguments.interaction.clone(), evidence: arguments.evidence.clone(),
-        }, previous, policy, discussion)?})
-        }
         "judge" => {
             json!({"judgmentDigest":assessment.record(required(arguments.change_id.as_deref())?, judgment(arguments)?, previous, policy, discussion)?})
-        }
-        "resolve" => {
-            json!({"resolutionDigest":assessment.resolve(required(arguments.check_id.as_deref())?, judgment(arguments)?, previous, policy, discussion)?})
         }
         "checkpoint" => assessment.checkpoint()?,
         "complete" => {
@@ -328,8 +333,14 @@ fn initialize(arguments: &Arguments, clock: &SystemClock) -> Result<State, AppEr
         changes,
         complete: true,
     };
-    let mut assessment =
-        Assessment::new_direct(inventory, &patches, &snapshot, &policy_digest, &discussion)?;
+    let mut assessment = Assessment::new_direct_with_self_requests(
+        inventory,
+        &patches,
+        &snapshot,
+        &policy_digest,
+        &discussion,
+        empty_self_authored_requests(&snapshot, &discussion),
+    )?;
     assessment.bind_focus_areas(FocusAreaBinding {
         source_digest: snapshot.clone(),
         focus_areas: Vec::new(),

@@ -7,12 +7,11 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ohno::AppError;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, from_str, from_value, json, to_vec_pretty};
 use sha2::{Digest, Sha256};
-use ss_ai_runtime::{Clock, FileTransaction, decode_text_with_bom, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, decode_text_with_bom, read_bytes};
 use uuid::Uuid;
 
 use crate::target::{Platform, Target};
@@ -77,17 +76,6 @@ pub(crate) struct OverviewSnapshotRecord {
     source_hash: String,
     markdown_path: String,
     markdown_hash: String,
-}
-
-/// Selects an already loaded capture or a complete capture file.
-#[derive(Clone, Copy)]
-pub(crate) enum ContextInput<'a> {
-    Json(&'a Value),
-    #[allow(
-        dead_code,
-        reason = "The requested path input is not yet constructed by an integration caller"
-    )]
-    Path(&'a Path),
 }
 
 /// Preserves snapshot failures and their underlying causes until reporting.
@@ -567,7 +555,7 @@ pub(crate) fn frozen_snapshot_for_test(
 /// entire publication operation. The caller may permit refresh only after
 /// establishing that no remote write completed or could have reached a service.
 pub(crate) fn freeze_overview(
-    context: ContextInput<'_>,
+    context: &Value,
     overview_path: &Path,
     output_directory: &Path,
     skill_root: &Path,
@@ -575,15 +563,6 @@ pub(crate) fn freeze_overview(
     snapshot_transaction: &FileTransaction<'_>,
     clock: &dyn Clock,
 ) -> Result<FrozenSnapshot, SnapshotError> {
-    let loaded;
-    let context = match context {
-        ContextInput::Json(context) => context,
-        ContextInput::Path(path) => {
-            let bytes = required_bytes(path, clock)?;
-            loaded = parse_json(&bytes, false)?;
-            &loaded
-        }
-    };
     let context = validate_context(context)?;
     let output_directory = full_path(output_directory)?;
     let source_path = full_path(overview_path)?;
@@ -799,18 +778,6 @@ fn validate_overview(text: &str, output: &Path, skill: &Path) -> Result<(), Snap
 #[must_use]
 pub fn overview_text_is_publishable(text: &str, output: &Path, skill: &Path) -> bool {
     validate_overview(text, output, skill).is_ok()
-}
-
-/// Enforces the only remaining structure requirement for offline callers.
-#[doc(hidden)]
-pub fn validate_overview_structure(text: &str) -> Result<(), AppError> {
-    if text.trim().is_empty() {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Overview is empty",
-        ));
-    }
-    Ok(())
 }
 
 /// Recognizes Markdown fences for the comment splitter's balanced boundaries.

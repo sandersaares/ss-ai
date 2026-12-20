@@ -6,7 +6,6 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use crate::{Http, Process};
-use clap::builder::OsStringValueParser;
 use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
@@ -14,8 +13,8 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review::{capture_target, collect_capture};
 use ss_ai_review_context::{
-    SavedRequestAction, decode_file_text, increment_diagnostic, normalize_options, parse_text,
-    prepare, prepare_capture, prepare_failure, query, read_capture, read_diagnostics, read_saved,
+    SavedRequestAction, decode_file_text, increment_diagnostic, parse_text, prepare,
+    prepare_capture, prepare_failure, read_diagnostics, read_saved,
     write_comment_authorship_current,
 };
 use ss_ai_runtime::{Clock, caused_by, fail};
@@ -89,33 +88,6 @@ enum ContextCommand {
             required_unless_present = "classification"
         )]
         classification_path: Option<PathBuf>,
-    },
-    /// Read a page directly from a capture.
-    #[command(
-        after_help = "Selector rules: metadata requires exactly one --field; search requires --text; changes requires --compare-path; comments requires --thread-id, --authorship, a file selector, or --scope global. --index-only, --thread-id, --comment-id, and --authorship apply only to comments."
-    )]
-    Read {
-        /// Existing pr-context.json capture.
-        #[arg(long)]
-        path: PathBuf,
-        #[command(flatten)]
-        options: QueryOptions,
-        /// Inline nonempty JSON array of repository-relative file selectors.
-        #[arg(long, conflicts_with = "files_path")]
-        files_json: Option<String>,
-        /// File containing a nonempty JSON array of repository-relative selectors.
-        #[arg(
-            long,
-            value_parser = OsStringValueParser::new(),
-            conflicts_with = "files_json"
-        )]
-        files_path: Option<OsString>,
-        /// Earlier capture required by --query changes and invalid otherwise.
-        #[arg(long)]
-        compare_path: Option<PathBuf>,
-        /// Opaque continuation cursor returned by the previous page.
-        #[arg(long)]
-        cursor: Option<String>,
     },
     /// Read or advance a saved request.
     #[command(
@@ -370,49 +342,6 @@ where
                 &path, &value, clock,
             )?)?)
         }
-        ContextCommand::Read {
-            path,
-            options,
-            files_json,
-            files_path,
-            compare_path,
-            cursor,
-        } => {
-            let files = match (files_json, files_path) {
-                (Some(_), Some(_)) => {
-                    return Err(fail(
-                        ss_ai_runtime::ErrorKind::InvalidInput,
-                        "Supply either --files-json or --files-path, not both.",
-                    ));
-                }
-                (Some(text), None) => {
-                    if text.trim().is_empty() {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "--files-json requires a nonempty JSON array of strings.",
-                        ));
-                    }
-                    parse_files(&text)?
-                }
-                (None, Some(path)) => {
-                    if path.is_empty() || path.to_str().is_some_and(|text| text.trim().is_empty()) {
-                        return Err(fail(
-                            ss_ai_runtime::ErrorKind::InvalidInput,
-                            "--files-path requires a nonempty file path.",
-                        ));
-                    }
-                    parse_files(&read_utf8(Path::new(&path))?)?
-                }
-                (None, None) => json!([]),
-            };
-            let options = normalize_options(&options.value(&files, options.text.as_deref()))?;
-            let document = read_capture(&path, clock)?;
-            let previous = compare_path
-                .as_deref()
-                .map(|path| read_capture(path, clock))
-                .transpose()?;
-            query(&document, &options, previous.as_ref(), cursor.as_deref())
-        }
         ContextCommand::ReadSaved {
             request_path,
             next,
@@ -502,18 +431,6 @@ fn capture_timestamp(time: Timestamp) -> String {
         time.strftime("%Y-%m-%dT%H:%M:%S"),
         time.subsec_nanosecond() / 100
     )
-}
-
-/// Rejects empty explicit selectors instead of silently widening a query.
-fn parse_files(text: &str) -> Result<Value, AppError> {
-    let files: Value = serde_json::from_str(text)?;
-    if !files.as_array().is_some_and(|files| !files.is_empty()) {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "File selectors must be a nonempty JSON array of strings",
-        ));
-    }
-    Ok(files)
 }
 
 /// Matches UTF-8 text file readers that consume an optional byte order mark.

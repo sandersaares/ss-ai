@@ -55,7 +55,13 @@ fn disjoint_merges_may_reuse_a_candidate_cluster_without_conflicting_findings() 
     )
     .unwrap();
     let clock = SystemClock::default();
-    findings::build_index(&reviewers, &root.join("finding-index.json"), &clock).unwrap();
+    findings::build_index_result_with_manifest(
+        &reviewers,
+        &root.join("finding-index.json"),
+        None,
+        &clock,
+    )
+    .unwrap();
     let attempt = root.join("attempt");
     fs::create_dir_all(&attempt).unwrap();
     let draft_path = attempt.join("outcome.json");

@@ -5,12 +5,15 @@
     reason = "Bounded fuzz assertions inspect native response shapes and a proven nonzero unit count"
 )]
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
+use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, Change, ConclusionGroup, Content, ContextRequest, Disposition, FinalSynthesis,
     FocusAreaBinding, FocusAreaRef, FocusAreaVerdict, FocusAreaViolation, GroupedConclusions,
-    Inventory, Judgment, Note, Side, SourceSide, change_id,
+    Inventory, Judgment, SELF_AUTHORED_REQUEST_SCHEMA_VERSION, SelfAuthoredRequestDocument, Side,
+    SourceSide, change_id,
 };
 use ss_ai_git::validate_patch;
 
@@ -18,6 +21,21 @@ use ss_ai_git::validate_patch;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 // Exercise permutations without allowing a generated operation stream to run indefinitely.
 const MAX_OPERATIONS: usize = 64;
+
+fn empty_self_authored_requests(snapshot: &str, discussion: &str) -> SelfAuthoredRequestDocument {
+    SelfAuthoredRequestDocument {
+        schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+        snapshot_digest: snapshot.to_owned(),
+        discussion_digest: format!("{:x}", Sha256::digest(discussion.as_bytes())),
+        authenticated_account_id: String::new(),
+        approval_anchor_review_id: String::new(),
+        approval_anchor_timestamp: String::new(),
+        commit_timestamps: BTreeMap::new(),
+        change_commits: BTreeMap::new(),
+        requests: Vec::new(),
+        excluded_chronology_diagnostics: Vec::new(),
+    }
+}
 
 /// Exercises the native state machine and reports whether completion succeeded.
 pub(crate) fn exercise(input: &[u8]) -> bool {
@@ -28,7 +46,7 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
         return false;
     };
     // Independent discussion input reaches unit segmentation even when the patch is malformed.
-    if let Ok(mut discussion) = Assessment::new_direct(
+    if let Ok(mut discussion) = Assessment::new_direct_with_self_requests(
         Inventory {
             old_commit: "a".repeat(40),
             new_commit: "b".repeat(40),
@@ -42,6 +60,7 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
         "snapshot",
         "policy",
         text,
+        empty_self_authored_requests("snapshot", text),
     ) {
         discussion
             .bind_focus_areas(fuzz_focus_area_binding())
@@ -98,9 +117,14 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
             new,
         }],
     };
-    let Ok(mut assessment) =
-        Assessment::new_direct(inventory, &[patch.into()], "snapshot", "policy", "")
-    else {
+    let Ok(mut assessment) = Assessment::new_direct_with_self_requests(
+        inventory,
+        &[patch.into()],
+        "snapshot",
+        "policy",
+        "",
+        empty_self_authored_requests("snapshot", ""),
+    ) else {
         return false;
     };
     assessment
@@ -201,25 +225,9 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
             9 => {
                 let _checkpoint = assessment.checkpoint();
             }
-            10 => {
-                let _note = assessment.note(
-                    "discussion",
-                    Note {
-                        observations: "Synthetic discussion".into(),
-                        interfaces: "Synthetic invariant".into(),
-                        concerns: Vec::new(),
-                        interactions: Vec::new(),
-                        evidence: vec!["discussion".into()],
-                    },
-                    None,
-                    "",
-                    "",
-                );
-                let _read = assessment.read("discussion-note", 0, MAX_INPUT_BYTES, "", "");
-            }
             11 => {
                 let token = assessment.read_token().unwrap();
-                let _delivery = assessment.read_next(&token, "", "");
+                let _delivery = assessment.read_next_page(&token, &[], None, 0, "", "");
             }
             12 => {
                 let _conclusions = assessment.conclude(
@@ -276,14 +284,6 @@ pub(crate) fn exercise(input: &[u8]) -> bool {
                     "",
                     "",
                 );
-            }
-            18 => {
-                let after = index % 3;
-                if let Ok(page) = assessment.focus_areas_page(after, 1, index % 2 == 0)
-                    && let Some(next) = page["nextOffset"].as_u64()
-                {
-                    assert!(usize::try_from(next).unwrap() > after);
-                }
             }
             19 => {
                 let focus_area = if index % 2 == 0 {
@@ -371,7 +371,7 @@ fn unit_operation(assessment: &mut Assessment, selector: usize, limit: usize, di
     )
     .unwrap();
     assert!(count > 0);
-    let page = assessment.units(selector % count, 1).unwrap();
+    let page = assessment.units_for(None, selector % count, 1).unwrap();
     let unit = &page["items"][0];
     let reference = unit["reference"].as_str().unwrap();
     let offset = unit["readOffset"]

@@ -16,11 +16,11 @@ use crate::error::{
     ConflictingClassification, DuplicateClassification, InvalidCaptureComment,
     InvalidClassificationBatch, InvalidClassificationKind, InvalidClassificationShape,
     MissingCapture, MissingCaptureComments, MissingCaptureThreads, MissingClassificationField,
-    StaleClassificationSnapshot, TooManyClassifications, TooManyComments, UnknownComment,
-    UnknownThread, UnsupportedCaptureVersion,
+    TooManyClassifications, TooManyComments, UnknownComment, UnknownThread,
+    UnsupportedCaptureVersion,
 };
 use crate::request::{full_path, path_string};
-use crate::{document_hash, powershell_json, snapshot_id};
+use crate::{document_hash, powershell_json};
 
 /// Records a supplied classification batch against the current effective capture.
 ///
@@ -31,8 +31,6 @@ use crate::{document_hash, powershell_json, snapshot_id};
 /// Callers must derive decisions from the current capture's comment bodies and
 /// attribution and ensure that evidence remains unchanged through submission,
 /// because this entry point does not verify a caller-supplied reading snapshot.
-/// Use [`write_comment_authorship`] when the writer must verify snapshot
-/// continuity against a previously read effective capture.
 ///
 /// # Errors
 ///
@@ -43,39 +41,15 @@ pub fn write_comment_authorship_current(
     classification: &Value,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
-    write_comment_authorship_inner(path, None, classification, clock)
+    write_comment_authorship_inner(path, classification, clock)
 }
 
-/// Records a supplied classification batch against an exact reading snapshot.
+/// Validates and persists one authorship sidecar transaction.
 ///
-/// The original capture file remains byte-for-byte unchanged; newly applied
-/// decisions are stored in the authorship sidecar and appear in subsequent
-/// effective-capture reads from `read_capture`. Unlike
-/// [`write_comment_authorship_current`], this entry point rejects the batch if
-/// the effective capture's snapshot identifier no longer matches `snapshot`.
-///
-/// # Errors
-///
-/// Rejects stale snapshots, malformed evidence or decisions, and file failures.
-#[inline]
-pub fn write_comment_authorship(
-    path: &Path,
-    snapshot: &str,
-    classification: &Value,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    write_comment_authorship_inner(path, Some(snapshot), classification, clock)
-}
-
-/// Shared sidecar validation and persistence transaction for both authorship writers.
-///
-/// Validates the capture, loads or initializes the sidecar under its exclusive
-/// lock, classifies the batch, and atomically writes only the sidecar. Passing
-/// `Some(snapshot)` additionally requires the effective capture to match that
-/// exact reading snapshot; `None` validates against the current effective capture.
+/// The writer validates the capture, loads or initializes the sidecar under its
+/// exclusive lock, classifies the batch, and atomically writes only the sidecar.
 fn write_comment_authorship_inner(
     path: &Path,
-    expected_snapshot: Option<&str>,
     classification: &Value,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
@@ -105,8 +79,7 @@ fn write_comment_authorship_inner(
             "decisions": []
         }),
     };
-    let (sidecar, applied, unchanged, indeterminate) =
-        classify(&raw, &existing, expected_snapshot, classification)?;
+    let (sidecar, applied, unchanged, indeterminate) = classify(&raw, &existing, classification)?;
     transaction.write_bytes(powershell_json(&sidecar)?.as_bytes())?;
     Ok(json!({
         "contextPath": path_text,
@@ -121,16 +94,10 @@ fn write_comment_authorship_inner(
 fn classify(
     raw: &Value,
     existing: &Value,
-    expected_snapshot: Option<&str>,
     classification: &Value,
 ) -> Result<(Value, usize, usize, usize), AppError> {
     let mut effective = raw.clone();
     apply_decisions(&mut effective, existing)?;
-    if let Some(snapshot) = expected_snapshot
-        && snapshot_id(&effective)? != snapshot
-    {
-        return Err(StaleClassificationSnapshot::classified().into());
-    }
 
     // Classification changes fields, not identifiers or collection shapes.
     let index = CommentIndex::new(raw);
@@ -391,7 +358,7 @@ mod tests {
     use ss_ai_runtime::classification;
 
     use crate::capture::{POLICY_VERSION, apply_decisions, property, selected};
-    use crate::{document_hash, snapshot_id};
+    use crate::document_hash;
 
     use super::{CommentIndex, classify, remaining};
 
@@ -404,7 +371,7 @@ mod tests {
     }
 
     /// Uses the same capture fixture as the file-boundary classification tests.
-    fn fixture() -> (Value, Value, String) {
+    fn fixture() -> (Value, Value) {
         let raw: Value = serde_json::from_slice(include_bytes!(
             "../../../tests/fixtures/ss-review-query-capture.json"
         ))
@@ -415,18 +382,16 @@ mod tests {
             "captureHash": document_hash(&raw).unwrap(),
             "decisions": []
         });
-        let snapshot = snapshot_id(&raw).unwrap();
-        (raw, existing, snapshot)
+        (raw, existing)
     }
 
     #[test]
     fn classification_rejections_keep_specific_causes() {
         type Check = fn(&AppError);
 
-        let (raw, existing, snapshot) = fixture();
+        let (raw, existing) = fixture();
         let raw_before = raw.clone();
         let existing_before = existing.clone();
-        assert_failure(&classify(&raw, &existing, Some("stale"), &json!([])).unwrap_err());
         let cases: [(Value, Check); 7] = [
             (json!({}), assert_failure),
             (json!([{}]), assert_failure),
@@ -452,14 +417,13 @@ mod tests {
             ),
         ];
         for (batch, check) in cases {
-            check(&classify(&raw, &existing, Some(&snapshot), &batch).unwrap_err());
+            check(&classify(&raw, &existing, &batch).unwrap_err());
         }
         assert_eq!(raw, raw_before);
         assert_eq!(existing, existing_before);
 
         let mut determined = raw;
         determined["threads"][0]["comments"][0]["authorship"] = json!("human");
-        let snapshot = snapshot_id(&determined).unwrap();
         let existing = json!({
             "schemaVersion": 1,
             "policyVersion": POLICY_VERSION,
@@ -470,7 +434,6 @@ mod tests {
             &classify(
                 &determined,
                 &existing,
-                Some(&snapshot),
                 &json!([{"threadId":"T","commentId":"C","kind":"agent"}]),
             )
             .unwrap_err(),
@@ -505,7 +468,7 @@ mod tests {
 
     #[test]
     fn batches_mutate_last_duplicates_and_retain_matching_decisions() {
-        let (mut raw, _, _) = fixture();
+        let (mut raw, _) = fixture();
         let old_thread = raw["threads"][0].clone();
         let mut last_thread = old_thread.clone();
         let first = last_thread["comments"][0].clone();
@@ -522,7 +485,6 @@ mod tests {
         let (first, applied, _, remaining) = classify(
             &raw,
             &existing,
-            Some(&snapshot_id(&raw).unwrap()),
             &json!([{"threadId":"T","commentId":"C","kind":"agent"}]),
         )
         .unwrap();
@@ -544,7 +506,6 @@ mod tests {
         let (second, applied, _, remaining) = classify(
             &raw,
             &first,
-            Some(&snapshot_id(&effective).unwrap()),
             &json!([{"threadId":"T","commentId":"c","kind":"human"}]),
         )
         .unwrap();

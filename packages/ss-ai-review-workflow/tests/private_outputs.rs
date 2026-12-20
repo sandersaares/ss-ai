@@ -358,14 +358,9 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
     let manifest_path = review.join("manifest.json");
     let writeup_manifest_path = review.join("writeup-manifest.json");
     let writeup_input_path = review.join("writeup-inputs/reviewer-1-W001.json");
-    std::fs::create_dir_all(
-        writeup_input_path
-            .parent()
-            .expect("writeup input parent"),
-    )
-    .expect("writeup inputs");
-    std::fs::write(&writeup_input_path, br#"{"schemaVersion":1}"#)
-        .expect("writeup input");
+    std::fs::create_dir_all(writeup_input_path.parent().expect("writeup input parent"))
+        .expect("writeup inputs");
+    std::fs::write(&writeup_input_path, br#"{"schemaVersion":1}"#).expect("writeup input");
     let scope_path = session.join("scope.md");
     std::fs::write(&scope_path, "# Review scope").expect("scope");
     std::fs::write(

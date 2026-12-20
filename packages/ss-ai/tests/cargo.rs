@@ -60,7 +60,7 @@ fn executable_reports_the_repository_name() {
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("ss-ai cargo --help"));
-    assert!(help.contains("ss-ai git --help"));
+    assert!(!help.contains("ss-ai git --help"));
 }
 
 #[test]
@@ -327,13 +327,11 @@ fn cargo_query_preserves_fields_and_spills_oversized_rows() {
         ],
     );
     assert!(large_inventory.status.success());
-    let spill_directory = root.path().join("cargo-query-spill");
     let spilled = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .current_dir(root.path())
         .env("PATH", root.path())
         .args(["cargo", "query", "--inventory-path", "large-inventory.json"])
-        .args(["--section", "crate-deps", "--spill-dir"])
-        .arg(&spill_directory)
+        .args(["--section", "crate-deps"])
         .output()
         .unwrap();
     assert!(
@@ -475,19 +473,17 @@ mod timestamp {
 
     #[test]
     fn both_dispatch_entry_points_preserve_the_executable_name() {
-        for (namespace, command) in [("cargo", "inventory"), ("git", "diff")] {
-            let arguments = ["custom-executable", namespace, command, "--help"].map(OsString::from);
-            let ordinary = ss_ai::run(&arguments, &NoProvider, &NoProvider, &FixedClock).unwrap();
-            let with_directory = ss_ai::run_in(
-                &arguments,
-                &NoProvider,
-                &NoProvider,
-                &FixedClock,
-                Path::new("unused"),
-            )
-            .unwrap();
-            assert!(ordinary.contains(&format!("custom-executable {namespace} {command}")));
-            assert_eq!(ordinary, with_directory);
-        }
+        let arguments = ["custom-executable", "cargo", "inventory", "--help"].map(OsString::from);
+        let ordinary = ss_ai::run(&arguments, &NoProvider, &NoProvider, &FixedClock).unwrap();
+        let with_directory = ss_ai::run_in(
+            &arguments,
+            &NoProvider,
+            &NoProvider,
+            &FixedClock,
+            Path::new("unused"),
+        )
+        .unwrap();
+        assert!(ordinary.contains("custom-executable cargo inventory"));
+        assert_eq!(ordinary, with_directory);
     }
 }

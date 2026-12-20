@@ -20,8 +20,8 @@ use ss_ai_assessment::{
     BatchReadItem, BatchReadRequest, Change, ConclusionGroup, Content, ContextRequest, Disposition,
     FinalSynthesis, FocusAreaBatchVerdict, FocusAreaBatchVerdictInput, FocusAreaBinding,
     FocusAreaRef, FocusAreaVerdict, FocusAreaVerdictInput, FocusAreaViolation, GroupedConclusions,
-    Inventory, Judgment, Note, SelfAuthoredExemption, SelfAuthoredRequest,
-    SelfAuthoredRequestDocument, SelfAuthoredRequestKind, Side, SourceSide, change_id,
+    Inventory, Judgment, SelfAuthoredExemption, SelfAuthoredRequest, SelfAuthoredRequestDocument,
+    SelfAuthoredRequestKind, Side, SourceSide, change_id,
 };
 use static_assertions::assert_impl_all;
 
@@ -32,10 +32,27 @@ assert_impl_all!(BatchJudgmentRequest: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(GroupedConclusions: UnwindSafe, RefUnwindSafe);
 assert_impl_all!(FinalSynthesis: UnwindSafe, RefUnwindSafe);
 
+fn empty_self_authored_requests(snapshot: &str, discussion: &str) -> SelfAuthoredRequestDocument {
+    SelfAuthoredRequestDocument {
+        schema_version: ss_ai_assessment::SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+        snapshot_digest: snapshot.to_owned(),
+        discussion_digest: format!("{:x}", Sha256::digest(discussion.as_bytes())),
+        authenticated_account_id: String::new(),
+        approval_anchor_review_id: String::new(),
+        approval_anchor_timestamp: String::new(),
+        commit_timestamps: BTreeMap::new(),
+        change_commits: BTreeMap::new(),
+        requests: Vec::new(),
+        excluded_chronology_diagnostics: Vec::new(),
+    }
+}
+
 /// Deliver bounded native batches without deriving offsets in the worker.
 fn deliver_required(assessment: &mut Assessment, discussion: &str) -> u64 {
     let token = assessment.read_token().unwrap();
-    let page = assessment.read_next(&token, "policy", discussion).unwrap();
+    let page = assessment
+        .read_next_page(&token, &[], None, 0, "policy", discussion)
+        .unwrap();
     assert!(serde_json::to_vec_pretty(&page).unwrap().len() < 16_384);
     assert!(
         page["items"]
@@ -608,7 +625,7 @@ fn focus_area_override_rejects_unknown_chapters() {
 fn focus_areas_progress_in_order_and_derive_authoritative_digests() {
     let mut assessment = pause_for_focus_checks(1, 2);
     assert_eq!(assessment.status(false), "awaitingFocusAreaChecks");
-    assert_eq!(assessment.next_focus_area().unwrap().focus_area_id, "f1");
+    assert_eq!(assessment.next_pending_focus_area_id(), Some("f1"));
     assert!(
         assessment
             .record_focus_area(
@@ -618,9 +635,10 @@ fn focus_areas_progress_in_order_and_derive_authoritative_digests() {
             )
             .is_err()
     );
-    let page = assessment.focus_areas_page(0, 1, true).unwrap();
-    assert_eq!(page["items"][0]["focusAreaId"], "f1");
-    assert_eq!(page["nextOffset"], 1);
+    assert_eq!(
+        assessment.focus_area_binding().unwrap().focus_areas[0].focus_area_id,
+        "f1"
+    );
 
     let response = assessment
         .record_focus_area(
@@ -897,7 +915,7 @@ fn fixture_unbound(discussion: &str, count: usize) -> Assessment {
         });
         patches.push("@@ -1 +1 @@\n-old\n+new\n".into());
     }
-    Assessment::new_direct(
+    Assessment::new_direct_with_self_requests(
         Inventory {
             old_commit: "a".repeat(40),
             new_commit: "b".repeat(40),
@@ -911,6 +929,7 @@ fn fixture_unbound(discussion: &str, count: usize) -> Assessment {
         "snapshot",
         "policy",
         discussion,
+        empty_self_authored_requests("snapshot", discussion),
     )
     .unwrap()
 }
@@ -1010,16 +1029,6 @@ fn judgment(id: &str) -> Judgment {
     }
 }
 
-fn note(reference: &str) -> Note {
-    Note {
-        observations: "Examined the discussion.".into(),
-        interfaces: "No applicable interface.".into(),
-        concerns: Vec::new(),
-        interactions: Vec::new(),
-        evidence: vec![reference.into()],
-    }
-}
-
 fn request_read(assessment: &Assessment, items: Vec<BatchReadItem>) -> BatchReadRequest {
     BatchReadRequest {
         read_token: assessment.read_token().unwrap(),
@@ -1093,41 +1102,6 @@ fn cumulative_concern_supplies_a_rationale_for_derived_uncertainty() {
         assessment.rationale(),
         Some("The combined behavior remains unresolved.")
     );
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
-}
-
-#[test]
-fn adding_first_discussion_note_invalidates_prior_cumulative_reasoning() {
-    let mut assessment = fixture("discussion", 1);
-    deliver_required(&mut assessment, "discussion");
-    assessment
-        .conclude(
-            grouped(&assessment, &["c1"], Disposition::Insignificant),
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment
-        .note(
-            "discussion",
-            note("discussion"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assert_eq!(assessment.progress()["cumulativeJudgmentRecorded"], false);
     assessment
         .validate("snapshot", "policy", "policy", "discussion")
         .unwrap();
@@ -1468,50 +1442,6 @@ fn read_item(reference: &str, limit: usize) -> BatchReadItem {
     }
 }
 
-/// Keeps each original JSON field's serialization while reconstructing the tuple.
-fn digest_inputs(assessment: &Assessment, contract: &str) -> String {
-    let serialized = serde_json::to_string(assessment).unwrap();
-    let field = |name: &str| {
-        let marker = format!("\"{name}\":");
-        let start = if name == "cumulative" {
-            serialized.rfind(&marker)
-        } else {
-            serialized.find(&marker)
-        }
-        .unwrap()
-            + marker.len();
-        let mut parser =
-            serde_json::Deserializer::from_str(&serialized[start..]).into_iter::<Value>();
-        parser.next().unwrap().unwrap();
-        serialized[start..start + parser.byte_offset()].to_owned()
-    };
-    let mut fields = [
-        "snapshotDigest",
-        "inventoryDigest",
-        "policyDigest",
-        "discussionDigest",
-        "selfRequestsDigest",
-        "selfRequestCount",
-        "sourceEvidenceDigest",
-        "checkpoints",
-        "contexts",
-        "documents",
-    ]
-    .into_iter()
-    .map(field)
-    .collect::<Vec<_>>();
-    fields.push(serde_json::to_string(contract).unwrap());
-    fields.push(field("decisions"));
-    let focus_area_tuple = ["focusAreaBinding", "focusAreaVerdicts", "pendingSynthesis"]
-        .into_iter()
-        .map(field)
-        .collect::<Vec<_>>()
-        .join(",");
-    fields.push(format!("[{focus_area_tuple}]"));
-    fields.extend(["cumulative", "partial"].into_iter().map(field));
-    format!("[{}]", fields.join(","))
-}
-
 #[test]
 fn read_batches_are_atomic_bounded_and_reject_stale_or_duplicate_items() {
     let policy = "😀".repeat(5000);
@@ -1768,305 +1698,6 @@ fn oversized_judgment_batch_rolls_back_every_record() {
 }
 
 #[test]
-fn replacement_batch_invalidates_old_checks_before_installing_all_judgments() {
-    let mut assessment = fixture("discussion", 2);
-    let ids = assessment
-        .inventory
-        .changes
-        .iter()
-        .map(|change| change.id.clone())
-        .collect::<Vec<_>>();
-    read(&mut assessment, "policy", "policy", "discussion");
-    read(&mut assessment, "discussion", "policy", "discussion");
-    let mut digests = Vec::new();
-    for (index, id) in ids.iter().enumerate() {
-        read(
-            &mut assessment,
-            &format!("{id}:patch"),
-            "policy",
-            "discussion",
-        );
-        let mut change = judgment(id);
-        if index == 0 {
-            change.concerns.push("Check this behavior.".into());
-        }
-        digests.push(
-            assessment
-                .record(id, change, None, "policy", "discussion")
-                .unwrap(),
-        );
-        read(
-            &mut assessment,
-            &format!("judgment:{id}"),
-            "policy",
-            "discussion",
-        );
-    }
-    assessment
-        .note(
-            "discussion",
-            note("discussion"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    read(&mut assessment, "discussion-note", "policy", "discussion");
-    let check = assessment.checks(0, 10).unwrap()["items"][0].clone();
-    let check_id = check["id"].as_str().unwrap();
-    read(
-        &mut assessment,
-        &format!("check:{check_id}"),
-        "policy",
-        "discussion",
-    );
-    assessment
-        .resolve(check_id, judgment(&ids[0]), None, "policy", "discussion")
-        .unwrap();
-    read(
-        &mut assessment,
-        &format!("resolution:{check_id}"),
-        "policy",
-        "discussion",
-    );
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let before_retry = serde_json::to_value(&assessment).unwrap();
-    let retry = ids
-        .iter()
-        .zip(&digests)
-        .enumerate()
-        .map(|(index, (id, digest))| {
-            let mut value = judgment(id);
-            if index == 0 {
-                value.concerns.push("Check this behavior.".into());
-            }
-            BatchJudgmentItem {
-                id: id.clone(),
-                judgment: value,
-                previous_digest: Some(digest.clone()),
-            }
-        })
-        .collect();
-    assessment
-        .record_batch(
-            BatchJudgmentRequest {
-                state_token: assessment.state_token().unwrap(),
-                items: retry,
-            },
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), before_retry);
-    assert_eq!(assessment.progress()["cumulativeJudgmentRecorded"], true);
-    assert_eq!(
-        assessment.checks(0, 10).unwrap()["items"][0]["id"],
-        check_id
-    );
-    assert!(assessment.checks(0, 10).unwrap()["items"][0]["resolutionDigest"].is_string());
-    let mut first_unchanged = judgment(&ids[0]);
-    first_unchanged.concerns.push("Check this behavior.".into());
-    let mut second_changed = judgment(&ids[1]);
-    second_changed.rationale = "The independent change was reassessed.".into();
-    let mixed = assessment
-        .record_batch(
-            BatchJudgmentRequest {
-                state_token: assessment.state_token().unwrap(),
-                items: vec![
-                    BatchJudgmentItem {
-                        id: ids[0].clone(),
-                        judgment: first_unchanged,
-                        previous_digest: Some(digests[0].clone()),
-                    },
-                    BatchJudgmentItem {
-                        id: ids[1].clone(),
-                        judgment: second_changed,
-                        previous_digest: Some(digests[1].clone()),
-                    },
-                ],
-            },
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    digests[1] = mixed["items"][1]["digest"].as_str().unwrap().into();
-    assert_eq!(assessment.progress()["cumulativeJudgmentRecorded"], false);
-    assert_eq!(
-        assessment.checks(0, 10).unwrap()["items"][0]["id"],
-        check_id
-    );
-    assert!(assessment.checks(0, 10).unwrap()["items"][0]["resolutionDigest"].is_string());
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let items = ids
-        .iter()
-        .zip(digests)
-        .map(|(id, digest)| BatchJudgmentItem {
-            id: id.clone(),
-            judgment: judgment(id),
-            previous_digest: Some(digest),
-        })
-        .collect();
-    let response = assessment
-        .record_batch(
-            BatchJudgmentRequest {
-                state_token: assessment.state_token().unwrap(),
-                items,
-            },
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assert_eq!(response["items"].as_array().unwrap().len(), ids.len());
-    assert_eq!(assessment.progress()["judgedChangeCount"], 2);
-    assert_eq!(assessment.progress()["cumulativeJudgmentRecorded"], false);
-    assert!(
-        assessment.checks(0, 10).unwrap()["items"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        assessment
-            .read(
-                &format!("resolution:{check_id}"),
-                0,
-                1,
-                "policy",
-                "discussion",
-            )
-            .is_err()
-    );
-}
-
-#[test]
-fn cumulative_binds_explicit_checks_and_resolutions() {
-    let mut assessment = fixture("discussion", 1);
-    let id = assessment.inventory.changes[0].id.clone();
-    read(&mut assessment, "policy", "policy", "discussion");
-    read(&mut assessment, "discussion", "policy", "discussion");
-    read(
-        &mut assessment,
-        &format!("{id}:patch"),
-        "policy",
-        "discussion",
-    );
-    let mut change = judgment(&id);
-    change.concerns.push("Potential changed behavior.".into());
-    assessment
-        .record(&id, change, None, "policy", "discussion")
-        .unwrap();
-    read(
-        &mut assessment,
-        &format!("judgment:{id}"),
-        "policy",
-        "discussion",
-    );
-    assessment
-        .note(
-            "discussion",
-            note("discussion"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    read(&mut assessment, "discussion-note", "policy", "discussion");
-    assert!(
-        assessment
-            .record(
-                "cumulative",
-                judgment("cumulative"),
-                None,
-                "policy",
-                "discussion"
-            )
-            .is_err()
-    );
-    let check = assessment.checks(0, 10).unwrap()["items"][0].clone();
-    let check_id = check["id"].as_str().unwrap();
-    read(
-        &mut assessment,
-        &format!("check:{check_id}"),
-        "policy",
-        "discussion",
-    );
-    assessment
-        .resolve(check_id, judgment(&id), None, "policy", "discussion")
-        .unwrap();
-    read(
-        &mut assessment,
-        &format!("resolution:{check_id}"),
-        "policy",
-        "discussion",
-    );
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment.finish("policy", "discussion").unwrap();
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
-    let summary = assessment.summary(0, 0, "policy", "discussion").unwrap();
-    let contract = summary["contract"].as_str().unwrap();
-    assert!(
-        contract.contains("complete captured significance policy")
-            && !contract.contains("Reapprove unless")
-    );
-    let progress = &summary["progress"];
-    assert_eq!(progress["requiredDocumentCount"], 3);
-    assert_eq!(progress["deliveredRequiredDocumentCount"], 3);
-    assert_eq!(progress["nextRequiredRead"], Value::Null);
-    assert_eq!(progress["judgedChangeCount"], progress["changeCount"]);
-    assert_eq!(progress["nextChangeOffset"], Value::Null);
-    assert_eq!(progress["discussionObservationRecorded"], true);
-    assert_eq!(progress["unresolvedCheckCount"], 0);
-    assert_eq!(progress["cumulativeJudgmentRecorded"], true);
-    assert_eq!(progress["assessmentComplete"], true);
-    for field in [
-        "unitCount",
-        "deliveredUnitCount",
-        "completedUnitCount",
-        "nextUnitId",
-        "nextUnitOffset",
-        "nextUndeliveredUnitId",
-        "minimumUnitEvidencePages",
-    ] {
-        assert!(progress.get(field).is_none(), "{field}");
-    }
-    let inputs = digest_inputs(&assessment, summary["contract"].as_str().unwrap());
-    let expected = format!(
-        "{:x}",
-        Sha256::digest(format!("[\"ss-ai-assessment/directV3\",{inputs}]").as_bytes())
-    );
-    assert_eq!(assessment.digest.as_deref(), Some(expected.as_str()));
-    let mut downgraded = serde_json::to_value(&assessment).unwrap();
-    downgraded.as_object_mut().unwrap().remove("protocol");
-    assert!(serde_json::from_value::<Assessment>(downgraded).is_err());
-}
-
-#[test]
 fn unsupported_protocols_and_per_unit_notes_are_rejected_at_deserialization() {
     let assessment = fixture("discussion", 1);
     let serialized = serde_json::to_value(&assessment).unwrap();
@@ -2088,7 +1719,14 @@ fn complete_evidence_bundle_does_not_persist_read_receipts() {
     let mut assessment = fixture("discussion", 1);
     let serialized = serde_json::to_value(&assessment).unwrap();
     let response = assessment
-        .read_next(&assessment.read_token().unwrap(), "policy", "discussion")
+        .read_next_page(
+            &assessment.read_token().unwrap(),
+            &[],
+            None,
+            0,
+            "policy",
+            "discussion",
+        )
         .unwrap();
     let items = response["items"].as_array().unwrap();
 
@@ -2111,14 +1749,19 @@ fn complete_evidence_bundle_does_not_persist_read_receipts() {
 fn incomplete_evidence_bundle_is_rejected_before_substantive_judgment() {
     let inventory = fixture("discussion", 1).inventory;
     assert!(
-        Assessment::new_direct(inventory, &[], "snapshot", "policy", "discussion").is_err()
+        Assessment::new_direct_with_self_requests(
+            inventory,
+            &[],
+            "snapshot",
+            "policy",
+            "discussion",
+            empty_self_authored_requests("snapshot", "discussion"),
+        )
+        .is_err()
     );
     let assessment = fixture("discussion", 1);
     let mut tampered = serde_json::to_value(&assessment).unwrap();
-    tampered["sourceEvidence"]
-        .as_object_mut()
-        .unwrap()
-        .clear();
+    tampered["sourceEvidence"].as_object_mut().unwrap().clear();
     let tampered: Assessment = serde_json::from_value(tampered).unwrap();
     assert!(
         tampered
@@ -2134,7 +1777,7 @@ fn oversized_bundle_delivery_is_incomplete_not_uncertain() {
     let token = assessment.read_token().unwrap();
 
     let page = assessment
-        .read_next(&token, "policy", &discussion)
+        .read_next_page(&token, &[], None, 0, "policy", &discussion)
         .unwrap();
     assert!(page["nextReference"].is_string());
     assert_eq!(assessment.progress()["assessmentComplete"], false);
@@ -2177,10 +1820,9 @@ fn evidence_bundle_finishes_partial_document_before_advancing_to_patch() {
     let mut assessment = fixture(discussion, 1);
     let token = assessment.read_token().unwrap();
 
-    let first =
-        assessment
-            .read_next_page(&token, &[], None, 0, &policy, discussion)
-            .unwrap();
+    let first = assessment
+        .read_next_page(&token, &[], None, 0, &policy, discussion)
+        .unwrap();
     assert_eq!(first["items"].as_array().unwrap().len(), 1);
     assert_eq!(first["items"][0]["reference"], "policy");
     assert_eq!(first["items"][0]["complete"], false);
@@ -2206,167 +1848,6 @@ fn evidence_bundle_finishes_partial_document_before_advancing_to_patch() {
             .unwrap()
             .ends_with(":patch")
     );
-}
-
-#[test]
-fn cumulative_binds_persisted_semantics_without_requiring_replay() {
-    let mut assessment = fixture("discussion", 1);
-    let id = assessment.inventory.changes[0].id.clone();
-    read(&mut assessment, "policy", "policy", "discussion");
-    read(&mut assessment, "discussion", "policy", "discussion");
-    read(
-        &mut assessment,
-        &format!("{id}:patch"),
-        "policy",
-        "discussion",
-    );
-    let digest = assessment
-        .record(&id, judgment(&id), None, "policy", "discussion")
-        .unwrap();
-    assessment
-        .note(
-            "discussion",
-            note("discussion"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let mut cumulative = judgment("cumulative");
-    cumulative
-        .evidence
-        .extend([format!("judgment:{id}"), "discussion-note".into()]);
-    assessment
-        .record("cumulative", cumulative, None, "policy", "discussion")
-        .unwrap();
-    let serialized = serde_json::to_value(&assessment).unwrap();
-    assert!(serialized["reads"].get(format!("judgment:{id}")).is_none());
-    assert!(serialized["reads"].get("discussion-note").is_none());
-    let aggregate = &serialized["checkpoints"]["aggregates"]["cumulative"];
-    assert!(aggregate.get(format!("judgment:{id}")).is_some());
-    assert!(aggregate.get("discussion-note").is_some());
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
-    let mut replacement = judgment(&id);
-    replacement.rationale.push_str(" A distinct conclusion.");
-    assessment
-        .record(&id, replacement, Some(&digest), "policy", "discussion")
-        .unwrap();
-    assert_eq!(assessment.progress()["cumulativeJudgmentRecorded"], false);
-}
-
-#[test]
-fn direct_assessment_needs_no_unit_notes_and_context_invalidates_dependents() {
-    let mut assessment = fixture("discussion", 2);
-    let ids = assessment
-        .inventory
-        .changes
-        .iter()
-        .map(|change| change.id.clone())
-        .collect::<Vec<_>>();
-    read(&mut assessment, "policy", "policy", "discussion");
-    read(&mut assessment, "discussion", "policy", "discussion");
-    for id in &ids {
-        read(
-            &mut assessment,
-            &format!("{id}:patch"),
-            "policy",
-            "discussion",
-        );
-        assessment
-            .record(id, judgment(id), None, "policy", "discussion")
-            .unwrap();
-        read(
-            &mut assessment,
-            &format!("judgment:{id}"),
-            "policy",
-            "discussion",
-        );
-    }
-    assessment
-        .note(
-            "discussion",
-            note("discussion"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    read(&mut assessment, "discussion-note", "policy", "discussion");
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    let page = assessment
-        .source_context(
-            ContextRequest {
-                change_id: ids[0].clone(),
-                side: SourceSide::New,
-                start_line: NonZeroUsize::new(1).unwrap(),
-                line_count: NonZeroUsize::new(1).unwrap(),
-            },
-            usize::MAX,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assert_eq!(page["text"], "new\n");
-    assert_eq!(assessment.progress()["judgedChangeCount"], 1);
-    assert_eq!(assessment.progress()["cumulativeJudgmentRecorded"], false);
-    assert!(
-        assessment
-            .read("discussion-note", 0, 1, "policy", "discussion")
-            .is_err()
-    );
-    assert!(
-        assessment
-            .read(
-                &format!("judgment:{}", ids[1]),
-                0,
-                1,
-                "policy",
-                "discussion"
-            )
-            .is_ok()
-    );
-    assessment
-        .record(&ids[0], judgment(&ids[0]), None, "policy", "discussion")
-        .unwrap();
-    read(
-        &mut assessment,
-        &format!("judgment:{}", ids[0]),
-        "policy",
-        "discussion",
-    );
-    assessment
-        .note(
-            "discussion",
-            note("discussion"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    read(&mut assessment, "discussion-note", "policy", "discussion");
-    assessment
-        .record(
-            "cumulative",
-            judgment("cumulative"),
-            None,
-            "policy",
-            "discussion",
-        )
-        .unwrap();
-    assessment.finish("policy", "discussion").unwrap();
-    assessment
-        .validate("snapshot", "policy", "policy", "discussion")
-        .unwrap();
 }
 
 #[test]
@@ -2396,52 +1877,4 @@ fn direct_handoffs_have_a_shared_fixed_limit() {
     assert_eq!(assessment.progress()["directHandoffCount"], 2);
     assert_eq!(assessment.progress()["directHandoffLimit"], 2);
     assert!(assessment.checkpoint().is_err());
-}
-
-#[test]
-fn direct_handoff_requires_new_semantic_work() {
-    let mut assessment = fixture("", 0);
-    let before = serde_json::to_value(&assessment).unwrap();
-    assert!(assessment.checkpoint().is_err());
-    assert_eq!(assessment.progress()["completedWorkCount"], 0);
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), before);
-    read(&mut assessment, "policy", "policy", "");
-    read(&mut assessment, "discussion", "policy", "");
-    let after_reads = serde_json::to_value(&assessment).unwrap();
-    assert!(assessment.checkpoint().is_err());
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), after_reads);
-    assessment
-        .note("discussion", note("discussion"), None, "policy", "")
-        .unwrap();
-    assessment.checkpoint().unwrap();
-    let after = serde_json::to_value(&assessment).unwrap();
-    assert!(assessment.checkpoint().is_err());
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), after);
-    let serialized = serde_json::to_value(&assessment).unwrap();
-    let restored: Assessment = serde_json::from_value(serialized).unwrap();
-    restored
-        .validate("snapshot", "policy", "policy", "")
-        .unwrap();
-}
-
-#[test]
-fn direct_assessment_rejects_transport_unit_notes_without_mutation() {
-    let mut assessment = fixture("discussion", 1);
-    let unit = assessment.units(0, 1).unwrap()["items"][0].clone();
-    assert!(unit.get("noteReference").is_none());
-    assert!(unit.get("noteDigest").is_none());
-    assert!(unit.get("completed").is_none());
-    let before = serde_json::to_value(&assessment).unwrap();
-    assert!(
-        assessment
-            .note(
-                unit["unit"]["id"].as_str().unwrap(),
-                note(unit["reference"].as_str().unwrap()),
-                None,
-                "policy",
-                "discussion",
-            )
-            .is_err()
-    );
-    assert_eq!(serde_json::to_value(&assessment).unwrap(), before);
 }

@@ -12,7 +12,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use ss_ai_assessment::{
     Assessment, BatchJudgmentItem, BatchJudgmentRequest, BatchReadItem, BatchReadRequest, Change,
-    Content, Disposition, FocusAreaBinding, Inventory, Judgment, Note, Side, change_id,
+    Content, Disposition, FocusAreaBinding, Inventory, Judgment,
+    SELF_AUTHORED_REQUEST_SCHEMA_VERSION, SelfAuthoredRequestDocument, Side, change_id,
 };
 use ss_ai_runtime::{classification, fail};
 
@@ -20,6 +21,21 @@ use ss_ai_runtime::{classification, fail};
 const PATHS: usize = 151;
 const LINES_PER_SIDE: usize = 16;
 const POLICY: &str = "Synthetic policy: assess the supplied changes and discussion.";
+
+fn empty_self_authored_requests(snapshot: &str, discussion: &str) -> SelfAuthoredRequestDocument {
+    SelfAuthoredRequestDocument {
+        schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+        snapshot_digest: snapshot.to_owned(),
+        discussion_digest: format!("{:x}", Sha256::digest(discussion.as_bytes())),
+        authenticated_account_id: String::new(),
+        approval_anchor_review_id: String::new(),
+        approval_anchor_timestamp: String::new(),
+        commit_timestamps: BTreeMap::new(),
+        change_commits: BTreeMap::new(),
+        requests: Vec::new(),
+        excluded_chronology_diagnostics: Vec::new(),
+    }
+}
 
 /// Controls the in-memory batching of this synthetic workload.
 #[derive(Clone, Copy)]
@@ -208,8 +224,14 @@ fn initialize(count: usize) -> Result<(Assessment, usize, String), AppError> {
         changes,
         complete: true,
     };
-    let mut assessment =
-        Assessment::new_direct(inventory, &patches, "snapshot", "policy", &discussion)?;
+    let mut assessment = Assessment::new_direct_with_self_requests(
+        inventory,
+        &patches,
+        "snapshot",
+        "policy",
+        &discussion,
+        empty_self_authored_requests("snapshot", &discussion),
+    )?;
     assessment.bind_focus_areas(FocusAreaBinding {
         source_digest: "source".into(),
         focus_areas: Vec::new(),
@@ -444,21 +466,6 @@ fn replay(count: usize, sizing: Sizing) -> Result<Replay, AppError> {
         &mut metrics,
         &mut delivered,
     )?;
-
-    assessment.note(
-        "discussion",
-        Note {
-            observations: "Synthetic placeholder, not a model observation.".into(),
-            interfaces: "Synthetic placeholder for operational replay.".into(),
-            concerns: Vec::new(),
-            interactions: Vec::new(),
-            evidence: vec!["discussion".into()],
-        },
-        None,
-        POLICY,
-        &discussion,
-    )?;
-    metrics.state_mutation_calls = metrics.state_mutation_calls.saturating_add(1);
 
     for group in ids.chunks(sizing.judgment_items) {
         let items = group

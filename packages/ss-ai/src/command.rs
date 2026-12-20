@@ -6,8 +6,7 @@ use std::path::Path;
 use ohno::AppError;
 
 use crate::{
-    Clock, Http, Process, cargo, context, final_review, git, overview, run_test_audit, tracker,
-    workflow,
+    Clock, Http, Process, cargo, context, final_review, overview, run_test_audit, tracker, workflow,
 };
 
 /// Runs a complete command with injected external boundaries.
@@ -58,9 +57,6 @@ fn dispatch(
     }
     if arguments.get(1).is_some_and(|argument| argument == "cargo") {
         return cargo::run(local_arguments(arguments), clock);
-    }
-    if arguments.get(1).is_some_and(|argument| argument == "git") {
-        return git::run(local_arguments(arguments), process);
     }
     if arguments
         .get(1)
@@ -141,14 +137,13 @@ Commands:\n  \
 autoreapprove  Assess and publish eligible reapprovals\n  \
 review         Select, prepare, and publish reviews\n  \
 reviewer       Register participation without casting a verdict\n  \
-git            Inspect exact Git changes\n  \
 cargo          Inspect Cargo workspaces\n  \
 context        Inspect captured review evidence\n  \
 workflow       Manage local review workflow data\n  \
 test-audit     Inspect tests and assertions, then record an audit\n  \
 read-spill     Read a bounded UTF-8 spill chunk\n\n\
 Run a command with --help for detailed input and constraint help.\n\n\
-Local commands: ss-ai git --help; ss-ai cargo --help; ss-ai context --help; \
+Local commands: ss-ai cargo --help; ss-ai context --help; \
 ss-ai workflow --help; ss-ai test-audit --help; ss-ai read-spill --help"
 }
 

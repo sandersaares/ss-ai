@@ -90,47 +90,6 @@ struct InitializationResult {
     replay: Option<Value>,
 }
 
-/// Creates a fresh durable snapshot for one exact repository and scope.
-#[inline]
-pub fn initialize(
-    repository_path: &Path,
-    scopes: &[PathBuf],
-    state_directory: &Path,
-    process: &dyn Process,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    initialize_with_inputs(
-        repository_path,
-        scopes,
-        None,
-        None,
-        state_directory,
-        process,
-        clock,
-    )
-}
-
-/// Creates a snapshot with explicitly reviewed source-site exclusions.
-#[inline]
-pub fn initialize_with_corrections(
-    repository_path: &Path,
-    scopes: &[PathBuf],
-    correction_path: Option<&Path>,
-    state_directory: &Path,
-    process: &dyn Process,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    initialize_with_inputs(
-        repository_path,
-        scopes,
-        correction_path,
-        None,
-        state_directory,
-        process,
-        clock,
-    )
-}
-
 /// Creates a snapshot with a contract-authority profile and optional exclusions.
 #[inline]
 pub fn initialize_with_profile(
@@ -147,36 +106,6 @@ pub fn initialize_with_profile(
         scopes,
         correction_path,
         profile_path,
-        state_directory,
-        process,
-        clock,
-    )
-}
-
-/// Creates a pinned Git-diff audit from exact base and head commits.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The initialization transaction keeps each persisted source and destination identity explicit"
-)]
-pub fn initialize_from_diff(
-    repository_path: &Path,
-    scopes: &[PathBuf],
-    correction_path: Option<&Path>,
-    profile_path: Option<&Path>,
-    base_revision: &str,
-    head_revision: &str,
-    state_directory: &Path,
-    process: &dyn Process,
-    clock: &dyn Clock,
-) -> Result<String, AppError> {
-    initialize_from_diff_comparison(
-        repository_path,
-        scopes,
-        correction_path,
-        profile_path,
-        base_revision,
-        head_revision,
-        "exact",
         state_directory,
         process,
         clock,

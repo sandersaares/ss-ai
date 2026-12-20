@@ -122,8 +122,13 @@ fn duplicate_reviewer_and_history_identifiers_are_named() {
     fs::write(&output, original).unwrap();
     let source_before = fs::read(&first_path).unwrap();
 
-    let error =
-        findings::build_index(&workspace.path("reviewers"), &output, &FixedClock).unwrap_err();
+    let error = findings::build_index_result_with_manifest(
+        &workspace.path("reviewers"),
+        &output,
+        None,
+        &FixedClock,
+    )
+    .unwrap_err();
     assert_invalid(&error, &["Duplicate", "'g1-1'"]);
     assert_eq!(fs::read(&output).unwrap(), original);
     assert_eq!(fs::read(&first_path).unwrap(), source_before);
@@ -153,11 +158,13 @@ fn malformed_stored_finding_identifies_its_artifact_and_identifier() {
 
     let candidates = workspace.write("candidates.json", &json!({"schemaVersion":1,"clusters":[]}));
     let plan = workspace.write("plan.json", &json!({"schemaVersion":3,"merges":[]}));
-    let error = findings::consolidate(
+    let error = findings::consolidate_result_with_manifest_and_context(
         &workspace.path("reviewers"),
         &candidates,
         &plan,
         &output,
+        None,
+        None,
         &FixedClock,
     )
     .unwrap_err();
@@ -220,11 +227,13 @@ fn merge_diagnostics_identify_unknown_sources_and_lost_locations() {
     let output = workspace.path("consolidated.json");
     let original = b"existing consolidated bytes";
     fs::write(&output, original).unwrap();
-    let error = findings::consolidate(
+    let error = findings::consolidate_result_with_manifest_and_context(
         &workspace.path("reviewers"),
         &candidates,
         &plan,
         &output,
+        None,
+        None,
         &FixedClock,
     )
     .unwrap_err();
@@ -257,11 +266,13 @@ fn merge_diagnostics_identify_unknown_sources_and_lost_locations() {
         second["anchor"] = anchor;
         workspace.write("reviewers/g2.json", &reviewer("g2", json!([second])));
         let source_before = fs::read(&second_path).unwrap();
-        let error = findings::consolidate(
+        let error = findings::consolidate_result_with_manifest_and_context(
             &workspace.path("reviewers"),
             &candidates,
             &plan,
             &output,
+            None,
+            None,
             &FixedClock,
         )
         .unwrap_err();
@@ -274,11 +285,13 @@ fn merge_diagnostics_identify_unknown_sources_and_lost_locations() {
     second["impactedLocations"] = json!([{"path":"src/backoff.rs","startLine":8}]);
     workspace.write("reviewers/g2.json", &reviewer("g2", json!([second])));
     let source_before = fs::read(&second_path).unwrap();
-    let error = findings::consolidate(
+    let error = findings::consolidate_result_with_manifest_and_context(
         &workspace.path("reviewers"),
         &candidates,
         &plan,
         &output,
+        None,
+        None,
         &FixedClock,
     )
     .unwrap_err();
@@ -340,11 +353,13 @@ fn complete_merge_adjudication_carries_unmerged_findings() {
     );
     let output = workspace.path("consolidated.json");
 
-    let result = findings::consolidate_result(
+    let result = findings::consolidate_result_with_manifest_and_context(
         &workspace.path("reviewers"),
         &candidates,
         &plan,
         &output,
+        None,
+        None,
         &FixedClock,
     )
     .unwrap();
@@ -375,11 +390,13 @@ fn empty_merge_plan_carries_all_findings() {
     );
     let plan = workspace.write("plan.json", &json!({"schemaVersion":3,"merges":[]}));
     let output = workspace.path("consolidated.json");
-    let result = findings::consolidate_result(
+    let result = findings::consolidate_result_with_manifest_and_context(
         &workspace.path("reviewers"),
         &candidates,
         &plan,
         &output,
+        None,
+        None,
         &FixedClock,
     )
     .unwrap();
@@ -457,11 +474,13 @@ fn invalid_merge_adjudication_rejects_cross_cluster_and_conflicting_claims() {
     ];
     for (invalid, diagnostic) in invalid_plans {
         let plan = workspace.write("plan.json", &invalid);
-        let error = findings::consolidate(
+        let error = findings::consolidate_result_with_manifest_and_context(
             &workspace.path("reviewers"),
             &candidates,
             &plan,
             &output,
+            None,
+            None,
             &FixedClock,
         )
         .unwrap_err();
@@ -476,11 +495,13 @@ fn invalid_merge_adjudication_rejects_cross_cluster_and_conflicting_claims() {
         ]}),
     );
     let plan = workspace.write("plan.json", &json!({"schemaVersion":3,"merges":[]}));
-    let error = findings::consolidate(
+    let error = findings::consolidate_result_with_manifest_and_context(
         &workspace.path("reviewers"),
         &candidates,
         &plan,
         &output,
+        None,
+        None,
         &FixedClock,
     )
     .unwrap_err();
@@ -529,11 +550,13 @@ fn multi_cluster_merges_reject_single_source_support_and_disconnected_sources() 
                 "sourceFindingIds":sources,"findingPath":"merged.json"
             }]}),
         );
-        let error = findings::consolidate(
+        let error = findings::consolidate_result_with_manifest_and_context(
             &workspace.path("reviewers"),
             &candidates,
             &plan,
             &output,
+            None,
+            None,
             &FixedClock,
         )
         .unwrap_err();
@@ -555,11 +578,13 @@ fn multi_cluster_merges_reject_single_source_support_and_disconnected_sources() 
             "sourceFindingIds":["g-1","g-2","g-3"],"findingPath":"merged.json"
         }]}),
     );
-    let error = findings::consolidate(
+    let error = findings::consolidate_result_with_manifest_and_context(
         &workspace.path("reviewers"),
         &candidates,
         &plan,
         &output,
+        None,
+        None,
         &FixedClock,
     )
     .unwrap_err();
@@ -619,11 +644,13 @@ fn connected_overlapping_and_split_cluster_merges_remain_supported() {
             &json!({"schemaVersion":1,"clusters":clusters}),
         );
         let plan = workspace.write("plan.json", &json!({"schemaVersion":3,"merges":outcomes}));
-        let result = findings::consolidate_result(
+        let result = findings::consolidate_result_with_manifest_and_context(
             &workspace.path("reviewers"),
             &candidates,
             &plan,
             &workspace.path("consolidated.json"),
+            None,
+            None,
             &FixedClock,
         )
         .unwrap();
@@ -662,11 +689,13 @@ fn overlapping_split_component_merges_name_exact_conflicts() {
         ]}),
     );
     let output = workspace.path("consolidated.json");
-    let error = findings::consolidate(
+    let error = findings::consolidate_result_with_manifest_and_context(
         &workspace.path("reviewers"),
         &candidates,
         &plan,
         &output,
+        None,
+        None,
         &FixedClock,
     )
     .unwrap_err();
@@ -732,9 +761,10 @@ fn split_assignments_support_one_conflict_only_resolution() {
             {"findingIds":["g-6","u-0"]}
         ]}),
     );
-    findings::build_index(
+    findings::build_index_result_with_manifest(
         &reviewers,
         &workspace.path("finding-index.json"),
+        None,
         &FixedClock,
     )
     .unwrap();
@@ -907,11 +937,13 @@ fn consolidation_waits_for_exclusive_plan_locks_without_publishing() {
     for locked_path in [&candidates, &plan] {
         let _writer_lock =
             ResourceLock::open(locked_path, LockMode::Exclusive, &FixedClock).unwrap();
-        let error = findings::consolidate(
+        let error = findings::consolidate_result_with_manifest_and_context(
             &workspace.path("reviewers"),
             &candidates,
             &plan,
             &output,
+            None,
+            None,
             &FixedClock,
         )
         .unwrap_err();

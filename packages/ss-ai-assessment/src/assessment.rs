@@ -14,8 +14,8 @@ use crate::focus_areas::{FocusAreaBinding, PendingSynthesis};
 use crate::source::{SourceContext, SourceEvidence};
 use crate::units::EvidenceUnit;
 use crate::{
-    Content, ContextRequest, FocusAreaVerdict, Inventory, SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
-    SelfAuthoredExemption, SelfAuthoredRequestDocument, Side, commit,
+    Content, ContextRequest, FocusAreaVerdict, Inventory, SelfAuthoredExemption,
+    SelfAuthoredRequestDocument, Side, commit,
 };
 use crate::{required_optional, required_present};
 
@@ -1157,35 +1157,6 @@ impl Assessment {
             .as_ref()
             .map(|judgment| judgment.rationale.as_str())
             .ok_or_else(error::MissingCumulativeRationale::classified)
-    }
-
-    /// Binds a new assessment using direct evidence judgments.
-    pub fn new_direct(
-        inventory: Inventory,
-        patches: &[String],
-        snapshot: &str,
-        policy: &str,
-        discussion: &str,
-    ) -> Result<Self, AssessmentError> {
-        Self::new_direct_with_self_requests(
-            inventory,
-            patches,
-            snapshot,
-            policy,
-            discussion,
-            SelfAuthoredRequestDocument {
-                schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
-                snapshot_digest: snapshot.to_owned(),
-                discussion_digest: document_digest(discussion),
-                authenticated_account_id: String::new(),
-                approval_anchor_review_id: String::new(),
-                approval_anchor_timestamp: String::new(),
-                commit_timestamps: BTreeMap::new(),
-                change_commits: BTreeMap::new(),
-                requests: Vec::new(),
-                excluded_chronology_diagnostics: Vec::new(),
-            },
-        )
     }
 
     /// Binds a direct assessment to an extracted self-authored request document.
@@ -2486,46 +2457,6 @@ impl Assessment {
     /// Supplies the exact immutable document delivered by the receipt recorder.
     pub fn self_authored_requests_json(&self) -> Result<String, AssessmentError> {
         Ok(serde_json::to_string(&self.self_authored_request_document)?)
-    }
-
-    /// Delivers a bounded immutable page for an attempt-scoped receipt recorder.
-    pub fn read_self_authored_requests_page(
-        &self,
-        offset: usize,
-        limit: usize,
-    ) -> Result<Value, AssessmentError> {
-        if limit == 0 {
-            return Err(error::ZeroReadLimit::classified());
-        }
-        let document = self.self_authored_requests_json()?;
-        let total_characters = document.chars().count();
-        if offset > total_characters {
-            return Err(error::ReadBeyondEvidence::classified());
-        }
-        let remaining: String = document.chars().skip(offset).take(limit).collect();
-        let mut take = remaining.chars().count();
-        loop {
-            let text: String = remaining.chars().take(take).collect();
-            let next_offset = offset.saturating_add(take);
-            let page = json!({
-                "snapshotDigest": self.snapshot_digest,
-                "selfRequestsDigest": self.self_requests_digest,
-                "selfRequestCount": self.self_request_count,
-                "offset": offset,
-                "nextOffset": (next_offset < total_characters).then_some(next_offset),
-                "totalCharacters": total_characters,
-                "complete": next_offset >= total_characters,
-                "text": text
-            });
-            match check_response(&page) {
-                Ok(()) => return Ok(page),
-                Err(_error) if take > 1 => {
-                    take = take.div_ceil(2);
-                    continue;
-                }
-                Err(error) => return Err(error),
-            }
-        }
     }
 
     /// Reuse check records during validation instead of rebuilding them per reference.

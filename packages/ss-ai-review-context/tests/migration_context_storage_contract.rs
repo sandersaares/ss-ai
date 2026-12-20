@@ -11,7 +11,9 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
-use ss_ai_review_context::{prepare_capture, read_capture, snapshot_id, write_comment_authorship};
+use ss_ai_review_context::{
+    prepare_capture, read_capture, write_comment_authorship_current as persist_comment_authorship,
+};
 use ss_ai_runtime::Clock;
 use tempfile::{Builder, TempDir};
 
@@ -219,9 +221,8 @@ fn classification_keeps_case_distinct_thread_and_comment_identifiers_apart() {
         .as_array()
         .unwrap()
         .clone();
-    let summary = write_comment_authorship(
+    let summary = persist_comment_authorship(
         &files.baseline,
-        &snapshot_id(&original).unwrap(),
         &json!([{"threadId":"T","commentId":"C","kind":"human"}]),
         &NoWait,
     )

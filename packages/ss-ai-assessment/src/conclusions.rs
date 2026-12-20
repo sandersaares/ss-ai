@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 
 use crate::SelfAuthoredExemption;
 use crate::assessment::{
-    DISCUSSION_SEPARATOR, RESPONSE_BYTES, check_response, compact_batch_page, document_digest,
-    hash,
+    DISCUSSION_SEPARATOR, RESPONSE_BYTES, check_response, compact_batch_page, document_digest, hash,
 };
 use crate::error::{self, AssessmentError};
 use crate::focus_areas::PendingSynthesis;
@@ -296,27 +295,6 @@ impl Assessment {
         result
     }
 
-    /// Deliver the next bounded evidence batch with native offsets and grouping.
-    pub fn read_next(
-        &mut self,
-        read_token: &str,
-        policy: &str,
-        discussion: &str,
-    ) -> Result<Value, AssessmentError> {
-        self.read_next_page(read_token, &[], None, 0, policy, discussion)
-    }
-
-    /// Selects relevant changes while native code owns their evidence continuations.
-    pub fn read_next_for(
-        &mut self,
-        read_token: &str,
-        changes: &[String],
-        policy: &str,
-        discussion: &str,
-    ) -> Result<Value, AssessmentError> {
-        self.read_next_page(read_token, changes, None, 0, policy, discussion)
-    }
-
     /// Delivers one bounded evidence page and a cursor for the next page.
     pub fn read_next_page(
         &mut self,
@@ -373,7 +351,11 @@ impl Assessment {
         let mut items = Vec::new();
         for (index, reference) in references.iter().enumerate().skip(continuation_index) {
             let content = self.content(reference, policy, discussion)?;
-            let current_offset = if index == continuation_index { offset } else { 0 };
+            let current_offset = if index == continuation_index {
+                offset
+            } else {
+                0
+            };
             if content.is_empty() {
                 // Empty documents are complete evidence, but retain an explicit
                 // digest-bound item so the bundle cannot silently omit them.
@@ -457,5 +439,4 @@ impl Assessment {
         check_response(&response)?;
         Ok(response)
     }
-
 }

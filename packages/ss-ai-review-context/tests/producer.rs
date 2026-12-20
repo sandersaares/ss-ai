@@ -17,7 +17,8 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{
-    document_hash, prepare_capture, read_capture, snapshot_id, write_comment_authorship,
+    document_hash, prepare_capture, read_capture,
+    write_comment_authorship_current as persist_comment_authorship,
 };
 use ss_ai_runtime::{Clock, FileTransaction, SystemClock, classification};
 use tempfile::{Builder, TempDir};
@@ -143,10 +144,8 @@ fn published_capture_and_classification_bind_powershell_serialized_numbers() {
     let raw: Value = serde_json::from_slice(&fs::read(&output.0).unwrap()).unwrap();
     let record: Value = serde_json::from_slice(&fs::read(output.sidecar()).unwrap()).unwrap();
     assert_eq!(record["captureHash"], document_hash(&raw).unwrap());
-    let snapshot = snapshot_id(&read_capture(&output.0, &clock).unwrap()).unwrap();
-    write_comment_authorship(
+    persist_comment_authorship(
         &output.0,
-        &snapshot,
         &json!([{"threadId":"101", "commentId":"1", "kind":"human"}]),
         &clock,
     )
@@ -170,11 +169,8 @@ fn refresh_reuses_only_unchanged_decisions_and_preserves_baseline() {
         .publish(&context, "2026-08-04T12:00:00.0000000Z")
         .unwrap();
     let raw = fs::read(&baseline.0).unwrap();
-    let document = read_capture(&baseline.0, &clock).unwrap();
-    let snapshot = snapshot_id(&document).unwrap();
-    write_comment_authorship(
+    persist_comment_authorship(
         &baseline.0,
-        &snapshot,
         &json!([
             {"threadId":"101", "commentId":"1", "kind":"human"},
             {"threadId":"101", "commentId":"2", "kind":"agent"}
@@ -572,10 +568,8 @@ fn reuse_requires_matching_baseline_inputs_even_when_new_inputs_match() {
             .unwrap()
             .publish(context, "2026-08-04T12:00:00.0000000Z")
             .unwrap();
-        let snapshot = snapshot_id(&read_capture(&output.0, &clock).unwrap()).unwrap();
-        write_comment_authorship(
+        persist_comment_authorship(
             &output.0,
-            &snapshot,
             &json!([{"threadId":"101", "commentId":"1", "kind":"human"}]),
             &clock,
         )

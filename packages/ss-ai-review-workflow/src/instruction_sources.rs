@@ -118,22 +118,6 @@ pub struct InstructionSourceRoot {
     pub file_count: usize,
 }
 
-/// Creates and publishes the complete source snapshot under the shared cache lock.
-///
-/// # Errors
-///
-/// Returns an error if a path, source, lock, or publication operation fails.
-#[expect(
-    clippy::module_name_repetitions,
-    reason = "The operation name identifies its output at the CLI integration boundary"
-)]
-pub fn snapshot_instruction_sources(
-    options: &InstructionSourceOptions<'_>,
-    clock: &dyn Clock,
-) -> Result<InstructionSourceSnapshot, AppError> {
-    snapshot_instruction_sources_with_digest(options, clock).map(|(snapshot, _)| snapshot)
-}
-
 /// Creates a source snapshot and returns its committed logical-tree digest.
 ///
 /// # Errors
@@ -224,19 +208,6 @@ pub fn read_instruction_source_snapshot(
         .ok_or_else(|| {
             invalid("Invalid instruction source snapshot record: snapshot identity is not active")
         })
-}
-
-/// Resolves the immutable source revision committed by the active identity record.
-///
-/// # Errors
-///
-/// Returns an error if snapshot identity is missing, malformed, or stale.
-pub fn resolve_active_source_dir(
-    session_state: &Path,
-    clock: &dyn Clock,
-) -> Result<PathBuf, AppError> {
-    let snapshot = read_instruction_source_snapshot(session_state, clock)?;
-    Ok(PathBuf::from(snapshot.source_directory))
 }
 
 /// Reads a source-snapshot record from exact validated bytes.

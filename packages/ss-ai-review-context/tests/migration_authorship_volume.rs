@@ -12,7 +12,8 @@ use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
 use ss_ai_review_context::{
-    evidence_hash, prepare_capture, query, read_capture, snapshot_id, write_comment_authorship,
+    evidence_hash, prepare_capture, query, read_capture,
+    write_comment_authorship_current as persist_comment_authorship,
 };
 use ss_ai_runtime::Clock;
 use tempfile::{Builder, TempDir};
@@ -79,17 +80,10 @@ fn refresh_reuses_unchanged_decisions_and_pages_only_changed_comments() {
         .publish(&capture, "2026-08-04T12:00:00.0000000Z")
         .unwrap();
     let baseline_bytes = fs::read(&files.baseline).unwrap();
-    let baseline = read_capture(&files.baseline, &clock).unwrap();
     let decisions: Vec<_> = (1..=135)
         .map(|id| json!({"threadId":thread_id,"commentId":id.to_string(),"kind":"human"}))
         .collect();
-    write_comment_authorship(
-        &files.baseline,
-        &snapshot_id(&baseline).unwrap(),
-        &json!(decisions),
-        &clock,
-    )
-    .unwrap();
+    persist_comment_authorship(&files.baseline, &json!(decisions), &clock).unwrap();
     let comments = capture["threads"][0]["comments"].as_array_mut().unwrap();
     comments.remove(0);
     comments[0]["content"] = json!("Edited without changing the provider timestamp");
@@ -165,10 +159,8 @@ fn changed_authorship_inputs_are_reconsidered_on_refresh() {
             .unwrap()
             .publish(&capture, "2026-08-04T12:00:00.0000000Z")
             .unwrap();
-        let baseline = read_capture(&files.baseline, &clock).unwrap();
-        write_comment_authorship(
+        persist_comment_authorship(
             &files.baseline,
-            &snapshot_id(&baseline).unwrap(),
             &json!([{"threadId":thread_id,"commentId":comment_id,"kind":"human"}]),
             &clock,
         )
@@ -233,9 +225,8 @@ fn unchanged_decisions_survive_refresh_without_mutating_the_capture() {
             .unwrap();
         let baseline_bytes = fs::read(&files.baseline).unwrap();
         let baseline = read_capture(&files.baseline, &clock).unwrap();
-        write_comment_authorship(
+        persist_comment_authorship(
             &files.baseline,
-            &snapshot_id(&baseline).unwrap(),
             &json!([
                 {"threadId":thread_id,"commentId":comment_id,"kind":"human"},
                 {"threadId":thread_id,"commentId":"second","kind":"agent"}
@@ -295,10 +286,8 @@ fn decisions_do_not_transfer_across_pull_request_repository_or_provider_identity
             .unwrap()
             .publish(&capture, "2026-08-04T12:00:00.0000000Z")
             .unwrap();
-        let baseline = read_capture(&files.baseline, &clock).unwrap();
-        write_comment_authorship(
+        persist_comment_authorship(
             &files.baseline,
-            &snapshot_id(&baseline).unwrap(),
             &json!([{"threadId":thread_id,"commentId":comment_id,"kind":"human"}]),
             &clock,
         )
@@ -354,10 +343,8 @@ fn decisions_from_an_old_policy_are_not_reused_and_can_be_reclassified() {
         .unwrap()
         .publish(&capture, "2026-08-04T12:00:00.0000000Z")
         .unwrap();
-    let baseline = read_capture(&files.baseline, &clock).unwrap();
-    write_comment_authorship(
+    persist_comment_authorship(
         &files.baseline,
-        &snapshot_id(&baseline).unwrap(),
         &json!([
             {"threadId":thread_id,"commentId":comment_id,"kind":"human"},
             {"threadId":thread_id,"commentId":"second","kind":"agent"}
@@ -386,9 +373,8 @@ fn decisions_from_an_old_policy_are_not_reused_and_can_be_reclassified() {
         .unwrap();
     assert_eq!(result["reusedClassificationCount"], 0);
     assert_eq!(result["indeterminateCommentCount"], 2);
-    write_comment_authorship(
+    persist_comment_authorship(
         &files.baseline,
-        &snapshot_id(&stale).unwrap(),
         &json!([{"threadId":thread_id,"commentId":comment_id,"kind":"agent"}]),
         &clock,
     )
@@ -422,10 +408,8 @@ fn current_provider_proof_overrides_the_prior_semantic_decision() {
             .unwrap()
             .publish(&capture, "2026-08-04T12:00:00.0000000Z")
             .unwrap();
-        let baseline = read_capture(&files.baseline, &clock).unwrap();
-        write_comment_authorship(
+        persist_comment_authorship(
             &files.baseline,
-            &snapshot_id(&baseline).unwrap(),
             &json!([
                 {"threadId":thread_id,"commentId":comment_id,"kind":"human"},
                 {"threadId":thread_id,"commentId":"second","kind":"agent"}
@@ -472,10 +456,8 @@ fn newly_classified_comments_do_not_change_removed_baseline_evidence() {
         .unwrap()
         .publish(&capture, "2026-08-04T12:00:00.0000000Z")
         .unwrap();
-    let baseline = read_capture(&files.baseline, &clock).unwrap();
-    write_comment_authorship(
+    persist_comment_authorship(
         &files.baseline,
-        &snapshot_id(&baseline).unwrap(),
         &json!([
             {"threadId":thread_id,"commentId":comment_id,"kind":"human"},
             {"threadId":"removed-thread","commentId":"removed","kind":"agent"}
@@ -512,72 +494,20 @@ fn newly_classified_comments_do_not_change_removed_baseline_evidence() {
             .iter()
             .any(|item| item["change"] == "commentsRemoved" && item["commentId"] == "removed")
     );
-    let applied = write_comment_authorship(
+    let applied = persist_comment_authorship(
         &files.current,
-        &snapshot_id(&current).unwrap(),
         &json!([{"threadId":thread_id,"commentId":"added","kind":"human"}]),
         &clock,
     )
     .unwrap();
     assert_eq!(applied["applied"], 1);
     assert_eq!(applied["isComplete"], true);
-    let baseline = read_capture(&files.baseline, &clock).unwrap();
     assert_eq!(baseline["threads"][1]["comments"][0]["authorship"], "agent");
     let mut sidecar = files.current.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
     let record: Value = serde_json::from_slice(&fs::read(PathBuf::from(sidecar)).unwrap()).unwrap();
     assert_eq!(record["decisions"][0]["origin"], "reused");
     assert_eq!(record["decisions"][1]["origin"], "classified");
-}
-
-#[test]
-fn classification_invalidates_the_old_filtered_cursor_and_snapshot() {
-    let files = Files::new();
-    let clock = NoWait;
-    let mut capture: Value = serde_json::from_slice(include_bytes!(
-        "../../../tests/fixtures/ss-review-native-capture/github-context.json"
-    ))
-    .unwrap();
-    let mut second = capture["threads"][0]["comments"][0].clone();
-    second["id"] = json!("second");
-    capture["threads"][0]["comments"]
-        .as_array_mut()
-        .unwrap()
-        .push(second);
-    let target = capture["target"]["webUrl"].as_str().unwrap().to_owned();
-    prepare_capture(&files.baseline, None, &target, &clock)
-        .unwrap()
-        .publish(&capture, "2026-08-04T12:00:00.0000000Z")
-        .unwrap();
-    let baseline = read_capture(&files.baseline, &clock).unwrap();
-    let options = json!({"query":"comments","authorship":"indeterminate","pageSize":1});
-    let first: Value =
-        serde_json::from_str(&query(&baseline, &options, None, None).unwrap()).unwrap();
-    let cursor = first["nextCursor"].as_str().unwrap();
-    let snapshot = first["snapshotId"].as_str().unwrap();
-    write_comment_authorship(
-        &files.baseline,
-        snapshot,
-        &json!([{"threadId":first["items"][0]["threadId"],"commentId":first["items"][0]["commentId"],"kind":"human"}]),
-        &clock,
-    )
-    .unwrap();
-    let effective = read_capture(&files.baseline, &clock).unwrap();
-    let error = query(&effective, &options, None, Some(cursor)).unwrap_err();
-    assert_eq!(
-        ss_ai_runtime::classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-    let error =
-        write_comment_authorship(&files.baseline, snapshot, &json!([]), &clock).unwrap_err();
-    assert_eq!(
-        ss_ai_runtime::classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-    let next: Value =
-        serde_json::from_str(&query(&effective, &options, None, None).unwrap()).unwrap();
-    assert_eq!(next["items"][0]["commentId"], "second");
-    assert_eq!(next["complete"], true);
 }
 
 #[test]
@@ -595,10 +525,8 @@ fn incompatible_sidecars_and_capture_replacement_are_rejected() {
         .unwrap()
         .publish(&capture, "2026-08-04T12:00:00.0000000Z")
         .unwrap();
-    let baseline = read_capture(&files.baseline, &clock).unwrap();
-    write_comment_authorship(
+    persist_comment_authorship(
         &files.baseline,
-        &snapshot_id(&baseline).unwrap(),
         &json!([{"threadId":thread_id,"commentId":comment_id,"kind":"human"}]),
         &clock,
     )
@@ -641,8 +569,6 @@ fn malformed_decision_drafts_do_not_change_the_existing_sidecar() {
         .unwrap()
         .publish(&capture, "2026-08-04T12:00:00.0000000Z")
         .unwrap();
-    let baseline = read_capture(&files.baseline, &clock).unwrap();
-    let snapshot = snapshot_id(&baseline).unwrap();
     let mut sidecar = files.baseline.as_os_str().to_os_string();
     sidecar.push(".authorship.json");
     let sidecar = PathBuf::from(sidecar);
@@ -653,7 +579,7 @@ fn malformed_decision_drafts_do_not_change_the_existing_sidecar() {
         json!({"threadId":[thread_id],"commentId":comment_id,"kind":"human"}),
         json!({"threadId":thread_id,"commentId":"","kind":"human"}),
     ] {
-        write_comment_authorship(&files.baseline, &snapshot, &json!([entry]), &clock).unwrap_err();
+        persist_comment_authorship(&files.baseline, &json!([entry]), &clock).unwrap_err();
         assert_eq!(fs::read(&sidecar).unwrap(), before);
     }
 }

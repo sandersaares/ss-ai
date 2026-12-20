@@ -936,40 +936,6 @@ pub fn set_merge_approval(
     )
 }
 
-/// Records a merge decision using JSON objects supplied by in-memory callers.
-///
-/// The current and previous contexts must contain the binding fields used by
-/// the decision. An approval also requires explicit non-self authorship.
-///
-/// # Errors
-///
-/// Rejects invalid context data, inconsistent decisions, and self-approval.
-pub fn set_merge_approval_from_files(
-    path: &Path,
-    context_path: &Path,
-    approve: bool,
-    previous_context_path: Option<&Path>,
-    carry_forward: bool,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    reject_same_file(path, context_path)?;
-    if let Some(previous) = previous_context_path {
-        reject_same_file(path, previous)?;
-    }
-    let context = read_required(context_path, clock)?;
-    let previous = previous_context_path
-        .map(|path| read_required(path, clock))
-        .transpose()?;
-    set_merge_approval_from_context(
-        path,
-        &context,
-        approve,
-        previous.as_ref(),
-        carry_forward,
-        clock,
-    )
-}
-
 /// Applies the same binding and authority checks to both context sources.
 fn set_merge_approval_from_context(
     path: &Path,

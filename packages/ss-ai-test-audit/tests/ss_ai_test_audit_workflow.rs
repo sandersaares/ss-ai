@@ -20,10 +20,9 @@ use ohno::AppError;
 use serde_json::{Value, from_slice, from_str, json, to_vec_pretty};
 use ss_ai_runtime::{Clock, NativeProcess, Process, ProcessOutput};
 use ss_ai_test_audit::{
-    advance, compare, initialize, initialize_from_diff, initialize_from_diff_comparison,
-    initialize_from_refs, initialize_with_corrections, initialize_with_profile, inspect_evidence,
-    next_batch, record_batch, reinitialize, report, review_candidates, search,
-    search_many, submit,
+    advance, compare, initialize_from_diff_comparison, initialize_from_refs,
+    initialize_with_profile, inspect_evidence, next_batch, record_batch, reinitialize, report,
+    review_candidates, search_many, submit,
 };
 use tempfile::{Builder, TempDir};
 
@@ -134,7 +133,7 @@ fn initialize_fixture(repository: &Path, state: &Path) -> String {
     let process = GitProcess {
         root: repository.to_str().unwrap().to_owned(),
     };
-    initialize(repository, &[], state, &process, &FixedClock).unwrap()
+    initialize_with_profile(repository, &[], None, None, state, &process, &FixedClock).unwrap()
 }
 
 /// Supplies retained counterexample review for comparison fixtures.
@@ -1367,13 +1366,14 @@ fn neighbor() {
         &[("src/lib.rs", setup_only), ("docs/design.md", contract)],
     );
     let state = root.path().join("state");
-    initialize_from_diff(
+    initialize_from_diff_comparison(
         &repository,
         &[],
         None,
         None,
         &base,
         &head,
+        "exact",
         &state,
         &NativeProcess::new(&repository),
         &FixedClock,
@@ -1389,9 +1389,9 @@ fn neighbor() {
         json!([5])
     );
     let evidence: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "unchanged contract",
+            &["unchanged contract".to_owned()],
             Some("documentation"),
             20,
             &FixedClock,
@@ -1491,13 +1491,14 @@ fn existing() { assert_eq!(production(), 1); }
         let (root, repository, base, head) = git_fixture(&old_files, &head_files);
         git(&repository, &["config", "diff.renames", "false"]);
         let state = root.path().join("state");
-        initialize_from_diff(
+        initialize_from_diff_comparison(
             &repository,
             &[],
             None,
             None,
             &base,
             &head,
+            "exact",
             &state,
             &NativeProcess::new(&repository),
             &FixedClock,
@@ -1548,13 +1549,14 @@ fn survivor() {
     let (root, repository, base, revision) =
         git_fixture(&[("tests/cases.rs", old)], &[("tests/cases.rs", head)]);
     let state = root.path().join("state");
-    initialize_from_diff(
+    initialize_from_diff_comparison(
         &repository,
         &[],
         None,
         None,
         &base,
         &revision,
+        "exact",
         &state,
         &NativeProcess::new(&repository),
         &FixedClock,
@@ -1626,13 +1628,14 @@ fn gated() {
     );
     let state = attribute_root.path().join("state");
     let scopes = [repository.join("tests")];
-    initialize_from_diff(
+    initialize_from_diff_comparison(
         &repository,
         &scopes,
         None,
         None,
         &base,
         &head,
+        "exact",
         &state,
         &NativeProcess::new(&repository),
         &FixedClock,
@@ -1662,13 +1665,14 @@ fn second() { shared(2); }
         &[("src/lib.rs", &helper_head)],
     );
     let state = helper_root.path().join("state");
-    initialize_from_diff(
+    initialize_from_diff_comparison(
         &repository,
         &[],
         None,
         None,
         &base,
         &head,
+        "exact",
         &state,
         &NativeProcess::new(&repository),
         &FixedClock,
@@ -1705,13 +1709,14 @@ fn checks_result() {
         git_fixture(&[("src/lib.rs", old)], &[("src/lib.rs", &head)]);
     let process = NativeProcess::new(&repository);
     let source_state = root.path().join("source-state");
-    initialize_from_diff(
+    initialize_from_diff_comparison(
         &repository,
         &[],
         None,
         None,
         &base,
         &revision,
+        "exact",
         &source_state,
         &process,
         &FixedClock,
@@ -1774,13 +1779,29 @@ fn checks_result() {
 )]
 fn audits_parser_sites_with_resumable_evidence_batches() {
     let (_root, repository, state) = fixture(unversioned_fixture_root());
-    let summary = initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    let summary = initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
     let summary: Value = from_str(&summary).unwrap();
     assert_eq!(summary["testCount"], 4);
     assert_eq!(summary["assertionCount"], 3);
     assert_eq!(summary["revisionKind"], "unversioned");
 
-    let evidence = search(&state, "ready operation", None, 20, &FixedClock).unwrap();
+    let evidence = search_many(
+        &state,
+        &["ready operation".to_owned()],
+        None,
+        20,
+        &FixedClock,
+    )
+    .unwrap();
     let evidence: Value = from_str(&evidence).unwrap();
     let ready_evidence = evidence["results"][0]["matches"]
         .as_array()
@@ -1790,9 +1811,9 @@ fn audits_parser_sites_with_resumable_evidence_batches() {
         .unwrap()
         .clone();
     assert!(ready_evidence["sourceRole"] == "rustPublicItemDoc" && ready_evidence["endLine"] == 3);
-    let example = search(
+    let example = search_many(
         &state,
-        "assert ready",
+        &["assert ready".to_owned()],
         Some("documentation"),
         20,
         &FixedClock,
@@ -2119,7 +2140,7 @@ fn rejects_stale_sources_before_accepting_more_judgments() {
     fs::write(repository.join("src/lib.rs"), "// changed").unwrap();
     let read_only = next_batch(&state, &batch_path, 25, &FixedClock).unwrap();
     assert_eq!(from_str::<Value>(&read_only).unwrap()["batchCount"], 3);
-    search(&state, "ready", None, 20, &FixedClock).unwrap();
+    search_many(&state, &["ready".to_owned()], None, 20, &FixedClock).unwrap();
     let classification_path = state.join("stale-classification.json");
     fs::write(&classification_path, b"{}").unwrap();
     let _error = record_batch(&state, &classification_path, &FixedClock).unwrap_err();
@@ -2504,7 +2525,16 @@ fn compact_submission_uses_native_owner_and_rejects_unrelated_direct_callers() {
         "#[test]\nfn owner() { assert!(true); }\n#[test]\nfn foreign() { assert!(false); }\n",
     )
     .unwrap();
-    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
     let batch_path = state.join("direct-owner-batch.json");
     _ = next_batch(&state, &batch_path, 1, &FixedClock).unwrap();
     let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
@@ -2703,9 +2733,19 @@ fn recovery() {
 "#,
     )
     .unwrap();
-    let initialized: Value =
-        from_str(&initialize(&repository, &[], &source_state, &NoProcess, &FixedClock).unwrap())
-            .unwrap();
+    let initialized: Value = from_str(
+        &initialize_with_profile(
+            &repository,
+            &[],
+            None,
+            None,
+            &source_state,
+            &NoProcess,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(initialized["candidateCount"], 1);
     assert_eq!(initialized["nextAction"], "review-candidates");
     assert_eq!(initialized["finalResponseAllowed"], false);
@@ -2905,7 +2945,16 @@ fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
             format!("#[test]\nfn white_box() {{\n{comment}    assert!(private_slot());\n}}\n"),
         )
         .unwrap();
-        initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+        initialize_with_profile(
+            &repository,
+            &[],
+            None,
+            None,
+            &state,
+            &NoProcess,
+            &FixedClock,
+        )
+        .unwrap();
         let batch_path = state.join("batch.json");
         _ = next_batch(&state, &batch_path, 1, &FixedClock).unwrap();
         let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
@@ -2927,9 +2976,17 @@ fn intentional_incidental_requires_exact_test_comment_and_counts_as_a_label() {
             "testPerspectives": [],
         });
         if expects_intentional {
-            let evidence: Value =
-                from_str(&search(&state, "intentionally depends", None, 20, &FixedClock).unwrap())
-                    .unwrap();
+            let evidence: Value = from_str(
+                &search_many(
+                    &state,
+                    &["intentionally depends".to_owned()],
+                    None,
+                    20,
+                    &FixedClock,
+                )
+                .unwrap(),
+            )
+            .unwrap();
             row["labels"][0]["classification"] = json!("IntentionalIncidental");
             row["labels"][0]["citationHandles"] =
                 json!([evidence["results"][0]["matches"][0]["evidenceHandle"]]);
@@ -3018,12 +3075,22 @@ fn intentional_incidental_requires_a_real_comment_span() {
         let state = root.path().join(format!("{name}-state"));
         fs::create_dir_all(repository.join("src")).unwrap();
         fs::write(repository.join("src/lib.rs"), source).unwrap();
-        initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+        initialize_with_profile(
+            &repository,
+            &[],
+            None,
+            None,
+            &state,
+            &NoProcess,
+            &FixedClock,
+        )
+        .unwrap();
         let batch_path = state.join("batch.json");
         _ = next_batch(&state, &batch_path, 1, &FixedClock).unwrap();
         let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
         let evidence: Value =
-            from_str(&search(&state, query, None, 20, &FixedClock).unwrap()).unwrap();
+            from_str(&search_many(&state, &[query.to_owned()], None, 20, &FixedClock).unwrap())
+                .unwrap();
         let submission = state.join("submission.json");
         fs::write(
             &submission,
@@ -3071,10 +3138,18 @@ fn compact_submission_reports_empty_citation_replacement() {
     _ = next_batch(&state, &first_batch_path, 1, &FixedClock).unwrap();
     let first_batch: Value = from_slice(&fs::read(first_batch_path.clone()).unwrap()).unwrap();
     let first_id = first_batch["assertions"][0]["id"].clone();
-    let handle =
-        from_str::<Value>(&search(&state, "ready operation", None, 20, &FixedClock).unwrap())
-            .unwrap()["results"][0]["matches"][0]["evidenceHandle"]
-            .clone();
+    let handle = from_str::<Value>(
+        &search_many(
+            &state,
+            &["ready operation".to_owned()],
+            None,
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap()["results"][0]["matches"][0]["evidenceHandle"]
+        .clone();
     let first_submission_path = state.join("first-submission.json");
     fs::write(
         &first_submission_path,
@@ -3574,9 +3649,9 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
     )
     .unwrap();
     let public_search: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "documented value",
+            &["documented value".to_owned()],
             Some("documentation"),
             10,
             &FixedClock,
@@ -3585,9 +3660,9 @@ fn evidence_eligibility_follows_caller_subject_perspective() {
     )
     .unwrap();
     let internal_search: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "private value",
+            &["private value".to_owned()],
             Some("documentation"),
             10,
             &FixedClock,
@@ -3881,7 +3956,8 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
     )
     .unwrap();
     let public_search: Value =
-        from_str(&search(&state, "required", None, 10, &FixedClock).unwrap()).unwrap();
+        from_str(&search_many(&state, &["required".to_owned()], None, 10, &FixedClock).unwrap())
+            .unwrap();
     let public_handle = public_search["results"][0]["matches"]
         .as_array()
         .unwrap()
@@ -3948,9 +4024,17 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
         &FixedClock,
     )
     .unwrap();
-    let ordinary_search: Value =
-        from_str(&search(&invalid_state, "external_check", None, 10, &FixedClock).unwrap())
-            .unwrap();
+    let ordinary_search: Value = from_str(
+        &search_many(
+            &invalid_state,
+            &["external_check".to_owned()],
+            None,
+            10,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let ordinary_handle = ordinary_search["results"][0]["matches"][0]["evidenceHandle"].clone();
     let next: Value = from_str(
         &next_batch(
@@ -4022,9 +4106,9 @@ fn schemas_are_normative_only_through_explicit_schema_authorities() {
     )
     .unwrap();
     let non_schema_search: Value = from_str(
-        &search(
+        &search_many(
             &non_schema_state,
-            "\"required\": [\"public\"]",
+            &["\"required\": [\"public\"]".to_owned()],
             None,
             10,
             &FixedClock,
@@ -4154,9 +4238,9 @@ fn rustdoc_private_prose_requires_internal_perspective() {
     )
     .unwrap();
     let search_result: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "Private implementation contract",
+            &["Private implementation contract".to_owned()],
             Some("documentation"),
             10,
             &FixedClock,
@@ -4285,9 +4369,9 @@ fn private_inline_module_docs_are_internal_normative_evidence() {
     )
     .unwrap();
     let evidence: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "Internal hidden-module contract",
+            &["Internal hidden-module contract".to_owned()],
             Some("documentation"),
             10,
             &FixedClock,
@@ -4673,7 +4757,14 @@ fn cli_help_authority_covers_help_text_but_not_runtime_parser_behavior() {
     assert!(batch_display.contains("build provenance=checked in"));
     assert!(batch_display.contains("limitations=The declaration"));
     let assertions = batch["assertions"].as_array().unwrap();
-    let help_handle = search(&state, "--ready", Some("source"), 10, &FixedClock).unwrap();
+    let help_handle = search_many(
+        &state,
+        &["--ready".to_owned()],
+        Some("source"),
+        10,
+        &FixedClock,
+    )
+    .unwrap();
     let help_handle: Value = from_str(&help_handle).unwrap();
     let help_matches = help_handle["results"][0]["matches"].as_array().unwrap();
     let help_handle = help_matches
@@ -5059,9 +5150,9 @@ fn cli_help_can_supply_runtime_context_when_behavioral_authority_decides() {
     let batch: Value =
         from_slice(&fs::read(batch_receipt["batchPath"].as_str().unwrap()).unwrap()).unwrap();
     let behavior: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "parser accepts",
+            &["parser accepts".to_owned()],
             Some("documentation"),
             10,
             &FixedClock,
@@ -5069,8 +5160,17 @@ fn cli_help_can_supply_runtime_context_when_behavioral_authority_decides() {
         .unwrap(),
     )
     .unwrap();
-    let help: Value =
-        from_str(&search(&state, "--ready", Some("source"), 10, &FixedClock).unwrap()).unwrap();
+    let help: Value = from_str(
+        &search_many(
+            &state,
+            &["--ready".to_owned()],
+            Some("source"),
+            10,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let submission = state.join("submission.json");
     fs::write(
         &submission,
@@ -5365,9 +5465,9 @@ fn exact_output() { assert_eq!(render(), "ID"); }
     let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
     let assertion = &batch["assertions"][0];
     let evidence: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "assert_eq render ID",
+            &["assert_eq render ID".to_owned()],
             Some("documentation"),
             20,
             &FixedClock,
@@ -5432,9 +5532,19 @@ fn initialize_emits_pre_batch_next_action_for_empty_and_clean_scopes() {
         "pub fn value() -> i32 { 1 }\n",
     )
     .unwrap();
-    let empty_init: Value =
-        from_str(&initialize(&empty_repo, &[], &empty_state, &NoProcess, &FixedClock).unwrap())
-            .unwrap();
+    let empty_init: Value = from_str(
+        &initialize_with_profile(
+            &empty_repo,
+            &[],
+            None,
+            None,
+            &empty_state,
+            &NoProcess,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(empty_init["candidateCount"], 0);
     assert_eq!(empty_init["assertionCount"], 0);
     assert_eq!(empty_init["nextAction"], "report");
@@ -5466,9 +5576,19 @@ fn initialize_emits_pre_batch_next_action_for_empty_and_clean_scopes() {
         "#[test]\nfn checks_plain() { assert_eq!(1, 1); }\n",
     )
     .unwrap();
-    let clean_init: Value =
-        from_str(&initialize(&clean_repo, &[], &clean_state, &NoProcess, &FixedClock).unwrap())
-            .unwrap();
+    let clean_init: Value = from_str(
+        &initialize_with_profile(
+            &clean_repo,
+            &[],
+            None,
+            None,
+            &clean_state,
+            &NoProcess,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(clean_init["candidateCount"], 0);
     assert_eq!(clean_init["assertionCount"], 1);
     assert_eq!(clean_init["nextAction"], "next-batch");
@@ -5494,9 +5614,19 @@ fn review_candidates_paginates_bounded_pages_and_validates_bounds() {
     source.push_str("}\n");
     fs::write(paged_repo.join("src/lib.rs"), source).unwrap();
 
-    let paged_init: Value =
-        from_str(&initialize(&paged_repo, &[], &paged_state, &NoProcess, &FixedClock).unwrap())
-            .unwrap();
+    let paged_init: Value = from_str(
+        &initialize_with_profile(
+            &paged_repo,
+            &[],
+            None,
+            None,
+            &paged_state,
+            &NoProcess,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(paged_init["candidateCount"], 30);
     assert_eq!(paged_init["nextAction"], "review-candidates");
     assert_eq!(paged_init["finalResponseAllowed"], false);
@@ -5589,7 +5719,7 @@ fn review_candidates_trims_page_to_byte_budget_and_advances_by_exported_rows() {
     source.push_str("}\n");
     fs::write(repo.join("src/lib.rs"), source).unwrap();
 
-    initialize(&repo, &[], &state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(&repo, &[], None, None, &state, &NoProcess, &FixedClock).unwrap();
     let page_one_path = root.path().join("budget-page-1.json");
     let page_one: Value =
         from_str(&review_candidates(&state, &page_one_path, 0, 4, &FixedClock).unwrap()).unwrap();
@@ -5630,7 +5760,7 @@ fn compare_reports_fault_injection_as_denominator_drift() {
         "#[test]\nfn injects() { panic!(\"injected fault\"); }\n",
     )
     .unwrap();
-    initialize(&repository, &[], &left, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(&repository, &[], None, None, &left, &NoProcess, &FixedClock).unwrap();
     let left_inventory: Value =
         from_slice(&fs::read(left.join("inventory.json")).unwrap()).unwrap();
     let left_state: Value = from_slice(&fs::read(left.join("audit-state.json")).unwrap()).unwrap();
@@ -5680,10 +5810,11 @@ fn compare_reports_fault_injection_as_denominator_drift() {
         .unwrap(),
     )
     .unwrap();
-    initialize_with_corrections(
+    initialize_with_profile(
         &repository,
         &[],
         Some(&correction),
+        None,
         &right,
         &NoProcess,
         &FixedClock,
@@ -5724,7 +5855,16 @@ fn corrected_restart_replays_source_identical_work_after_an_accepted_batch() {
         "#[test]\nfn genuine() { api_value().expect(\"API result\"); }\n#[cfg(test)]\nfn fixture(value: FixtureResult) {\n    value.expect(\"fixture placeholder\");\n}\n",
     )
     .unwrap();
-    initialize(&repository, &[], &original_state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &original_state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
     let original_batch_path = original_state.join("batch-01.json");
     let original_batch: Value =
         from_str(&next_batch(&original_state, &original_batch_path, 1, &FixedClock).unwrap())
@@ -5793,10 +5933,11 @@ fn corrected_restart_replays_source_identical_work_after_an_accepted_batch() {
     )
     .unwrap();
     let corrected_state = root.path().join("corrected-state");
-    initialize_with_corrections(
+    initialize_with_profile(
         &repository,
         &[],
         Some(&correction),
+        None,
         &corrected_state,
         &NoProcess,
         &FixedClock,
@@ -5855,7 +5996,16 @@ fn search_preserves_qualified_ranges_and_rejects_marker_only_evidence() {
         "# Example\n\n```rust\nlet retained = value();\n\nassert!(retained);\n```\n",
     )
     .unwrap();
-    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
     let result = search_many(
         &state,
         &[
@@ -5921,11 +6071,20 @@ trait PrivateValue {
 ",
     )
     .unwrap();
-    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
     let matches: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "trait_example",
+            &["trait_example".to_owned()],
             Some("documentation"),
             20,
             &FixedClock,
@@ -5975,7 +6134,16 @@ fn search_preserves_preexisting_truncation_after_size_check_trimming() {
         }
     }
     fs::write(repository.join("src/lib.rs"), source).unwrap();
-    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
 
     let queries = (0..10)
         .map(|index| format!("budget-marker-{index}"))
@@ -6000,9 +6168,27 @@ fn search_matches_full_text_and_exposes_truncated_previews() {
         "padding ".repeat(400)
     );
     fs::write(repository.join("src/lib.rs"), &source).unwrap();
-    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
-    let result: Value =
-        from_str(&search(&state, "unique-tail-promise", None, 20, &FixedClock).unwrap()).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
+    let result: Value = from_str(
+        &search_many(
+            &state,
+            &["unique-tail-promise".to_owned()],
+            None,
+            20,
+            &FixedClock,
+        )
+        .unwrap(),
+    )
+    .unwrap();
     let matched = &result["results"][0]["matches"][0];
     assert_eq!(matched["previewTruncated"], true);
     let evidence: Value = from_str(
@@ -6040,11 +6226,20 @@ fn reports_broad_and_conflicting_citation_reuse_as_warnings() {
         "/// Ready values are available.\npub fn ready() -> bool { true }\n#[test]\nfn first() { assert!(ready()); }\n#[test]\nfn second() { assert!(!ready() == false); }\n#[test]\nfn third() { assert!(matches!(ready(), true)); }\n",
     )
     .unwrap();
-    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
     let search: Value = from_str(
-        &search(
+        &search_many(
             &state,
-            "Ready values",
+            &["Ready values".to_owned()],
             Some("documentation"),
             20,
             &FixedClock,
@@ -6136,7 +6331,16 @@ fn repeated_labels_on_one_assertion_do_not_trigger_cross_site_rationale_warning(
         "#[test]\nfn checks() { assert!(private_slot()); }\n",
     )
     .unwrap();
-    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
     let batch_path = state.join("batch.json");
     next_batch(&state, &batch_path, 1, &FixedClock).unwrap();
     let batch: Value = from_slice(&fs::read(&batch_path).unwrap()).unwrap();
@@ -6234,7 +6438,16 @@ fn observes_subtype() {
 ",
     )
     .unwrap();
-    initialize(&repository, &[], &state, &NoProcess, &FixedClock).unwrap();
+    initialize_with_profile(
+        &repository,
+        &[],
+        None,
+        None,
+        &state,
+        &NoProcess,
+        &FixedClock,
+    )
+    .unwrap();
     let batch_path = state.join("batch.json");
     let receipt: Value =
         from_str(&next_batch(&state, &batch_path, 25, &FixedClock).unwrap()).unwrap();
@@ -6297,7 +6510,7 @@ fn rejects_state_from_another_tool_or_rubric_version() {
     let mut record: Value = from_slice(&original).unwrap();
     record["toolVersion"] = json!("different-tool");
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
-    let error = search(&state, "ready", None, 20, &FixedClock).unwrap_err();
+    let error = search_many(&state, &["ready".to_owned()], None, 20, &FixedClock).unwrap_err();
     assert_eq!(
         ss_ai_runtime::classification(&error),
         ss_ai_runtime::ErrorKind::InvalidState
@@ -6307,7 +6520,7 @@ fn rejects_state_from_another_tool_or_rubric_version() {
     let mut record: Value = from_slice(&original).unwrap();
     record["rubricVersion"] = json!("different-rubric");
     fs::write(&path, to_vec_pretty(&record).unwrap()).unwrap();
-    let error = search(&state, "ready", None, 20, &FixedClock).unwrap_err();
+    let error = search_many(&state, &["ready".to_owned()], None, 20, &FixedClock).unwrap_err();
     assert_eq!(
         ss_ai_runtime::classification(&error),
         ss_ai_runtime::ErrorKind::InvalidState
@@ -6616,7 +6829,16 @@ fn accepts_a_path_inside_a_git_working_tree() {
     let process = GitProcess {
         root: repository.to_str().unwrap().to_owned(),
     };
-    let summary = initialize(&nested, &[".".into()], &state, &process, &FixedClock).unwrap();
+    let summary = initialize_with_profile(
+        &nested,
+        &[".".into()],
+        None,
+        None,
+        &state,
+        &process,
+        &FixedClock,
+    )
+    .unwrap();
     let summary: Value = from_str(&summary).unwrap();
     assert_eq!(summary["revisionKind"], "git");
     assert_eq!(

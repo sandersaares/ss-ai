@@ -324,32 +324,13 @@ pub fn restore_active(
     refresh: bool,
     clock: &dyn Clock,
 ) -> Result<CacheResult, AppError> {
-    restore_inner(options, refresh, None, clock)
-}
-
-/// Restores a verified cache entry or reports a miss that requires generation.
-///
-/// The caller supplies the identity returned by source snapshot publication.
-/// A successful result supplies the identity needed to begin preparation.
-///
-/// # Errors
-///
-/// Returns an error if session coordination, diagnostics, or rollback fails.
-#[inline]
-pub fn restore(
-    options: &CacheOptions<'_>,
-    refresh: bool,
-    expected_snapshot_identity: &str,
-    clock: &dyn Clock,
-) -> Result<CacheResult, AppError> {
-    restore_inner(options, refresh, Some(expected_snapshot_identity), clock)
+    restore_inner(options, refresh, clock)
 }
 
 /// Holds one operation lock across snapshot lookup/verification, invalidation, and restore.
 fn restore_inner(
     options: &CacheOptions<'_>,
     refresh: bool,
-    expected_snapshot_identity: Option<&str>,
     clock: &dyn Clock,
 ) -> Result<CacheResult, AppError> {
     let lock = OperationLock::exclusive(options.session, clock)?;
@@ -362,21 +343,19 @@ fn restore_inner(
         clock,
     )?;
     let restore_revision = focus_area_generation::allocate_focus_revision(session, "c", clock)?;
-    let snapshot_valid = match expected_snapshot_identity {
-        Some(expected) => focus_area_generation::verify_snapshot_locked(session, expected, clock),
-        None => focus_area_generation::active_snapshot_identity_locked(&lock, clock)
-            .map(|identity| identity.is_some()),
+    let snapshot_valid = match focus_area_generation::active_snapshot_identity_locked(&lock, clock)?
+    {
+        Some(identity) => focus_area_generation::verify_snapshot_locked(session, &identity, clock)?,
+        None => false,
     };
     focus_area_generation::invalidate_locked(session, clock)?;
     // A failed new restore must never leave a previous generation authorized.
     write_snapshot(session, None, clock)?;
-    if !snapshot_valid? {
-        let message = if expected_snapshot_identity.is_some() {
-            "Instruction snapshot identity does not match"
-        } else {
-            "No usable instruction snapshot exists in session state; rerun snapshot-instructions"
-        };
-        return Err(fail(ss_ai_runtime::ErrorKind::InvalidInput, message));
+    if !snapshot_valid {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "No usable instruction snapshot exists in session state; rerun snapshot-instructions",
+        ));
     }
     let paths = ResolvedPaths::new(options, session.to_path_buf())?;
     let options = &paths.options(options);
@@ -469,30 +448,6 @@ pub fn store_active(session: &Path, clock: &dyn Clock) -> Result<CacheResult, Ap
     store_locked(&options, lock.session(), &preparation_identity, clock)
 }
 
-/// Stores a complete validated generation under the identity observed at restore.
-///
-/// A session record binds this operation to the snapshot observed at restore.
-/// A missing record bypasses caching rather than guessing an identity.
-/// The caller supplies the preparation identity returned by the restore.
-/// The transaction validates finalized expansion and the generated artifacts.
-///
-/// # Errors
-///
-/// Returns an error for invalid generation state or failed diagnostics.
-pub fn store(
-    options: &CacheOptions<'_>,
-    expected_preparation_identity: &str,
-    clock: &dyn Clock,
-) -> Result<CacheResult, AppError> {
-    let lock = OperationLock::exclusive(options.session, clock)?;
-    store_locked(
-        options,
-        lock.session(),
-        expected_preparation_identity,
-        clock,
-    )
-}
-
 /// Executes a store transaction while the caller retains the exclusive operation lock.
 fn store_locked(
     options: &CacheOptions<'_>,
@@ -582,22 +537,6 @@ pub fn validate_active_artifacts(
     let preparation_identity =
         focus_area_generation::active_preparation_identity_locked(&lock, clock)?;
     validate_artifacts_locked(lock.session(), &preparation_identity, clock)
-}
-
-/// Validates session artifacts and resets an invalidated cache hit.
-///
-/// The caller supplies the preparation identity returned by the restore.
-///
-/// # Errors
-///
-/// Returns an error for invalid artifacts, coordination, or diagnostics.
-pub fn validate_artifacts(
-    session: &Path,
-    expected_preparation_identity: &str,
-    clock: &dyn Clock,
-) -> Result<ArtifactValidation, AppError> {
-    let lock = OperationLock::exclusive(session, clock)?;
-    validate_artifacts_locked(lock.session(), expected_preparation_identity, clock)
 }
 
 /// Validates session artifacts while the caller retains the exclusive operation lock.

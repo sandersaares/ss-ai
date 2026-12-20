@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ss_ai_assessment::{FocusAreaBinding, FocusAreaRef, Inventory};
-use ss_ai_runtime::FileTransaction;
 use ss_ai_review_workflow::focus_area_consumer::{
     VerifiedUserFocusAreas, focus_area_applies_to_paths, load_verified_user_focus_areas,
 };
+use ss_ai_runtime::FileTransaction;
 
 use crate::Clock;
 use crate::error::fail;
@@ -533,76 +533,6 @@ pub(crate) fn verify_attempt_assignment(
     Ok(())
 }
 
-/// Verifies a live complete focus-area file and returns one bounded UTF-8 page.
-pub(crate) fn read_focus_area(
-    focus_area: &FocusAreaRef,
-    offset: usize,
-    limit: usize,
-) -> Result<Value, AppError> {
-    if limit == 0 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Focus-area read limit must be non-zero",
-        ));
-    }
-    let bytes = fs::read(&focus_area.file_path)?;
-    let digest = format!("{:x}", Sha256::digest(&bytes));
-    if digest != focus_area.file_sha256 {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidState,
-            "Focus-area file changed after assessment preparation",
-        ));
-    }
-    focus_area_page(focus_area, std::str::from_utf8(&bytes)?, offset, limit)
-}
-
-/// Bounds one focus-area page by characters and its serialized response size.
-fn focus_area_page(
-    focus_area: &FocusAreaRef,
-    document: &str,
-    offset: usize,
-    limit: usize,
-) -> Result<Value, AppError> {
-    // Match the evidence reader's tool-response transport ceiling.
-    const RESPONSE_BYTES: usize = 16_384;
-
-    let total_characters = document.chars().count();
-    if offset > total_characters {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Focus-area read offset exceeds file length",
-        ));
-    }
-
-    let remaining: String = document.chars().skip(offset).take(limit).collect();
-    let mut take_characters = remaining.chars().count();
-    loop {
-        let text: String = remaining.chars().take(take_characters).collect();
-        let next_offset = offset.saturating_add(take_characters);
-        let complete = next_offset >= total_characters;
-        let payload = json!({
-            "focusAreaId": focus_area.focus_area_id,
-            "fileSha256": focus_area.file_sha256,
-            "offset": offset,
-            "nextOffset": if complete { None } else { Some(next_offset) },
-            "totalCharacters": total_characters,
-            "complete": complete,
-            "text": text
-        });
-        // The CLI appends one newline after every JSON response.
-        if serde_json::to_vec(&payload)?.len().saturating_add(1) <= RESPONSE_BYTES {
-            return Ok(payload);
-        }
-        if take_characters <= 1 {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Focus-area page exceeds the response limit",
-            ));
-        }
-        take_characters /= 2;
-    }
-}
-
 /// Verifies and packs every focus-area document for one shared batch read page.
 pub(crate) fn read_focus_area_batch(
     batch: &FocusAreaBatchRecord,
@@ -771,7 +701,7 @@ mod tests {
                 source_digest: "source".to_owned(),
                 focus_areas: vec![focus_area],
                 excluded_focus_area_ids: Vec::new(),
-            }
+            },
         )
         .unwrap_err();
     }

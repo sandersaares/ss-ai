@@ -23,7 +23,8 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use ss_ai_review_workflow::instruction_sources::{
-    InstructionSourceOptions, RepositoryInstructionSources, snapshot_instruction_sources,
+    InstructionSourceOptions, RepositoryInstructionSources,
+    snapshot_instruction_sources_with_digest,
 };
 use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, SourceCheckoutKind, prepare_source,
@@ -142,7 +143,7 @@ fn permits_only_verified_repository_files_inside_session_state() {
     assert_eq!(fs::canonicalize(source_root).unwrap(), source_root);
     let selected = [PathBuf::from(".github/instructions/review.instructions.md")];
     let snapshot = || {
-        snapshot_instruction_sources(
+        snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &session,
                 skill_root: &workspace.0.join("skill"),
@@ -156,6 +157,7 @@ fn permits_only_verified_repository_files_inside_session_state() {
             },
             &NoWait,
         )
+        .map(|(snapshot, _)| snapshot)
     };
 
     let result = snapshot().unwrap();
@@ -176,7 +178,7 @@ fn permits_only_verified_repository_files_inside_session_state() {
         b"not repository guidance",
     );
     let sibling = [PathBuf::from("generated-session-artifact.md")];
-    let sibling_error = snapshot_instruction_sources(
+    let sibling_error = snapshot_instruction_sources_with_digest(
         &InstructionSourceOptions {
             session_state: &session,
             skill_root: &workspace.0.join("skill"),
@@ -190,6 +192,7 @@ fn permits_only_verified_repository_files_inside_session_state() {
         },
         &NoWait,
     )
+    .map(|(snapshot, _)| snapshot)
     .unwrap_err();
     assert_eq!(
         classification(&sibling_error),
@@ -248,7 +251,7 @@ fn rejects_repository_root_other_than_the_verified_source_root() {
     .unwrap();
     let selected = [PathBuf::from("AGENTS.md")];
     let snapshot = |root: &Path| {
-        snapshot_instruction_sources(
+        snapshot_instruction_sources_with_digest(
             &InstructionSourceOptions {
                 session_state: &session,
                 skill_root: &workspace.0.join("skill"),
@@ -262,6 +265,7 @@ fn rejects_repository_root_other_than_the_verified_source_root() {
             },
             &NoWait,
         )
+        .map(|(snapshot, _)| snapshot)
     };
 
     let error = snapshot(&origin).unwrap_err();

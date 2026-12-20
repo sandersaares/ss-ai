@@ -155,9 +155,62 @@ impl Fixture {
 
     /// Invokes the compiled native executable without a provider.
     fn native(&self, arguments: &[&str]) -> Output {
+        if arguments.first() == Some(&"read") {
+            return self.native_saved_read(&arguments[1..]);
+        }
         Command::new(env!("CARGO_BIN_EXE_ss-ai"))
             .args(["context"])
             .args(arguments)
+            .current_dir(self.directory.path())
+            .output()
+            .unwrap()
+    }
+
+    /// Exercises direct-query behavior through the retained saved-read contract.
+    fn native_saved_read(&self, arguments: &[&str]) -> Output {
+        let mut first_page = Vec::new();
+        let mut index = 0;
+        while index < arguments.len() {
+            if arguments[index] == "--cursor" {
+                index += 2;
+                continue;
+            }
+            first_page.extend_from_slice(arguments[index].as_bytes());
+            first_page.push(0);
+            index += 1;
+        }
+        let request = self
+            .root
+            .join(format!("{:x}.request.json", Sha256::digest(first_page)));
+        let path = request.to_str().unwrap();
+        let diagnostics = self.diagnostics.to_str().unwrap();
+        let has_cursor = arguments.windows(2).any(|pair| pair[0] == "--cursor");
+        if has_cursor {
+            return Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+                .args(["context", "read-saved", "--request-path", path, "--next"])
+                .current_dir(self.directory.path())
+                .output()
+                .unwrap();
+        }
+        if request.exists() {
+            return Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+                .args(["context", "read-saved", "--request-path", path, "--restart"])
+                .current_dir(self.directory.path())
+                .output()
+                .unwrap();
+        }
+        let mut prepared = Command::new(env!("CARGO_BIN_EXE_ss-ai"));
+        prepared
+            .args(["context", "prepare", "--request-path", path])
+            .args(["--input-diagnostics-path", diagnostics])
+            .args(arguments)
+            .current_dir(self.directory.path());
+        let output = prepared.output().unwrap();
+        if !output.status.success() {
+            return output;
+        }
+        Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+            .args(["context", "read-saved", "--request-path", path])
             .current_dir(self.directory.path())
             .output()
             .unwrap()
@@ -245,176 +298,6 @@ fn rejected_with_diagnostic(output: Output, diagnostic: &str) {
     let stderr = String::from_utf8(stderr).unwrap();
     assert!(stderr.starts_with("invalidInput: "), "{stderr}");
     assert!(stderr.contains(diagnostic), "{stderr}");
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires native subprocesses")]
-fn context_cli_preserves_relative_capture_bytes_and_rejects_unknown_schema() {
-    let fixture = Fixture::new();
-    let mut capture: Value = serde_json::from_slice(&fs::read(&fixture.capture).unwrap()).unwrap();
-    let body = "2026-08-04T10:33:54.677Z\r\nReview café 🤖";
-    capture["threads"][0]["comments"][0]["content"] = json!(body);
-    fs::write(&fixture.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
-    let original = fs::read(&fixture.capture).unwrap();
-    let relative = fixture.capture.file_name().unwrap().to_str().unwrap();
-    let output = page(fixture.native(&[
-        "read",
-        "--path",
-        relative,
-        "--query",
-        "comments",
-        "--thread-id",
-        "T",
-        "--comment-id",
-        "C",
-    ]));
-    assert_eq!(output["items"][0]["content"], body);
-    assert_eq!(fs::read(&fixture.capture).unwrap(), original);
-
-    capture["schemaVersion"] = json!(99);
-    fs::write(&fixture.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
-    let unsupported = fs::read(&fixture.capture).unwrap();
-    rejected(fixture.native(&[
-        "read",
-        "--path",
-        relative,
-        "--query",
-        "comments",
-        "--thread-id",
-        "T",
-    ]));
-    assert_eq!(fs::read(&fixture.capture).unwrap(), unsupported);
-}
-
-#[test]
-#[cfg_attr(miri, ignore = "requires native subprocesses")]
-fn context_cli_preserves_direct_selector_arguments_and_projection() {
-    let fixture = Fixture::new();
-    let mut capture: Value = serde_json::from_slice(&fs::read(&fixture.capture).unwrap()).unwrap();
-    let mut second = capture["threads"][0].clone();
-    second["id"] = json!("second");
-    second["context"]["filePath"] = json!("src/second.rs");
-    second["openingCommentId"] = json!("second-comment");
-    second["comments"][0]["id"] = json!("second-comment");
-    capture["threads"]
-        .as_array_mut()
-        .unwrap()
-        .push(second.clone());
-    let mut global = second;
-    global["id"] = json!("global");
-    global["context"] = Value::Null;
-    global["openingCommentId"] = json!("global-comment");
-    global["comments"][0]["id"] = json!("global-comment");
-    capture["threads"].as_array_mut().unwrap().push(global);
-    fs::write(&fixture.capture, serde_json::to_vec(&capture).unwrap()).unwrap();
-    let files = fixture.root.join("files.json");
-    fs::write(&files, r#"["src/widget.rs","src/second.rs"]"#.as_bytes()).unwrap();
-    for selector in [
-        ["--files-json", r#"["src/widget.rs","src/second.rs"]"#],
-        ["--files-path", Fixture::path(&files)],
-    ] {
-        let result = page(fixture.native(&[
-            "read",
-            "--path",
-            Fixture::path(&fixture.capture),
-            "--query",
-            "threads",
-            selector[0],
-            selector[1],
-        ]));
-        assert_eq!(result["totalCount"], 2);
-    }
-    rejected_with_diagnostic(
-        fixture.native(&[
-            "read",
-            "--path",
-            Fixture::path(&fixture.capture),
-            "--query",
-            "threads",
-            "accidental",
-        ]),
-        "unexpected argument 'accidental'",
-    );
-    let index = page(fixture.native(&[
-        "read",
-        "--path",
-        Fixture::path(&fixture.capture),
-        "--query",
-        "comments",
-        "--authorship",
-        "indeterminate",
-        "--index-only",
-    ]));
-    assert_eq!(index["totalCount"], 3);
-    assert!(index["items"][0].get("content").is_none());
-    assert!(index["items"][0]["contentLength"].as_u64().unwrap() > 0);
-    for (selection, diagnostic) in [
-        (
-            "[]",
-            "File selectors must be a nonempty JSON array of strings",
-        ),
-        (
-            "{}",
-            "File selectors must be a nonempty JSON array of strings",
-        ),
-        ("[null]", "File selectors must be strings"),
-        ("[1]", "File selectors must be strings"),
-        (
-            "[\"\"]",
-            "File selectors must be repository-relative paths without empty",
-        ),
-    ] {
-        rejected_with_diagnostic(
-            fixture.native(&[
-                "read",
-                "--path",
-                Fixture::path(&fixture.capture),
-                "--query",
-                "threads",
-                "--files-json",
-                selection,
-            ]),
-            diagnostic,
-        );
-    }
-    rejected_with_diagnostic(
-        fixture.native(&[
-            "read",
-            "--path",
-            Fixture::path(&fixture.capture),
-            "--query",
-            "threads",
-            "--files-json",
-            "",
-        ]),
-        "--files-json requires a nonempty JSON array of strings",
-    );
-    rejected_with_diagnostic(
-        fixture.native(&[
-            "read",
-            "--path",
-            Fixture::path(&fixture.capture),
-            "--query",
-            "threads",
-            "--files-path",
-            "",
-        ]),
-        "--files-path requires a nonempty file path",
-    );
-    rejected_with_diagnostic(
-        fixture.native(&[
-            "read",
-            "--path",
-            Fixture::path(&fixture.capture),
-            "--query",
-            "threads",
-            "--files-json",
-            r#"["src/widget.rs"]"#,
-            "--files-path",
-            Fixture::path(&files),
-        ]),
-        "cannot be used with",
-    );
 }
 
 #[test]

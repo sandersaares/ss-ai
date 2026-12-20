@@ -117,24 +117,6 @@ BeforeAll {
             Should -BeTrue
     }
 
-    function Test-ReviewJsonSchema {
-        [CmdletBinding(PositionalBinding = $false)]
-        param(
-            [Parameter(Mandatory)]
-            [string] $Json,
-
-            [Parameter(Mandatory)]
-            [string] $Schema
-        )
-
-        try {
-            return [bool] (Test-Json -Json $Json -Schema $Schema `
-                -ErrorAction SilentlyContinue)
-        } catch {
-            return $false
-        }
-    }
-
     function New-Finding {
         [CmdletBinding(PositionalBinding = $false)]
         param(
@@ -164,24 +146,6 @@ BeforeAll {
                 endLine = 42
                 side = 'right'
             }
-        }
-    }
-
-    function Invoke-RenderRequest {
-        [CmdletBinding(PositionalBinding = $false)]
-        param(
-            [Parameter(Mandatory)]
-            [System.Collections.IDictionary] $Request
-        )
-
-        $path = Join-Path $TestDrive ("render-request-$([guid]::NewGuid().ToString('N')).json")
-        Write-JsonFile -Path $path -Value $Request | Out-Null
-        try {
-            $result = Invoke-NativeWorkflow -Arguments @('render', '--request-path', $path)
-            $result.ExitCode | Should -Be 0 -Because $result.Errors
-            $result.Output | ConvertFrom-Json -AsHashtable
-        } finally {
-            Remove-Item -LiteralPath $path -Force
         }
     }
 
@@ -508,36 +472,22 @@ $PSNativeCommandUseErrorActionPreference = $true
             @{ Name = 'recommendedAction'; Label = 'Recommended action' }
         )
 
-        foreach ($form in $forms) {
-            foreach ($field in $fields) {
-                $finding = New-Finding -Id 'F1' -Prose 'ordinary'
-                $finding[$field.Name] = $form.Content
-                foreach ($destination in @('pullRequest', 'tracker')) {
-                    $rendered = Invoke-RenderRequest -Request @{
-                        operation = 'findingRender'
-                        finding = $finding
-                        destination = $destination
+        $scenarios = @(
+            $index = 0
+            foreach ($form in $forms) {
+                foreach ($field in $fields) {
+                    $index = $index + 1
+                    $finding = New-Finding -Id "F$index" -Prose 'ordinary'
+                    $finding[$field.Name] = $form.Content
+                    @{
+                        Finding = $finding
+                        Form = $form
+                        Field = $field
                     }
-                    $expected = if ($field.Label) {
-                        "**$($field.Label)**:`n`n$($form.Content)"
-                    } else {
-                        $form.Content
-                    }
-                    $rendered.blocks | Should -Contain $expected `
-                        -Because "$($form.Name)/$($field.Name)/$destination preserves authored blocks"
-                    $html = ConvertFrom-Markdown -InputObject ($rendered.blocks -join "`n`n")
-                    $html.Html | Should -Match $form.Html `
-                        -Because "$($form.Name)/$($field.Name)/$destination retains HTML structure"
                 }
             }
-
-        }
-
-        $findings = @(
-            for ($index = 0; $index -lt $forms.Count; $index++) {
-                New-Finding -Id "F$($index + 1)" -Prose $forms[$index].Content
-            }
         )
+        $findings = @($scenarios | ForEach-Object { $_.Finding })
         $artifact = Write-JsonFile -Path (Join-Path $TestDrive 'markdown-findings.json') -Value @{
             schemaVersion = 1
             kind = 'consolidated'
@@ -554,20 +504,28 @@ $PSNativeCommandUseErrorActionPreference = $true
             )
             $result.ExitCode | Should -Be 0 -Because $result.Errors
             $receipt = $result.Output | ConvertFrom-Json -AsHashtable
-            $receipt.findings.Count | Should -Be $forms.Count
+            $receipt.findings.Count | Should -Be $scenarios.Count
 
-            foreach ($formIndex in 0..($forms.Count - 1)) {
-                $form = $forms[$formIndex]
+            foreach ($scenario in $scenarios) {
+                $expected = if ($scenario.Field.Label) {
+                    "**$($scenario.Field.Label)**:`n`n$($scenario.Form.Content)"
+                } else {
+                    $scenario.Form.Content
+                }
                 $paths = @(
-                    (Join-Path $outputDirectory "F$($formIndex + 1).md")
+                    (Join-Path $outputDirectory "$($scenario.Finding.id).md")
                     $combined
                     $audit
                 )
                 foreach ($path in $paths) {
+                    $reason =
+                        "$destination/$($scenario.Form.Name)/$($scenario.Field.Name) retains " +
+                        "authored structure in $path"
                     $text = [IO.File]::ReadAllText($path)
+                    $text.Contains($expected, [StringComparison]::Ordinal) |
+                        Should -BeTrue -Because $reason
                     (ConvertFrom-Markdown -InputObject $text).Html |
-                        Should -Match $form.Html `
-                        -Because "$destination/$($form.Name) retains structure in $path"
+                        Should -Match $scenario.Form.Html -Because $reason
                 }
             }
         }

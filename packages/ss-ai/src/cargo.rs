@@ -34,9 +34,6 @@ enum CargoCommand {
         /// Optional path for output path.
         #[arg(long)]
         output_path: Option<PathBuf>,
-        /// Optional path for spill dir.
-        #[arg(long)]
-        spill_dir: Option<PathBuf>,
     },
     /// Query a persisted Cargo inventory with bounded pagination.
     Query {
@@ -58,9 +55,6 @@ enum CargoCommand {
         /// Limit value used by this command.
         #[arg(long, default_value_t = 25)]
         limit: usize,
-        /// Optional path for spill dir.
-        #[arg(long)]
-        spill_dir: Option<PathBuf>,
     },
 }
 
@@ -103,7 +97,6 @@ where
         CargoCommand::Inventory {
             workspace_manifest,
             output_path,
-            spill_dir,
         } => {
             let inventory =
                 generate_inventory(&workspace_manifest, clock.now()).map_err(|error| {
@@ -115,13 +108,9 @@ where
                 })?;
             let bytes = serde_json::to_vec_pretty(&inventory)?;
             let Some(output_path) = output_path else {
-                let spill_dir = match spill_dir {
-                    Some(path) => absolute_destination_directory(&path)?,
-                    None => std::env::temp_dir(),
-                };
                 return emit_bounded_json(
                     &serde_json::to_value(&inventory)?,
-                    &spill_dir,
+                    &std::env::temp_dir(),
                     "cargo-inventory",
                     DEFAULT_OUTPUT_BUDGET_BYTES,
                 );
@@ -150,7 +139,6 @@ where
             dependency,
             offset,
             limit,
-            spill_dir,
         } => {
             let inventory_path = absolute_existing_destination(&inventory_path)?;
             let inventory: Inventory = serde_json::from_slice(&fs::read(inventory_path)?)?;
@@ -170,13 +158,9 @@ where
                 limit,
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )?;
-            let spill_dir = match spill_dir {
-                Some(path) => absolute_destination_directory(&path)?,
-                None => std::env::temp_dir(),
-            };
             emit_bounded_json(
                 &result,
-                &spill_dir,
+                &std::env::temp_dir(),
                 "cargo-query",
                 DEFAULT_OUTPUT_BUDGET_BYTES,
             )
@@ -196,16 +180,6 @@ fn validate_inventory_schema(inventory: &Inventory) -> Result<(), AppError> {
         ));
     }
     Ok(())
-}
-
-fn absolute_destination_directory(path: &Path) -> Result<PathBuf, AppError> {
-    let path = if path.is_absolute() {
-        path.to_owned()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    fs::create_dir_all(&path)?;
-    Ok(fs::canonicalize(path)?)
 }
 
 /// Resolves the containing directory so the reported destination is absolute.

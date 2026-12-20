@@ -150,8 +150,6 @@ pub struct PrepareWriteupWorkersOptions<'a> {
     pub executable: &'a Path,
     /// Maximum number of writeups to prepare.
     pub count: NonZeroUsize,
-    /// Stable manifest writeup cursor.
-    pub cursor: Option<&'a str>,
     /// Optional pull-request capture.
     pub context_path: Option<&'a Path>,
     /// Serialized batch budget.
@@ -612,18 +610,6 @@ pub(crate) fn probe_json_file_status(
         ))
     })?;
     Ok((true, parse_workflow_json(&bytes).is_ok()))
-}
-
-/// Creates an immutable assignment and returns its dispatch prompt.
-///
-/// # Errors
-///
-/// Returns an error when inputs, guidance, or publication are invalid.
-pub fn create_assignment(
-    options: &AssignmentOptions<'_>,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    create_assignment_with_expectations(options, None, None, clock)
 }
 
 /// Creates one assignment after matching optional caller-supplied source identity.
@@ -1637,16 +1623,6 @@ fn create_filter_assignment(
     }))
 }
 
-/// Creates one Phase 2C writeup assignment after the whole detection barrier.
-pub fn create_writeup_assignment(
-    options: &AssignmentOptions<'_>,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    let session = absolute(options.session_state)?;
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
-    create_writeup_assignment_locked(options, clock, None, source.record())
-}
-
 /// Validates one writeup and retains the caller's lock through publication.
 #[expect(
     clippy::indexing_slicing,
@@ -1865,16 +1841,6 @@ fn materialize_writeup_assignment(
         json!({"assignmentPath":path_text(&assignment_path)?,"attemptName":output.file_name().and_then(|name|name.to_str()),"phase":"writeup","reviewerId":reviewer_id,"writeupId":writeup_id,"outputPath":path_text(&worker_output)?,"dispatchPrompt":dispatch,"source":source_projection(source)}),
     )
 }
-/// Creates one Phase 3 cluster adjudication assignment.
-pub fn create_adjudicate_assignment(
-    options: &AssignmentOptions<'_>,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    let session = absolute(options.session_state)?;
-    let source = verify_source(&session, None, None, &NativeProcess::new(&session), clock)?;
-    create_adjudicate_assignment_locked(options, clock, None, source.record())
-}
-
 /// Validates adjudication authority once before publishing one cluster.
 #[expect(
     clippy::indexing_slicing,
@@ -3275,22 +3241,6 @@ fn quote_powershell_literal(value: &str) -> String {
 /// Quotes one literal for Bash without allowing shell reinterpretation.
 fn quote_bash_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-/// Reads the next exact page of an assigned document.
-///
-/// The caller emits the compact JSON representation followed by one newline.
-///
-/// # Errors
-///
-/// Rejects invalid assignments, changed documents, invalid offsets, and failed diagnostics.
-pub fn read_document(
-    assignment_path: &Path,
-    document_id: &str,
-    offset: usize,
-    clock: &dyn Clock,
-) -> Result<Value, AppError> {
-    read_document_with_limit(assignment_path, document_id, offset, OUTPUT_LIMIT, clock)
 }
 
 /// Verifies that a completion writes only the diagnostics owned by an attempt.

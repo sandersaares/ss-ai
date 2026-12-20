@@ -570,12 +570,6 @@ impl Assessment {
         slice_read_only_page(&self.snapshot_digest, &snippet, offset, limit.get())
     }
 
-    /// Returns the next focus area in the immutable sequential queue.
-    #[must_use]
-    pub fn next_focus_area(&self) -> Option<&FocusAreaRef> {
-        self.next_pending_focus_area()
-    }
-
     /// Returns the identifier of the next focus area in the immutable queue.
     #[must_use]
     pub fn next_pending_focus_area_id(&self) -> Option<&str> {
@@ -617,71 +611,6 @@ impl Assessment {
 
     fn next_pending_focus_area(&self) -> Option<&FocusAreaRef> {
         self.bound_focus_areas().get(self.focus_area_verdicts.len())
-    }
-
-    /// Returns one bounded page of focus areas in stable queue order.
-    pub fn focus_areas_page(
-        &self,
-        after: usize,
-        limit: usize,
-        pending_only: bool,
-    ) -> Result<Value, AssessmentError> {
-        if limit == 0 {
-            return Err(error::ZeroReadLimit::classified());
-        }
-        let focus_areas = self.bound_focus_areas();
-        let total = focus_areas.len();
-        let slice = focus_areas.get(after..).unwrap_or(&[]);
-        let mut take = slice.len().min(limit);
-        let excluded_focus_area_ids = self
-            .focus_area_binding
-            .as_ref()
-            .map(|binding| binding.excluded_focus_area_ids.clone())
-            .unwrap_or_default();
-        loop {
-            let window = slice.get(..take).unwrap_or(&[]);
-            let items = window
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| {
-                    !pending_only || after.saturating_add(*index) >= self.focus_area_verdicts.len()
-                })
-                .map(|(index, focus_area)| {
-                    let verdict = self.focus_area_verdicts.get(after.saturating_add(index));
-                    json!({
-                        "focusAreaId": focus_area.focus_area_id,
-                        "title": focus_area.title,
-                        "fileSha256": focus_area.file_sha256,
-                        "status": if verdict.is_some() { "recorded" } else { "pending" },
-                        "disposition": verdict.map(|recorded| recorded.disposition)
-                    })
-                })
-                .collect::<Vec<_>>();
-            let next_offset = if after.saturating_add(take) < total {
-                Some(after.saturating_add(take))
-            } else {
-                None
-            };
-            let payload = json!({
-                "snapshotDigest": self.snapshot_digest,
-                "focusAreaSourceDigest": self.focus_area_binding.as_ref().map(|binding| binding.source_digest.as_str()),
-                "excludedFocusAreaIds": excluded_focus_area_ids,
-                "awaitingFocusAreaChecks": !self.complete && self.pending_synthesis.is_some(),
-                "nextFocusAreaId": self.next_pending_focus_area_id(),
-                "checkedFocusAreas": self.focus_area_verdicts.len(),
-                "totalFocusAreas": total,
-                "remainingFocusAreas": total.saturating_sub(self.focus_area_verdicts.len()),
-                "items": items,
-                "nextOffset": next_offset
-            });
-            if check_response(&payload).is_ok() {
-                return Ok(payload);
-            }
-            if take <= 1 {
-                return Err(error::OversizedResponse::classified());
-            }
-            take /= 2;
-        }
     }
 
     /// Validates all persisted binding and verdict invariants.

@@ -14,6 +14,16 @@ without changing stored state; use one utility version throughout a session.
 Backward compatibility is not a requirement; breaking changes do not require
 compatibility shims or migrations.
 
+## Dead code and pruning
+
+The `ss-ai` binary tools, internal crates, schemas, fixtures, templates, and
+helper assets exist solely to serve the agent skills in this repository.
+Anything not used directly or indirectly by a skill in `skills/`, or by active
+tests, eval graders, fixtures, and supporting infrastructure exercising those
+live skills, is dead code. Prune dead code aggressively as part of every
+commit; never leave unused CLI subcommands, flags, library APIs, templates,
+schemas, or fixtures behind.
+
 ## PowerShell and script contracts
 
 Target the PowerShell 7.6 release line (`#Requires -Version 7.6`). Every

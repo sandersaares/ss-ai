@@ -46,11 +46,6 @@ classified_error!(
     ss_ai_runtime::ErrorKind::InvalidInput
 );
 classified_error!(
-    StaleClassificationSnapshot,
-    ss_ai_runtime::ErrorKind::InvalidInput,
-    "The classification snapshot changed"
-);
-classified_error!(
     InvalidClassificationBatch,
     ss_ai_runtime::ErrorKind::InvalidInput,
     "Classifications must be a JSON array"

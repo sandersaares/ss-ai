@@ -147,11 +147,6 @@ classified_error!(
     "Completed assessments are immutable"
 );
 classified_error!(
-    OnlyDiscussionObservation,
-    ss_ai_runtime::ErrorKind::InvalidInput,
-    "Direct assessments accept only the discussion observation, not transport-unit notes"
-);
-classified_error!(
     StaleJudgment,
     ss_ai_runtime::ErrorKind::InvalidState,
     "Judgment changed; refresh its previous digest before replacing it"
@@ -356,10 +351,15 @@ impl From<serde_json::Error> for AssessmentError {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use ohno::AppError;
     use ss_ai_runtime::classification;
 
-    use crate::{Assessment, Change, Inventory, change_id};
+    use crate::{
+        Assessment, Change, Inventory, SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+        SelfAuthoredRequestDocument, change_id,
+    };
 
     use super::{AssessmentError, InvalidSourcePatch};
 
@@ -367,6 +367,25 @@ mod tests {
     fn assert_failure(error: AssessmentError, expected_kind: ss_ai_runtime::ErrorKind) {
         let error: AppError = error.into();
         assert_eq!(classification(&error), expected_kind);
+    }
+
+    /// Supplies the empty extraction used by direct protocol fixtures.
+    fn empty_self_authored_requests(
+        snapshot: &str,
+        discussion: &str,
+    ) -> SelfAuthoredRequestDocument {
+        SelfAuthoredRequestDocument {
+            schema_version: SELF_AUTHORED_REQUEST_SCHEMA_VERSION,
+            snapshot_digest: snapshot.to_owned(),
+            discussion_digest: crate::assessment::document_digest(discussion),
+            authenticated_account_id: String::new(),
+            approval_anchor_review_id: String::new(),
+            approval_anchor_timestamp: String::new(),
+            commit_timestamps: BTreeMap::new(),
+            change_commits: BTreeMap::new(),
+            requests: Vec::new(),
+            excluded_chronology_diagnostics: Vec::new(),
+        }
     }
 
     /// Supplies a complete empty comparison so each test can isolate one invariant.
@@ -417,8 +436,15 @@ mod tests {
 
     #[test]
     fn assessment_failures_keep_distinct_types_and_categories() {
-        let mut assessment =
-            Assessment::new_direct(inventory(), &[], "snapshot", "policy", "discussion").unwrap();
+        let mut assessment = Assessment::new_direct_with_self_requests(
+            inventory(),
+            &[],
+            "snapshot",
+            "policy",
+            "discussion",
+            empty_self_authored_requests("snapshot", "discussion"),
+        )
+        .unwrap();
         assert_failure(
             assessment.finish("policy", "discussion").unwrap_err(),
             ss_ai_runtime::ErrorKind::InvalidState,
