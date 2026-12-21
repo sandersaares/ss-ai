@@ -1,2 +1,3 @@
-# Test-audit inventory and state fixtures are validated by exact SHA-256 digest.
+# Test-audit and proactor fixtures with SHA-256 digests require deterministic LF bytes across checkouts.
 evals/ss-test-audit/fixtures/** text eol=lf
+evals/ss-review-proactor/fixtures/** text eol=lf

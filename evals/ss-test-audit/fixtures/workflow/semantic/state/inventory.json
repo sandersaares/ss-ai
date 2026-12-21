@@ -1,6 +1,6 @@
 {
   "schemaVersion": 16,
-  "auditId": "c85394315df81dbf2a75823c",
+  "auditId": "194a4525a93ec5d66ee79027",
   "repositoryRoot": "repository",
   "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
   "revisionKind": "git",
@@ -9,7 +9,7 @@
   ],
   "toolVersion": "0.1.0",
   "rubricVersion": "5",
-  "contentSha256": "9809bb440d7c2e63b569349a6cd02516121d5824e2e6c823076e9c7709f45c12",
+  "contentSha256": "6cd9e5408a862253fccbb8f7273d96b331a0b1e6d76e5cdf654c550ab721e5e9",
   "contractProfile": {
     "schemaVersion": 3,
     "name": "serialization-policy",

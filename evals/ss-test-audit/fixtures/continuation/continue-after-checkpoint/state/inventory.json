@@ -1,6 +1,6 @@
 {
   "schemaVersion": 16,
-  "auditId": "1fbd7609fe72d70c5d7df2fc",
+  "auditId": "61388fa3555eb3932e857094",
   "repositoryRoot": "repository",
   "repositoryRevision": "7f78afdd1eeff0c03bed280489f6a5c1a0b74f4c",
   "revisionKind": "git",
@@ -9,7 +9,7 @@
   ],
   "toolVersion": "0.1.0",
   "rubricVersion": "5",
-  "contentSha256": "60e566290236dd4d4c145577174b8ce5dacde063957a451fdc1f21c304fec169",
+  "contentSha256": "aca3a05c2674f9b5accc0058bbba1e1cb933a5d07cfd66a7538637b21928f5e6",
   "contractProfile": {
     "schemaVersion": 3,
     "name": "billing-policy",

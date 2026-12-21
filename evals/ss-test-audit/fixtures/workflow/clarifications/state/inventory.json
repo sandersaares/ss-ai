@@ -1,6 +1,6 @@
 {
   "schemaVersion": 16,
-  "auditId": "115ba6b930120511d44c929b",
+  "auditId": "7e5c47501a061b7de9d53ff6",
   "repositoryRoot": "repository",
   "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
   "revisionKind": "git",
@@ -9,7 +9,7 @@
   ],
   "toolVersion": "0.1.0",
   "rubricVersion": "5",
-  "contentSha256": "46ad7aad171200ddb69eee7b96b3775dcab166035df685389473bf62f3eff335",
+  "contentSha256": "10e1cf14513d2f6d85935289fa448e10ecc506dacde7f93f309a69c46458886b",
   "contractProfile": {
     "schemaVersion": 3,
     "name": "policy-compiler",
