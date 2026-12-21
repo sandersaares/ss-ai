@@ -478,6 +478,27 @@ fn resolve_manifest_bool(
     }
 }
 
+/// Resolves authorization only from a complete, typed manifest authority.
+fn resolve_manifest_authorization(
+    explicit: Option<bool>,
+    manifest: Option<&Value>,
+    field_name: &str,
+) -> Result<bool, AppError> {
+    let manifest_value = manifest
+        .map(|manifest| {
+            manifest
+                .get(field_name)
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "Work manifest authorization field '{field_name}' must be boolean"
+                    ))
+                })
+        })
+        .transpose()?;
+    resolve_manifest_bool(explicit, manifest_value)
+}
+
 /// Applies historical PR identity to an already validated capture, when one exists.
 fn validate_manifest_context(
     manifest: &Value,
@@ -797,15 +818,15 @@ fn create_assignment_inner(
             options.scope_path,
             Path::new(field(&manifest, "scopePath")?),
         )?);
-        include_pre_existing = resolve_manifest_bool(
+        include_pre_existing = resolve_manifest_authorization(
             options.include_pre_existing,
-            manifest.get("includePreExisting").and_then(Value::as_bool),
+            Some(&manifest),
+            "includePreExisting",
         )?;
-        repository_instructions = resolve_manifest_bool(
+        repository_instructions = resolve_manifest_authorization(
             options.repository_instructions,
-            manifest
-                .get("repositoryInstructions")
-                .and_then(Value::as_bool),
+            Some(&manifest),
+            "repositoryInstructions",
         )?;
         validate_manifest_context(&manifest, context.as_deref(), clock)?;
         let reviewer_id = options
@@ -895,19 +916,15 @@ fn create_assignment_inner(
                 .as_ref()
                 .map(|input| Path::new(&input.path)),
         )?;
-        include_pre_existing = resolve_manifest_bool(
+        include_pre_existing = resolve_manifest_authorization(
             options.include_pre_existing,
-            manifest
-                .as_value()
-                .get("includePreExisting")
-                .and_then(Value::as_bool),
+            Some(manifest.as_value()),
+            "includePreExisting",
         )?;
-        repository_instructions = resolve_manifest_bool(
+        repository_instructions = resolve_manifest_authorization(
             options.repository_instructions,
-            manifest
-                .as_value()
-                .get("repositoryInstructions")
-                .and_then(Value::as_bool),
+            Some(manifest.as_value()),
+            "repositoryInstructions",
         )?;
         validate_manifest_context(manifest.as_value(), context.as_deref(), clock)?;
         let scope_path = scope
@@ -1458,15 +1475,15 @@ fn create_filter_assignment(
         options.scope_path,
         Path::new(field(&manifest, "scopePath")?),
     )?;
-    resolve_manifest_bool(
+    resolve_manifest_authorization(
         options.include_pre_existing,
-        manifest.get("includePreExisting").and_then(Value::as_bool),
+        Some(&manifest),
+        "includePreExisting",
     )?;
-    resolve_manifest_bool(
+    resolve_manifest_authorization(
         options.repository_instructions,
-        manifest
-            .get("repositoryInstructions")
-            .and_then(Value::as_bool),
+        Some(&manifest),
+        "repositoryInstructions",
     )?;
 
     let requested_output = normalize_output_directory(options.output_directory)?;
@@ -1750,15 +1767,15 @@ fn create_writeup_assignment_locked(
         .writeup_id
         .filter(|id| !id.is_empty())
         .ok_or_else(|| invalid("Writeup requires a writeup ID"))?;
-    let include_pre_existing = resolve_manifest_bool(
+    let include_pre_existing = resolve_manifest_authorization(
         options.include_pre_existing,
-        manifest.get("includePreExisting").and_then(Value::as_bool),
+        Some(&manifest),
+        "includePreExisting",
     )?;
-    let repository_instructions = resolve_manifest_bool(
+    let repository_instructions = resolve_manifest_authorization(
         options.repository_instructions,
-        manifest
-            .get("repositoryInstructions")
-            .and_then(Value::as_bool),
+        Some(&manifest),
+        "repositoryInstructions",
     )?;
     let scope = resolve_manifest_scope(
         options.scope_path,
@@ -1809,15 +1826,15 @@ fn materialize_writeup_assignment(
     source: &ReviewSourceRecord,
     _claims_transaction: Option<&FileTransaction<'_>>,
 ) -> Result<Value, AppError> {
-    resolve_manifest_bool(
+    resolve_manifest_authorization(
         options.include_pre_existing,
-        manifest.get("includePreExisting").and_then(Value::as_bool),
+        Some(manifest),
+        "includePreExisting",
     )?;
-    resolve_manifest_bool(
+    resolve_manifest_authorization(
         options.repository_instructions,
-        manifest
-            .get("repositoryInstructions")
-            .and_then(Value::as_bool),
+        Some(manifest),
+        "repositoryInstructions",
     )?;
     let scope =
         resolve_manifest_scope(options.scope_path, Path::new(field(manifest, "scopePath")?))?;
@@ -1997,19 +2014,15 @@ fn create_adjudicate_assignment_locked(
                 .ok_or_else(|| invalid("Adjudication requires a scope path"))?,
         )?,
     };
-    let include_pre_existing = resolve_manifest_bool(
+    let include_pre_existing = resolve_manifest_authorization(
         options.include_pre_existing,
-        manifest
-            .as_ref()
-            .and_then(|manifest| manifest.get("includePreExisting").and_then(Value::as_bool)),
+        manifest.as_ref(),
+        "includePreExisting",
     )?;
-    let repository_instructions = resolve_manifest_bool(
+    let repository_instructions = resolve_manifest_authorization(
         options.repository_instructions,
-        manifest.as_ref().and_then(|manifest| {
-            manifest
-                .get("repositoryInstructions")
-                .and_then(Value::as_bool)
-        }),
+        manifest.as_ref(),
+        "repositoryInstructions",
     )?;
     let context = if discover_context {
         resolve_context_path(
@@ -2544,6 +2557,10 @@ pub fn prepare_writeup_assignments(
     let manifest_path = absolute(options.manifest_path)?;
     let manifest = review_work::read_manifest(&manifest_path, clock)?;
     validate_manifest_source(source.record(), manifest.as_value())?;
+    let repository_instructions =
+        resolve_manifest_authorization(None, Some(manifest.as_value()), "repositoryInstructions")?;
+    let include_pre_existing =
+        resolve_manifest_authorization(None, Some(manifest.as_value()), "includePreExisting")?;
     let context_path = resolve_context_path(options.context_path, &session, clock)?;
     validate_manifest_context(manifest.as_value(), context_path.as_deref(), clock)?;
     let (_, writeup_manifest) =
@@ -2575,16 +2592,8 @@ pub fn prepare_writeup_assignments(
                 reviewer_directory: None,
                 context_path: context_path.as_deref(),
                 resume: false,
-                repository_instructions: Some(
-                    manifest.as_value()["repositoryInstructions"]
-                        .as_bool()
-                        .unwrap_or(false),
-                ),
-                include_pre_existing: Some(
-                    manifest.as_value()["includePreExisting"]
-                        .as_bool()
-                        .unwrap_or(false),
-                ),
+                repository_instructions: Some(repository_instructions),
+                include_pre_existing: Some(include_pre_existing),
             },
             clock,
             None,
@@ -2652,17 +2661,15 @@ pub fn prepare_adjudicator_assignments(
                 .ok_or_else(|| invalid("Adjudication requires a scope path"))?,
         )?,
     };
-    let repository_instructions = resolve_manifest_bool(
+    let repository_instructions = resolve_manifest_authorization(
         options.repository_instructions,
-        manifest
-            .as_ref()
-            .and_then(|value| value.get("repositoryInstructions").and_then(Value::as_bool)),
+        manifest.as_ref(),
+        "repositoryInstructions",
     )?;
-    let include_pre_existing = resolve_manifest_bool(
+    let include_pre_existing = resolve_manifest_authorization(
         options.include_pre_existing,
-        manifest
-            .as_ref()
-            .and_then(|value| value.get("includePreExisting").and_then(Value::as_bool)),
+        manifest.as_ref(),
+        "includePreExisting",
     )?;
     let context_path = resolve_context_path(options.context_path, &session, clock)?;
     if let Some(manifest) = manifest.as_ref() {
@@ -2819,6 +2826,16 @@ pub fn prepare_classification_shards(
         crate::classification_shards::open_active_manifest(&manifest_path, source.record(), clock)?;
     let review_manifest_path = PathBuf::from(&manifest.inputs.review_work_manifest.path);
     let review_manifest = review_work::read_manifest(&review_manifest_path, clock)?;
+    let repository_instructions = resolve_manifest_authorization(
+        None,
+        Some(review_manifest.as_value()),
+        "repositoryInstructions",
+    )?;
+    let include_pre_existing = resolve_manifest_authorization(
+        None,
+        Some(review_manifest.as_value()),
+        "includePreExisting",
+    )?;
     let limit = options.count.map_or(usize::MAX, NonZeroUsize::get);
     let mut items = Vec::new();
     for shard in &manifest.shards {
@@ -2876,20 +2893,8 @@ pub fn prepare_classification_shards(
                     .as_ref()
                     .map(|input| Path::new(&input.path)),
                 resume: false,
-                repository_instructions: Some(
-                    review_manifest
-                        .as_value()
-                        .get("repositoryInstructions")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                ),
-                include_pre_existing: Some(
-                    review_manifest
-                        .as_value()
-                        .get("includePreExisting")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                ),
+                repository_instructions: Some(repository_instructions),
+                include_pre_existing: Some(include_pre_existing),
             },
             clock,
             None,
@@ -2943,6 +2948,10 @@ pub fn prepare_review_workers(
     let manifest_path = absolute(options.manifest_path)?;
     let manifest = review_work::read_manifest(&manifest_path, clock)?;
     validate_manifest_source(source.record(), manifest.as_value())?;
+    let repository_instructions =
+        resolve_manifest_authorization(None, Some(manifest.as_value()), "repositoryInstructions")?;
+    let include_pre_existing =
+        resolve_manifest_authorization(None, Some(manifest.as_value()), "includePreExisting")?;
     let context_path = resolve_context_path(options.context_path, &session, clock)?;
     validate_manifest_context(manifest.as_value(), context_path.as_deref(), clock)?;
     let limit = options.count.map_or(usize::MAX, NonZeroUsize::get);
@@ -3005,10 +3014,8 @@ pub fn prepare_review_workers(
                 reviewer_directory: None,
                 context_path: context_path.as_deref(),
                 resume: false,
-                repository_instructions: Some(
-                    manifest.as_value()["repositoryInstructions"] == true,
-                ),
-                include_pre_existing: Some(manifest.as_value()["includePreExisting"] == true),
+                repository_instructions: Some(repository_instructions),
+                include_pre_existing: Some(include_pre_existing),
             },
             clock,
             None,
@@ -3050,6 +3057,10 @@ pub fn prepare_writeup_workers(
     let manifest_path = absolute(options.manifest_path)?;
     let manifest = review_work::read_manifest(&manifest_path, clock)?;
     validate_manifest_source(source.record(), manifest.as_value())?;
+    let repository_instructions =
+        resolve_manifest_authorization(None, Some(manifest.as_value()), "repositoryInstructions")?;
+    let include_pre_existing =
+        resolve_manifest_authorization(None, Some(manifest.as_value()), "includePreExisting")?;
     let context_path = resolve_context_path(options.context_path, &session, clock)?;
     validate_manifest_context(manifest.as_value(), context_path.as_deref(), clock)?;
     let valid_paths = review_work::NormalizedInventoryPaths::read(manifest.as_value(), clock)?;
@@ -3119,10 +3130,8 @@ pub fn prepare_writeup_workers(
                 reviewer_directory: None,
                 context_path: context_path.as_deref(),
                 resume: false,
-                repository_instructions: Some(
-                    manifest.as_value()["repositoryInstructions"] == true,
-                ),
-                include_pre_existing: Some(manifest.as_value()["includePreExisting"] == true),
+                repository_instructions: Some(repository_instructions),
+                include_pre_existing: Some(include_pre_existing),
             },
             clock,
             None,
@@ -3157,6 +3166,10 @@ pub fn prepare_filter_workers(
     let manifest_path = absolute(options.filter_manifest_path)?;
     let manifest = review_filter::read_manifest(&manifest_path, clock)?;
     validate_manifest_source(source.record(), &manifest)?;
+    let repository_instructions =
+        resolve_manifest_authorization(None, Some(&manifest), "repositoryInstructions")?;
+    let include_pre_existing =
+        resolve_manifest_authorization(None, Some(&manifest), "includePreExisting")?;
     let context_path = resolve_context_path(options.context_path, &session, clock)?;
     validate_manifest_context(&manifest, context_path.as_deref(), clock)?;
     let mut items = Vec::new();
@@ -3199,8 +3212,8 @@ pub fn prepare_filter_workers(
                 reviewer_directory: None,
                 context_path: context_path.as_deref(),
                 resume: false,
-                repository_instructions: Some(manifest["repositoryInstructions"] == true),
-                include_pre_existing: Some(manifest["includePreExisting"] == true),
+                repository_instructions: Some(repository_instructions),
+                include_pre_existing: Some(include_pre_existing),
             },
             clock,
             None,
@@ -4471,7 +4484,7 @@ mod tests {
     use super::{
         BootstrapShell, OUTPUT_LIMIT, compact_dispatch_prompt_for_target,
         filter_record_decision_command, line_count, reader_bootstrap_command, render,
-        resolve_bound_context, resolve_manifest_bool, select_page,
+        resolve_bound_context, resolve_manifest_authorization, resolve_manifest_bool, select_page,
     };
 
     #[test]
@@ -4480,6 +4493,32 @@ mod tests {
         assert!(resolve_manifest_bool(None, Some(true)).expect("manifest default"));
         assert!(resolve_manifest_bool(Some(true), Some(true)).expect("matching switch"));
         _ = resolve_manifest_bool(Some(true), Some(false)).expect_err("authorization conflict");
+    }
+
+    #[test]
+    fn manifest_authorization_rejects_missing_fields_despite_explicit_switches() {
+        for field_name in ["includePreExisting", "repositoryInstructions"] {
+            _ = resolve_manifest_authorization(
+                Some(true),
+                Some(&serde_json::json!({})),
+                field_name,
+            )
+            .expect_err("missing manifest authorization");
+        }
+    }
+
+    #[test]
+    fn manifest_authorization_rejects_non_boolean_fields_despite_explicit_switches() {
+        for field_name in ["includePreExisting", "repositoryInstructions"] {
+            let mut manifest = serde_json::Map::new();
+            manifest.insert(field_name.to_owned(), serde_json::json!("true"));
+            _ = resolve_manifest_authorization(
+                Some(true),
+                Some(&serde_json::Value::Object(manifest)),
+                field_name,
+            )
+            .expect_err("non-boolean manifest authorization");
+        }
     }
 
     #[test]

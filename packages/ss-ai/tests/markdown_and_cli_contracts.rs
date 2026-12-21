@@ -200,11 +200,31 @@ fn worker_preparation_recipes_execute_against_real_session_state() {
             &[],
         );
         let output = run_recipe_command(&arguments, false);
-        assert!(
-            !output.is_empty(),
-            "{recipe} must fail at its executable state boundary"
-        );
+        assert_stateful_handler_failure(&output, recipe);
     }
+}
+
+fn assert_stateful_handler_failure(output: &[u8], recipe: &str) {
+    let stderr = String::from_utf8_lossy(output);
+    assert!(
+        !stderr.contains("Usage:") && !stderr.contains("unexpected argument"),
+        "{recipe} failed in Clap argument parsing: {stderr}"
+    );
+    let (kind, message) = stderr
+        .trim()
+        .split_once(": ")
+        .unwrap_or_else(|| panic!("{recipe} did not emit a classified handler error: {stderr}"));
+    assert!(
+        matches!(
+            kind,
+            "invalidInput" | "invalidState" | "incompleteState" | "io"
+        ),
+        "{recipe} emitted an unexpected error classification: {stderr}"
+    );
+    assert!(
+        !message.trim().is_empty(),
+        "{recipe} emitted a handler error without a message"
+    );
 }
 
 fn recipe_commands(path: &Path) -> Vec<String> {

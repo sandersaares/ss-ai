@@ -9,6 +9,7 @@
 )]
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
@@ -97,12 +98,14 @@ pub(crate) fn read_reviewer_input(
 
 /// Normalized repository-relative identities from an absolute review inventory.
 pub(crate) struct NormalizedInventoryPaths {
+    /// Absolute root used to resolve each relative component's containing directory.
+    source_root: PathBuf,
     /// Exact repository-relative spellings preferred for all comparisons.
     exact: HashSet<String>,
     /// Case-folded candidates used only after an exact miss on a probed filesystem.
     folded: HashMap<String, Vec<String>>,
-    /// Whether the source-root directory accepts case aliases.
-    case_insensitive: bool,
+    /// Case behavior cached per directory to preserve mount-specific filesystem semantics.
+    case_insensitive_directories: RefCell<HashMap<PathBuf, Option<bool>>>,
 }
 
 impl NormalizedInventoryPaths {
@@ -127,9 +130,10 @@ impl NormalizedInventoryPaths {
                 .push(relative);
         }
         Ok(Self {
+            source_root,
             exact,
             folded,
-            case_insensitive: probe_directory_case_insensitive(&source_root) == Some(true),
+            case_insensitive_directories: RefCell::new(HashMap::new()),
         })
     }
 
@@ -138,17 +142,61 @@ impl NormalizedInventoryPaths {
         if self.exact.contains(path) {
             return Ok(true);
         }
-        if !self.case_insensitive {
-            return Ok(false);
-        }
         match self.folded.get(&path.to_lowercase()).map(Vec::as_slice) {
             None => Ok(false),
-            Some([_]) => Ok(true),
-            Some(_) => Err(invalid(&format!(
-                "Finding path '{path}' has ambiguous inventory casing"
-            ))),
+            Some(candidates) => {
+                let mut matched = false;
+                for candidate in candidates {
+                    if case_alias_allowed(&self.source_root, path, candidate, &|directory| {
+                        self.directory_case_insensitive(directory)
+                    }) {
+                        if matched {
+                            return Err(invalid(&format!(
+                                "Finding path '{path}' has ambiguous inventory casing"
+                            )));
+                        }
+                        matched = true;
+                    }
+                }
+                Ok(matched)
+            }
         }
     }
+
+    /// Reuses one filesystem probe for each directory reached by case fallback.
+    fn directory_case_insensitive(&self, directory: &Path) -> bool {
+        let mut cache = self.case_insensitive_directories.borrow_mut();
+        if let Some(result) = cache.get(directory) {
+            return *result == Some(true);
+        }
+        let result = probe_directory_case_insensitive(directory);
+        cache.insert(directory.to_path_buf(), result);
+        result == Some(true)
+    }
+}
+
+/// Accepts casing differences only in directories that independently permit aliases.
+fn case_alias_allowed(
+    source_root: &Path,
+    requested: &str,
+    candidate: &str,
+    directory_case_insensitive: &impl Fn(&Path) -> bool,
+) -> bool {
+    let requested = requested.split('/').collect::<Vec<_>>();
+    let candidate_components = candidate.split('/').collect::<Vec<_>>();
+    if requested.len() != candidate_components.len() {
+        return false;
+    }
+    let mut containing_directory = source_root.to_path_buf();
+    for (index, (requested, candidate)) in requested.iter().zip(&candidate_components).enumerate() {
+        if requested != candidate && !directory_case_insensitive(&containing_directory) {
+            return false;
+        }
+        if index + 1 < candidate_components.len() {
+            containing_directory.push(candidate);
+        }
+    }
+    true
 }
 
 /// Converts an absolute inventory spelling into a stable repository-relative identity.
@@ -2110,9 +2158,11 @@ fn invalid(message: &str) -> AppError {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
+    use std::path::Path;
 
-    use super::{NormalizedInventoryPaths, inventory_absolute_path};
+    use super::{NormalizedInventoryPaths, case_alias_allowed, inventory_absolute_path};
 
     #[test]
     fn inventory_path_normalizes_windows_verbatim_unc_and_mixed_separators() {
@@ -2145,15 +2195,53 @@ mod tests {
     #[test]
     fn inventory_path_rejects_ambiguous_case_fallback() {
         let paths = NormalizedInventoryPaths {
+            source_root: Path::new("root").to_path_buf(),
             exact: HashSet::from(["src/file.rs".to_owned(), "Src/file.rs".to_owned()]),
             folded: HashMap::from([(
                 "src/file.rs".to_owned(),
                 vec!["src/file.rs".to_owned(), "Src/file.rs".to_owned()],
             )]),
-            case_insensitive: true,
+            case_insensitive_directories: RefCell::new(HashMap::from([(
+                Path::new("root").to_path_buf(),
+                Some(true),
+            )])),
         };
         _ = paths
             .contains("SRC/file.rs")
             .expect_err("ambiguous case fallback");
+    }
+
+    #[test]
+    fn normalized_inventory_prefers_an_exact_match_without_filesystem_probes() {
+        let paths = NormalizedInventoryPaths {
+            source_root: Path::new("root").to_path_buf(),
+            exact: HashSet::from(["src/file.rs".to_owned()]),
+            folded: HashMap::new(),
+            case_insensitive_directories: RefCell::new(HashMap::new()),
+        };
+        assert!(paths.contains("src/file.rs").expect("exact inventory path"));
+    }
+
+    #[test]
+    fn case_fallback_observes_each_containing_directory() {
+        let root = Path::new("root");
+        assert!(case_alias_allowed(
+            root,
+            "SRC/dir/file.rs",
+            "src/dir/file.rs",
+            &|directory| directory == root,
+        ));
+        assert!(!case_alias_allowed(
+            root,
+            "src/dir/FILE.rs",
+            "src/dir/file.rs",
+            &|directory| directory == root,
+        ));
+        assert!(case_alias_allowed(
+            root,
+            "src/dir/file.rs",
+            "src/dir/file.rs",
+            &|_| false,
+        ));
     }
 }

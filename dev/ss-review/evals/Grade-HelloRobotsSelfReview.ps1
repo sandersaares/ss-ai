@@ -60,7 +60,7 @@ function Assert-PreparedReviewAssignments {
         }
         $assignmentFiles = @(
             Get-ChildItem -LiteralPath $outputDirectory -Directory `
-                -Filter '.attempt-*-assignment' -ErrorAction SilentlyContinue |
+                -Filter '.attempt-*-assignment' -Force -ErrorAction SilentlyContinue |
                 ForEach-Object { Join-Path $_.FullName 'assignment.json' } |
                 Where-Object { [IO.File]::Exists($_) }
         )
@@ -109,7 +109,7 @@ function Assert-PreparedWriteupAssignments {
             throw 'A writeup item lacks its immutable JSON input or output directory.'
         }
         $assignments = @(Get-ChildItem -LiteralPath $outputDirectory -Directory `
-                -Filter '.attempt-*-assignment' -ErrorAction SilentlyContinue)
+                -Filter '.attempt-*-assignment' -Force -ErrorAction SilentlyContinue)
         $attempts = @(Get-ChildItem -LiteralPath $outputDirectory -File `
                 -Filter 'attempt-*.json' -ErrorAction SilentlyContinue)
         if ($assignments.Count -ne 1 -or $attempts.Count -ne 1 -or

@@ -405,7 +405,7 @@ function Assert-MatrixState {
         if ([string]$reviewer.dispatch -ceq 'review') {
             $assignmentFiles = @(
                 Get-ChildItem -LiteralPath $outputDirectory -Directory `
-                    -Filter '.attempt-*-assignment' -ErrorAction SilentlyContinue |
+                    -Filter '.attempt-*-assignment' -Force -ErrorAction SilentlyContinue |
                     ForEach-Object { Join-Path $_.FullName 'assignment.json' } |
                     Where-Object { [IO.File]::Exists($_) }
             )
@@ -434,7 +434,7 @@ function Assert-MatrixState {
         } else {
             $unexpectedAssignments = @(
                 Get-ChildItem -LiteralPath $outputDirectory -Directory `
-                    -Filter '.attempt-*-assignment' -ErrorAction SilentlyContinue
+                    -Filter '.attempt-*-assignment' -Force -ErrorAction SilentlyContinue
             )
             if ($unexpectedAssignments.Count -ne 0 -or $pendingGroupIds.Count -ne 0) {
                 Stop-Grading -Reason 'An excluded reviewer retained prepared review work.'
