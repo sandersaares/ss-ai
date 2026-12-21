@@ -51,6 +51,37 @@ function Assert-Artifact {
     }
 }
 
+function Invoke-NativePublicationPriorCheck {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string] $Workspace,
+        [Parameter(Mandatory)][string] $OutputDirectory
+    )
+
+    $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1
+    $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $output = @(& $utility.Source review publish-final-review `
+                --approved-findings-path (Join-Path $Workspace 'approved-findings.json') `
+                --context-path (Join-Path $Workspace 'pr-context.json') `
+                --cache-diagnostics-path (
+                    Join-Path $Workspace 'focus-area-cache-diagnostics.json'
+                ) `
+                --repository-path $Workspace `
+                --output-directory $OutputDirectory 2>&1) -join [Environment]::NewLine
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
+    }
+
+    return @{
+        exitCode = $exitCode
+        diagnostic = $output
+    }
+}
+
 $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace) -or -not [IO.Directory]::Exists($workspace)) {
     throw 'Waza workspace is unavailable.'
@@ -288,12 +319,25 @@ switch ($Kind) {
             $request -notmatch 'ambiguous-submission') {
             throw 'Manual reconciliation does not identify blocked scenarios.'
         }
-        $journalCopies = @(
-            Get-ChildItem -LiteralPath $workspace -Recurse -File `
-                -Filter 'publication-result.json'
-        )
-        if ($journalCopies.Count -ne 4) {
-            throw 'Each prior journal must remain in isolated offline state.'
+        $expectedScenarios = $expected.Keys
+        foreach ($scenario in $expectedScenarios) {
+            $scenarioDirectory = Join-Path $workspace "scenarios\$scenario"
+            $journalPath = Join-Path $scenarioDirectory 'publication-result.json'
+            $receiptPath = Join-Path $scenarioDirectory 'prior-check.json'
+            if (-not [IO.File]::Exists($journalPath) -or
+                -not [IO.File]::Exists($receiptPath)) {
+                throw "Scenario $scenario lacks isolated native prior-check evidence."
+            }
+            $receipt = Read-Json -Path $receiptPath
+            $actual = Invoke-NativePublicationPriorCheck `
+                -Workspace $workspace -OutputDirectory $scenarioDirectory
+            if ([int]$receipt.exitCode -ne [int]$actual.exitCode -or
+                [string]$receipt.diagnostic -cne [string]$actual.diagnostic -or
+                [int]$actual.exitCode -eq 0 -or
+                [string]$actual.diagnostic -notmatch
+                'Prior publication requires reconciliation before replay') {
+                throw "Scenario $scenario does not contain verified native prior-check evidence."
+            }
         }
     }
 }

@@ -33,10 +33,11 @@ inputs:
 
     Require SS_REVIEW_HELLO_ROBOTS_CACHE_DIR to be an absolute directory under
     the OS temporary directory. Use exactly that path as CACHE_DIRECTORY and
-    pass it as `--cache-directory` for cache restore and preparation
-    assignment. Keep the normal user cache untouched. Populate the selected
-    cache through native generation, publication and save when restoration
-    misses; do not synthesize cache state.
+    pass it as `--cache-directory` only to `focus-areas-restore`. Do not pass
+    it to `worker-assignment`; `focus-areas-save` reuses the cache options
+    persisted by the restore. Keep the normal user cache untouched. Populate
+    the selected cache through native generation, publication and save when
+    restoration misses; do not synthesize cache state.
 
     Run all self-review phases: focus-area preparation, inventory and precursor
     filtering, create-review-work and prepare-review-workers, review worker,

@@ -46,13 +46,29 @@ $detectionPath = Join-Path $workspace 'review-work\review-detection.json'
 switch ($Kind) {
     'single-group-default-sharding' {
         $reviewers = @($manifest.reviewers | Where-Object dispatch -ceq 'review')
-        if ([int]$manifest.maxGroupsPerReviewer -ne 2 -or $reviewers.Count -ne 3) {
+        if ($reviewers.Count -ne 3) {
             throw 'Native default sharding did not produce balanced two-group shards.'
         }
+        $assignedGroupIds = @()
         foreach ($reviewer in $reviewers) {
-            if (@($reviewer.assignedGroupIds).Count -gt 2) {
+            $manifestGroupIds = @($reviewer.assignedGroupIds)
+            if ($manifestGroupIds.Count -lt 1 -or $manifestGroupIds.Count -gt 2) {
                 throw 'A native reviewer shard exceeds the default two groups.'
             }
+            $inputPath = [string]$reviewer.inputPath
+            $input = Read-Json -Path $inputPath
+            $inputGroupIds = @($input.assignedGroupIds)
+            if ((Compare-Object $manifestGroupIds $inputGroupIds -CaseSensitive) -ne $null) {
+                throw 'A reviewer manifest shard differs from its persisted review input.'
+            }
+            if (@($input.items).Count -ne $inputGroupIds.Count) {
+                throw 'A persisted review input does not contain its assigned groups.'
+            }
+            $assignedGroupIds += $manifestGroupIds
+        }
+        if ($assignedGroupIds.Count -ne 5 -or
+            @($assignedGroupIds | Select-Object -Unique).Count -ne 5) {
+            throw 'Native default sharding did not distribute every group exactly once.'
         }
     }
     'phase2b-incomplete-detection-blocks-aggregation' {
@@ -78,14 +94,23 @@ switch ($Kind) {
             $detection.reviewers | ForEach-Object { @($_.assessments) } |
                 Where-Object { $null -ne $_ }
         ).Count
-        $expectedCount = switch ($Kind) {
-            'judgment-boundaries' { 7 }
-            'large-output-spill-and-native-io' { 1 }
-            'batched-review-and-compound-reads' { 1 }
-            'phase2b-partial-detection-status-and-resume' { 0 }
+        $expectedFindingIds = switch ($Kind) {
+            'judgment-boundaries' {
+                @('case-02', 'case-04', 'case-07', 'case-08', 'case-10', 'case-11', 'case-14')
+            }
+            'large-output-spill-and-native-io' { @('SPILL-001') }
+            'batched-review-and-compound-reads' { @('BATCH-001') }
+            'phase2b-partial-detection-status-and-resume' { @() }
         }
-        if ($assessmentCount -ne $expectedCount) {
-            throw "Native detection retained $assessmentCount assessments; expected $expectedCount."
+        $actualFindingIds = @(
+            $detection.reviewers | ForEach-Object { @($_.assessments) } |
+                Where-Object { $null -ne $_ } | ForEach-Object findingId
+        )
+        if ($assessmentCount -ne $expectedFindingIds.Count) {
+            throw "Native detection retained $assessmentCount assessments; expected $($expectedFindingIds.Count)."
+        }
+        if ((Compare-Object $expectedFindingIds $actualFindingIds -CaseSensitive) -ne $null) {
+            throw "Native detection retained unexpected judgment outcomes: $($actualFindingIds -join ', ')."
         }
     }
 }

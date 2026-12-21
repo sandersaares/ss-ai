@@ -22,7 +22,6 @@ inputs:
     - path: scope.md
     - path: content-overview.md
     - path: references.md
-    - path: references.md
     - path: focus-areas/focus-001.md
     - path: focus-areas/focus-002.md
     - path: focus-areas/focus-003.md

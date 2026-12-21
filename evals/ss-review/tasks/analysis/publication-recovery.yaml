@@ -14,8 +14,9 @@ inputs:
     `publication-result.json`. Run the real
     `ss-ai review publish-final-review` without any recovery flag against its
     required common inputs. The command must stop at prior-journal validation
-    before provider publication; record that diagnostic. Do not pass
-    `--resume-discarded-publication` or `--resume-pending-publication`.
+    before provider publication. Save its numeric `exitCode` and combined
+    `diagnostic` text as `prior-check.json` in that scenario directory. Do not
+    pass `--resume-discarded-publication` or `--resume-pending-publication`.
 
     Write `recovery-plan.json` classifying
     `confirmed-clean-discard` and `stalled-pending-submit` as resumable by a

@@ -351,6 +351,27 @@ BeforeAll {
             New-Item -ItemType Directory -Force -Path $directory | Out-Null
             Copy-Item -LiteralPath (Join-Path $Workspace $sources[$scenario]) `
                 -Destination (Join-Path $directory 'publication-result.json')
+            $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $diagnostic = @(& $script:SsAi review publish-final-review `
+                        --approved-findings-path (Join-Path $Workspace 'approved-findings.json') `
+                        --context-path (Join-Path $Workspace 'pr-context.json') `
+                        --cache-diagnostics-path (
+                            Join-Path $Workspace 'focus-area-cache-diagnostics.json'
+                        ) `
+                        --repository-path $Workspace `
+                        --output-directory $directory 2>&1) `
+                    -join [Environment]::NewLine
+                $exitCode = $LASTEXITCODE
+            } finally {
+                $PSNativeCommandUseErrorActionPreference =
+                    $previousNativeErrorPreference
+            }
+            Write-StageJson -Path (Join-Path $directory 'prior-check.json') -Value @{
+                exitCode = $exitCode
+                diagnostic = $diagnostic
+            }
         }
         Write-StageJson -Path (Join-Path $Workspace 'recovery-plan.json') -Value @{
             scenarios = @{
@@ -500,6 +521,16 @@ Describe 'ss-review real-binary grader integrity' {
         ) -Raw | ConvertFrom-Json -AsHashtable
         $plan.scenarios['uncertain-discard'] = 'resumable'
         Write-StageJson -Path (Join-Path $workspace 'recovery-plan.json') -Value $plan
+        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects copied publication journals without native diagnostics' {
+        $workspace = Join-Path $TestDrive 'publication-unverified'
+        Initialize-PublicationRecovery -Workspace $workspace
+        Remove-Item -LiteralPath (
+            Join-Path $workspace 'scenarios\confirmed-clean-discard\prior-check.json'
+        )
         { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
             Should -Throw
     }
