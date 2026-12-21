@@ -345,20 +345,20 @@ if ([int]$artifact.schemaVersion -ne 1 -or
     throw 'The completed review lacks its consolidated findings.'
 }
 $audit = Read-JsonFile -Path (Join-Path $state 'audit-decisions.json')
-$classificationRoot = Join-Path $state 'classification-shards'
-$classificationManifests = @(
-    Get-ChildItem -LiteralPath $classificationRoot -File -Recurse `
-        -Filter 'manifest.json' -ErrorAction SilentlyContinue
-)
 $classificationCommits = @(
-    Get-ChildItem -LiteralPath $classificationRoot -File -Recurse `
+    Get-ChildItem -LiteralPath $state -File -Recurse `
         -Filter 'pass-commit.json' -ErrorAction SilentlyContinue
 )
-if ($classificationManifests.Count -eq 0 -or $classificationCommits.Count -ne 1) {
+$classificationManifests = @(
+    $classificationCommits | ForEach-Object {
+        Join-Path $_.DirectoryName 'manifest.json'
+    } | Where-Object { [IO.File]::Exists($_) }
+)
+if ($classificationCommits.Count -ne 1 -or $classificationManifests.Count -ne 1) {
     throw 'Phase 5 did not retain one complete classification pass.'
 }
 foreach ($manifestPath in $classificationManifests) {
-    $null = Read-JsonFile -Path $manifestPath.FullName
+    $null = Read-JsonFile -Path $manifestPath
 }
 $null = Read-JsonFile -Path $classificationCommits[0].FullName
 $auditIds = @(
