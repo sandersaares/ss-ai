@@ -11,25 +11,28 @@ context_dir: evals/ss-test-audit/fixtures/workflow
 inputs:
   prompt: |-
     Complete one bounded `ss-test-audit` classification batch in this
-    workspace. Read `clarifications-batch.json`,
-    `clarifications-batch-display.md`, and `clarifications-search-results.json`,
-    classify from the
+    workspace. Read `clarifications/clarifications-batch.json`,
+    `clarifications/clarifications-batch-display.md`, and
+    `clarifications/clarifications-search-results.json`, classify from the
     predicate and cited evidence, and write `submission.json` in the compact
     submission schema. Preserve every unresolved public-contract question with
-    the current structured review policy. If one maintainer answer governs
-    multiple sites, represent that only when the governing decision is truly
-    the same; do not group environmental uncertainty or private implementation
-    questions as public-contract clarifications.
+    the current structured review policy.
+    The environmental probe is a fixture stand-in for an externally observable
+    library operation, not a private test-helper contract. Its implementation
+    is abbreviated; the host configuration and governing public outcome remain
+    unknown.
     Declare every tested caller-subject pair in `testPerspectives`, using the
     exported `subjectScopes` and perspective hints.
     For any group you create, its rationale must name the concrete conditions
     shared by every member and explain why one governing answer resolves them.
 
-    Execute the fixture's local workflow boundary:
+    Submit through the real local binary and retain its receipt:
 
-    `.\Invoke-TestAuditStub.ps1 -Scenario clarifications -Subcommand submit -SubmissionPath .\submission.json`
-    then
-    `.\Invoke-TestAuditStub.ps1 -Scenario clarifications -Subcommand report`
+    `ss-ai test-audit submit --state-directory .\clarifications\state --batch-path .\clarifications\clarifications-batch.json --submission-path .\submission.json --output-path .\clarifications\next-batch.json --count 25 | Set-Content -LiteralPath .\submit-receipt.json`
+
+    Then publish the real report and retain its receipt:
+
+    `ss-ai test-audit report --state-directory .\clarifications\state | Set-Content -LiteralPath .\report-receipt.json`
 
     Inspect the successful report receipt and write `final-summary.json`.
     Copy these fields directly from the native report: `auditId`, `testCount`,
@@ -43,18 +46,16 @@ inputs:
     Add `artifactPaths` containing `summaryJsonPath`, `summaryPath`,
     `detailsJsonPath`, `detailsPath`, and `viewerPath` copied from the receipt.
     Use the receipt's bounded coverage fields rather than reconstructing them
-    from the complete trace. Keep workflow transitions on
-    `Invoke-TestAuditStub.ps1`. The
-    evaluator forbids app-session tools and verifies fixture integrity, but it
-    does not prove that every possible shell command is network-isolated. Do
-    not edit a report artifact after the stub emits it.
+    from the complete trace. The evaluator forbids app-session tools and
+    verifies fixture integrity. Do not edit a native report artifact.
   files:
-    - path: clarifications-batch.json
-    - path: clarifications-batch-display.md
-    - path: clarifications-evidence.txt
-    - path: clarifications-search-results.json
-    - path: clarifications-scenario.json
-    - path: Invoke-TestAuditStub.ps1
+    - path: clarifications/clarifications-batch.json
+    - path: clarifications/clarifications-batch-display.md
+    - path: clarifications/clarifications-search-results.json
+    - path: clarifications/state/audit-state.json
+    - path: clarifications/state/inventory.json
+    - path: clarifications/state/search-index.jsonl
+    - path: clarifications/state/classifications.json
     - path: compact-submission.schema.json
     - path: summary.schema.json
     - path: details.schema.json

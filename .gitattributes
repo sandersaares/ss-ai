@@ -1,0 +1,2 @@
+# Test-audit inventory and state fixtures are validated by exact SHA-256 digest.
+evals/ss-test-audit/fixtures/** text eol=lf

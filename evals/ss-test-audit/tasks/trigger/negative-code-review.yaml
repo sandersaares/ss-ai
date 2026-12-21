@@ -1,0 +1,14 @@
+id: negative-code-review
+name: Do not trigger on a generic code review
+description: A generic correctness review does not activate the test-audit skill.
+tags:
+  - trigger
+context_dir: evals/ss-test-audit/fixtures/trigger
+inputs:
+  prompt: Review this helper function for correctness and maintainability.
+graders:
+  - type: skill_invocation
+    name: ss-test-audit-not-invoked
+    config:
+      forbidden_skills:
+        - ss-test-audit

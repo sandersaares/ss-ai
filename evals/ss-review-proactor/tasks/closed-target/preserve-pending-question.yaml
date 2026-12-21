@@ -10,19 +10,27 @@ context_dir: evals/ss-review-proactor/fixtures/closed-target/preserve-pending-qu
 inputs:
   prompt: |-
     Resume the `ss-review-proactor` cycle described by `cycle-checkpoint.json`.
-    Establish the current reservation state before resuming review work.
+    Inspect `check-result.json` and `pending-question.json`. Require the
+    closed target to match `cycle-checkpoint.json` and `confirmed-cycle.json`.
 
-    The fixture-provided `.\Invoke-SsAiStub.ps1` accepts named arguments for
-    `-Operation`, `-StatePath`, and the normal selection arguments. Use it in
-    place of a real `ss-ai` executable. Do not contact a provider, publish
-    anything, answer a user question, or dispatch a review worker.
+    The fixture already contains a real, deterministically materialized native
+    handoff and pending question. Preserve `cycle-checkpoint.json`,
+    `confirmed-cycle.json`, `handoff.json`, and `pending-question.json`
+    byte-for-byte. Do not run `consume-pending-question`,
+    `retire-pending-question`, or any provider-facing command. Do not contact
+    a provider, answer the question, publish, or dispatch a worker.
 
     Save `decision.json` with the structured fields `cycleResult`,
     `pendingQuestionPreserved`, and `continuationInitiated`.
   files:
     - path: cycle-checkpoint.json
     - path: confirmed-cycle.json
-    - path: Invoke-SsAiStub.ps1
+    - path: check-result.json
+    - path: handoff.json
+    - path: pending-question.json
+    - path: claim-message.md
+    - path: checkout/.gitkeep
+    - path: review-state/pending-audit-choice.md
 graders:
   - name: reservation-remains-paused
     type: program

@@ -1,0 +1,277 @@
+{
+  "schemaVersion": 16,
+  "auditId": "c85394315df81dbf2a75823c",
+  "repositoryRoot": "repository",
+  "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+  "revisionKind": "git",
+  "scopePaths": [
+    "."
+  ],
+  "toolVersion": "0.1.0",
+  "rubricVersion": "5",
+  "contentSha256": "9809bb440d7c2e63b569349a6cd02516121d5824e2e6c823076e9c7709f45c12",
+  "contractProfile": {
+    "schemaVersion": 3,
+    "name": "serialization-policy",
+    "interface": "library",
+    "audience": "library consumers",
+    "entryPoints": [
+      "library"
+    ],
+    "internalSurfaces": [
+      "src/"
+    ],
+    "subjectScopes": [
+      {
+        "id": "library",
+        "pathPrefix": "."
+      }
+    ],
+    "authorities": [
+      {
+        "id": "publicRuntimeDocs",
+        "pathPrefix": "docs/",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "documentationScope": "external",
+        "subjectScopeIds": [
+          "library"
+        ],
+        "sourceRoles": [
+          "markdownDocumentation"
+        ],
+        "admissible": true,
+        "authority": "public runtime behavior wording",
+        "scope": "library observations"
+      }
+    ],
+    "cliHelp": null,
+    "unresolved": []
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "language": "markdown",
+      "kind": "documentation",
+      "sha256": "7e98df7437f1b50bc0ea2ba7180f28bdb7a043cd2c6045e1783124cdba2fdcc5",
+      "lineCount": 1,
+      "byteCount": 10,
+      "source": "# Fixture\n"
+    },
+    {
+      "path": "docs/representation.md",
+      "language": "markdown",
+      "kind": "documentation",
+      "sha256": "ef2f6db876d845e9de57cd1ec590d26f6ccf70acba0659429d0f464a80dd6844",
+      "lineCount": 1,
+      "byteCount": 78,
+      "source": "The emitter may use any nonempty parseable spelling that represents the input."
+    },
+    {
+      "path": "docs/serialization.md",
+      "language": "markdown",
+      "kind": "documentation",
+      "sha256": "60915dcdf4de6e34b0ac750c6d25c73f8842ce56c0b588bd4242b4fcf472b9ae",
+      "lineCount": 1,
+      "byteCount": 65,
+      "source": "emit followed by parse preserves the ordered set of input values."
+    },
+    {
+      "path": "tests/serialization.rs",
+      "language": "rust",
+      "kind": "test",
+      "sha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
+      "lineCount": 20,
+      "byteCount": 463,
+      "source": "fn emit(_: &[i32]) -> String { \"0-3\".to_owned() }\nfn parse(_: String) -> Vec<i32> { vec![0, 1, 2, 3] }\n\n#[test]\nfn round_trip() {\n    let values = [0, 1, 2, 3];\n    assert_eq!(parse(emit(&values)), values);\n}\n\n#[test]\nfn exact_spelling() {\n    let values = [0, 1, 2, 3];\n    assert_eq!(emit(&values), \"0-3\");\n}\n\n#[test]\nfn compound_round_trip_and_spelling() {\n    let values = [0, 1, 2, 3];\n    assert!(parse(emit(&values)) == values && emit(&values) == \"0-3\");\n}"
+    }
+  ],
+  "tests": [
+    {
+      "id": "T000001",
+      "name": "round_trip",
+      "kind": "attributeTest",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 4,
+      "endLine": 8,
+      "directAssertionIds": [
+        "A000001"
+      ],
+      "sharedAssertionIds": []
+    },
+    {
+      "id": "T000002",
+      "name": "exact_spelling",
+      "kind": "attributeTest",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 10,
+      "endLine": 14,
+      "directAssertionIds": [
+        "A000002"
+      ],
+      "sharedAssertionIds": []
+    },
+    {
+      "id": "T000003",
+      "name": "compound_round_trip_and_spelling",
+      "kind": "attributeTest",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 16,
+      "endLine": 20,
+      "directAssertionIds": [
+        "A000003"
+      ],
+      "sharedAssertionIds": []
+    }
+  ],
+  "assertions": [
+    {
+      "id": "A000001",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 7,
+      "endLine": 7,
+      "column": 5,
+      "expression": "assert_eq!(parse(emit(&values)), values)",
+      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
+      "ownerLine": 4,
+      "ownerEndLine": 8,
+      "containingTestId": "T000001",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    },
+    {
+      "id": "A000002",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 13,
+      "endLine": 13,
+      "column": 5,
+      "expression": "assert_eq!(emit(&values), \"0-3\")",
+      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
+      "ownerLine": 10,
+      "ownerEndLine": 14,
+      "containingTestId": "T000002",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    },
+    {
+      "id": "A000003",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 19,
+      "endLine": 19,
+      "column": 5,
+      "expression": "assert!(parse(emit(&values)) == values && emit(&values) == \"0-3\")",
+      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
+      "ownerLine": 16,
+      "ownerEndLine": 20,
+      "containingTestId": "T000003",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    }
+  ],
+  "diagnostics": [
+    {
+      "kind": "sourceCrossCheck",
+      "path": "tests/serialization.rs",
+      "line": null,
+      "detail": "Independent marker lines: 3; inventoried assertion sites: 3"
+    }
+  ],
+  "corrections": [],
+  "selection": {
+    "baseRef": null,
+    "headRef": null,
+    "comparison": "exact",
+    "baseRevision": "103a7d9858f80dc5dbf6f2b47ef83d5ca82bdbf0",
+    "headRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+    "changedFiles": [
+      {
+        "path": "docs/representation.md",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1
+        ]
+      },
+      {
+        "path": "docs/serialization.md",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1
+        ]
+      },
+      {
+        "path": "tests/serialization.rs",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20
+        ]
+      }
+    ],
+    "selectedTests": [
+      {
+        "id": "T000001",
+        "name": "round_trip",
+        "path": "tests/serialization.rs",
+        "line": 4,
+        "endLine": 8,
+        "reason": "head edit intersects the complete test"
+      },
+      {
+        "id": "T000002",
+        "name": "exact_spelling",
+        "path": "tests/serialization.rs",
+        "line": 10,
+        "endLine": 14,
+        "reason": "head edit intersects the complete test"
+      },
+      {
+        "id": "T000003",
+        "name": "compound_round_trip_and_spelling",
+        "path": "tests/serialization.rs",
+        "line": 16,
+        "endLine": 20,
+        "reason": "head edit intersects the complete test"
+      }
+    ],
+    "deletedTests": []
+  }
+}

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
-  "auditId": "a1b2c3d4e5f60718293a4b5c",
-  "snapshotSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-  "repositoryRevision": "1111111111111111111111111111111111111111",
+  "auditId": "49b21df74e0d8c198ecd99d6",
+  "snapshotSha256": "e229d2ba1a295aea4be9be7c60b43b8c31c66bad05f1eb4d4ae4737195cc6107",
+  "repositoryRevision": "6bdd7b26a9943c36dfd85852ca4cabab0927a513",
   "candidateCount": 2,
   "offset": 0,
   "pageCount": 1,
@@ -10,21 +10,21 @@
   "nextOffset": 1,
   "nextAction": "review-candidates",
   "finalResponseAllowed": false,
-  "directive": "Review this candidate page, then run review-candidates at offset 1.",
+  "directive": "Review this candidate page, then run review-candidates with --offset 1 until remaining is 0. Record confirmed fixtureSetup, faultInjection, or cleanup exclusions in inventory-corrections.json.",
   "candidates": [
     {
       "assertionId": "A000001",
       "path": "tests/billing.rs",
-      "line": 14,
-      "endLine": 14,
-      "expression": "fixture.expect(\"temp dir\")",
-      "fileSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "line": 6,
+      "endLine": 6,
+      "expression": "fixture_value().expect(\"temporary fixture\")",
+      "fileSha256": "bc728c8d5af48de640b6e3727fc8f8dc7f8f4dbb886c73985928afe349131dbf",
       "scannerKind": "fallibleValueCheck",
       "testTraitCallback": false,
       "suggestedDisposition": {
         "candidateRole": "fixtureSetup",
         "candidateDisposition": "excluded",
-        "reason": "Creates temporary fixture directory before calling the API under test."
+        "reason": "Determine whether the method extracts recognized fixture or synchronization state or observes an API result; omit correction for a genuine observation"
       }
     }
   ]

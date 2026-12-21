@@ -1,5 +1,5 @@
 {
-  "auditId": "a1b2c3d4e5f60718293a4b5c",
+  "auditId": "1fbd7609fe72d70c5d7df2fc",
   "stage": "review-candidates",
   "lastReceiptPath": "candidates-000.json",
   "lastNextAction": "review-candidates",
@@ -7,7 +7,7 @@
   "finalResponseAllowed": false,
   "discoveryCrossCheck": {
     "status": "reconciled",
-    "priorTransientError": "Initial Pester discovery command accessed non-existent $result.DiscoveryResult property; corrected to $result.FailedContainersCount and re-ran cleanly.",
+    "priorTransientError": "Initial discovery command was corrected and re-ran cleanly.",
     "confirmedMissingTests": []
   },
   "notes": "Saved progress checkpoint after first candidate page."

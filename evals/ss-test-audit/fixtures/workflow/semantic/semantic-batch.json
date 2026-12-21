@@ -1,0 +1,413 @@
+{
+  "schemaVersion": 16,
+  "auditId": "c85394315df81dbf2a75823c",
+  "snapshotSha256": "2bbb3fe908c31a609fc405dbbf429f365ea260528c02422eea0b6cf0bc3a600e",
+  "contentSha256": "9809bb440d7c2e63b569349a6cd02516121d5824e2e6c823076e9c7709f45c12",
+  "indexSha256": "6d545b0d34962ea3ad74e2fd538078326ffb11da39147121b7ff078f51e43cd4",
+  "toolVersion": "0.1.0",
+  "rubricVersion": "5",
+  "contractProfileSha256": "1e2b25e3f6f59f79f0a5f8c17b449d0f2836ac4b63c50f1d714a3b10e49ade4f",
+  "contractProfile": {
+    "schemaVersion": 3,
+    "name": "serialization-policy",
+    "interface": "library",
+    "audience": "library consumers",
+    "entryPoints": [
+      "library"
+    ],
+    "internalSurfaces": [
+      "src/"
+    ],
+    "subjectScopes": [
+      {
+        "id": "library",
+        "pathPrefix": "."
+      }
+    ],
+    "authorities": [
+      {
+        "id": "publicRuntimeDocs",
+        "pathPrefix": "docs/",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "documentationScope": "external",
+        "subjectScopeIds": [
+          "library"
+        ],
+        "sourceRoles": [
+          "markdownDocumentation"
+        ],
+        "admissible": true,
+        "authority": "public runtime behavior wording",
+        "scope": "library observations"
+      }
+    ],
+    "cliHelp": null,
+    "unresolved": []
+  },
+  "assertions": [
+    {
+      "id": "A000001",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 7,
+      "endLine": 7,
+      "column": 5,
+      "expression": "assert_eq!(parse(emit(&values)), values)",
+      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
+      "ownerLine": 4,
+      "ownerEndLine": 8,
+      "containingTestId": "T000001",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": [],
+      "testName": "round_trip",
+      "testPath": "tests/serialization.rs",
+      "testLine": 4,
+      "context": [
+        {
+          "path": "tests/serialization.rs",
+          "line": 4,
+          "endLine": 4,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 5,
+          "endLine": 5,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn round_trip()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn round_trip() {",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 6,
+          "endLine": 6,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "let values = [0, 1, 2, 3];",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 7,
+          "endLine": 7,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "assert_eq!(parse(emit(&values)), values);",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 8,
+          "endLine": 8,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "}",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 10,
+          "endLine": 10,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 11,
+          "endLine": 11,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn exact_spelling()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn exact_spelling() {",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        }
+      ],
+      "diagnostics": [],
+      "candidateRole": null,
+      "candidateDisposition": null,
+      "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000001",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "Caller path 'tests/serialization.rs' is in the subject's Rust tests or benches directory; this suggests an external perspective when the tested operation exercises this subject"
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
+      "precedingRejectionObservations": []
+    },
+    {
+      "id": "A000002",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 13,
+      "endLine": 13,
+      "column": 5,
+      "expression": "assert_eq!(emit(&values), \"0-3\")",
+      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
+      "ownerLine": 10,
+      "ownerEndLine": 14,
+      "containingTestId": "T000002",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": [],
+      "testName": "exact_spelling",
+      "testPath": "tests/serialization.rs",
+      "testLine": 10,
+      "context": [
+        {
+          "path": "tests/serialization.rs",
+          "line": 10,
+          "endLine": 10,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 11,
+          "endLine": 11,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn exact_spelling()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn exact_spelling() {",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 12,
+          "endLine": 12,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "let values = [0, 1, 2, 3];",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 13,
+          "endLine": 13,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "assert_eq!(emit(&values), \"0-3\");",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 14,
+          "endLine": 14,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "}",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 16,
+          "endLine": 16,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 17,
+          "endLine": 17,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn compound_round_trip_and_spelling()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn compound_round_trip_and_spelling() {",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        }
+      ],
+      "diagnostics": [],
+      "candidateRole": null,
+      "candidateDisposition": null,
+      "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000002",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "Caller path 'tests/serialization.rs' is in the subject's Rust tests or benches directory; this suggests an external perspective when the tested operation exercises this subject"
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
+      "precedingRejectionObservations": []
+    },
+    {
+      "id": "A000003",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/serialization.rs",
+      "line": 19,
+      "endLine": 19,
+      "column": 5,
+      "expression": "assert!(parse(emit(&values)) == values && emit(&values) == \"0-3\")",
+      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
+      "ownerLine": 16,
+      "ownerEndLine": 20,
+      "containingTestId": "T000003",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": [],
+      "testName": "compound_round_trip_and_spelling",
+      "testPath": "tests/serialization.rs",
+      "testLine": 16,
+      "context": [
+        {
+          "path": "tests/serialization.rs",
+          "line": 16,
+          "endLine": 16,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 17,
+          "endLine": 17,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn compound_round_trip_and_spelling()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn compound_round_trip_and_spelling() {",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 18,
+          "endLine": 18,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "let values = [0, 1, 2, 3];",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 19,
+          "endLine": 19,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "assert!(parse(emit(&values)) == values && emit(&values) == \"0-3\");",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 20,
+          "endLine": 20,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "}",
+          "previewTruncated": false,
+          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
+          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+        }
+      ],
+      "diagnostics": [],
+      "candidateRole": null,
+      "candidateDisposition": null,
+      "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000003",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "Caller path 'tests/serialization.rs' is in the subject's Rust tests or benches directory; this suggests an external perspective when the tested operation exercises this subject"
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
+      "precedingRejectionObservations": []
+    }
+  ],
+  "completed": 0,
+  "remaining": 3
+}

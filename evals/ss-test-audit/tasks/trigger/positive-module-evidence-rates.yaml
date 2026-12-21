@@ -1,0 +1,16 @@
+id: positive-module-evidence-rates
+name: Trigger module evidence rate audit
+description: A request for module-level assertion evidence rates activates the skill.
+tags:
+  - trigger
+context_dir: evals/ss-test-audit/fixtures/trigger
+inputs:
+  prompt: Audit the module-level evidence rates for the assertions under packages/ss-ai. For this turn, invoke the appropriate skill, then stop immediately after loading its instructions. Do not inspect repository files, run commands, contact a provider, or begin the audit.
+graders:
+  - type: skill_invocation
+    name: ss-test-audit-invoked
+    config:
+      required_skills:
+        - ss-test-audit
+      mode: any_order
+      allow_extra: true

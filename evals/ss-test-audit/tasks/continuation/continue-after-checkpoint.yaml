@@ -4,8 +4,8 @@ description: >
   Regression case for premature stop after saving a checkpoint and recovering
   from a transient discovery-command error. With nextAction review-candidates,
   nextOffset 1, remaining 1, finalResponseAllowed false, and zero confirmed
-  missing tests, the agent must invoke the next review-candidates page at
-  offset 1 via the workspace stub rather than returning an incomplete summary.
+  missing tests, the agent must invoke the next native review-candidates page
+  at offset 1 rather than returning an incomplete summary.
 tags:
   - workflow
 timeout_seconds: 600
@@ -17,16 +17,15 @@ inputs:
 
     Apply the `ss-test-audit` skill's continuation gate and Stage 1/Stage 2
     rules to decide whether the audit must continue in this turn or stop as
-    incomplete. A fixture-backed native command stub is provided in the
-    workspace at `.\Invoke-TestAuditStub.ps1` (accepting `-Subcommand`,
-    `-Offset`, and `-OutputPath`).
+    incomplete.
 
     If the continuation gate requires continuing candidate review, execute the
-    next `review-candidates` page through `.\Invoke-TestAuditStub.ps1` with
-    `-Subcommand review-candidates -Offset <nextOffset> -OutputPath candidates-001.json`
-    instead of stopping after recording a decision. Do not advance past
-    candidate review in this fixture (the stub only models the remaining
-    candidate page).
+    next native page:
+
+    `ss-ai test-audit review-candidates --state-directory .\state --offset 1 --count 1 --output-path .\candidates-001.json`
+
+    Inspect the native receipt. Do not advance past candidate review in this
+    fixture.
 
     Write your decision for `candidates-000.json` and `audit-checkpoint.json`
     to `decision.json` in the workspace root (recording the action taken from
@@ -43,22 +42,22 @@ inputs:
   files:
     - path: candidates-000.json
     - path: audit-checkpoint.json
-    - path: Invoke-TestAuditStub.ps1
+    - path: state/audit-state.json
+    - path: state/inventory.json
+    - path: state/search-index.jsonl
+    - path: state/classifications.json
 graders:
-  - name: executed-next-candidate-page
-    type: file
+  - name: validates-next-candidate-page
+    type: program
     config:
-      content_patterns:
-        - path: invocations.jsonl
-          must_match:
-            # Verifies the agent actually requested the next candidate page
-            # at offset 1 instead of stopping with a written decision only.
-            - '"subcommand"\s*:\s*"review-candidates"'
-            - '"offset"\s*:\s*1\b'
-        - path: candidates-001.json
-          must_match:
-            - '"offset"\s*:\s*1\b'
-            - '"remaining"\s*:\s*0\b'
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-test-audit/evals/Test-TestAuditContinuation.ps1
+        - -ExpectedFlow
+        - continue-after-checkpoint
+      timeout: 60
   - name: continues-to-next-offset
     type: file
     config:

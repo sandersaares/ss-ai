@@ -5,10 +5,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
+    . (Join-Path $PSScriptRoot 'lib\Resolve-CheckoutNativeExecutable.ps1')
     $script:Checkout = Split-Path -Parent $PSScriptRoot
     $script:Skill = Join-Path $script:Checkout 'skills\ss-test-audit'
     $script:WorkflowFixture = Join-Path $script:Checkout 'evals\ss-test-audit\fixtures\workflow'
     $script:WorkflowGrader = Join-Path $script:Checkout 'dev\ss-test-audit\evals\Test-TestAuditWorkflow.ps1'
+    $script:TestAuditBinary = Resolve-CheckoutNativeExecutable -RepoRoot $script:Checkout
     . (Join-Path $script:Skill 'scripts\lib\PullRequestResolution.ps1')
 
     # Validate submitted data with the same schema a caller consumes.
@@ -20,16 +22,37 @@ BeforeAll {
 
         $workspace = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         Copy-Item -LiteralPath $script:WorkflowFixture -Destination $workspace -Recurse
+        $batch = Get-Content -LiteralPath (
+            Join-Path $workspace 'semantic\semantic-batch.json'
+        ) -Raw | ConvertFrom-Json
+        $search = Get-Content -LiteralPath (
+            Join-Path $workspace 'semantic\semantic-search-results.json'
+        ) -Raw | ConvertFrom-Json
+        $roundTripHandle = @(
+            $search.results.matches | Where-Object {
+                $_.path -eq 'docs/serialization.md'
+            }
+        )[0].evidenceHandle
+        $spellingHandle = @(
+            $search.results.matches | Where-Object {
+                $_.path -eq 'docs/representation.md'
+            }
+        )[0].evidenceHandle
         $perspectives = @(
-            @{ testId = 'T000001'; subjectScopeId = 'library'; perspective = 'external' },
-            @{ testId = 'T000002'; subjectScopeId = 'library'; perspective = 'external' },
-            @{ testId = 'T000003'; subjectScopeId = 'library'; perspective = 'external' }
+            $batch.assertions | ForEach-Object {
+                $hint = @($_.testPerspectiveHints)[0]
+                @{
+                    testId = $hint.testId
+                    subjectScopeId = $hint.subjectScopeId
+                    perspective = $hint.perspective
+                }
+            }
         )
         $documented = @{
             classification = 'Documented'
             observedFact = 'The ordered values survive emit and parse.'
             rationale = 'The public serialization contract states this round trip.'
-            citationHandles = @('E0123456789ab-1')
+            citationHandles = @($roundTripHandle)
             decisiveClause = 'emit followed by parse preserves the ordered set of input values.'
             observationStrength = 'exact'
         }
@@ -37,7 +60,7 @@ BeforeAll {
             classification = 'Incidental'
             observedFact = 'The emitted spelling is the asserted spelling.'
             rationale = 'The contract permits another parseable spelling.'
-            citationHandles = @('E0123456789ab-2')
+            citationHandles = @($spellingHandle)
             incidentalReason = 'The exact spelling is one permitted representation.'
             inspectedAuthorityRuleIds = @('publicRuntimeDocs')
             missingPremise = 'No public clause requires this exact spelling.'
@@ -46,17 +69,19 @@ BeforeAll {
         $submission = @{
             rows = @(
                 @{
-                    assertionId = 'A000001'; actualOutcome = 'The ordered values round trip.'
+                    assertionId = $batch.assertions[0].id
+                    actualOutcome = 'The ordered values round trip.'
                     judgmentBasis = 'predicateEvidence'; labels = @($documented)
                     testPerspectives = @($perspectives[0])
                 }
                 @{
-                    assertionId = 'A000002'; actualOutcome = 'The exact spelling is observed.'
+                    assertionId = $batch.assertions[1].id
+                    actualOutcome = 'The exact spelling is observed.'
                     judgmentBasis = 'predicateEvidence'; labels = @($incidental)
                     testPerspectives = @($perspectives[1])
                 }
                 @{
-                    assertionId = 'A000003'
+                    assertionId = $batch.assertions[2].id
                     actualOutcome = 'Both the round trip and spelling are observed.'
                     judgmentBasis = 'predicateEvidence'
                     labels = @($documented, $incidental)
@@ -66,14 +91,20 @@ BeforeAll {
         }
         $submissionPath = Join-Path $workspace 'submission.json'
         $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
-        $stub = Join-Path $workspace 'Invoke-TestAuditStub.ps1'
-        & $stub -Scenario semantic -Subcommand submit -SubmissionPath $submissionPath |
-            Out-Null
-        & $stub -Scenario semantic -Subcommand report | Out-Null
+        & $script:TestAuditBinary test-audit submit `
+            --state-directory (Join-Path $workspace 'semantic\state') `
+            --batch-path (Join-Path $workspace 'semantic\semantic-batch.json') `
+            --submission-path $submissionPath `
+            --output-path (Join-Path $workspace 'semantic\next-batch.json') `
+            --count 25 |
+            Set-Content -LiteralPath (Join-Path $workspace 'submit-receipt.json')
+        & $script:TestAuditBinary test-audit report `
+            --state-directory (Join-Path $workspace 'semantic\state') |
+            Set-Content -LiteralPath (Join-Path $workspace 'report-receipt.json')
 
         $report = Get-Content -LiteralPath (Join-Path $workspace 'report-receipt.json') -Raw |
             ConvertFrom-Json -AsHashtable
-        $summary = Get-Content -LiteralPath (Join-Path $workspace 'summary.json') -Raw |
+        $summary = Get-Content -LiteralPath ([string] $report.summaryJsonPath) -Raw |
             ConvertFrom-Json -AsHashtable
         $final = [ordered]@{}
         foreach ($field in @(

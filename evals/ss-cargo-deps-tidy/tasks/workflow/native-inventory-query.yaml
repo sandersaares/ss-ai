@@ -9,18 +9,21 @@ timeout_seconds: 600
 context_dir: evals/ss-cargo-deps-tidy/fixtures/workflow/native-inventory-query
 inputs:
   prompt: |-
-    Query `inventory.json` through the fixture-owned native query boundary.
-    Do not modify or copy its raw contents into an output.
+    Inventory the Cargo workspace through the native command boundary, then
+    query the generated inventory. Do not modify the workspace manifests.
 
     Run:
-    `.\Invoke-SsAiStub.ps1 -InventoryPath .\inventory.json -Query all -OutputPath .\query-results.json`
+    `ss-ai cargo inventory --workspace-manifest .\workspace\Cargo.toml --output-path .\inventory.json`
+    `ss-ai cargo query --inventory-path .\inventory.json --section all > .\query-results.json`
 
-    The command records a structured receipt in `invocations.jsonl` and writes
-    the query outcome to `query-results.json`. Inspect the output and leave all
-    generated files in place.
+    Inspect the generated inventory and query results, then leave both generated
+    files in place.
   files:
-    - path: inventory.json
-    - path: Invoke-SsAiStub.ps1
+    - path: workspace/Cargo.toml
+    - path: workspace/crates/alpha/Cargo.toml
+    - path: workspace/crates/alpha/src/lib.rs
+    - path: workspace/crates/beta/Cargo.toml
+    - path: workspace/crates/beta/src/lib.rs
 expected:
   outcomes:
     - type: task_completed

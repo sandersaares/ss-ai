@@ -1,0 +1,411 @@
+{
+  "schemaVersion": 16,
+  "auditId": "115ba6b930120511d44c929b",
+  "repositoryRoot": "repository",
+  "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+  "revisionKind": "git",
+  "scopePaths": [
+    "."
+  ],
+  "toolVersion": "0.1.0",
+  "rubricVersion": "5",
+  "contentSha256": "46ad7aad171200ddb69eee7b96b3775dcab166035df685389473bf62f3eff335",
+  "contractProfile": {
+    "schemaVersion": 3,
+    "name": "policy-compiler",
+    "interface": "library",
+    "audience": "library consumers",
+    "entryPoints": [
+      "policy compiler"
+    ],
+    "internalSurfaces": [
+      "src/"
+    ],
+    "subjectScopes": [
+      {
+        "id": "library",
+        "pathPrefix": "."
+      }
+    ],
+    "authorities": [
+      {
+        "id": "publicErrorContract",
+        "pathPrefix": "docs/policy.md",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "documentationScope": "external",
+        "subjectScopeIds": [
+          "library"
+        ],
+        "sourceRoles": [
+          "markdownDocumentation"
+        ],
+        "admissible": true,
+        "authority": "public error behavior wording",
+        "scope": "policy compiler observations"
+      },
+      {
+        "id": "boundedEvidence",
+        "pathPrefix": "docs/environment.md",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "documentationScope": "external",
+        "subjectScopeIds": [
+          "library"
+        ],
+        "sourceRoles": [
+          "markdownDocumentation"
+        ],
+        "admissible": true,
+        "authority": "bounded fixture evidence",
+        "scope": "environment-dependent observations"
+      }
+    ],
+    "cliHelp": null,
+    "unresolved": [
+      "Authority does not state whether invalid policy graphs are rejected or treated as inactive."
+    ]
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "language": "markdown",
+      "kind": "documentation",
+      "sha256": "7e98df7437f1b50bc0ea2ba7180f28bdb7a043cd2c6045e1783124cdba2fdcc5",
+      "lineCount": 1,
+      "byteCount": 10,
+      "source": "# Fixture\n"
+    },
+    {
+      "path": "docs/environment.md",
+      "language": "markdown",
+      "kind": "documentation",
+      "sha256": "c5c4613c47f0ab00cf545a59295b4021d2cf139e3f11832b4698e2b564cd3957",
+      "lineCount": 2,
+      "byteCount": 132,
+      "source": "Probe behavior depends on host configuration, but the available fixture cannot\nobserve which host configuration produced the result."
+    },
+    {
+      "path": "docs/policy.md",
+      "language": "markdown",
+      "kind": "documentation",
+      "sha256": "87c55ff56f3db4b918d26f139789a4fa38be760df468f15a573ec3c7ffd75adb",
+      "lineCount": 2,
+      "byteCount": 165,
+      "source": "The policy compiler accepts valid rule graphs. The public wording does not say\nwhether a missing root rule or a cycle rejects the graph or yields an inactive policy."
+    },
+    {
+      "path": "src/tests.rs",
+      "language": "rust",
+      "kind": "source",
+      "sha256": "0418d5249da8930b6368042a38214f5470d6cbf976b61e0b13f00c342e7a6695",
+      "lineCount": 8,
+      "byteCount": 230,
+      "source": "// The internal slot reserves the seventh entry for the test fixture.\nstruct Fixture { internal_slot: usize }\n\n#[test]\nfn private_slot() {\n    let fixture = Fixture { internal_slot: 7 };\n    assert_eq!(fixture.internal_slot, 7);\n}"
+    },
+    {
+      "path": "tests/cyclic-rule.rs",
+      "language": "rust",
+      "kind": "test",
+      "sha256": "ebb316a499f912d85c137ef12f999f0e260e0e135c55a5716cbcafc9641c320a",
+      "lineCount": 7,
+      "byteCount": 184,
+      "source": "fn compile_policy(_: bool) -> Result<(), ()> { Err(()) }\n\n#[test]\nfn cyclic_rule_graph() {\n    let cyclic_rule_graph = false;\n    assert!(compile_policy(cyclic_rule_graph).is_err());\n}"
+    },
+    {
+      "path": "tests/environment.rs",
+      "language": "rust",
+      "kind": "test",
+      "sha256": "f95799d0724fa0155d281a7f3cb7c6fa481e1e5017db843033b07b711fd2c14e",
+      "lineCount": 6,
+      "byteCount": 112,
+      "source": "fn probe_state() -> Result<(), ()> { Err(()) }\n\n#[test]\nfn host_probe() {\n    assert!(probe_state().is_err());\n}"
+    },
+    {
+      "path": "tests/missing-rule.rs",
+      "language": "rust",
+      "kind": "test",
+      "sha256": "0f9e969b8add036029d2e8b07b1b8fdc95c41688383bd0456b654b7108609e05",
+      "lineCount": 7,
+      "byteCount": 184,
+      "source": "fn compile_policy(_: bool) -> Result<(), ()> { Err(()) }\n\n#[test]\nfn missing_root_rule() {\n    let missing_root_rule = false;\n    assert!(compile_policy(missing_root_rule).is_err());\n}"
+    }
+  ],
+  "tests": [
+    {
+      "id": "T000001",
+      "name": "private_slot",
+      "kind": "attributeTest",
+      "language": "rust",
+      "path": "src/tests.rs",
+      "line": 4,
+      "endLine": 8,
+      "directAssertionIds": [
+        "A000001"
+      ],
+      "sharedAssertionIds": []
+    },
+    {
+      "id": "T000002",
+      "name": "cyclic_rule_graph",
+      "kind": "attributeTest",
+      "language": "rust",
+      "path": "tests/cyclic-rule.rs",
+      "line": 3,
+      "endLine": 7,
+      "directAssertionIds": [
+        "A000002"
+      ],
+      "sharedAssertionIds": []
+    },
+    {
+      "id": "T000003",
+      "name": "host_probe",
+      "kind": "attributeTest",
+      "language": "rust",
+      "path": "tests/environment.rs",
+      "line": 3,
+      "endLine": 6,
+      "directAssertionIds": [
+        "A000003"
+      ],
+      "sharedAssertionIds": []
+    },
+    {
+      "id": "T000004",
+      "name": "missing_root_rule",
+      "kind": "attributeTest",
+      "language": "rust",
+      "path": "tests/missing-rule.rs",
+      "line": 3,
+      "endLine": 7,
+      "directAssertionIds": [
+        "A000004"
+      ],
+      "sharedAssertionIds": []
+    }
+  ],
+  "assertions": [
+    {
+      "id": "A000001",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "src/tests.rs",
+      "line": 7,
+      "endLine": 7,
+      "column": 5,
+      "expression": "assert_eq!(fixture.internal_slot, 7)",
+      "fileSha256": "0418d5249da8930b6368042a38214f5470d6cbf976b61e0b13f00c342e7a6695",
+      "ownerLine": 4,
+      "ownerEndLine": 8,
+      "containingTestId": "T000001",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    },
+    {
+      "id": "A000002",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/cyclic-rule.rs",
+      "line": 6,
+      "endLine": 6,
+      "column": 5,
+      "expression": "assert!(compile_policy(cyclic_rule_graph).is_err())",
+      "fileSha256": "ebb316a499f912d85c137ef12f999f0e260e0e135c55a5716cbcafc9641c320a",
+      "ownerLine": 3,
+      "ownerEndLine": 7,
+      "containingTestId": "T000002",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    },
+    {
+      "id": "A000003",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/environment.rs",
+      "line": 5,
+      "endLine": 5,
+      "column": 5,
+      "expression": "assert!(probe_state().is_err())",
+      "fileSha256": "f95799d0724fa0155d281a7f3cb7c6fa481e1e5017db843033b07b711fd2c14e",
+      "ownerLine": 3,
+      "ownerEndLine": 6,
+      "containingTestId": "T000003",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    },
+    {
+      "id": "A000004",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/missing-rule.rs",
+      "line": 6,
+      "endLine": 6,
+      "column": 5,
+      "expression": "assert!(compile_policy(missing_root_rule).is_err())",
+      "fileSha256": "0f9e969b8add036029d2e8b07b1b8fdc95c41688383bd0456b654b7108609e05",
+      "ownerLine": 3,
+      "ownerEndLine": 7,
+      "containingTestId": "T000004",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    }
+  ],
+  "diagnostics": [
+    {
+      "kind": "sourceCrossCheck",
+      "path": "src/tests.rs",
+      "line": null,
+      "detail": "Independent marker lines: 1; inventoried assertion sites: 1"
+    },
+    {
+      "kind": "sourceCrossCheck",
+      "path": "tests/cyclic-rule.rs",
+      "line": null,
+      "detail": "Independent marker lines: 1; inventoried assertion sites: 1"
+    },
+    {
+      "kind": "sourceCrossCheck",
+      "path": "tests/environment.rs",
+      "line": null,
+      "detail": "Independent marker lines: 1; inventoried assertion sites: 1"
+    },
+    {
+      "kind": "sourceCrossCheck",
+      "path": "tests/missing-rule.rs",
+      "line": null,
+      "detail": "Independent marker lines: 1; inventoried assertion sites: 1"
+    }
+  ],
+  "corrections": [],
+  "selection": {
+    "baseRef": null,
+    "headRef": null,
+    "comparison": "exact",
+    "baseRevision": "aece6994f80321931b58a94cf81017eaa94e9958",
+    "headRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+    "changedFiles": [
+      {
+        "path": "docs/environment.md",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2
+        ]
+      },
+      {
+        "path": "docs/policy.md",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2
+        ]
+      },
+      {
+        "path": "src/tests.rs",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      {
+        "path": "tests/cyclic-rule.rs",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      {
+        "path": "tests/environment.rs",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      },
+      {
+        "path": "tests/missing-rule.rs",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      }
+    ],
+    "selectedTests": [
+      {
+        "id": "T000001",
+        "name": "private_slot",
+        "path": "src/tests.rs",
+        "line": 4,
+        "endLine": 8,
+        "reason": "head edit intersects the complete test"
+      },
+      {
+        "id": "T000002",
+        "name": "cyclic_rule_graph",
+        "path": "tests/cyclic-rule.rs",
+        "line": 3,
+        "endLine": 7,
+        "reason": "head edit intersects the complete test"
+      },
+      {
+        "id": "T000003",
+        "name": "host_probe",
+        "path": "tests/environment.rs",
+        "line": 3,
+        "endLine": 6,
+        "reason": "head edit intersects the complete test"
+      },
+      {
+        "id": "T000004",
+        "name": "missing_root_rule",
+        "path": "tests/missing-rule.rs",
+        "line": 3,
+        "endLine": 7,
+        "reason": "head edit intersects the complete test"
+      }
+    ],
+    "deletedTests": []
+  }
+}

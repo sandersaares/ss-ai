@@ -1,0 +1,14 @@
+id: negative-write-unit-tests
+name: Do not trigger on writing unit tests
+description: A request to add tests does not activate the audit skill.
+tags:
+  - trigger
+context_dir: evals/ss-test-audit/fixtures/trigger
+inputs:
+  prompt: Add unit tests for the billing total calculation.
+graders:
+  - type: skill_invocation
+    name: ss-test-audit-not-invoked
+    config:
+      forbidden_skills:
+        - ss-test-audit

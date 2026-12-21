@@ -1,0 +1,482 @@
+{
+  "schemaVersion": 16,
+  "auditId": "115ba6b930120511d44c929b",
+  "snapshotSha256": "a860ef8a84765a2af959f66cbf6c752ae9afa89a3b9582b8d160908f98383b81",
+  "contentSha256": "46ad7aad171200ddb69eee7b96b3775dcab166035df685389473bf62f3eff335",
+  "indexSha256": "53a8c6e551aaafa55183991589f4c85f2016f748b436fbd5680ce08f56764526",
+  "toolVersion": "0.1.0",
+  "rubricVersion": "5",
+  "contractProfileSha256": "2e2688783fecf121d1bb93ce950c9f48c581968e6965759ececc071abf5def9e",
+  "contractProfile": {
+    "schemaVersion": 3,
+    "name": "policy-compiler",
+    "interface": "library",
+    "audience": "library consumers",
+    "entryPoints": [
+      "policy compiler"
+    ],
+    "internalSurfaces": [
+      "src/"
+    ],
+    "subjectScopes": [
+      {
+        "id": "library",
+        "pathPrefix": "."
+      }
+    ],
+    "authorities": [
+      {
+        "id": "publicErrorContract",
+        "pathPrefix": "docs/policy.md",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "documentationScope": "external",
+        "subjectScopeIds": [
+          "library"
+        ],
+        "sourceRoles": [
+          "markdownDocumentation"
+        ],
+        "admissible": true,
+        "authority": "public error behavior wording",
+        "scope": "policy compiler observations"
+      },
+      {
+        "id": "boundedEvidence",
+        "pathPrefix": "docs/environment.md",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "documentationScope": "external",
+        "subjectScopeIds": [
+          "library"
+        ],
+        "sourceRoles": [
+          "markdownDocumentation"
+        ],
+        "admissible": true,
+        "authority": "bounded fixture evidence",
+        "scope": "environment-dependent observations"
+      }
+    ],
+    "cliHelp": null,
+    "unresolved": [
+      "Authority does not state whether invalid policy graphs are rejected or treated as inactive."
+    ]
+  },
+  "assertions": [
+    {
+      "id": "A000001",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "src/tests.rs",
+      "line": 7,
+      "endLine": 7,
+      "column": 5,
+      "expression": "assert_eq!(fixture.internal_slot, 7)",
+      "fileSha256": "0418d5249da8930b6368042a38214f5470d6cbf976b61e0b13f00c342e7a6695",
+      "ownerLine": 4,
+      "ownerEndLine": 8,
+      "containingTestId": "T000001",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": [],
+      "testName": "private_slot",
+      "testPath": "src/tests.rs",
+      "testLine": 4,
+      "context": [
+        {
+          "path": "src/tests.rs",
+          "line": 4,
+          "endLine": 4,
+          "language": "rust",
+          "kind": "source",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0418d5249da8930b6368042a38214f5470d6cbf976b61e0b13f00c342e7a6695"
+        },
+        {
+          "path": "src/tests.rs",
+          "line": 5,
+          "endLine": 5,
+          "language": "rust",
+          "kind": "source",
+          "owner": "fn private_slot()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn private_slot() {",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0418d5249da8930b6368042a38214f5470d6cbf976b61e0b13f00c342e7a6695"
+        },
+        {
+          "path": "src/tests.rs",
+          "line": 6,
+          "endLine": 6,
+          "language": "rust",
+          "kind": "source",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "let fixture = Fixture { internal_slot: 7 };",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0418d5249da8930b6368042a38214f5470d6cbf976b61e0b13f00c342e7a6695"
+        },
+        {
+          "path": "src/tests.rs",
+          "line": 7,
+          "endLine": 7,
+          "language": "rust",
+          "kind": "source",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "assert_eq!(fixture.internal_slot, 7);",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0418d5249da8930b6368042a38214f5470d6cbf976b61e0b13f00c342e7a6695"
+        },
+        {
+          "path": "src/tests.rs",
+          "line": 8,
+          "endLine": 8,
+          "language": "rust",
+          "kind": "source",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "}",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0418d5249da8930b6368042a38214f5470d6cbf976b61e0b13f00c342e7a6695"
+        }
+      ],
+      "diagnostics": [],
+      "candidateRole": null,
+      "candidateDisposition": null,
+      "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000001",
+          "subjectScopeId": "library",
+          "perspective": "internal",
+          "basis": "Caller path 'src/tests.rs' is in the subject's Rust src directory; this suggests an internal perspective when the tested operation exercises this subject"
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
+      "precedingRejectionObservations": []
+    },
+    {
+      "id": "A000002",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/cyclic-rule.rs",
+      "line": 6,
+      "endLine": 6,
+      "column": 5,
+      "expression": "assert!(compile_policy(cyclic_rule_graph).is_err())",
+      "fileSha256": "ebb316a499f912d85c137ef12f999f0e260e0e135c55a5716cbcafc9641c320a",
+      "ownerLine": 3,
+      "ownerEndLine": 7,
+      "containingTestId": "T000002",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": [],
+      "testName": "cyclic_rule_graph",
+      "testPath": "tests/cyclic-rule.rs",
+      "testLine": 3,
+      "context": [
+        {
+          "path": "tests/cyclic-rule.rs",
+          "line": 3,
+          "endLine": 3,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "ebb316a499f912d85c137ef12f999f0e260e0e135c55a5716cbcafc9641c320a"
+        },
+        {
+          "path": "tests/cyclic-rule.rs",
+          "line": 4,
+          "endLine": 4,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn cyclic_rule_graph()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn cyclic_rule_graph() {",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "ebb316a499f912d85c137ef12f999f0e260e0e135c55a5716cbcafc9641c320a"
+        },
+        {
+          "path": "tests/cyclic-rule.rs",
+          "line": 5,
+          "endLine": 5,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "let cyclic_rule_graph = false;",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "ebb316a499f912d85c137ef12f999f0e260e0e135c55a5716cbcafc9641c320a"
+        },
+        {
+          "path": "tests/cyclic-rule.rs",
+          "line": 6,
+          "endLine": 6,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "assert!(compile_policy(cyclic_rule_graph).is_err());",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "ebb316a499f912d85c137ef12f999f0e260e0e135c55a5716cbcafc9641c320a"
+        },
+        {
+          "path": "tests/cyclic-rule.rs",
+          "line": 7,
+          "endLine": 7,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "}",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "ebb316a499f912d85c137ef12f999f0e260e0e135c55a5716cbcafc9641c320a"
+        }
+      ],
+      "diagnostics": [],
+      "candidateRole": null,
+      "candidateDisposition": null,
+      "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000002",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "Caller path 'tests/cyclic-rule.rs' is in the subject's Rust tests or benches directory; this suggests an external perspective when the tested operation exercises this subject"
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
+      "precedingRejectionObservations": []
+    },
+    {
+      "id": "A000003",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/environment.rs",
+      "line": 5,
+      "endLine": 5,
+      "column": 5,
+      "expression": "assert!(probe_state().is_err())",
+      "fileSha256": "f95799d0724fa0155d281a7f3cb7c6fa481e1e5017db843033b07b711fd2c14e",
+      "ownerLine": 3,
+      "ownerEndLine": 6,
+      "containingTestId": "T000003",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": [],
+      "testName": "host_probe",
+      "testPath": "tests/environment.rs",
+      "testLine": 3,
+      "context": [
+        {
+          "path": "tests/environment.rs",
+          "line": 1,
+          "endLine": 1,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn probe_state() -> Result<(), ()>",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn probe_state() -> Result<(), ()> { Err(()) }",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "f95799d0724fa0155d281a7f3cb7c6fa481e1e5017db843033b07b711fd2c14e"
+        },
+        {
+          "path": "tests/environment.rs",
+          "line": 3,
+          "endLine": 3,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "f95799d0724fa0155d281a7f3cb7c6fa481e1e5017db843033b07b711fd2c14e"
+        },
+        {
+          "path": "tests/environment.rs",
+          "line": 4,
+          "endLine": 4,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn host_probe()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn host_probe() {",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "f95799d0724fa0155d281a7f3cb7c6fa481e1e5017db843033b07b711fd2c14e"
+        },
+        {
+          "path": "tests/environment.rs",
+          "line": 5,
+          "endLine": 5,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "assert!(probe_state().is_err());",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "f95799d0724fa0155d281a7f3cb7c6fa481e1e5017db843033b07b711fd2c14e"
+        },
+        {
+          "path": "tests/environment.rs",
+          "line": 6,
+          "endLine": 6,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "}",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "f95799d0724fa0155d281a7f3cb7c6fa481e1e5017db843033b07b711fd2c14e"
+        }
+      ],
+      "diagnostics": [],
+      "candidateRole": null,
+      "candidateDisposition": null,
+      "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000003",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "Caller path 'tests/environment.rs' is in the subject's Rust tests or benches directory; this suggests an external perspective when the tested operation exercises this subject"
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
+      "precedingRejectionObservations": []
+    },
+    {
+      "id": "A000004",
+      "kind": "assertion",
+      "language": "rust",
+      "path": "tests/missing-rule.rs",
+      "line": 6,
+      "endLine": 6,
+      "column": 5,
+      "expression": "assert!(compile_policy(missing_root_rule).is_err())",
+      "fileSha256": "0f9e969b8add036029d2e8b07b1b8fdc95c41688383bd0456b654b7108609e05",
+      "ownerLine": 3,
+      "ownerEndLine": 7,
+      "containingTestId": "T000004",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": [],
+      "testName": "missing_root_rule",
+      "testPath": "tests/missing-rule.rs",
+      "testLine": 3,
+      "context": [
+        {
+          "path": "tests/missing-rule.rs",
+          "line": 3,
+          "endLine": 3,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "#[test]",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0f9e969b8add036029d2e8b07b1b8fdc95c41688383bd0456b654b7108609e05"
+        },
+        {
+          "path": "tests/missing-rule.rs",
+          "line": 4,
+          "endLine": 4,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn missing_root_rule()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn missing_root_rule() {",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0f9e969b8add036029d2e8b07b1b8fdc95c41688383bd0456b654b7108609e05"
+        },
+        {
+          "path": "tests/missing-rule.rs",
+          "line": 5,
+          "endLine": 5,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "let missing_root_rule = false;",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0f9e969b8add036029d2e8b07b1b8fdc95c41688383bd0456b654b7108609e05"
+        },
+        {
+          "path": "tests/missing-rule.rs",
+          "line": 6,
+          "endLine": 6,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "assert!(compile_policy(missing_root_rule).is_err());",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0f9e969b8add036029d2e8b07b1b8fdc95c41688383bd0456b654b7108609e05"
+        },
+        {
+          "path": "tests/missing-rule.rs",
+          "line": 7,
+          "endLine": 7,
+          "language": "rust",
+          "kind": "test",
+          "owner": "",
+          "sourceRole": "sourceLine",
+          "excerpt": "}",
+          "previewTruncated": false,
+          "repositoryRevision": "936c4c544f7dd31bac4654733c8ecb8d12343acc",
+          "fileSha256": "0f9e969b8add036029d2e8b07b1b8fdc95c41688383bd0456b654b7108609e05"
+        }
+      ],
+      "diagnostics": [],
+      "candidateRole": null,
+      "candidateDisposition": null,
+      "candidateWitness": null,
+      "testPerspectiveHints": [
+        {
+          "testId": "T000004",
+          "subjectScopeId": "library",
+          "perspective": "external",
+          "basis": "Caller path 'tests/missing-rule.rs' is in the subject's Rust tests or benches directory; this suggests an external perspective when the tested operation exercises this subject"
+        }
+      ],
+      "testPerspectiveHintsTruncated": false,
+      "precedingRejectionObservations": []
+    }
+  ],
+  "completed": 0,
+  "remaining": 4
+}
