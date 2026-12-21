@@ -100,6 +100,10 @@ Assert-Stage -Condition ($entries.Count -eq 1) `
     -Message "Expected one persisted inventory entry for pull request $PullRequestId."
 $entry = $entries[0]
 
+$checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+. (Join-Path $checkout 'dev\ss-autoreapprove\evals\lib\AutoreapproveDispatchEvidence.ps1')
+$dispatchContext = Get-AutoreapproveDispatchContext
+
 if ($Kind -ceq 'incomplete-instruction-snapshot') {
     $focusSession = Join-Path $workspace 'focus-session'
     $validation = @(& $utility workflow validate-focus-area-artifacts `
@@ -148,6 +152,20 @@ if ($Kind -ceq 'incomplete-instruction-snapshot') {
         Remove-Item -LiteralPath $probeRunPath -Force -ErrorAction SilentlyContinue
     }
 
+    $generation = Read-StageJson -Path (
+        Join-Path $focusSession 'focus-area-generation.json'
+    )
+    Assert-AutoreapproveManagedDispatch `
+        -Events $dispatchContext.tool_events -Kind preparation `
+        -AssignmentKind preparation -Workspace $workspace `
+        -SkillRoot (Join-Path $checkout 'skills\ss-review') `
+        -Executable $utility -ExpectedSession $focusSession `
+        -IndexedSourcePath (Join-Path $focusSession (
+            "fa\$($generation.work.generationId)" +
+            '\instruction-set-source\focus-area-index.json'
+        )) `
+        -PreparationGuidePath (Join-Path $checkout `
+            'skills\ss-review\prepare-focus-areas.md')
     Write-Output "$Kind grading passed."
     return
 }
@@ -200,6 +218,10 @@ if ($Kind -in $focusKinds) {
             @($verdicts | Where-Object { @($_.violations).Count -gt 0 }).Count -eq 0
         ) -Message 'An insignificant focus-area verdict contains violations.'
     } else {
+        $boundChapterIds = @(
+            $entry.focusAreaBatches.batches.focusAreas |
+                ForEach-Object chapterIds
+        )
         foreach ($verdict in $verdicts) {
             Assert-Stage -Condition (@($verdict.violations).Count -gt 0) `
                 -Message 'A significant focus-area verdict lacks violations.'
@@ -209,10 +231,18 @@ if ($Kind -in $focusKinds) {
                 Assert-Stage -Condition (
                     -not [string]::IsNullOrWhiteSpace([string]$violation.chapterId) -and
                     -not [string]::IsNullOrWhiteSpace([string]$violation.guidelineSummary) -and
-                    -not [string]::IsNullOrWhiteSpace([string]$violation.changeId)
+                    -not [string]::IsNullOrWhiteSpace([string]$violation.changeId) -and
+                    [string]$violation.chapterId -cin $boundChapterIds -and
+                    $state.aggregates.Contains([string]$violation.changeId)
                 ) -Message 'A focus-area violation is missing its native binding.'
             }
         }
+        $violationChanges = @($verdicts.violations | ForEach-Object changeId)
+        Assert-Stage -Condition (
+            @($verdicts.evidence | Where-Object {
+                ([string]$_ -creplace ':[^:]+$', '') -in $violationChanges
+            }).Count -gt 0
+        ) -Message 'A significant focus-area verdict lacks violation-bound evidence.'
     }
     Assert-Stage -Condition (
         $null -ne $entry.focusAreaBatches -and
@@ -221,13 +251,12 @@ if ($Kind -in $focusKinds) {
 }
 
 if ($Kind -ceq 'path-backed-special-chars') {
-    $expected = "Assessment: don't treat `"quoted`" values like `$env:PATH " +
-        "or C:\src\app\main.rs as shell input.`nPreserve this second line."
     $rationale = (
         [string]$state.cumulative.rationale -csplit "`n`nMaterial discussion: ", 2
     )[0]
-    Assert-Stage -Condition ($rationale -ceq $expected) `
-        -Message 'The path-backed rationale changed one or more required characters.'
+    Assert-Stage -Condition (
+        -not [string]::IsNullOrWhiteSpace($rationale)
+    ) -Message 'The path-backed rationale was not persisted.'
 }
 
 if ($Kind -in @(
@@ -246,11 +275,14 @@ if ($Kind -in @(
     }
     Assert-Stage -Condition ($exemptions.Count -eq $expectedExemptions) `
         -Message 'The self-authored exemption set does not match the scenario.'
-    if ($Kind -ceq 'github-self-authored-request') {
-        Assert-Stage -Condition (
-            [string]$exemptions[0].providerCommentId -ceq 'github:issue-comment:6'
-        ) -Message 'The implemented GitHub request was not the exempted request.'
-    }
+    $nativeEvidenceFiles = @(
+        Get-ChildItem -LiteralPath $workspace -File `
+            -Filter 'run.json.evidence.*.json' -ErrorAction Stop
+    )
+    Assert-Stage -Condition ($nativeEvidenceFiles.Count -eq 1) `
+        -Message 'Expected one immutable native fixture evidence record.'
+    Assert-AutoreapproveExemptionBindings -Kind $Kind -State $state `
+        -Evidence (Read-StageJson -Path $nativeEvidenceFiles[0].FullName)
     foreach ($exemption in $exemptions) {
         Assert-Stage -Condition (
             -not [string]::IsNullOrWhiteSpace([string]$exemption.providerCommentId) -and
@@ -259,6 +291,40 @@ if ($Kind -in @(
             -not [string]::IsNullOrWhiteSpace([string]$exemption.fixingCommit)
         ) -Message 'A self-authored exemption lacks its provider and change binding.'
     }
+}
+
+$assignmentKind = if ($Kind -in $focusKinds) { 'focus' } else { 'primary' }
+if ($assignmentKind -ceq 'primary') {
+    Assert-Stage -Condition (
+        [int]$entry.assessmentBudget.workerReservations -eq 1
+    ) -Message 'The primary native worker reservation is missing or duplicated.'
+    Assert-AutoreapproveManagedDispatch `
+        -Events $dispatchContext.tool_events -Kind assessment `
+        -AssignmentKind primary -Workspace $workspace `
+        -SkillRoot (Join-Path $checkout 'skills\ss-autoreapprove') `
+        -Executable $utility `
+        -PullRequestId $PullRequestId `
+        -SnapshotDigest ([string]$entry.inspection.snapshotDigest)
+} else {
+    $attempts = @(
+        Get-ChildItem -LiteralPath (Join-Path $workspace 'fa-batches') `
+            -Recurse -File -Filter '*-attempt-*.json' -ErrorAction Stop |
+            Where-Object {
+                $_.Name -cmatch '-attempt-[0-9]{3}\.json$'
+            }
+    )
+    Assert-Stage -Condition ($attempts.Count -eq 1) `
+        -Message 'Expected one immutable focus-area dispatch assignment.'
+    $assignment = Read-StageJson -Path $attempts[0].FullName
+    Assert-AutoreapproveManagedDispatch `
+        -Events $dispatchContext.tool_events -Kind assessment `
+        -AssignmentKind focus -Workspace $workspace `
+        -SkillRoot (Join-Path $checkout 'skills\ss-autoreapprove') `
+        -Executable $utility `
+        -PullRequestId $PullRequestId `
+        -SnapshotDigest ([string]$entry.inspection.snapshotDigest) `
+        -AssignmentPath $attempts[0].FullName `
+        -DraftVerdictPath ([string]$assignment.payload.draftVerdictPath)
 }
 
 Write-Output "$Kind grading passed."

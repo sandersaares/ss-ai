@@ -993,6 +993,91 @@ Describe 'Autoreapprove focus-area evidence grader' {
         } | Should -Throw '*focus-batch-001*'
     }
 
+    It 'rejects failed attempts hidden outside successful trace filtering' {
+        $artifacts = New-ArtifactWorkspace
+        $failed = @($artifacts.Events | Where-Object {
+            [string]$_.args['name'] -ceq
+                'autoreapprove-worker:run-cold:focus-batch-001'
+        })[0].Clone()
+        $failed.args = $failed.args.Clone()
+        $failed.success = $false
+        $artifacts.Events += $failed
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*failed task attempt*'
+    }
+
+    It 'requires exactly one cold preparation owner' {
+        $artifacts = New-ArtifactWorkspace
+        $coldOwner = @($artifacts.Events | Where-Object {
+            [string]$_.args['agent_type'] -ceq 'ss-review-prep'
+        })[0]
+        $duplicate = $coldOwner.Clone()
+        $duplicate.args = $coldOwner.args.Clone()
+        $artifacts.Events += $duplicate
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*one directly dispatched ss-review-prep worker*'
+    }
+
+    It 'rejects write_agent coaching in the end-to-end trace' {
+        $artifacts = New-ArtifactWorkspace
+        $artifacts.Events += @{
+            success = $true
+            tool_name = 'write_agent'
+            args = @{ agent_id = 'focus-worker'; message = 'Retry with a different verdict.' }
+        }
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*write_agent*'
+    }
+
+    It 'rejects variable-based parent execution of worker-only semantics' {
+        $artifacts = New-ArtifactWorkspace
+        $artifacts.Events += @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = '& $exe autoreapprove synthesize --state-path run-cold.json' }
+        }
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*worker-only semantic command*'
+    }
+
+    It 'rejects assessment worker profile configuration drift' {
+        foreach ($mutation in @(
+            @{ Name = 'agent_type'; Value = 'general-purpose' }
+            @{ Name = 'model'; Value = 'gpt-6.1-terra' }
+            @{ Name = 'reasoning_effort'; Value = 'high' }
+            @{ Name = 'context_tier'; Value = 'long_context' }
+        )) {
+            $artifacts = New-ArtifactWorkspace
+            $primary = @($artifacts.Events | Where-Object {
+                [string]$_.args['name'] -ceq
+                    'autoreapprove-worker:run-cold:primary'
+            })[0]
+            $primary.args[$mutation.Name] = $mutation.Value
+            {
+                Assert-AutoreapproveFocusAreaEvidence `
+                    -Workspace $artifacts.Workspace `
+                    -InstructionRoot $script:Instructions `
+                    -Events $artifacts.Events
+            } | Should -Throw '*structured worker dispatch count*'
+        }
+    }
+
     It 'rejects a receipt after catalog identity changes' {
         $artifacts = New-ArtifactWorkspace
         $catalogPath = Join-Path $artifacts.Workspace `

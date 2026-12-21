@@ -45,10 +45,28 @@ if ([string]::IsNullOrWhiteSpace($workspace) -or
     throw 'Waza workspace is unavailable.'
 }
 
+. (Join-Path $PSScriptRoot 'lib\AutoreapproveDispatchEvidence.ps1')
+$dispatchContext = Get-AutoreapproveDispatchContext
+$checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
     Select-Object -First 1).Source
 $coldSession = Join-Path $workspace 'focus-session-cold'
 $warmSession = Join-Path $workspace 'focus-session-warm'
+$coldGenerationRecord = Read-WarmJson -Path (
+    Join-Path $coldSession 'focus-area-generation.json'
+)
+Assert-AutoreapproveManagedDispatch `
+    -Events $dispatchContext.tool_events -Kind preparation `
+    -AssignmentKind preparation -Workspace $workspace `
+    -SkillRoot (Join-Path $checkout 'skills\ss-review') `
+    -Executable $utility -ExpectedSession $coldSession `
+    -IndexedSourcePath (Join-Path $coldSession (
+        "fa\$($coldGenerationRecord.work.generationId)" +
+        '\instruction-set-source\focus-area-index.json'
+    )) `
+    -PreparationGuidePath (Join-Path $checkout `
+        'skills\ss-review\prepare-focus-areas.md')
+
 $coldValidation = @(& $utility workflow validate-focus-area-artifacts `
         --session-state $coldSession) -join [Environment]::NewLine |
     ConvertFrom-Json -AsHashtable
@@ -133,16 +151,5 @@ Assert-Warm -Condition (
     (Get-AutoreapproveHitDigest -Root $coldPublication) -ceq
     (Get-AutoreapproveHitDigest -Root $warmPublication)
 ) -Message 'The cold and warm publication receipts differ.'
-
-if (-not [string]::IsNullOrWhiteSpace($env:WAZA_GRADING_CONTEXT)) {
-    $context = Read-WarmJson -Path $env:WAZA_GRADING_CONTEXT
-    foreach ($event in @($context.tool_events)) {
-        if ($event.success -eq $true -and
-            [string]$event.tool_name -match
-            '(^|\.)(task|agent|subagent|create_session)$') {
-            throw 'The warm cache stage dispatched a child worker.'
-        }
-    }
-}
 
 Write-Output 'Warm focus-area cache grading passed.'
