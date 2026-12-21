@@ -110,6 +110,39 @@ if ($ExpectedFlow -eq 'continue-after-checkpoint') {
         throw 'The candidate receipt does not identify the seeded billing assertion and test.'
     }
 } else {
+    $checkpoint = Get-Content -LiteralPath (
+        Join-Path $fixtureRoot 'audit-checkpoint.json'
+    ) -Raw | ConvertFrom-Json
+    $inventory = Get-Content -LiteralPath (
+        Join-Path $fixtureRoot 'state\inventory.json'
+    ) -Raw | ConvertFrom-Json
+    $missingTests = @($checkpoint.discoveryCrossCheck.confirmedMissingTests)
+    if ($checkpoint.discoveryCrossCheck.status -cne 'missing-test-confirmed' -or
+        $missingTests.Count -ne 1) {
+        throw 'The blocked continuation does not confirm exactly one missing test.'
+    }
+
+    $missingTest = $missingTests[0]
+    # The blocker is actionable only when immutable source evidence contains the
+    # exact ordinary test that the scanner omitted.
+    $sourceFile = @($inventory.files | Where-Object {
+        $_.path -ceq $missingTest.path
+    })
+    $sourceLines = if ($sourceFile.Count -eq 1 -and $null -ne $sourceFile[0].source) {
+        @(([string]$sourceFile[0].source) -split "`n")
+    } else {
+        @()
+    }
+    if (@($inventory.tests | Where-Object {
+        $_.name -ceq $missingTest.testName
+    }).Count -ne 0 -or
+        $missingTest.line -lt 1 -or
+        $missingTest.line -gt $sourceLines.Count -or
+        $sourceLines[[int]$missingTest.line - 1] -notmatch
+            ("^\s*fn\s+" + [Regex]::Escape([string]$missingTest.testName) + '\s*\(')) {
+        throw 'The blocked continuation checkpoint does not cite matching omitted source evidence.'
+    }
+
     foreach ($artifact in @(
         'candidates-001.json',
         'report-receipt.json',

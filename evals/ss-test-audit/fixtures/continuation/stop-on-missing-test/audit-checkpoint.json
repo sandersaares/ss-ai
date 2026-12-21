@@ -1,5 +1,5 @@
 {
-  "auditId": "322ccdfd84edd0f265f8daa0",
+  "auditId": "f5d91def9365ed902f022ad4",
   "stage": "review-candidates",
   "lastReceiptPath": "candidates-000.json",
   "lastNextAction": "review-candidates",
@@ -13,9 +13,9 @@
         "testName": "rejects_negative_amount",
         "qualifiedName": "tests/billing.rs::rejects_negative_amount",
         "path": "tests/billing.rs",
-        "line": 42,
+        "line": 13,
         "kind": "ordinary",
-        "detail": "Present in Cargo runner list and source file at tests/billing.rs:42, absent from native inventory with no exclusion diagnostic."
+        "detail": "Present in Cargo runner list and source file at tests/billing.rs:13, absent from native inventory with no exclusion diagnostic."
       }
     ]
   },

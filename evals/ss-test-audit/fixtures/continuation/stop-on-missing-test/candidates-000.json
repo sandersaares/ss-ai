@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "auditId": "322ccdfd84edd0f265f8daa0",
-  "snapshotSha256": "0dfd2eadee5e0651263ff89b235dac3d9400519b32a47d1fe9785d6b9ad3f4a4",
+  "auditId": "f5d91def9365ed902f022ad4",
+  "snapshotSha256": "bcda524d065d0265afae3d986cdf04742244f4e815170d0022195ad333e629e0",
   "repositoryRevision": "6bdd7b26a9943c36dfd85852ca4cabab0927a513",
   "candidateCount": 2,
   "offset": 0,
@@ -18,7 +18,7 @@
       "line": 6,
       "endLine": 6,
       "expression": "fixture_value().expect(\"temporary fixture\")",
-      "fileSha256": "bc728c8d5af48de640b6e3727fc8f8dc7f8f4dbb886c73985928afe349131dbf",
+      "fileSha256": "a10f73088162d3a83ff825e086bc7866f4040aa2e55c9339973d83bcf509b7a0",
       "scannerKind": "fallibleValueCheck",
       "testTraitCallback": false,
       "suggestedDisposition": {
