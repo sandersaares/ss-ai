@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "runId": "warm-cache-stage-eval",
+  "cacheKey": "warm-focus-v1",
+  "source": {
+    "provider": "github",
+    "repository": "example/widgets-warm",
+    "pullRequest": 2
+  },
+  "stage": "focus-area-preparation"
+}

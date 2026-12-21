@@ -1,145 +1,321 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ss-review learning workflow records",
-  "$comment": "The definitions mirror the strict v1 Rust contracts used by validate-learning-proposals and validate-learning-plan.",
+  "$comment": "The definitions mirror the strict native Rust contracts used by learning validation.",
   "oneOf": [
-    { "$ref": "#/$defs/learningProposals" },
-    { "$ref": "#/$defs/approvedLearningPlan" }
+    {
+      "$ref": "#/$defs/learningProposals"
+    },
+    {
+      "$ref": "#/$defs/approvedLearningPlan"
+    }
   ],
   "$defs": {
+    "ApprovedLearningChange": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "description": "Proposal selected from the frozen presentation.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "proposalSha256": {
+          "type": "string",
+          "description": "SHA-256 digest of the proposal plus its resolved authorization paths.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "targetRepository": {
+          "type": "string",
+          "description": "Authorized repository selected for this edit.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "targetFilePath": {
+          "type": "string",
+          "description": "Absolute destination selected for this edit.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "approvedEdit": {
+          "type": "string",
+          "description": "Exact edit authorized for application.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "userAdjusted": {
+          "type": "boolean",
+          "description": "Whether the user changed any substantive presented value."
+        },
+        "userAdjustmentSummary": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Required explanation for a user-adjusted value."
+        }
+      },
+      "required": [
+        "proposalId",
+        "proposalSha256",
+        "targetRepository",
+        "targetFilePath",
+        "approvedEdit",
+        "userAdjusted"
+      ],
+      "description": "Binds one approved edit to its original proposal and any user adjustment.",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "userAdjusted": {
+                "const": true
+              }
+            },
+            "required": [
+              "userAdjusted"
+            ]
+          },
+          "then": {
+            "properties": {
+              "userAdjustmentSummary": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
+            "required": [
+              "userAdjustmentSummary"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "userAdjusted": {
+                "const": false
+              }
+            },
+            "required": [
+              "userAdjusted"
+            ]
+          },
+          "then": {
+            "properties": {
+              "userAdjustmentSummary": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "approvedLearningPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Version of the approval plan contract.",
+          "const": 1
+        },
+        "proposalsPath": {
+          "type": "string",
+          "description": "Absolute path of the presented proposal document.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "proposalsSha256": {
+          "type": "string",
+          "description": "SHA-256 digest of the exact proposal document bytes.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "approved": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ApprovedLearningChange"
+          },
+          "description": "Explicitly approved learning changes."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "proposalsPath",
+        "proposalsSha256",
+        "approved"
+      ],
+      "description": "Binds user-approved edits to the exact coordinator-presented proposal bytes.",
+      "title": "ApprovedLearningPlan"
+    },
+    "LearningProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proposalId": {
+          "type": "string",
+          "description": "Stable proposal identity, unique within one proposal document.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "targetRepository": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Authorized repository when known before user approval.",
+          "pattern": "\\S"
+        },
+        "targetFilePath": {
+          "type": "string",
+          "description": "Absolute destination path for the proposed edit.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceKind": {
+          "$ref": "#/$defs/LearningSourceKind",
+          "description": "Authority source that authorizes this target."
+        },
+        "causalRationale": {
+          "type": "string",
+          "description": "Evidence connecting the review outcome to the proposed edit.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "minimalEdit": {
+          "type": "string",
+          "description": "Minimal edit presented to the approval authority.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "proposalId",
+        "targetFilePath",
+        "sourceKind",
+        "causalRationale",
+        "minimalEdit",
+        "targetRepository"
+      ],
+      "description": "Describes one minimal learning edit for coordinator presentation."
+    },
+    "LearningSourceKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "reviewedRepo",
+          "description": "The repository whose review produced the learning."
+        },
+        {
+          "type": "string",
+          "const": "userInstructions",
+          "description": "User-owned instruction roots."
+        },
+        {
+          "type": "string",
+          "const": "authorizedRepoInstructions",
+          "description": "Repository instructions from the persisted repository root."
+        },
+        {
+          "type": "string",
+          "const": "skill",
+          "description": "A source-controlled skill repository."
+        }
+      ],
+      "description": "Identifies the authority that owns one learning target."
+    },
     "learningProposals": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schemaVersion", "sessionState", "sourceSnapshotPath", "snapshotIdentity", "reviewedRepositoryPath", "proposals"],
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Version of the proposal contract.",
+          "const": 1
+        },
+        "sessionState": {
+          "type": "string",
+          "description": "Absolute session-state directory that owns the proposal.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "sourceSnapshotPath": {
+          "type": "string",
+          "description": "Exact source snapshot record used to derive the proposal.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "snapshotIdentity": {
+          "type": "string",
+          "description": "Frozen identity from the source snapshot record.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "reviewedRepositoryPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Reviewed repository path when review-repository learning is possible.",
+          "pattern": "\\S"
+        },
+        "skillRepositoryPath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Skill repository path when skill-owned learning is possible.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "default": null
+        },
+        "proposals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LearningProposal"
+          },
+          "description": "Proposals presented to the approval authority."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "sessionState",
+        "sourceSnapshotPath",
+        "snapshotIdentity",
+        "proposals",
+        "reviewedRepositoryPath"
+      ],
+      "description": "Carries coordinator-presented learning proposals with frozen snapshot identity.",
       "allOf": [
         {
           "if": {
             "properties": {
               "proposals": {
                 "contains": {
-                  "type": "object",
-                  "required": ["sourceKind"],
                   "properties": {
-                    "sourceKind": { "const": "skill" }
-                  }
+                    "sourceKind": {
+                      "const": "skill"
+                    }
+                  },
+                  "required": [
+                    "sourceKind"
+                  ]
                 }
               }
             }
           },
           "then": {
-            "required": ["skillRepositoryPath"],
-            "properties": {
-              "skillRepositoryPath": { "$ref": "#/$defs/nonBlankString" }
-            }
+            "required": [
+              "skillRepositoryPath"
+            ]
           }
         }
       ],
-      "properties": {
-        "schemaVersion": { "const": 1 },
-        "sessionState": { "$ref": "#/$defs/nonBlankString" },
-        "sourceSnapshotPath": { "$ref": "#/$defs/nonBlankString" },
-        "snapshotIdentity": { "$ref": "#/$defs/nonBlankString" },
-        "reviewedRepositoryPath": {
-          "type": ["string", "null"],
-          "minLength": 1
-        },
-        "skillRepositoryPath": {
-          "type": ["string", "null"],
-          "minLength": 1
-        },
-        "proposals": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/learningProposal" }
-        }
-      }
-    },
-    "learningProposal": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["proposalId", "targetRepository", "targetFilePath", "sourceKind", "causalRationale", "minimalEdit"],
-      "properties": {
-        "proposalId": { "$ref": "#/$defs/nonBlankString" },
-        "targetRepository": {
-          "type": ["string", "null"],
-          "minLength": 1
-        },
-        "targetFilePath": { "$ref": "#/$defs/nonBlankString" },
-        "sourceKind": {
-          "enum": ["reviewedRepo", "userInstructions", "authorizedRepoInstructions", "skill"]
-        },
-        "causalRationale": { "$ref": "#/$defs/nonBlankString" },
-        "minimalEdit": { "$ref": "#/$defs/nonBlankString" },
-        "sourcePath": { "$ref": "#/$defs/nonBlankString" }
-      }
-    },
-    "approvedLearningPlan": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["schemaVersion", "proposalsPath", "proposalsSha256", "approved"],
-      "properties": {
-        "schemaVersion": { "const": 1 },
-        "proposalsPath": { "$ref": "#/$defs/nonBlankString" },
-        "proposalsSha256": { "$ref": "#/$defs/sha256" },
-        "approved": {
-          "type": "array",
-          "items": { "$ref": "#/$defs/approvedLearningChange" }
-        }
-      }
-    },
-    "approvedLearningChange": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["proposalId", "proposalSha256", "targetRepository", "targetFilePath", "approvedEdit", "userAdjusted"],
-      "allOf": [
-        {
-          "if": {
-            "properties": {
-              "userAdjusted": { "const": true }
-            },
-            "required": ["userAdjusted"]
-          },
-          "then": {
-            "required": ["userAdjustmentSummary"],
-            "properties": {
-              "userAdjustmentSummary": { "$ref": "#/$defs/nonBlankString" }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "userAdjusted": { "const": false }
-            },
-            "required": ["userAdjusted"]
-          },
-          "then": {
-            "properties": {
-              "userAdjustmentSummary": { "type": "null" }
-            }
-          }
-        }
-      ],
-      "properties": {
-        "proposalId": { "$ref": "#/$defs/nonBlankString" },
-        "proposalSha256": { "$ref": "#/$defs/sha256" },
-        "targetRepository": { "$ref": "#/$defs/nonBlankString" },
-        "targetFilePath": { "$ref": "#/$defs/nonBlankString" },
-        "approvedEdit": { "$ref": "#/$defs/nonBlankString" },
-        "userAdjusted": { "type": "boolean" },
-        "userAdjustmentSummary": {
-          "type": ["string", "null"],
-          "minLength": 1
-        }
-      }
-    },
-    "nonBlankString": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "\\S"
-    },
-    "sha256": {
-      "type": "string",
-      "pattern": "^[A-Fa-f0-9]{64}$"
+      "title": "LearningProposals"
     }
   }
 }

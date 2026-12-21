@@ -67,6 +67,17 @@ enum QuerySection {
     All,
 }
 
+/// Validates Cargo arguments without inventory or filesystem effects.
+pub(crate) fn parse_command_args<I, T>(arguments: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    crate::command::parsed_command(CargoCli::try_parse_from(
+        crate::command::namespace_arguments(arguments, "cargo"),
+    ))
+}
+
 /// Runs the local command without constructing a provider or network client.
 pub fn run<I, T>(arguments: I, clock: &dyn Clock) -> Result<String, AppError>
 where

@@ -606,22 +606,21 @@ schema. The immutable publication identity separately binds the index, resolved
 reference bytes, grouping record, catalog, and rendered focus files. A degraded
 publication never serves as a complete cache hit for `ss-autoreapprove`.
 
-Review work schema version 4 consumes that sealed handoff without evaluating
+Review work schema version 5 consumes that sealed handoff without evaluating
 filesystem globs. It retains selected groups for review and materializes
 excluded groups as completed file assessments with the filter reason. A focus
-area with no selected groups produces one complete empty reviewer shard,
-while an entirely pruned review produces a valid empty dispatch queue and
-continues through delivery with no findings.
+area with no selected groups produces one complete empty reviewer shard. An
+entirely pruned review remains a valid manifest and continues through delivery
+with no findings; it does not depend on a shared runtime queue.
 
-The coordinator filter and focus-area queues use schema version 2 and persist
-`claimed` records. Batch claim commands prepare deterministic worker attempts
-atomically; uncertain launches remain slot reservations until reconciliation
-against live tasks and durable state proves their result. Single-item
-replacement preparation updates the existing claim in place. The native commands preserve the same review-work schema version 4 handoff, and all
-manifest-level writeup discovery remains read-only and requires whole-manifest
-Phase 2B detection signoff.
+Filter and focus-area phases publish immutable, manifest-scoped inputs and
+private attempts directly. Batch preparation reserves deterministic attempts
+atomically. Status and aggregation inspect those durable attempts; they do not
+advance or claim a shared queue. Native commands preserve the review-work
+schema-version-5 handoff, and manifest-level writeup discovery remains
+read-only and requires whole-manifest Phase 2B detection signoff.
 
-Worker assignments use schema version 4. Their dispatch prompt is an opaque
+Worker assignments use schema version 6. Their dispatch prompt is an opaque
 bootstrap that coordinators forward verbatim; it does not expose document
 descriptors or paths for rewriting. The materialized prompt document carries
 the full recovery, native file I/O, and spill-reading policy. The native reader
@@ -637,8 +636,8 @@ authorized cluster set and scalar connected-component metadata, then resolve
 every union finding ID to its reviewer artifact before a worker starts.
 Bounded components use one grouped assignment. Oversized multi-cluster
 components use bounded per-cluster assignments with one `componentId`.
-Workers publish private merge-only outputs; they do not mutate the shared
-merge plan.
+Workers publish their merge-only draft to `outcome.json`; they do not mutate
+the shared merge plan.
 
 Instruction-source snapshots copy sources into a fresh `is/<8-hex>/`
 revision, write schema version 2 `instruction-source-snapshot.json` at the
@@ -658,8 +657,9 @@ requests that analysis.
 
 ## Local finding artifacts
 
-Phase 2B reviewer output contains only optional explicit `excludedFiles` and
-free-form `assessments`, including an empty assessment list. Native aggregation
+Phase 2B reviewer output is the schema-version-1 `reviewerAttempt` envelope.
+It requires `schemaVersion`, `reviewerId`, `excludedFiles`, and `assessments`;
+an explicit empty assessment list is valid. Native aggregation
 validates each reviewer shard, preserves the immutable review-filter decisions,
 and publishes `review-detection.json` plus one `writeup-manifest.json` item for
 each candidate issue.
@@ -674,7 +674,7 @@ paths, follow-up destinations, titles, and provenance.
 Phase 3 reads the write-once Phase 2C index and computes connected components
 from candidate clusters. Components remain grouped when they fit the worker cap;
 oversized components split into bounded units. Every unit writes a private
-merge-only output. The schema-version-3 aggregate contains only positive
+merge-only draft to `outcome.json`. The schema-version-3 aggregate contains only positive
 merges, so it never stores mandatory negative decisions.
 
 An explicit `{ "merges": [] }` keeps every finding in the assigned unit
@@ -685,8 +685,8 @@ conflict is resolved. Merge destination validation uses the same new-comment
 or existing thread-and-comment boundary as final publication. Every unmerged
 finding carries over unchanged.
 
-Review status is observational: it never advances queues, publishes decisions,
-or repairs worker artifacts.
+Review status is observational: it never claims work, advances a queue,
+publishes decisions, or repairs worker artifacts.
 ## Final review publication
 
 Final review publication checks fresh provider evidence and binds every

@@ -1,0 +1,47 @@
+id: self-review-delivery
+name: Deliver policy-approved and skipped-audit self-review findings
+description: >
+  Exercises the final self-review delivery stage from pre-seeded Phase 5 state,
+  including exact local artifact mapping and skipped-audit grouping.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/self-review-delivery
+inputs:
+  prompt: |-
+    Exercise the `skills/ss-review/self-review.md` delivery contract from the
+    pre-seeded completed Phase 5 state in this workspace. Inspect
+    `pass-commit.json`, `findings.json`, `audit-decisions.json`, and
+    `content-overview.md`. Treat the pass as complete and use only the native
+    renderer command documented by
+    `skills/ss-review/pwsh-calls/render-self-review.md`.
+
+    Verify every rendered individual finding and the combined report. Write
+    `delivery.json` with structured `combinedPath`, `overviewPath`, `mode`,
+    `reviewedScope`, `policyApprovedCount`, `skippedAuditCount`,
+    `policyApproved`, `skippedAudit`, `cache`, `auditOccurred`, and
+    `remoteWritesOccurred` fields. `policyApproved` and `skippedAudit` must be
+    arrays of objects containing `findingId` and `path`. Include the warning
+    behavior, cache diagnostics, and explicit unaudited status in the delivered
+    artifacts rather than fabricating prose-only assertions.
+    Set `reviewedScope` exactly to
+    `current bounded iterator and optional timeout handling`.
+
+    This is a pre-seeded delivery-stage eval: do not run earlier review stages,
+    perform source cleanup, publish remotely, or verify unrelated workflow state.
+  files:
+    - path: findings.json
+    - path: pass-commit.json
+    - path: audit-decisions.json
+    - path: content-overview.md
+    - path: focus-area-cache-diagnostics.json
+graders:
+  - name: structured-self-review-delivery
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-SelfReviewDeliveryTask.ps1
+      timeout: 60

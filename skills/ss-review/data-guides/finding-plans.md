@@ -32,7 +32,10 @@ integers, at least two distinct `sourceFindingIds`, and a nonempty
 `findingPath`. The indices identify zero-based clusters in
 `merge-candidates.json`.
 
-Every adjudication assignment writes a private `{ "merges": [] }` output.
+Every adjudication assignment writes its private `{ "merges": [] }` draft to
+the assignment's `outcome.json`. Use the preparation result's
+`outcomeDraftPath`; do not repurpose the assignment envelope's `outputPath` as
+the adjudication draft path.
 An empty array is explicit evidence that the worker keeps every finding in the
 assigned unit separate. A missing, corrupt, or invalid output blocks
 consolidation. After every assigned output passes validation, native

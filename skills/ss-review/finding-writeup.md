@@ -6,6 +6,7 @@ selecting impacted locations.
 
 Write one private attempt document:
 
+<!-- contract: schemas/workflow-data.schema.json#/$defs/writeupAttempt -->
 ```json
 {
   "schemaVersion": 1,

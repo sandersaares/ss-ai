@@ -18,6 +18,18 @@ use crate::Clock;
 use crate::command::namespace_arguments;
 use crate::validation::require_directory_arg;
 
+/// Validates test-audit arguments without reading workflow state.
+pub(crate) fn parse_command_args<I, T>(arguments: I) -> Result<(), String>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    crate::command::parsed_command(TestAuditCli::try_parse_from(namespace_arguments(
+        arguments,
+        "test-audit",
+    )))
+}
+
 /// Parses the local test-audit namespace without provider initialization.
 #[derive(Parser)]
 #[command(

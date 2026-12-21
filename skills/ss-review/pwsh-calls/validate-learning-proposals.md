@@ -15,6 +15,7 @@ ss-ai workflow validate-learning-proposals --path "{{PROPOSALS_PATH}}"
 
 Complete example:
 
+<!-- contract: schemas/learning-workflow.schema.json#/$defs/learningProposals -->
 ```json
 {
   "schemaVersion": 1,
@@ -27,11 +28,10 @@ Complete example:
     {
       "proposalId": "skill-review-instructions",
       "targetRepository": "C:\\src\\ss-ai",
-      "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md",
+      "targetFilePath": "C:\\src\\ss-ai\\skills\\ss-review\\data-guides\\review-coverage.md",
       "sourceKind": "skill",
       "causalRationale": "Reviewers omitted chapter provenance because the existing guidance did not require it in the handoff.",
-      "minimalEdit": "Require every chapter handoff to retain complete source provenance.",
-      "sourcePath": "C:\\src\\ss-ai\\skills\\ss-review\\focus-area-format.md"
+      "minimalEdit": "Require every chapter handoff to retain complete source provenance."
     }
   ]
 }

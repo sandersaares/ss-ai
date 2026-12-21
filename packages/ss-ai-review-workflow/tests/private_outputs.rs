@@ -4,6 +4,7 @@
     reason = "The tests assert fixed positions in test-owned aggregate fixtures"
 )]
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -14,7 +15,8 @@ use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, SourceCheckoutKind, prepare_source,
 };
 use ss_ai_review_workflow::worker_input::{
-    PrepareWriteupAssignmentsOptions, prepare_writeup_assignments,
+    AssignmentOptions, PrepareWriteupAssignmentsOptions, create_assignment_with_expectations,
+    prepare_writeup_assignments,
 };
 use ss_ai_review_workflow::{review_filter, review_work};
 use ss_ai_runtime::{Clock, NativeProcess};
@@ -33,6 +35,110 @@ impl Clock for FixedClock {
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {
         Ok(())
     }
+}
+
+fn write_filter_manifest(root: &Path) -> (PathBuf, PathBuf) {
+    let output_directory = root.join("outputs/group-1");
+    std::fs::create_dir_all(&output_directory).expect("filter output directory");
+    let manifest_path = root.join("manifest.json");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "repositoryRoot": root,
+            "sourceRoot": root,
+            "pinnedCommit": null,
+            "sourceGeneration": 1,
+            "upstreamArtifactDigest": "A".repeat(64),
+            "scopePath": root.join("scope.md"),
+            "overviewPath": root.join("overview.md"),
+            "includePreExisting": false,
+            "repositoryInstructions": false,
+            "inventoryPath": root.join("inventory.json"),
+            "fileGroupsPath": root.join("file-groups.json"),
+            "focusAreaDirectory": root.join("focus-areas"),
+            "catalogPath": root.join("focus-area-catalog.md"),
+            "inputsDirectory": root.join("inputs"),
+            "outputsDirectory": root.join("outputs"),
+            "focusAreas": [{
+                "focusAreaId": "focus-1",
+                "title": "Focus one",
+                "fileName": "focus-1.md",
+                "focusAreaPath": root.join("focus-areas/focus-1.md"),
+                "applicability": []
+            }],
+            "groups": [{
+                "groupId": "group-1",
+                "fileCount": 1,
+                "files": [{
+                    "path": "src/lib.rs",
+                    "sizeBytes": 1,
+                    "change": "modified"
+                }],
+                "inputPath": root.join("inputs/group-1.json"),
+                "outputDirectory": output_directory
+            }],
+            "sealedDecisionsPath": root.join("sealed-decisions.json")
+        }))
+        .expect("manifest bytes"),
+    )
+    .expect("manifest");
+    (manifest_path, output_directory)
+}
+
+fn write_filter_assignment(
+    root: &Path,
+    manifest_path: &Path,
+    assignment_directory: &Path,
+    decision: &serde_json::Value,
+) -> (PathBuf, PathBuf) {
+    let assignment_path = assignment_directory.join("assignment.json");
+    let draft_path = assignment_directory.join("draft.json");
+    std::fs::write(
+        &assignment_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": ss_ai_review_context::WORKER_ASSIGNMENT_SCHEMA_VERSION,
+            "phase": "filter",
+            "resume": false,
+            "sourceRoot": root,
+            "sourceGeneration": 1,
+            "pinnedCommit": null,
+            "outputPath": draft_path,
+            "inputPath": root.join("inputs/group-1.json"),
+            "diagnosticsPath": assignment_directory.join("input-diagnostics.json"),
+            "contextPath": null,
+            "groupId": "group-1",
+            "manifestPath": manifest_path,
+            "documents": [{
+                "id": "prompt",
+                "path": assignment_directory.join("prompt.md"),
+                "sha256": "A".repeat(64),
+                "sizeBytes": 1,
+                "lineCount": 1
+            }]
+        }))
+        .expect("assignment bytes"),
+    )
+    .expect("assignment");
+    std::fs::write(
+        &draft_path,
+        serde_json::to_vec(decision).expect("decision bytes"),
+    )
+    .expect("draft");
+    (assignment_path, draft_path)
+}
+
+fn filter_decision(reason: &str) -> serde_json::Value {
+    json!({
+        "schemaVersion": 3,
+        "groupId": "group-1",
+        "inspectedFileContents": false,
+        "decisions": [{
+            "focusAreaId": "focus-1",
+            "relevant": true,
+            "reason": reason
+        }]
+    })
 }
 
 /// A retry cannot replace an earlier accepted attempt or coordinator aggregate.
@@ -140,6 +246,226 @@ fn overlapping_preparation_reservations_are_unique() {
     assert_ne!(first.1, second.1);
 }
 
+/// Private assignment drafts are invisible until the native recorder publishes them.
+#[test]
+fn filter_drafts_do_not_complete_groups() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let root = temporary.path().join("review filter O'Brien");
+    std::fs::create_dir_all(&root).expect("filter root");
+    let (manifest_path, output_directory) = write_filter_manifest(&root);
+    let (_, assignment_directory) =
+        private_outputs::reserve_attempt(&output_directory, "").expect("reserved attempt");
+    _ = write_filter_assignment(
+        &root,
+        &manifest_path,
+        &assignment_directory,
+        &filter_decision("Applicable."),
+    );
+
+    let status = review_filter::status(&manifest_path, &FixedClock).expect("filter status");
+    assert_eq!(status["allComplete"], false);
+    assert_eq!(status["completedGroupIds"], json!([]));
+    assert_eq!(status["missingGroupIds"], json!(["group-1"]));
+    let (attempts, invalid) =
+        private_outputs::attempts(&output_directory, "", &FixedClock).expect("attempt scan");
+    assert!(attempts.is_empty());
+    assert!(invalid.is_empty());
+}
+
+/// A later reserved assignment can complete before an earlier outstanding assignment.
+#[test]
+fn filter_attempts_publish_to_assignment_reserved_ordinals_in_reverse_order() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let root = temporary.path().join("review-filter");
+    std::fs::create_dir_all(&root).expect("filter root");
+    let (manifest_path, output_directory) = write_filter_manifest(&root);
+    let (first_ordinal, first_directory) =
+        private_outputs::reserve_attempt(&output_directory, "").expect("first reservation");
+    let (second_ordinal, second_directory) =
+        private_outputs::reserve_attempt(&output_directory, "").expect("second reservation");
+    let (first_assignment, first_draft) = write_filter_assignment(
+        &root,
+        &manifest_path,
+        &first_directory,
+        &filter_decision("Applicable."),
+    );
+    let (second_assignment, second_draft) = write_filter_assignment(
+        &root,
+        &manifest_path,
+        &second_directory,
+        &filter_decision("Applicable."),
+    );
+
+    let second_receipt = review_filter::record_decision(
+        &manifest_path,
+        &second_draft,
+        &second_assignment,
+        &FixedClock,
+    )
+    .expect("second attempt completes first");
+    assert_eq!(
+        Path::new(&second_receipt.decision_path),
+        output_directory.join(format!("attempt-{second_ordinal}.json"))
+    );
+    let first_receipt = review_filter::record_decision(
+        &manifest_path,
+        &first_draft,
+        &first_assignment,
+        &FixedClock,
+    )
+    .expect("first attempt completes later");
+    assert_eq!(
+        Path::new(&first_receipt.decision_path),
+        output_directory.join(format!("attempt-{first_ordinal}.json"))
+    );
+    let (attempts, invalid) =
+        private_outputs::attempts(&output_directory, "", &FixedClock).expect("attempt scan");
+    assert!(invalid.is_empty());
+    assert_eq!(
+        attempts
+            .iter()
+            .map(|attempt| attempt.number)
+            .collect::<Vec<_>>(),
+        vec![first_ordinal, second_ordinal]
+    );
+}
+
+#[test]
+fn direct_filter_assignment_reserves_a_recordable_draft_path() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let session = temporary.path();
+    std::fs::create_dir_all(session.join("src")).expect("source directory");
+    std::fs::write(session.join("src/lib.rs"), "pub fn run() {}\n").expect("source file");
+    let source = prepare_source(
+        &PrepareSourceOptions {
+            session_state: session,
+            worktree_root_override: None,
+            kind: SourceCheckoutKind::DirectorySnapshot,
+            origin_repository_root: None,
+            source_root: Some(session),
+            pinned_commit: None,
+            base_commit: None,
+            head_commit: None,
+            diff_capture_path: None,
+            reuse_existing: false,
+            refresh: false,
+        },
+        &NativeProcess::new(session),
+        &FixedClock,
+    )
+    .expect("source authority");
+    let (manifest_path, output_directory) = write_filter_manifest(session);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest_path).expect("manifest bytes"))
+            .expect("manifest JSON");
+    manifest["repositoryRoot"] = json!(source.source_root);
+    manifest["sourceRoot"] = json!(source.source_root);
+    manifest["sourceGeneration"] = json!(source.generation);
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest).expect("updated manifest bytes"),
+    )
+    .expect("updated manifest");
+    for (name, contents) in [
+        ("scope.md", "# Scope\n"),
+        ("overview.md", "# Overview\n"),
+        ("focus-area-catalog.md", "# Focus areas\n"),
+    ] {
+        std::fs::write(session.join(name), contents).expect("required filter input");
+    }
+    let skill_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review");
+    let result = create_assignment_with_expectations(
+        &AssignmentOptions {
+            phase: "filter",
+            session_state: session,
+            scope_path: Some(&session.join("scope.md")),
+            output_directory: &output_directory,
+            skill_root: &skill_root,
+            executable: &std::env::current_exe().expect("test executable"),
+            manifest_path: None,
+            shard_manifest_path: None,
+            shard_id: None,
+            reviewer_id: None,
+            writeup_id: None,
+            filter_manifest_path: Some(&manifest_path),
+            group_id: Some("group-1"),
+            candidates_path: None,
+            cluster_index: None,
+            reviewer_directory: None,
+            context_path: None,
+            resume: false,
+            repository_instructions: false,
+            include_pre_existing: false,
+        },
+        None,
+        Some(source.generation),
+        &FixedClock,
+    )
+    .expect("direct filter assignment");
+    let assignment_path =
+        PathBuf::from(result["assignmentPath"].as_str().expect("assignment path"));
+    let assignment_directory = assignment_path.parent().expect("assignment directory");
+    assert_eq!(
+        assignment_directory
+            .file_name()
+            .and_then(|name| name.to_str()),
+        Some(".attempt-1-assignment")
+    );
+    assert_eq!(
+        assignment_directory.parent(),
+        Some(output_directory.as_path())
+    );
+    let draft_path = assignment_directory.join("draft.json");
+    std::fs::write(
+        &draft_path,
+        serde_json::to_vec(&filter_decision("Applicable.")).expect("decision bytes"),
+    )
+    .expect("decision draft");
+    let receipt =
+        review_filter::record_decision(&manifest_path, &draft_path, &assignment_path, &FixedClock)
+            .expect("reserved draft records");
+    assert_eq!(
+        Path::new(&receipt.decision_path),
+        output_directory.join("attempt-1.json")
+    );
+}
+
+/// Re-recording is idempotent only while the assignment's draft remains identical.
+#[test]
+fn filter_recording_replays_identical_decisions_and_rejects_conflicts() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let root = temporary.path().join("review-filter");
+    std::fs::create_dir_all(&root).expect("filter root");
+    let (manifest_path, output_directory) = write_filter_manifest(&root);
+    let (_, assignment_directory) =
+        private_outputs::reserve_attempt(&output_directory, "").expect("reserved attempt");
+    let (assignment_path, draft_path) = write_filter_assignment(
+        &root,
+        &manifest_path,
+        &assignment_directory,
+        &filter_decision("Applicable."),
+    );
+
+    let first =
+        review_filter::record_decision(&manifest_path, &draft_path, &assignment_path, &FixedClock)
+            .expect("first recording");
+    assert!(!first.already_recorded);
+    let replay =
+        review_filter::record_decision(&manifest_path, &draft_path, &assignment_path, &FixedClock)
+            .expect("identical replay");
+    assert!(replay.already_recorded);
+    assert_eq!(replay.decision_path, first.decision_path);
+
+    std::fs::write(
+        &draft_path,
+        serde_json::to_vec(&filter_decision("Conflicting interpretation."))
+            .expect("conflicting decision bytes"),
+    )
+    .expect("conflicting draft");
+    _ = review_filter::record_decision(&manifest_path, &draft_path, &assignment_path, &FixedClock)
+        .expect_err("conflicting retry must fail");
+}
+
 /// Phase 2A returns the persisted seal after a late competing decision.
 #[test]
 fn filter_aggregate_remains_authoritative_after_late_attempt() {
@@ -166,7 +492,23 @@ fn filter_aggregate_remains_authoritative_after_late_attempt() {
             "pinnedCommit":null,
             "sourceGeneration":1,
             "upstreamArtifactDigest":"A".repeat(64),
-            "focusAreas":[{"focusAreaId":"focus-1","fileName":"focus-1.md"}],
+            "scopePath":root.join("scope.md"),
+            "overviewPath":root.join("overview.md"),
+            "includePreExisting":false,
+            "repositoryInstructions":false,
+            "inventoryPath":root.join("inventory.json"),
+            "fileGroupsPath":root.join("file-groups.json"),
+            "focusAreaDirectory":root.join("focus-areas"),
+            "catalogPath":root.join("focus-area-catalog.md"),
+            "inputsDirectory":root.join("inputs"),
+            "outputsDirectory":root.join("outputs"),
+            "focusAreas":[{
+                "focusAreaId":"focus-1",
+                "title":"Focus one",
+                "fileName":"focus-1.md",
+                "focusAreaPath":root.join("focus-areas/focus-1.md"),
+                "applicability":[]
+            }],
             "groups":[{
                 "groupId":"group-1",
                 "fileCount":1,
@@ -429,8 +771,7 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
         &PrepareWriteupAssignmentsOptions {
             manifest_path: &manifest_path,
             session_state: session,
-            skill_root: &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../skills/ss-review"),
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
             executable: &std::env::current_exe().expect("test executable"),
             items: &items,
             context_path: None,
@@ -441,7 +782,7 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
         &FixedClock,
     )
     .expect("explicit writeup assignment");
-    let attempt_path = std::path::PathBuf::from(
+    let attempt_path = PathBuf::from(
         prepared["items"][0]["attemptPath"]
             .as_str()
             .expect("reserved attempt path"),
@@ -450,7 +791,7 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
         attempt_path.parent(),
         prepared["items"][0]["outputDirectory"]
             .as_str()
-            .map(std::path::Path::new)
+            .map(Path::new)
     );
     private_outputs::publish_attempt(
         &review.join("writeup-outputs"),

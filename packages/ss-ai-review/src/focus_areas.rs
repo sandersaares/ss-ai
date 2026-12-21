@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -30,7 +31,7 @@ pub(crate) const MAX_FOCUS_AREA_BATCH_WORKERS: usize = 16;
 type FocusAreaPacking = (Vec<FocusAreaRef>, Vec<usize>);
 
 /// Records the immutable queue of bounded focus-area inputs.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FocusAreaBatchPlan {
     /// Digest of the PR evidence snapshot owned by every attempt.
@@ -40,7 +41,7 @@ pub(crate) struct FocusAreaBatchPlan {
 }
 
 /// Binds one contiguous queue position to immutable focus-area bytes.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FocusAreaBatchRecord {
     /// Stable queue identifier, independent of replacement attempts.
@@ -52,7 +53,7 @@ pub(crate) struct FocusAreaBatchRecord {
 }
 
 /// Identifies one private attempt outside the shared run journal.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct FocusAreaBatchAttempt {
     /// Monotonic batch-local ownership identifier.
@@ -74,7 +75,7 @@ pub(crate) fn attempt_failure_path(attempt: &FocusAreaBatchAttempt) -> PathBuf {
 }
 
 /// Immutable payload passed to one batch worker.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FocusAreaBatchAssignmentPayload {
     /// Absolute run path that owns the attempt journal.
@@ -98,15 +99,22 @@ struct FocusAreaBatchAssignmentPayload {
 }
 
 /// Write-once assignment envelope for one private worker attempt.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FocusAreaBatchAssignment {
     /// Assignment artifact schema recognized by batch workers.
+    #[schemars(extend("const" = 5))]
     schema_version: u32,
     /// Snapshot-bound worker input whose canonical bytes produce the digest.
     payload: FocusAreaBatchAssignmentPayload,
     /// Digest of `payload` bytes copied into the authority ledger.
     assignment_digest: String,
+}
+
+/// Generates the Draft 2020-12 schema for one immutable batch assignment.
+#[must_use]
+pub fn generated_focus_area_batch_assignment_schema() -> Value {
+    schemars::schema_for!(FocusAreaBatchAssignment).to_value()
 }
 
 impl FocusAreaBatchPlan {

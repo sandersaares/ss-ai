@@ -5,6 +5,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
+use schemars::transform::Transform;
+use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::bytes_hash;
@@ -15,7 +17,7 @@ use crate::instruction_sources::{self, InstructionSourceRoot, InstructionSourceS
 use crate::workflow_plan::parse_json;
 
 /// Identifies the authority that owns one learning target.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::exhaustive_enums,
@@ -37,8 +39,9 @@ pub enum LearningSourceKind {
 }
 
 /// Carries coordinator-presented learning proposals with frozen snapshot identity.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = LearningProposalsSchema)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "The public document has a fixed schema"
@@ -49,25 +52,33 @@ pub enum LearningSourceKind {
 )]
 pub struct LearningProposals {
     /// Version of the proposal contract.
+    #[schemars(extend("const" = 1))]
     pub schema_version: u32,
     /// Absolute session-state directory that owns the proposal.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub session_state: String,
     /// Exact source snapshot record used to derive the proposal.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub source_snapshot_path: String,
     /// Frozen identity from the source snapshot record.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub snapshot_identity: String,
     /// Reviewed repository path when review-repository learning is possible.
+    #[serde(deserialize_with = "required_nullable")]
+    #[schemars(pattern(r"\S"))]
     pub reviewed_repository_path: Option<String>,
     /// Skill repository path when skill-owned learning is possible.
     #[serde(default)]
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub skill_repository_path: Option<String>,
     /// Proposals presented to the approval authority.
     pub proposals: Vec<LearningProposal>,
 }
 
 /// Describes one minimal learning edit for coordinator presentation.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = LearningProposalSchema)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "The public record has a fixed schema"
@@ -78,21 +89,27 @@ pub struct LearningProposals {
 )]
 pub struct LearningProposal {
     /// Stable proposal identity, unique within one proposal document.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub proposal_id: String,
     /// Authorized repository when known before user approval.
+    #[serde(deserialize_with = "required_nullable")]
+    #[schemars(pattern(r"\S"))]
     pub target_repository: Option<String>,
     /// Absolute destination path for the proposed edit.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub target_file_path: String,
     /// Authority source that authorizes this target.
     pub source_kind: LearningSourceKind,
     /// Evidence connecting the review outcome to the proposed edit.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub causal_rationale: String,
     /// Minimal edit presented to the approval authority.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub minimal_edit: String,
 }
 
 /// Binds user-approved edits to the exact coordinator-presented proposal bytes.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -100,32 +117,41 @@ pub struct LearningProposal {
 )]
 pub struct ApprovedLearningPlan {
     /// Version of the approval plan contract.
+    #[schemars(extend("const" = 1))]
     pub schema_version: u32,
     /// Absolute path of the presented proposal document.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub proposals_path: String,
     /// SHA-256 digest of the exact proposal document bytes.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub proposals_sha256: String,
     /// Explicitly approved learning changes.
     pub approved: Vec<ApprovedLearningChange>,
 }
 
 /// Binds one approved edit to its original proposal and any user adjustment.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = ApprovedLearningChangeSchema)]
 #[expect(
     clippy::exhaustive_structs,
     reason = "The public record has a fixed schema"
 )]
 pub struct ApprovedLearningChange {
     /// Proposal selected from the frozen presentation.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub proposal_id: String,
     /// SHA-256 digest of the proposal plus its resolved authorization paths.
+    #[schemars(pattern("^[A-F0-9]{64}$"))]
     pub proposal_sha256: String,
     /// Authorized repository selected for this edit.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub target_repository: String,
     /// Absolute destination selected for this edit.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub target_file_path: String,
     /// Exact edit authorized for application.
+    #[schemars(length(min = 1), pattern(r"\S"))]
     pub approved_edit: String,
     /// Whether the user changed any substantive presented value.
     pub user_adjusted: bool,
@@ -135,7 +161,7 @@ pub struct ApprovedLearningChange {
 }
 
 /// Supplies user-authorized overrides for one proposal selected in a plan.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::module_name_repetitions,
@@ -156,6 +182,103 @@ pub struct LearningPlanAdjustment {
     pub approved_edit: Option<String>,
     /// Required explanation when a resolved value differs.
     pub user_adjustment_summary: Option<String>,
+}
+
+/// Adds the authority-dependent path requirement to proposal schemas.
+#[derive(Clone, Copy, Debug)]
+struct LearningProposalsSchema;
+
+impl Transform for LearningProposalsSchema {
+    fn transform(&mut self, schema: &mut Schema) {
+        require_schema_field(schema, "reviewedRepositoryPath");
+        schema.insert(
+            "allOf".into(),
+            serde_json::json!([{
+                "if": {
+                    "properties": {
+                        "proposals": {
+                            "contains": {
+                                "properties": { "sourceKind": { "const": "skill" } },
+                                "required": ["sourceKind"]
+                            }
+                        }
+                    }
+                },
+                "then": { "required": ["skillRepositoryPath"] }
+            }]),
+        );
+    }
+}
+
+/// Marks a proposal target as required while retaining its null variant.
+#[derive(Clone, Copy, Debug)]
+struct LearningProposalSchema;
+
+impl Transform for LearningProposalSchema {
+    fn transform(&mut self, schema: &mut Schema) {
+        require_schema_field(schema, "targetRepository");
+    }
+}
+
+/// Encodes the nullable explanation contract for user-adjusted approvals.
+#[derive(Clone, Copy, Debug)]
+struct ApprovedLearningChangeSchema;
+
+impl Transform for ApprovedLearningChangeSchema {
+    fn transform(&mut self, schema: &mut Schema) {
+        schema.insert(
+            "allOf".into(),
+            serde_json::json!([
+                {
+                    "if": {
+                        "properties": { "userAdjusted": { "const": true } },
+                        "required": ["userAdjusted"]
+                    },
+                    "then": {
+                        "properties": {
+                            "userAdjustmentSummary": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\S"
+                            }
+                        },
+                        "required": ["userAdjustmentSummary"]
+                    }
+                },
+                {
+                    "if": {
+                        "properties": { "userAdjusted": { "const": false } },
+                        "required": ["userAdjusted"]
+                    },
+                    "then": {
+                        "properties": {
+                            "userAdjustmentSummary": { "type": "null" }
+                        }
+                    }
+                }
+            ]),
+        );
+    }
+}
+
+/// Deserializes a nullable field that the persisted contract requires to be present.
+fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
+/// Marks a nullable property as required without removing its null variant.
+fn require_schema_field(schema: &mut Schema, field: &'static str) {
+    let required = schema
+        .ensure_object()
+        .entry("required".to_owned())
+        .or_insert_with(|| serde_json::json!([]))
+        .as_array_mut()
+        .expect("Schemars emits an array for required properties");
+    required.push(serde_json::json!(field));
 }
 
 /// Supplies validated proposal bytes and user selections for plan creation.

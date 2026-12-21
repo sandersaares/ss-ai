@@ -5,6 +5,7 @@ use std::fmt::{self, Debug, Formatter};
 use std::slice;
 
 use clap::ValueEnum;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -429,7 +430,7 @@ pub struct BatchJudgmentRequest {
 }
 
 /// Possible conclusions for one change or the cumulative comparison.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, ValueEnum, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum Disposition {
     /// Evidence supports renewal.

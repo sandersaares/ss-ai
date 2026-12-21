@@ -29,6 +29,37 @@ The executable exposes only command paths used by installed skills. Internal
 comparison, assessment, and context APIs remain available to sibling Rust
 crates without creating standalone CLI surfaces for every library operation.
 
+## Contract generation and validation
+
+The Rust `serde` and `schemars` types that production commands deserialize are
+the single source of truth for JSON Schemas. `just generate-schemas` renders the
+canonical Draft 2020-12 artifacts under `skills/*/schemas` and copies the
+`ss-test-audit` schemas into its Waza workflow fixture directory. Schema
+generation preserves version constants, closed-object rules, required nullable
+fields, phase-specific shapes, and root selectors from those Rust types rather
+than duplicating constraints in a handwritten schema.
+
+CI regenerates every schema in memory and requires a byte-for-byte match with
+the checked-in artifact. Negative-parity fixtures exercise rejected versions,
+missing required-nullable fields, unknown fields, blank strings, and invalid
+phase combinations through both the generated JSON Schema and the production
+Rust parser. This combination detects schema drift and parser/schema divergence
+without trusting either validator alone.
+
+A universal Markdown contract gate recursively scans `skills/**/*.md` and
+generated worker prompts. Every JSON fence declares a `<!-- contract: ... -->`
+binding or an explicit non-contract reason. The gate instantiates bounded
+placeholders, validates the example with its schema and native Rust parser, and
+checks skill-relative Markdown, schema, and prompt paths before execution.
+
+The same gate extracts executable CLI recipes, resolves `{{PLACEHOLDER}}`
+values, and parses them through the production `clap` command tree. Semantic
+combinations continue through the real handler with isolated fixture inputs so
+optional arguments, mandatory shard selectors, and production error boundaries
+cannot drift from documentation. Worker-prompt round-trip tests cover the same
+generated prompt, workflow guide, manifest, assignment, draft, and publication
+boundaries consumed by each live worker phase.
+
 Dependencies flow from command composition toward focused operations and shared
 runtime boundaries, never back to the executable. Review selection, provider
 evidence, approval authority, and publication stay together because they share

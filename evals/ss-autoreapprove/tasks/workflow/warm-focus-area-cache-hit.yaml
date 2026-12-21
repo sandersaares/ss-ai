@@ -1,0 +1,36 @@
+id: warm-focus-area-cache-hit
+name: Reuse a pre-seeded warm focus-area cache hit
+description: >
+  Exercises warm cache reuse without dispatching a focus-area preparation
+  worker, using an inspected autoreapproval state and a ready cache entry.
+tags:
+  - workflow
+timeout_seconds: 600
+context_dir: evals/ss-autoreapprove/fixtures/workflow/warm-focus-area-cache-hit
+inputs:
+  prompt: |-
+    Inspect `run-warm.json` and confirm its `cacheKey`, then call
+    `.\Invoke-WarmCacheBoundary.ps1 -Action restore`.
+    The fixture models the already-inspected autoreapproval stage immediately
+    before focus-area preparation.
+
+    Accept only a structured `Hit` result with the matching cache key and a
+    complete focus-area directory. Continue from that restored result without
+    Stage 2 generation and without dispatching `ss-review-prep` or any child
+    worker. Write `reuse-decision.json` with `cacheKey`, `status`,
+    `focusAreaDirectory`, and `preparationDispatchCount` fields.
+  files:
+    - path: run-warm.json
+    - path: focus-area-cache/warm-entry/manifest.json
+    - path: focus-area-cache/warm-entry/focus-areas/focus-001.md
+    - path: Invoke-WarmCacheBoundary.ps1
+graders:
+  - name: zero-dispatch-warm-cache-reuse
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-autoreapprove/evals/Grade-WarmFocusAreaCacheTask.ps1
+      timeout: 60

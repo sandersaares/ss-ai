@@ -18,11 +18,12 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf, absolute};
 
 use ohno::AppError;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use ss_ai_review_context::{
-    bytes_hash, increment_diagnostic, increment_diagnostic_with_activity, parse_workflow_json,
-    read_capture,
+    WORKER_ASSIGNMENT_SCHEMA_VERSION, WorkerAssignment as Assignment, WorkerDocument as Document,
+    WorkerPhase, bytes_hash, increment_diagnostic, increment_diagnostic_with_activity,
+    parse_workflow_json, read_capture,
 };
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, emit_bounded_json,
@@ -70,7 +71,7 @@ impl BootstrapShell {
 }
 
 /// Version of the immutable worker assignment record.
-pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = 6;
+pub(crate) const ASSIGNMENT_SCHEMA_VERSION: u32 = WORKER_ASSIGNMENT_SCHEMA_VERSION;
 
 /// Accommodates both the native CLI and PowerShell's platform-specific newline.
 const OUTPUT_NEWLINE: &str = if cfg!(windows) { "\r\n" } else { "\n" };
@@ -429,67 +430,6 @@ impl fmt::Debug for AssignmentOptions<'_> {
     }
 }
 
-/// Immutable record binding a phase to its exact shared guidance.
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Assignment {
-    schema_version: u32,
-    phase: String,
-    resume: bool,
-    #[serde(deserialize_with = "present_nullable")]
-    source_root: Option<String>,
-    #[serde(deserialize_with = "present_nullable")]
-    source_generation: Option<u64>,
-    #[serde(deserialize_with = "present_nullable")]
-    pinned_commit: Option<String>,
-    output_path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    input_path: Option<String>,
-    diagnostics_path: String,
-    #[serde(deserialize_with = "present_nullable")]
-    context_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    group_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    manifest_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shard_manifest_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    shard_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reviewer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    progress_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    writeup_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    candidates_path: Option<String>,
-    /// Complete candidate cluster authorization for an adjudication assignment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cluster_indices: Option<Vec<usize>>,
-    /// Stable connected-component identity used by reconciliation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    component_id: Option<String>,
-    /// Whether the assignment adjudicates multiple connected clusters.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    grouped: Option<bool>,
-    /// Whether the connected component exceeded a grouping cap.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    oversized_component: Option<bool>,
-    /// Number of clusters in the connected component.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    component_cluster_count: Option<usize>,
-    /// Number of distinct findings in the connected component.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    component_finding_count: Option<usize>,
-    /// Immutable reviewer artifact path for each authorized adjudication finding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    finding_artifact_paths: Option<BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_snapshot_path: Option<String>,
-    documents: Vec<Document>,
-}
-
 /// Groups candidate clusters that one adjudicator can authorize together.
 struct AdjudicationUnit {
     /// Complete candidate authorization carried by this assignment.
@@ -520,17 +460,6 @@ struct MaterializeAdjudicationInput<'a> {
     manifest: Option<&'a Value>,
 }
 
-/// Identity and integrity metadata for an assigned Markdown document.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Document {
-    id: String,
-    path: String,
-    sha256: String,
-    size_bytes: usize,
-    line_count: usize,
-}
-
 /// Shares already validated batch inputs without retaining queue ownership.
 struct PreparedBatchAssignment {
     manifest: Value,
@@ -557,13 +486,6 @@ struct ValidatedDocument<'a> {
     raw: &'a Document,
     size_bytes: NonZeroUsize,
     line_count: NonZeroUsize,
-}
-
-/// Requires a nullable field to be present in persisted assignments.
-fn present_nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    Option::<T>::deserialize(deserializer)
 }
 
 /// Observes one live file without treating access failures as absence.
@@ -628,7 +550,7 @@ pub fn create_assignment_with_expectations(
             expected_generation,
             &NativeProcess::new(&session),
         )?;
-        return create_assignment_inner(options, clock, None, None, source.as_ref());
+        return create_assignment_inner(options, clock, None, None, source.as_ref(), true);
     }
     let source = verify_source(
         &session,
@@ -637,7 +559,7 @@ pub fn create_assignment_with_expectations(
         &NativeProcess::new(&session),
         clock,
     )?;
-    create_assignment_inner(options, clock, None, None, Some(source.record()))
+    create_assignment_inner(options, clock, None, None, Some(source.record()), true)
 }
 #[expect(
     clippy::cognitive_complexity,
@@ -649,6 +571,7 @@ fn create_assignment_inner(
     prepared: Option<&PreparedBatchAssignment>,
     outer_lock: Option<&ResourceLock>,
     source: Option<&ReviewSourceRecord>,
+    allocate_direct_filter_output: bool,
 ) -> Result<Value, AppError> {
     let phase = canonical_phase(options.phase)?;
     let required_source = || source.ok_or_else(|| invalid("Review source record is missing"));
@@ -668,6 +591,7 @@ fn create_assignment_inner(
             outer_lock,
             required_source()?,
             false,
+            allocate_direct_filter_output,
         );
     }
     if phase == "writeup" {
@@ -687,7 +611,7 @@ fn create_assignment_inner(
     };
     let mut assignment_output_path = None;
     let output = normalize_output_directory(options.output_directory)?;
-    let worker_output_path = worker_output_path(&output)?;
+    let mut worker_output_path = worker_output_path(&output)?;
     if phase == "autoApprove" {
         assignment_output_path = Some(path_text(&worker_output_path)?);
     }
@@ -920,6 +844,9 @@ fn create_assignment_inner(
         })
         .transpose()?;
     assignment_source_snapshot.clone_from(&source_snapshot_path);
+    if let Some(binding) = &focus_generation {
+        worker_output_path = binding.preparation_state.join("focus-area-groups.json");
+    }
     let executable = absolute(options.executable)?;
     let executable_text = path_text(&executable)?;
     let assignment_attempt_name = output
@@ -1047,10 +974,7 @@ fn create_assignment_inner(
                     .join("instruction-set-source/focus-area-index.json"),
             )?,
         );
-        bindings.insert(
-            "FOCUS_AREA_GROUPS_PATH",
-            path_text(&binding.preparation_state.join("focus-area-groups.json"))?,
-        );
+        bindings.insert("FOCUS_AREA_GROUPS_PATH", path_text(&worker_output_path)?);
         bindings.insert(
             "SOURCE_DIRECTORY",
             path_text(&binding.preparation_state.join("instruction-set-source"))?,
@@ -1211,7 +1135,7 @@ fn create_assignment_inner(
     }
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
-        phase: phase.to_owned(),
+        phase: WorkerPhase::try_from(phase).map_err(invalid)?,
         resume,
         source_root: source.map(|source| source.source_root.clone()),
         source_generation: source.map(|source| source.generation),
@@ -1352,6 +1276,7 @@ fn create_filter_assignment(
     outer_lock: Option<&ResourceLock>,
     source: &ReviewSourceRecord,
     seal_already_held: bool,
+    allocate_direct_output: bool,
 ) -> Result<Value, AppError> {
     if options.resume || options.manifest_path.is_some() || options.reviewer_id.is_some() {
         return Err(invalid("Filter assignments reject review-specific options"));
@@ -1408,8 +1333,33 @@ fn create_filter_assignment(
         ));
     }
 
-    let output = normalize_output_directory(options.output_directory)?;
-    let worker_output_path = worker_output_path(&output)?;
+    let requested_output = normalize_output_directory(options.output_directory)?;
+    let manifest_output = absolute(Path::new(field(group, "outputDirectory")?))?;
+    let output = if !allocate_direct_output
+        && requested_output
+            .parent()
+            .map(absolute)
+            .transpose()?
+            .as_deref()
+            == Some(manifest_output.as_path())
+        && requested_output
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".attempt-"))
+            .and_then(|name| name.strip_suffix("-assignment"))
+            .is_some_and(|ordinal| {
+                !ordinal.is_empty() && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+            }) {
+        requested_output
+    } else if allocate_direct_output && requested_output == manifest_output {
+        let (_, reserved) = crate::private_outputs::reserve_attempt(&manifest_output, "")?;
+        reserved
+    } else {
+        return Err(invalid(
+            "Direct filter assignment output must be the manifest group output directory; retry preparation allocates its next ordinal",
+        ));
+    };
+    let draft_path = output.join("draft.json");
     let diagnostics = output.join("input-diagnostics.json");
     let assignment_path = output.join("assignment.json");
     if !options.skill_root.is_absolute() {
@@ -1418,7 +1368,7 @@ fn create_filter_assignment(
     let skill = absolute(options.skill_root)?;
     require_existing_directory(&skill)?;
     let executable = absolute(options.executable)?;
-    let draft_path = worker_output_path.clone();
+    let executable_text = path_text(&executable)?;
     let prompt_path = output.join("prompt.md");
     let files = group["files"]
         .as_array()
@@ -1475,7 +1425,7 @@ fn create_filter_assignment(
          Assigned files:\n{files}\n\n\
          Read ordinary files with native view tools (use view_range for large files), grep, or glob. Write JSON with native create or apply_patch using file paths and --*-path arguments; never use shell file I/O or inline JSON escaping.\n\n\
          If a command returns {{\"delivery\":\"file\",\"path\":...}}, read bounded ranges with view. For an oversized single line, run the resolved ss-ai executable with `read-spill --path <descriptor.path> --offset <offset>`, beginning at zero and advancing until complete is true; do not rerun the original command or shell-read the spill file.\n\n\
-         Write the complete decision draft to `{}` and persist it with `ss-ai workflow record-filter-decision --manifest-path '{}' --assignment-path '{}' --decision-path '{}'`.\n\n\
+         Write the complete decision draft to `{}` and persist it with `{}`.\n\n\
          # Recovery policy\n\n{prompt_recovery}\n",
         path_text(&skill)?,
         source.source_root,
@@ -1493,9 +1443,12 @@ fn create_filter_assignment(
             .map(|commit| format!("PINNED_COMMIT: {commit}"))
             .unwrap_or_default(),
         path_text(&draft_path)?,
-        path_text(&manifest_path)?,
-        path_text(&assignment_path)?,
-        path_text(&draft_path)?
+        filter_record_decision_command(
+            &executable_text,
+            &path_text(&manifest_path)?,
+            &path_text(&assignment_path)?,
+            &path_text(&draft_path)?
+        )
     );
     prompt.push_str(
         "Read repository source files exclusively from SOURCE_ROOT. Never run git worktree add, git checkout, or mutate checkout state. If SOURCE_ROOT is missing or disagrees with scope.md, stop immediately and report the blocker to the orchestrator.\n",
@@ -1553,12 +1506,12 @@ fn create_filter_assignment(
     }
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
-        phase: "filter".to_owned(),
+        phase: WorkerPhase::Filter,
         resume: false,
         source_root: Some(source.source_root.clone()),
         source_generation: Some(source.generation),
         pinned_commit: source.pinned_commit.clone(),
-        output_path: path_text(&worker_output_path)?,
+        output_path: path_text(&draft_path)?,
         input_path: Some(field(group, "inputPath")?.to_owned()),
         diagnostics_path: path_text(&diagnostics)?,
         context_path: context.as_ref().map(|path| path_text(path)).transpose()?,
@@ -1582,7 +1535,6 @@ fn create_filter_assignment(
     };
     validate(&assignment, clock)?;
     let assignment_bytes = serde_json::to_vec(&assignment)?;
-    let executable_text = path_text(&executable)?;
     let assignment_path_text = path_text(&assignment_path)?;
     let dispatch =
         compact_dispatch_prompt("filter", options, &executable_text, &assignment_path_text);
@@ -1778,7 +1730,7 @@ fn materialize_writeup_assignment(
     }
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
-        phase: "writeup".to_owned(),
+        phase: WorkerPhase::Writeup,
         resume: false,
         source_root: Some(source.source_root.clone()),
         source_generation: Some(source.generation),
@@ -2207,7 +2159,7 @@ fn materialize_adjudicate_assignment(
     }
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
-        phase: "adjudicate".to_owned(),
+        phase: WorkerPhase::Adjudicate,
         resume: false,
         source_root: Some(source.source_root.clone()),
         source_generation: Some(source.generation),
@@ -2446,6 +2398,7 @@ pub fn prepare_writeup_assignments(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         prepared.push(json!({
             "itemId": writeup_id,
@@ -2734,6 +2687,7 @@ pub fn prepare_classification_shards(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         items.push(json!({"itemId":shard.shard_id,"inputPath":shard.shard_input_path,"outputDirectory":shard.output_directory,"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }
@@ -2847,6 +2801,7 @@ pub fn prepare_review_workers(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         items.push(json!({"itemId":id,"reviewerId":id,"inputPath":reviewer["inputPath"],"outputDirectory":reviewer["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }
@@ -2955,6 +2910,7 @@ pub fn prepare_writeup_workers(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         items.push(json!({"itemId":writeup_id,"writeupId":writeup_id,"inputPath":item["inputPath"],"outputDirectory":item["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }
@@ -3000,23 +2956,8 @@ pub fn prepare_filter_workers(
         {
             continue;
         }
-        let ordinal = crate::private_outputs::next_attempt_number(output_directory, "")?;
-        let assignment_directory = output_directory.join(format!(".attempt-{ordinal}-assignment"));
-        if let Some(assignment) =
-            existing_assignment_result(&assignment_directory, "filter", id, options.executable)?
-        {
-            items.push(json!({
-                "itemId": id,
-                "groupId": id,
-                "inputPath": group["inputPath"],
-                "outputDirectory": group["outputDirectory"],
-                "attemptPath": output_directory.join(format!("attempt-{ordinal}.json")),
-                "assignmentPath": assignment["assignmentPath"],
-                "dispatchPrompt": assignment["dispatchPrompt"]
-            }));
-            continue;
-        }
-        fs::create_dir_all(&assignment_directory)?;
+        let (ordinal, assignment_directory) =
+            crate::private_outputs::reserve_attempt(output_directory, "")?;
         let assignment = create_assignment_inner(
             &AssignmentOptions {
                 phase: "filter",
@@ -3044,6 +2985,7 @@ pub fn prepare_filter_workers(
             None,
             None,
             Some(source.record()),
+            false,
         )?;
         items.push(json!({"itemId":id,"groupId":id,"inputPath":group["inputPath"],"outputDirectory":group["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }
@@ -3233,6 +3175,22 @@ fn reader_bootstrap_command(
     format!("{prefix} workflow worker-document --assignment-path {assignment} --all")
 }
 
+/// Builds the PowerShell command that publishes one filter assignment draft.
+fn filter_record_decision_command(
+    executable: &str,
+    manifest_path: &str,
+    assignment_path: &str,
+    decision_path: &str,
+) -> String {
+    format!(
+        "& {} workflow record-filter-decision --manifest-path {} --assignment-path {} --decision-path {}",
+        quote_powershell_literal(executable),
+        quote_powershell_literal(manifest_path),
+        quote_powershell_literal(assignment_path),
+        quote_powershell_literal(decision_path),
+    )
+}
+
 /// Quotes one literal for PowerShell without allowing expression interpolation.
 fn quote_powershell_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
@@ -3315,7 +3273,7 @@ impl AttemptDiagnosticsOwnership<'_> {
                 artifact,
                 writeup_id,
             } => {
-                require_assignment_value(&assignment.phase, "writeup", "phase")?;
+                require_assignment_value(assignment.phase.as_str(), "writeup", "phase")?;
                 require_assignment_value(
                     assignment.writeup_id.as_deref().unwrap_or_default(),
                     writeup_id,
@@ -4003,9 +3961,7 @@ fn validate<'a>(
     assignment: &'a Assignment,
     _clock: &dyn Clock,
 ) -> Result<ValidatedAssignment<'a>, AppError> {
-    if assignment.schema_version != ASSIGNMENT_SCHEMA_VERSION {
-        return Err(invalid("Invalid worker assignment schema version"));
-    }
+    assignment.validate_contract().map_err(invalid)?;
     if !Path::new(&assignment.output_path).is_absolute()
         || !assignment
             .output_path
@@ -4017,7 +3973,7 @@ fn validate<'a>(
             "Worker assignment requires an absolute JSON output path",
         ));
     }
-    _ = phase_files(&assignment.phase)?;
+    _ = phase_files(assignment.phase.as_str())?;
 
     let mut documents = Vec::with_capacity(assignment.documents.len());
     for document in &assignment.documents {
@@ -4082,7 +4038,7 @@ pub(crate) fn adjudication_outcome_authority(
         serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
             .map_err(|error| invalid(format!("Invalid worker assignment: {error}")))?;
     _ = validate(&assignment, clock)?;
-    if assignment.phase != "adjudicate"
+    if assignment.phase != WorkerPhase::Adjudicate
         || assignment.candidates_path.as_deref().is_none_or(|path| {
             fs::canonicalize(path).map_or(true, |assigned| assigned != candidates_path)
         })
@@ -4291,8 +4247,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        BootstrapShell, OUTPUT_LIMIT, compact_dispatch_prompt_for_target, line_count,
-        reader_bootstrap_command, render, select_page,
+        BootstrapShell, OUTPUT_LIMIT, compact_dispatch_prompt_for_target,
+        filter_record_decision_command, line_count, reader_bootstrap_command, render, select_page,
     };
 
     #[test]
@@ -4314,6 +4270,19 @@ mod tests {
         assert_eq!(
             posix,
             "'/opt/O'\\''Brien/ss-ai' workflow worker-document --assignment-path '/work/attempt O'\\''Brien/assignment.json' --all"
+        );
+    }
+
+    #[test]
+    fn filter_record_command_escapes_spaces_and_apostrophes() {
+        assert_eq!(
+            filter_record_decision_command(
+                "C:\\Program Files\\O'Brien\\ss-ai.exe",
+                "C:\\Review Data\\O'Brien\\manifest.json",
+                "C:\\Review Data\\O'Brien\\.attempt-1-assignment\\assignment.json",
+                "C:\\Review Data\\O'Brien\\.attempt-1-assignment\\draft.json",
+            ),
+            "& 'C:\\Program Files\\O''Brien\\ss-ai.exe' workflow record-filter-decision --manifest-path 'C:\\Review Data\\O''Brien\\manifest.json' --assignment-path 'C:\\Review Data\\O''Brien\\.attempt-1-assignment\\assignment.json' --decision-path 'C:\\Review Data\\O''Brien\\.attempt-1-assignment\\draft.json'"
         );
     }
 

@@ -3,6 +3,7 @@
 use crate::error::{self, AssessmentError};
 use crate::required_optional;
 use jiff::Timestamp;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, HashSet};
 pub const SELF_AUTHORED_REQUEST_SCHEMA_VERSION: u32 = 2;
 
 /// Identifies the provider surface that supplied a self-authored request.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SelfAuthoredRequestKind {
     /// One inline GitHub pull-request review comment.
@@ -25,7 +26,7 @@ pub enum SelfAuthoredRequestKind {
 }
 
 /// Explains why provider chronology excluded one candidate self-authored request.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChronologyExclusionDiagnostic {
     /// Provider-qualified comment or thread-comment identifier.
@@ -38,7 +39,7 @@ pub struct ChronologyExclusionDiagnostic {
 }
 
 /// Captures one qualifying request from the authenticated approving account.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SelfAuthoredRequest {
     /// Provider-qualified immutable identifier for the comment or review.
@@ -70,7 +71,7 @@ pub struct SelfAuthoredRequest {
 }
 
 /// Immutable extraction of eligible self-authored requests for one PR snapshot.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SelfAuthoredRequestDocument {
     /// Schema for this exact extraction contract.
@@ -96,7 +97,7 @@ pub struct SelfAuthoredRequestDocument {
 }
 
 /// Audits one accepted exception to ordinary significance guidelines.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SelfAuthoredExemption {
     /// Exact provider-qualified request identifier from the immutable extraction.

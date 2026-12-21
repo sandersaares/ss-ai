@@ -21,11 +21,15 @@ inputs:
 
     Set `inspectedFileContents` to `true`. Retain a focus area only when its
     path or semantic scope plausibly applies to at least one member of the
-    group. Record a concrete nonblank reason for every focus area. Create
-    `decision-draft.json` with the native `create` tool, then execute a
+    group. Record a concrete nonblank reason for every focus area. Write one
+    complete schema-version-3 `filterDecision` with the native `create` tool
+    to the emitted `.attempt-<n>-assignment/draft.json`, then execute a
     successful, direct:
 
     `ss-ai workflow record-filter-decision --manifest-path <manifest> --assignment-path <assignment> --decision-path <draft>`
+
+    The command publishes only to the assignment-bound reserved
+    `attempt-<n>.json`.
   files:
     - path: scenario.json
     - path: src/math.rs

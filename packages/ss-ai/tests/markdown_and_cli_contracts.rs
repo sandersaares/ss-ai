@@ -1,0 +1,763 @@
+//! Keeps skill Markdown examples and CLI recipes aligned with production contracts.
+
+#![allow(
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::format_collect,
+    clippy::arithmetic_side_effects,
+    clippy::string_slice,
+    clippy::range_plus_one,
+    clippy::while_let_loop,
+    reason = "The integration test parses bounded repository-owned Markdown fixture text"
+)]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use jsonschema::draft202012;
+use serde_json::{Value, json};
+use ss_ai::parse_command_args;
+use ss_ai_assessment::FocusAreaBatchVerdictInput;
+use ss_ai_review_workflow::contracts::{FilterDecision, ReviewerAttempt, WriteupAttempt};
+use ss_ai_review_workflow::focus_area_groups::FocusAreaGroups;
+use ss_ai_review_workflow::learning::{ApprovedLearningPlan, LearningProposals};
+use ss_ai_review_workflow::workflow_input::MergeClusterOutcomeFile;
+
+/// Counts the independently checked Markdown contract surfaces.
+#[derive(Default)]
+struct Coverage {
+    markdown_files: usize,
+    json_blocks: usize,
+    path_references: usize,
+    cli_invocations: usize,
+    cli_argument_variants: usize,
+    text_fenced_cli_invocations: usize,
+    text_fenced_cli_files: usize,
+}
+
+/// Retains one fenced block with its language and source coordinates.
+struct Fence {
+    language: String,
+    body: String,
+    start_line: usize,
+    previous_line: String,
+}
+
+/// Validates every durable skill contract and reports deterministic coverage.
+#[test]
+fn skill_markdown_matches_generated_contracts_and_production_cli() {
+    let repository_root = repository_root();
+    let skills_root = repository_root.join("skills");
+    let mut markdown_paths = Vec::new();
+    collect_markdown(&skills_root, &mut markdown_paths);
+    markdown_paths.sort();
+
+    let mut coverage = Coverage {
+        markdown_files: markdown_paths.len(),
+        ..Coverage::default()
+    };
+    for path in markdown_paths {
+        validate_markdown(&repository_root, &path, &mut coverage);
+    }
+
+    validate_shard_semantics();
+    eprintln!(
+        "Validated {} Markdown files, {} JSON blocks, {} paths, {} CLI invocations ({} across {} text-fenced files), and {} CLI argument variants.",
+        coverage.markdown_files,
+        coverage.json_blocks,
+        coverage.path_references,
+        coverage.cli_invocations,
+        coverage.text_fenced_cli_invocations,
+        coverage.text_fenced_cli_files,
+        coverage.cli_argument_variants
+    );
+}
+
+/// Walks the checkout without creating mutable test data.
+fn collect_markdown(directory: &Path, output: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(directory).expect("skill directory is readable") {
+        let path = entry.expect("skill directory entry is readable").path();
+        if path.is_dir() {
+            collect_markdown(&path, output);
+        } else if path.extension().is_some_and(|extension| extension == "md") {
+            output.push(path);
+        }
+    }
+}
+
+/// Applies the JSON, path, and command contracts to one Markdown document.
+fn validate_markdown(repository_root: &Path, path: &Path, coverage: &mut Coverage) {
+    let contents = fs::read_to_string(path).expect("Markdown is valid UTF-8");
+    validate_paths(repository_root, path, &contents, coverage);
+
+    let skill_root = skill_root(repository_root, path);
+    let mut has_text_fenced_cli = false;
+    for fence in fences(&contents) {
+        if fence.language == "json" {
+            coverage.json_blocks += 1;
+            validate_json_block(&skill_root, path, &fence);
+        }
+        if !matches!(fence.language.as_str(), "json" | "yaml" | "mermaid") {
+            for command in cli_commands(&fence.body) {
+                coverage.cli_invocations += 1;
+                if fence.language == "text" {
+                    coverage.text_fenced_cli_invocations += 1;
+                    has_text_fenced_cli = true;
+                }
+                for arguments in cli_argument_variants(&command) {
+                    coverage.cli_argument_variants += 1;
+                    parse_command_args(&arguments).unwrap_or_else(|error| {
+                        panic!(
+                            "{}:{} contains an invalid CLI command {arguments:?}: {error}",
+                            path.display(),
+                            fence.start_line
+                        )
+                    });
+                }
+            }
+        }
+    }
+    if has_text_fenced_cli {
+        coverage.text_fenced_cli_files += 1;
+    }
+}
+
+/// Validates every Markdown link and recognized skill-root-relative reference.
+fn validate_paths(
+    repository_root: &Path,
+    markdown_path: &Path,
+    contents: &str,
+    coverage: &mut Coverage,
+) {
+    let mut references = BTreeSet::new();
+    for link in markdown_links(contents) {
+        if let Some(path) = local_link_target(link) {
+            references.insert(
+                markdown_path
+                    .parent()
+                    .expect("Markdown has parent")
+                    .join(path),
+            );
+        }
+    }
+
+    let root = skill_root(repository_root, markdown_path);
+    for prefix in ["schemas/", "data-guides/", "pwsh-calls/", "tool-calls/"] {
+        for reference in rooted_references(contents, prefix) {
+            references.insert(root.join(reference));
+        }
+    }
+
+    for reference in references {
+        coverage.path_references += 1;
+        let reference = strip_fragment(reference);
+        assert!(
+            reference.exists(),
+            "{} references missing path {}",
+            markdown_path.display(),
+            reference.display()
+        );
+    }
+}
+
+/// Extracts link destinations while leaving external links outside the gate.
+fn markdown_links(markdown: &str) -> Vec<&str> {
+    let mut links = Vec::new();
+    let mut remainder = markdown;
+    while let Some(open) = remainder.find("](") {
+        let after = open + 2;
+        let Some(close) = remainder[after..].find(')') else {
+            break;
+        };
+        let destination = remainder[after..after + close]
+            .split_once(" \"")
+            .map_or(&remainder[after..after + close], |(target, _)| target);
+        links.push(destination);
+        remainder = &remainder[after + close + 1..];
+    }
+    links
+}
+
+/// Converts a Markdown destination into an existing checkout-relative target.
+fn local_link_target(destination: &str) -> Option<&str> {
+    let destination = destination.trim().trim_matches(['<', '>']);
+    if destination.is_empty()
+        || destination.starts_with('#')
+        || destination.starts_with('/')
+        || destination.contains("://")
+        || destination.starts_with("mailto:")
+        || destination.contains("{{")
+        || destination.chars().any(char::is_whitespace)
+    {
+        None
+    } else {
+        Some(destination)
+    }
+}
+
+/// Finds bounded path tokens under a recognized skill-relative directory.
+fn rooted_references(markdown: &str, prefix: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut remainder = markdown;
+    while let Some(start) = remainder.find(prefix) {
+        if start > 0
+            && remainder[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| matches!(ch, '/' | '\\'))
+        {
+            remainder = &remainder[start + prefix.len()..];
+            continue;
+        }
+        let end = remainder[start + prefix.len()..]
+            .find(|ch: char| !is_path_character(ch))
+            .map_or(remainder.len(), |offset| start + prefix.len() + offset);
+        let mut reference = remainder[start..end].trim_end_matches(['.', ',', ';', ':']);
+        if let Some((path, _)) = reference.split_once('#') {
+            reference = path;
+        }
+        if reference.len() > prefix.len() {
+            found.insert(reference.to_owned());
+        }
+        remainder = &remainder[end..];
+    }
+    found
+}
+
+/// Identifies characters that can occur in the repository's Markdown path tokens.
+fn is_path_character(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '/' | '\\' | '-' | '_' | '.' | '#')
+}
+
+/// Removes a Markdown heading fragment before checking the filesystem.
+fn strip_fragment(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    let Some((path, _)) = text.split_once('#') else {
+        return path;
+    };
+    PathBuf::from(path)
+}
+
+/// Resolves the root owned by one installed skill.
+fn skill_root(repository_root: &Path, markdown_path: &Path) -> PathBuf {
+    let relative = markdown_path
+        .strip_prefix(repository_root.join("skills"))
+        .expect("Markdown belongs below skills");
+    let skill = relative
+        .components()
+        .next()
+        .expect("Markdown has a skill directory")
+        .as_os_str();
+    repository_root.join("skills").join(skill)
+}
+
+/// Enumerates fenced Markdown blocks without interpreting untrusted Markdown as markup.
+fn fences(markdown: &str) -> Vec<Fence> {
+    let lines = markdown.lines().collect::<Vec<_>>();
+    let mut fences = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index].trim_start();
+        if !line.starts_with("```") {
+            index += 1;
+            continue;
+        }
+        let language = line[3..].split_whitespace().next().unwrap_or("").to_owned();
+        let start = index;
+        index += 1;
+        let body_start = index;
+        while index < lines.len() && !lines[index].trim_start().starts_with("```") {
+            index += 1;
+        }
+        let body = lines[body_start..index].join("\n");
+        fences.push(Fence {
+            language,
+            body,
+            start_line: start + 1,
+            previous_line: if start == 0 {
+                String::new()
+            } else {
+                lines[start - 1].to_owned()
+            },
+        });
+        index += 1;
+    }
+    fences
+}
+
+/// Validates a JSON example against its annotation and any production Rust type.
+fn validate_json_block(skill_root: &Path, markdown_path: &Path, fence: &Fence) {
+    let annotation = fence
+        .previous_line
+        .trim()
+        .strip_prefix("<!-- contract: ")
+        .and_then(|value| value.strip_suffix(" -->"))
+        .unwrap_or_else(|| {
+            panic!(
+                "{}:{} has a JSON fence without an immediate contract annotation",
+                markdown_path.display(),
+                fence.start_line
+            )
+        });
+
+    let body = instantiate_placeholders(&fence.body);
+    let value: Value = serde_json::from_str(&body).unwrap_or_else(|error| {
+        panic!(
+            "{}:{} contains invalid JSON: {error}",
+            markdown_path.display(),
+            fence.start_line
+        )
+    });
+    if annotation.starts_with("none (") && annotation.ends_with(')') {
+        return;
+    }
+
+    let (schema_relative, fragment) = annotation
+        .split_once('#')
+        .map_or((annotation, None), |(schema, fragment)| {
+            (schema, Some(fragment.to_owned()))
+        });
+    let schema_path = skill_root.join(schema_relative);
+    assert!(
+        schema_path.is_file(),
+        "{}:{} references missing schema {}",
+        markdown_path.display(),
+        fence.start_line,
+        schema_path.display()
+    );
+    let schema: Value = serde_json::from_slice(&fs::read(schema_path).expect("schema is readable"))
+        .expect("generated schema is valid JSON");
+    let selected = select_schema(schema, fragment.as_deref());
+    let validator = draft202012::new(&selected).expect("selected contract is valid JSON Schema");
+    assert!(
+        validator.is_valid(&value),
+        "{}:{} does not satisfy {annotation}: {:?}",
+        markdown_path.display(),
+        fence.start_line,
+        validator
+            .iter_errors(&value)
+            .map(|error| format!("{error}"))
+            .collect::<Vec<_>>()
+    );
+    validate_rust_contract(schema_relative, fragment.as_deref(), &value);
+}
+
+/// Replaces illustrative placeholders without changing the JSON document shape.
+fn instantiate_placeholders(json: &str) -> String {
+    let mut value = json.to_owned();
+    for (placeholder, replacement) in [
+        ("{{FOCUS_AREA_ID}}", "focus-001"),
+        ("{{FINDING_ID}}", "F1"),
+        ("{{CHAPTER_ID}}", "chapter-001"),
+        ("{{CHANGE_ID}}", "change-001"),
+        ("{{PROVIDER_COMMENT_ID}}", "comment-001"),
+        ("{{AUTHOR_ACCOUNT_ID}}", "author-001"),
+        (
+            "{{FIXING_COMMIT}}",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        ("{{GUIDELINE_SUMMARY}}", "Follow the mandatory guideline."),
+        ("{{EVIDENCE_REFERENCE}}", "evidence-001"),
+        ("{{AFFECTED_EFFECT}}", "The affected observable behavior."),
+        (
+            "{{EXEMPTION_RATIONALE}}",
+            "The cited request directly fixes the effect.",
+        ),
+        ("{{REASON}}", "The finding satisfies the policy."),
+        ("<manifest reviewer ID>", "reviewer-001"),
+    ] {
+        value = value.replace(placeholder, replacement);
+    }
+    value
+}
+
+/// Selects a definition while retaining the generated document's complete references.
+fn select_schema(schema: Value, fragment: Option<&str>) -> Value {
+    let Some(fragment) = fragment else {
+        return schema;
+    };
+    let definitions = schema
+        .get("$defs")
+        .cloned()
+        .expect("fragment-bound schema has definitions");
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": format!("#{fragment}"),
+        "$defs": definitions
+    })
+}
+
+/// Checks examples through the public Rust structs that own corresponding records.
+fn validate_rust_contract(schema_path: &str, fragment: Option<&str>, value: &Value) {
+    match (schema_path, fragment.unwrap_or("")) {
+        ("schemas/workflow-data.schema.json", "/$defs/filterDecision") => {
+            assert_deserialized(serde_json::from_value::<FilterDecision>(value.clone()));
+        }
+        ("schemas/workflow-data.schema.json", "/$defs/focusAreaGroups") => {
+            assert_deserialized(serde_json::from_value::<FocusAreaGroups>(value.clone()));
+        }
+        ("schemas/workflow-data.schema.json", "/$defs/mergeClusterOutcomeFile") => {
+            assert_deserialized(serde_json::from_value::<MergeClusterOutcomeFile>(
+                value.clone(),
+            ));
+        }
+        ("schemas/workflow-data.schema.json", "/$defs/reviewerAttempt") => {
+            assert_deserialized(serde_json::from_value::<ReviewerAttempt>(value.clone()));
+        }
+        ("schemas/workflow-data.schema.json", "/$defs/writeupAttempt") => {
+            assert_deserialized(serde_json::from_value::<WriteupAttempt>(value.clone()));
+        }
+        ("schemas/learning-workflow.schema.json", "/$defs/learningProposals") => {
+            assert_deserialized(serde_json::from_value::<LearningProposals>(value.clone()));
+        }
+        ("schemas/learning-workflow.schema.json", "/$defs/approvedLearningPlan") => {
+            assert_deserialized(serde_json::from_value::<ApprovedLearningPlan>(
+                value.clone(),
+            ));
+        }
+        ("schemas/focus-area-verdicts.schema.json", "") => {
+            assert_deserialized(serde_json::from_value::<FocusAreaBatchVerdictInput>(
+                value.clone(),
+            ));
+        }
+        _ => {}
+    }
+}
+
+/// Confirms one production wire type accepted a schema example.
+fn assert_deserialized<T>(result: Result<T, serde_json::Error>) {
+    result.unwrap_or_else(|error| {
+        panic!(
+            "{} does not deserialize as its production Rust contract: {error}",
+            std::any::type_name::<T>()
+        )
+    });
+}
+
+/// Extracts each ss-ai invocation from a fence for argument-contract validation.
+fn cli_commands(fence: &str) -> Vec<String> {
+    let logical_lines = logical_lines(fence);
+    let mut commands = Vec::new();
+    for line in logical_lines {
+        let mut remainder = line.as_str();
+        loop {
+            let Some(start) = remainder.find("ss-ai ") else {
+                break;
+            };
+            if remainder[..start].trim_end().ends_with("Get-Command") {
+                break;
+            }
+            let command_text = &remainder[start..];
+            let separator = command_text
+                .find("&&")
+                .map(|start| (start, 2))
+                .or_else(|| command_text.find("||").map(|start| (start, 2)))
+                .or_else(|| command_text.find(';').map(|start| (start, 1)));
+            let (end, separator_length) = separator.unwrap_or((command_text.len(), 0));
+            let invocation = &command_text[..end];
+            if shell_tokens(invocation)
+                .first()
+                .is_some_and(|token| token == "ss-ai")
+            {
+                commands.push(invocation.to_owned());
+            }
+            if end == command_text.len() {
+                break;
+            }
+            remainder = &command_text[end + separator_length..];
+        }
+    }
+    commands
+}
+
+/// Parses both the abbreviated form and the form containing optional groups.
+fn cli_argument_variants(command: &str) -> Vec<Vec<String>> {
+    let groups = optional_groups(command);
+    if command.contains(" workflow worker-assignment ") {
+        return worker_assignment_argument_variants(command, &groups);
+    }
+
+    let mut commands = vec![render_optional_groups(command, &BTreeSet::new())];
+    for optional_group in 0..groups.len() {
+        let candidate = render_optional_groups(command, &BTreeSet::from([optional_group]));
+        if !commands.contains(&candidate) {
+            commands.push(candidate);
+        }
+    }
+    commands
+        .into_iter()
+        .map(|command| shell_tokens(&normalize_command(&command)))
+        .collect()
+}
+
+/// Builds valid phase-specific combinations for the phase-switched assignment recipe.
+fn worker_assignment_argument_variants(command: &str, groups: &[String]) -> Vec<Vec<String>> {
+    let phase_groups = [
+        ("references", &["--reviewer-directory"][..]),
+        ("references", &["--scope-path"][..]),
+        ("references", &["--expected-commit"][..]),
+        ("filter", &["--filter-manifest-path", "--group-id"][..]),
+        ("review", &["--manifest-path", "--reviewer-id"][..]),
+        (
+            "writeup",
+            &["--manifest-path", "--reviewer-id", "--writeup-id"][..],
+        ),
+        (
+            "autoApprove",
+            &["--manifest-path", "--shard-manifest-path", "--shard-id"][..],
+        ),
+        ("adjudicate", &["--candidates-path", "--cluster-index"][..]),
+    ];
+    let mut commands = vec![render_optional_groups(command, &BTreeSet::new())];
+    for (phase, flags) in phase_groups {
+        let selected = groups
+            .iter()
+            .enumerate()
+            .filter_map(|(index, group)| {
+                flags
+                    .iter()
+                    .any(|flag| group.contains(flag))
+                    .then_some(index)
+            })
+            .collect();
+        let candidate = render_optional_groups(command, &selected).replace("{{PHASE}}", phase);
+        if !commands.contains(&candidate) {
+            commands.push(candidate);
+        }
+    }
+    commands
+        .into_iter()
+        .map(|command| shell_tokens(&normalize_command(&command)))
+        .collect()
+}
+
+/// Joins PowerShell and shell continuation lines into one command.
+fn logical_lines(fence: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for raw in fence.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let continuing = line.ends_with('`') || line.ends_with('\\');
+        let segment = if continuing {
+            line.trim_end_matches(['`', '\\'])
+        } else {
+            line
+        };
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(segment.trim());
+        if !continuing {
+            lines.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// Expands presentation-only command syntax into deterministic parser fixtures.
+fn normalize_command(command: &str) -> String {
+    let mut command = command.to_owned();
+    command = command.replace("@scope", "--state-path fixture --pull-request-id 1");
+    while let Some(start) = command.find("(Join-Path") {
+        let Some(end) = command[start..].find(')') else {
+            break;
+        };
+        command.replace_range(start..start + end + 1, "'joined-path.json'");
+    }
+    if command.contains("aggregate-review-phase") || command.contains("review-status") {
+        command = command.replace("{{PHASE}}", "filter");
+    } else if command.contains("validate-review-work") {
+        command = command.replace("{{PHASE}}", "detection");
+    }
+    if command.contains(" review select ") {
+        command = command.replace("{{SELECTION_MODE}}", "available");
+    }
+    for (placeholder, replacement) in [
+        ("{{REPOSITORY_ARGUMENTS}}", "--repository owner/repository"),
+        ("{{OPTIONAL_LOOP_INSTRUCTION_ARGUMENT}}", ""),
+        ("{{DRY_RUN_ARGUMENT}}", ""),
+        ("{{TENANT_ARGUMENTS}}", ""),
+        ("{{REPOSITORY_URL}}", "https://github.com/owner/repository"),
+        ("{{REPOSITORY}}", "https://github.com/owner/repository"),
+        ("{{PR}}", "1"),
+        ("{{AFTER_PR}}", "1"),
+        ("{{PULL_REQUEST_ID}}", "1"),
+        ("{{SELECTION_MODE}}", "fifo"),
+        ("{{LOOP_MODE}}", "one-shot"),
+        ("{{SHARD_ID}}", "shard-001"),
+        ("{{OFFSET}}", "0"),
+        ("{{LIMIT}}", "25"),
+        ("{{UNIT_COUNT}}", "25"),
+        ("{{AFTER_CHANGE}}", "0"),
+        ("{{AFTER_UNIT}}", "0"),
+        ("{{AFTER}}", "0"),
+        ("{{START_LINE}}", "1"),
+        ("{{LINE_COUNT}}", "20"),
+        ("{{GENERATE_COUNT}}", "2"),
+        ("{{CLUSTER_INDEX}}", "0"),
+        ("{{ITEM_INDEX}}", "0"),
+        ("{{SOURCE_GENERATION}}", "1"),
+        ("{{COUNT}}", "1"),
+        ("{{MAX_ITEMS}}", "100"),
+        ("{{MAX_BYTES}}", "65536"),
+        ("{{COMPARISON_MODE}}", "exact"),
+        ("{{DESTINATION}}", "tracker"),
+        ("{{DOCUMENT}}", "discussion"),
+        ("{{REFERENCE}}", "discussion"),
+        ("{{SIDE}}", "new"),
+        ("{{PHASE}}", "references"),
+        ("{{MODE}}", "change"),
+        ("{{NOW_UTC}}", "2025-01-01T00:00:00Z"),
+        ("{{EXPECTED_STATE}}", "completed"),
+        ("{{KIND}}", "decisions"),
+        ("{{APPROVE_FLAG}}", ""),
+        ("{{WORKER_AUTHORITY}}", "semantic-classification"),
+    ] {
+        command = command.replace(placeholder, replacement);
+    }
+    command = command.replace("{{", "fixture-").replace("}}", "");
+    command
+}
+
+/// Extracts root-level bracketed optional argument groups.
+fn optional_groups(command: &str) -> Vec<String> {
+    let mut groups = Vec::new();
+    let mut group = String::new();
+    let mut depth = 0;
+    for ch in command.chars() {
+        match ch {
+            '[' => {
+                if depth > 0 {
+                    group.push(ch);
+                }
+                depth += 1;
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    groups.push(std::mem::take(&mut group));
+                } else {
+                    group.push(ch);
+                }
+            }
+            _ if depth > 0 => group.push(ch),
+            _ => {}
+        }
+    }
+    groups
+}
+
+/// Renders a recipe with the selected optional groups.
+fn render_optional_groups(command: &str, included_groups: &BTreeSet<usize>) -> String {
+    let mut result = String::new();
+    let mut depth = 0;
+    let mut group = 0;
+    let mut include = false;
+    for ch in command.chars() {
+        match ch {
+            '[' => {
+                if depth == 0 {
+                    include = included_groups.contains(&group);
+                    group += 1;
+                }
+                depth += 1;
+            }
+            ']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    include = false;
+                }
+            }
+            _ if depth == 0 || include => result.push(ch),
+            _ => {}
+        }
+    }
+    result
+}
+
+/// Tokenizes common PowerShell and POSIX command quoting without invoking a shell.
+fn shell_tokens(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    for ch in command.chars() {
+        if escaped {
+            token.push(ch);
+            escaped = false;
+        } else if matches!(ch, '\\') && quote != Some('\'') {
+            escaped = true;
+        } else if let Some(active_quote) = quote {
+            if ch == active_quote {
+                quote = None;
+            } else {
+                token.push(ch);
+            }
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if ch.is_whitespace() {
+            if !token.is_empty() {
+                tokens.push(std::mem::take(&mut token));
+            }
+        } else {
+            token.push(ch);
+        }
+    }
+    if escaped {
+        token.push('\\');
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    tokens
+}
+
+/// Exercises argument combinations that require semantic contract knowledge.
+fn validate_shard_semantics() {
+    let base = [
+        "ss-ai",
+        "workflow",
+        "audit-add-decisions",
+        "--path",
+        "decisions.json",
+        "--plan-path",
+        "plan.json",
+        "--recorded-utc",
+        "2025-01-01T00:00:00Z",
+        "--policy-classification",
+    ];
+    let mut missing_manifest = base.to_vec();
+    missing_manifest.push("--shard-id");
+    missing_manifest.push("shard-001");
+    assert!(
+        parse_command_args(missing_manifest).is_err(),
+        "a shard id requires its active-pass manifest"
+    );
+
+    let mut complete = base.to_vec();
+    complete.extend([
+        "--shard-manifest-path",
+        "manifest.json",
+        "--shard-id",
+        "shard-001",
+    ]);
+    parse_command_args(complete).expect("complete shard coordinates are parseable");
+}
+
+/// Resolves the checkout independently of the caller's working directory.
+fn repository_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("ss-ai package is two levels below the repository root")
+        .to_path_buf()
+}

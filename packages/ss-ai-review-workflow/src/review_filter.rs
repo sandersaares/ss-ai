@@ -18,18 +18,22 @@ use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Map, Value, json};
-use ss_ai_review_context::{bytes_hash, parse_capture_bytes, powershell_json};
+use ss_ai_review_context::{
+    WorkerAssignment, WorkerPhase, bytes_hash, parse_capture_bytes, powershell_json,
+};
 use ss_ai_runtime::{
     Clock, FileTransaction, LockMode, NativeProcess, ResourceLock, caused_by, fail, read_bytes,
 };
 
 use crate::classification_shards;
+use crate::contracts::{
+    FilterDecision, REVIEW_FILTER_SCHEMA_VERSION, ReviewFilterManifest, SealedFilterDecisions,
+};
 use crate::focus_area_generation;
 use crate::focus_area_index::decode_text;
 use crate::focus_area_render::{FocusAreaCatalog, catalog_area};
 use crate::review_work::focus_path_for_lock;
 use crate::source_checkout::verify_source;
-use crate::worker_input;
 use crate::workflow_plan::parse_json;
 
 /// Binds filter creation to an active managed focus-area generation.
@@ -88,7 +92,7 @@ pub struct CreateOptions<'a> {
 pub struct RecordDecisionReceipt {
     /// Group bound to the persisted decision.
     pub group_id: String,
-    /// Atomic publication target assigned by the manifest.
+    /// Atomic publication target reserved by the immutable assignment.
     pub decision_path: String,
     /// Number of retained focus-area pairs.
     pub relevant_count: usize,
@@ -101,6 +105,17 @@ pub struct RecordDecisionReceipt {
     /// Optional failure to publish non-authoritative attempt telemetry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics_error: Option<String>,
+}
+
+/// Binds a filter draft and publication path to one reserved worker assignment.
+#[derive(Clone, Debug)]
+struct FilterDecisionReservation {
+    /// Exact filter group authorized by the assignment.
+    group_id: String,
+    /// Draft path the worker must pass back for recording.
+    decision_path: PathBuf,
+    /// Create-once destination reserved by the assignment ordinal.
+    attempt_path: PathBuf,
 }
 
 /// Creates snapshots, catalog, queue, and the manifest for semantic filtering.
@@ -371,36 +386,34 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     }))
 }
 
-/// Records a worker decision or performs an explicit pre-seal coordinator repair.
+/// Records one decision into the attempt ordinal reserved by its assignment.
 pub fn record_decision(
     manifest_path: &Path,
     decision_input_path: &Path,
-    assignment_path: Option<&Path>,
-    replace: bool,
-    group_id: Option<&str>,
+    assignment_path: &Path,
     clock: &dyn Clock,
 ) -> Result<RecordDecisionReceipt, AppError> {
-    if replace {
-        return Err(invalid("Accepted worker attempts cannot be replaced"));
-    }
     let manifest_path = absolute(manifest_path)?;
     let manifest = read_manifest(&manifest_path, clock)?;
-    let group_id = match (assignment_path, group_id) {
-        (Some(path), None) => {
-            let assignment = read_json(path, clock)?;
-            validate_assignment(&assignment, &manifest_path, &manifest, clock)?;
-            field(&assignment, "groupId")?.to_owned()
-        }
-        (None, Some(group_id)) => group_id.to_owned(),
-        _ => {
-            return Err(invalid(
-                "Worker recording requires either an assignment or a group ID",
-            ));
-        }
-    };
-    let group = find_group(&manifest, &group_id)?;
-    let decision = read_json(&absolute(decision_input_path)?, clock)?;
-    validate_decision(&decision, &manifest, &group_id)?;
+    let assignment_path = absolute(assignment_path)?;
+    let assignment: WorkerAssignment = serde_json::from_value(read_json(&assignment_path, clock)?)
+        .map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Invalid worker assignment",
+                error,
+            )
+        })?;
+    let reservation =
+        validate_assignment(&assignment, &assignment_path, &manifest_path, &manifest)?;
+    let decision_path = absolute(decision_input_path)?;
+    if decision_path != reservation.decision_path {
+        return Err(invalid(
+            "Decision path differs from the assignment draft path",
+        ));
+    }
+    let decision = read_json(&decision_path, clock)?;
+    validate_decision(&decision, &manifest, &reservation.group_id)?;
     let sealed_path = PathBuf::from(field(&manifest, "sealedDecisionsPath")?);
     let _seal = ResourceLock::open_existing_parent(
         &seal_lock_path(&manifest)?,
@@ -410,29 +423,32 @@ pub fn record_decision(
     if sealed_path.exists() {
         return Err(invalid("Filter decisions are sealed"));
     }
-    let output_directory = Path::new(field(group, "outputDirectory")?);
-    let (existing, _) = crate::private_outputs::attempts(output_directory, "", clock)?;
-    if existing.iter().any(|attempt| attempt.value == decision) {
-        let retained = existing
-            .iter()
-            .find(|attempt| attempt.value == decision)
-            .expect("matching attempt retained");
-        return receipt(&group_id, &retained.path, &decision, true);
+    if let Some(bytes) = read_bytes(&reservation.attempt_path, clock)? {
+        let retained = parse_json(&bytes).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::InvalidInput,
+                "Reserved attempt path does not contain valid JSON",
+                error,
+            )
+        })?;
+        if retained != decision {
+            return Err(invalid(
+                "Reserved attempt conflicts with the recorded decision",
+            ));
+        }
+        return receipt(
+            &reservation.group_id,
+            &reservation.attempt_path,
+            &decision,
+            true,
+        );
     }
-    let number = crate::private_outputs::next_attempt_number(output_directory, "")?;
-    let path = crate::private_outputs::publish_attempt(
-        output_directory
-            .parent()
-            .ok_or_else(|| invalid("Filter output directory requires a parent"))?,
-        output_directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| invalid("Filter output directory name is invalid"))?,
-        number,
+    let path = crate::private_outputs::publish_reserved_attempt(
+        &reservation.attempt_path,
         &decision,
         clock,
     )?;
-    receipt(&group_id, &path, &decision, false)
+    receipt(&reservation.group_id, &path, &decision, false)
 }
 /// Validates the complete matrix and optionally publishes its immutable seal.
 pub fn validate(manifest_path: &Path, seal: bool, clock: &dyn Clock) -> Result<Value, AppError> {
@@ -733,8 +749,15 @@ fn validate_sealed_report(
 }
 
 fn validate_manifest(manifest: &Value) -> Result<(), AppError> {
-    if manifest.get("schemaVersion") != Some(&json!(3)) {
-        return Err(invalid("Invalid review-filter schema version"));
+    let manifest: ReviewFilterManifest = serde_json::from_value(manifest.clone())
+        .map_err(|error| invalid(format!("Invalid review-filter manifest: {error}")))?;
+    if manifest.schema_version != REVIEW_FILTER_SCHEMA_VERSION
+        || manifest
+            .groups
+            .iter()
+            .any(|group| group.file_count != group.files.len())
+    {
+        return Err(invalid("Invalid review-filter manifest"));
     }
     Ok(())
 }
@@ -744,22 +767,9 @@ pub(crate) fn validate_decision(
     manifest: &Value,
     group_id: &str,
 ) -> Result<(), AppError> {
-    let decision = object(
-        decision,
-        &[
-            "schemaVersion",
-            "groupId",
-            "inspectedFileContents",
-            "decisions",
-        ],
-    )?;
-    if decision.get("schemaVersion") != Some(&json!(3))
-        || decision.get("groupId").and_then(Value::as_str) != Some(group_id)
-        || decision
-            .get("inspectedFileContents")
-            .and_then(Value::as_bool)
-            .is_none()
-    {
+    let decision: FilterDecision = serde_json::from_value(decision.clone())
+        .map_err(|_error| invalid("Invalid filter decision envelope"))?;
+    if decision.schema_version != REVIEW_FILTER_SCHEMA_VERSION || decision.group_id != group_id {
         return Err(invalid("Invalid filter decision envelope"));
     }
     let expected: HashSet<_> = array(manifest.get("focusAreas"), "focusAreas")?
@@ -767,16 +777,12 @@ pub(crate) fn validate_decision(
         .filter_map(|focus| focus["focusAreaId"].as_str())
         .collect();
     let mut actual = HashSet::new();
-    for item in array(decision.get("decisions"), "decisions")? {
-        let item = object(item, &["focusAreaId", "relevant", "reason"])?;
-        let id = field(item, "focusAreaId")?;
+    for item in &decision.decisions {
+        let id = item.focus_area_id.as_str();
         if !expected.contains(id) || !actual.insert(id) {
             return Err(invalid("Invalid or duplicate decision focus area"));
         }
-        if item.get("relevant").and_then(Value::as_bool).is_none() {
-            return Err(invalid("Decision relevance must be boolean"));
-        }
-        if field(item, "reason")?.trim().is_empty() {
+        if item.reason.trim().is_empty() {
             return Err(invalid("Decision reason is blank"));
         }
     }
@@ -787,18 +793,20 @@ pub(crate) fn validate_decision(
 }
 
 fn validate_assignment(
-    assignment: &Value,
+    assignment: &WorkerAssignment,
+    assignment_path: &Path,
     manifest_path: &Path,
     manifest: &Value,
-    _clock: &dyn Clock,
-) -> Result<(), AppError> {
-    if assignment.get("schemaVersion") != Some(&json!(worker_input::ASSIGNMENT_SCHEMA_VERSION))
-        || assignment.get("phase").and_then(Value::as_str) != Some("filter")
-        || assignment.get("sourceGeneration").and_then(Value::as_u64)
-            != manifest.get("sourceGeneration").and_then(Value::as_u64)
+) -> Result<FilterDecisionReservation, AppError> {
+    assignment.validate_contract().map_err(invalid)?;
+    if assignment.phase != WorkerPhase::Filter
+        || assignment.source_root.as_deref() != manifest.get("sourceRoot").and_then(Value::as_str)
+        || assignment.source_generation != manifest.get("sourceGeneration").and_then(Value::as_u64)
+        || assignment.pinned_commit.as_deref()
+            != manifest.get("pinnedCommit").and_then(Value::as_str)
         || assignment
-            .get("manifestPath")
-            .and_then(Value::as_str)
+            .manifest_path
+            .as_deref()
             .map(Path::new)
             .map(absolute)
             .transpose()?
@@ -807,12 +815,54 @@ fn validate_assignment(
     {
         return Err(invalid("Assignment is not bound to a filter group"));
     }
-    Ok(())
+    let group_id = assignment
+        .group_id
+        .as_deref()
+        .ok_or_else(|| invalid("Filter assignment lacks a group ID"))?;
+    let group = find_group(manifest, group_id)?;
+    let assignment_directory = assignment_path
+        .parent()
+        .ok_or_else(|| invalid("Assignment path requires a parent"))?;
+    let output_directory = Path::new(field(group, "outputDirectory")?);
+    let expected_output_directory = absolute(output_directory)?;
+    if assignment_directory
+        .parent()
+        .map(absolute)
+        .transpose()?
+        .as_deref()
+        != Some(expected_output_directory.as_path())
+    {
+        return Err(invalid(
+            "Filter assignment directory differs from the manifest output directory",
+        ));
+    }
+    let name = assignment_directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("Filter assignment directory name is invalid"))?;
+    let ordinal = name
+        .strip_prefix(".attempt-")
+        .and_then(|suffix| suffix.strip_suffix("-assignment"))
+        .filter(|ordinal| !ordinal.is_empty() && ordinal.bytes().all(|byte| byte.is_ascii_digit()))
+        .ok_or_else(|| invalid("Filter assignment does not reserve an attempt ordinal"))?;
+    let decision_path = assignment_directory.join("draft.json");
+    if absolute(Path::new(&assignment.output_path))? != absolute(&decision_path)? {
+        return Err(invalid(
+            "Filter assignment output path is not its private draft",
+        ));
+    }
+    Ok(FilterDecisionReservation {
+        group_id: group_id.to_owned(),
+        decision_path,
+        attempt_path: output_directory.join(format!("attempt-{ordinal}.json")),
+    })
 }
 
 /// Rejects sealed matrices emitted by an incompatible utility version.
 pub(crate) fn check_sealed_schema(sealed: &Value) -> Result<(), AppError> {
-    if sealed.get("schemaVersion") != Some(&json!(3)) {
+    let typed: SealedFilterDecisions = serde_json::from_value(sealed.clone())
+        .map_err(|_error| invalid("Invalid sealed filter schema"))?;
+    if typed.schema_version != REVIEW_FILTER_SCHEMA_VERSION {
         return Err(invalid("Invalid sealed filter schema"));
     }
     Ok(())
@@ -1110,16 +1160,6 @@ fn publish(transaction: &FileTransaction<'_>, value: &Value) -> Result<(), AppEr
 
 fn required_bytes(path: &Path, clock: &dyn Clock) -> Result<Vec<u8>, AppError> {
     read_bytes(path, clock)?.ok_or_else(|| invalid(format!("File not found: {}", path.display())))
-}
-
-fn object<'a>(value: &'a Value, allowed: &[&str]) -> Result<&'a Map<String, Value>, AppError> {
-    let object = value
-        .as_object()
-        .ok_or_else(|| invalid("Expected an object"))?;
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(invalid("Unexpected filter record property"));
-    }
-    Ok(object)
 }
 
 fn array<'a>(value: Option<&'a Value>, name: &str) -> Result<&'a Vec<Value>, AppError> {

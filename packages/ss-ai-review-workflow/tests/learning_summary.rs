@@ -13,7 +13,7 @@ fn commit_diagnostics_assignment(session: &Path) {
     write_json(
         &session.join("assignment.json"),
         json!({
-            "schemaVersion": 5,
+            "schemaVersion": 6,
             "phase": "references",
             "resume": false,
             "sourceRoot": null,
@@ -22,7 +22,13 @@ fn commit_diagnostics_assignment(session: &Path) {
             "outputPath": session.join("attempt-1.json"),
             "diagnosticsPath": session.join("input-diagnostics.json"),
             "contextPath": null,
-            "documents": []
+            "documents": [{
+                "id": "scope",
+                "path": session.join("scope.md"),
+                "sha256": "A".repeat(64),
+                "sizeBytes": 1,
+                "lineCount": 1
+            }]
         }),
     );
 }

@@ -31,4 +31,4 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
-| `AUDIT_FINDING_ID` | One of the `auditFindingIds` from `get-next-auto-approval-finding.md`; repeat `--finding-id` for every identifier. |
+| `AUDIT_FINDING_ID` | One of the `auditFindingIds` from `poll-classification.md`; repeat `--finding-id` for every identifier. |

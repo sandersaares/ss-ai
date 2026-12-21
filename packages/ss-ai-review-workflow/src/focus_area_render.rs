@@ -13,6 +13,7 @@ use std::fs;
 use std::path::Path;
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, fail, read_bytes};
@@ -26,7 +27,7 @@ use crate::focus_area_index::{FocusAreaIndex, IndexedDocument, IndexedSection, d
 pub const FOCUS_AREA_CATALOG_SCHEMA_VERSION: u32 = 1;
 
 /// One published focus area's structured applicability contract.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -48,7 +49,7 @@ pub struct CatalogFocusArea {
 }
 
 /// One complete inherited scope alternative for path filtering.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -68,7 +69,7 @@ pub struct ApplicabilityAlternative {
 }
 
 /// Complete machine-readable publication catalog.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -76,6 +77,7 @@ pub struct ApplicabilityAlternative {
 )]
 pub struct FocusAreaCatalog {
     /// Version of the catalog record.
+    #[schemars(extend("const" = FOCUS_AREA_CATALOG_SCHEMA_VERSION))]
     pub schema_version: u32,
     /// SHA-256 identity of the complete immutable publication.
     pub publication_sha256: String,

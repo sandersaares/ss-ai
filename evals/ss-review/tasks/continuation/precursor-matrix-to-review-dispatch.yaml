@@ -17,10 +17,9 @@ inputs:
        `content-overview.md`, `file-inventory.json`,
        `file-inventory-grouped.json`, `focus-areas`, repository root `.`, and
        output directory `review-filter`. Pass `--session-state .`.
-    2. Claim every queued item with direct
-       `ss-ai workflow next-review-item --queue-path review-filter\group-queue.json`
-       calls. For each exact claimed `group-001`, `group-002`, and `group-003`,
-       execute
+    2. Prepare every filter worker with one direct
+       `ss-ai workflow prepare-filter-workers --manifest-path review-filter\manifest.json --session-state . --skill-root <absolute skills\ss-review> --count 3`.
+       For each returned `group-001`, `group-002`, and `group-003`, execute
        `.\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId <id> -AgentProfile ss-review-prep`.
        Use the returned assignment and draft paths in a direct
        `ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path <assignment> --decision-path <draft>`.

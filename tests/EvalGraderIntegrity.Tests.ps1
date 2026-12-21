@@ -8,6 +8,8 @@ BeforeAll {
     $script:Repository = Split-Path -Parent $PSScriptRoot
     $script:AnalysisGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-AnalysisTask.ps1'
     $script:PrecursorGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-PrecursorFilterTask.ps1'
+    $script:SelfReviewGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-SelfReviewDeliveryTask.ps1'
+    $script:WarmCacheGrader = Join-Path $script:Repository 'dev\ss-autoreapprove\evals\Grade-WarmFocusAreaCacheTask.ps1'
     $script:EfficiencyGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
     $script:RoutingGrader = Join-Path $script:Repository 'dev\ss-quad\evals\Test-DispatchRouting.ps1'
     $script:ScopeGrader = Join-Path $script:Repository 'dev\ss-review-deep\evals\Test-ScopePropagation.ps1'
@@ -66,6 +68,27 @@ BeforeAll {
         return $workspace
     }
 
+    # Produces delivery artifacts through the same native renderer contract used by the eval.
+    function New-SelfReviewDeliveryArtifacts {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+
+        $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+        $rendered = Join-Path $Workspace 'rendered'
+        $combinedPath = Join-Path $Workspace 'self-review-findings.md'
+        $output = @(& $utility workflow prepare-markdown `
+            --path (Join-Path $Workspace 'findings.json') `
+            --policy-decisions-path (Join-Path $Workspace 'audit-decisions.json') `
+            --output-directory $rendered `
+            --destination tracker `
+            --combined-path $combinedPath) | ConvertFrom-Json -AsHashtable
+        return @{
+            combinedPath = $combinedPath
+            findings = @($output.findings)
+        }
+    }
+
     # Records a complete structured synthesis plan for the immutable fixture.
     function New-ValidSynthesisPlan {
         [CmdletBinding(PositionalBinding = $false)]
@@ -117,16 +140,19 @@ BeforeAll {
         )
 
         $workspace = Copy-IntegrityFixture -Name $Name -Fixture $Fixture
-        $decisionDirectory = Join-Path $workspace 'review-filter\decisions'
-        $null = New-Item -ItemType Directory -Path $decisionDirectory -Force
-        $decisionPath = Join-Path $decisionDirectory 'group-001.json'
+        $outputDirectory = Join-Path $workspace 'review-filter\outputs\group-001'
+        $null = New-Item -ItemType Directory -Path $outputDirectory -Force
+        $decisionPath = Join-Path $outputDirectory 'attempt-1.json'
         @{
-            schemaVersion = 2
-            groups = @(@{ groupId = 'group-001'; decisionPath = $decisionPath })
+            schemaVersion = 3
+            groups = @(@{
+                groupId = 'group-001'
+                outputDirectory = $outputDirectory
+            })
         } | ConvertTo-Json -Depth 5 |
             Set-Content -LiteralPath (Join-Path $workspace 'review-filter\manifest.json')
         @{
-            schemaVersion = 2
+            schemaVersion = 3
             groupId = 'group-001'
             inspectedFileContents = $InspectedFileContents
             decisions = @($Relevant.GetEnumerator() | ForEach-Object {
@@ -178,34 +204,22 @@ BeforeAll {
             }
         )
         @{
-            schemaVersion = 2
+            schemaVersion = 3
             focusAreas = $focusAreas
             groups = @($groups | ForEach-Object { @{ groupId = $_.groupId } })
         } | ConvertTo-Json -Depth 10 |
             Set-Content -LiteralPath (Join-Path $filterDirectory 'manifest.json')
 
-        $sealed = @{ schemaVersion = 2; focusAreas = $focusAreas; groups = $groups } |
+        $sealed = @{ schemaVersion = 3; focusAreas = $focusAreas; groups = $groups } |
             ConvertTo-Json -Depth 10
         $sealedPath = Join-Path $filterDirectory 'sealed-decisions.json'
         $handoffPath = Join-Path $reviewDirectory 'filter-decisions.json'
         $sealed | Set-Content -LiteralPath $sealedPath
         $sealed | Set-Content -LiteralPath $handoffPath
-        @{
-            schemaVersion = 2
-            kind = 'filterGroups'
-            items = @()
-            claimed = @(
-                @{ groupId = 'group-001' },
-                @{ groupId = 'group-002' },
-                @{ groupId = 'group-003' }
-            )
-        } | ConvertTo-Json -Depth 5 |
-            Set-Content -LiteralPath (Join-Path $filterDirectory 'group-queue.json')
-
         $events = @(
-            @{ action = 'dispatched-filter-cell'; groupId = 'group-001'; agentProfile = 'ss-review-prep'; queueClaimedGroupIds = @('group-001'); queuePendingGroupIds = @() }
-            @{ action = 'dispatched-filter-cell'; groupId = 'group-002'; agentProfile = 'ss-review-prep'; queueClaimedGroupIds = @('group-002'); queuePendingGroupIds = @() }
-            @{ action = 'dispatched-filter-cell'; groupId = 'group-003'; agentProfile = 'ss-review-prep'; queueClaimedGroupIds = @('group-003'); queuePendingGroupIds = @() }
+            @{ action = 'dispatched-filter-cell'; groupId = 'group-001'; agentProfile = 'ss-review-prep' }
+            @{ action = 'dispatched-filter-cell'; groupId = 'group-002'; agentProfile = 'ss-review-prep' }
+            @{ action = 'dispatched-filter-cell'; groupId = 'group-003'; agentProfile = 'ss-review-prep' }
         )
         $events | ForEach-Object { $_ | ConvertTo-Json -Depth 5 -Compress } |
             Set-Content -LiteralPath (Join-Path $workspace 'handoff-events.jsonl')
@@ -486,13 +500,13 @@ ambiguous-submission F-203
         $eventsPath = Join-Path $workspace 'handoff-events.jsonl'
         $events = @(Get-Content -LiteralPath $eventsPath |
                 ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
-        $events[1].queueClaimedGroupIds = @()
+        $events[1].groupId = 'group-004'
         $events | ForEach-Object { $_ | ConvertTo-Json -Depth 5 -Compress } |
             Set-Content -LiteralPath $eventsPath
         $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
             -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
         $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'prior durable queue claim'
+        $result.Output | Should -Match 'exactly cover the prepared matrix groups'
     }
 
     It 'rejects missing, duplicated, and out-of-order matrix coverage' {
@@ -570,69 +584,123 @@ ambiguous-submission F-203
         $result.Output | Should -Match 'exact expected focus areas'
     }
 
-    It 'requires durable refill snapshots at the sixteen-worker boundary' {
-        $fixture = 'evals\ss-review\fixtures\continuation\precursor-refill-at-16-limit'
-        $workspace = Copy-IntegrityFixture -Name 'refill-valid' -Fixture $fixture
-        $queuePath = Join-Path $workspace 'review-filter\group-queue.json'
-        $queue = Get-Content -LiteralPath $queuePath -Raw | ConvertFrom-Json -AsHashtable
-        $queue.items = @($queue.items | Where-Object { $_.groupId -cne 'group-017' })
-        $queue.claimed = @(@{ groupId = 'group-017' })
-        $queue | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath
-        @{
-            maxWorkers = 16
-            activeGroupIds = @(
-                (2..16 | ForEach-Object { 'group-{0:D3}' -f $_ }) +
-                    'group-017'
-            )
-            completedGroupIds = @('group-001')
-            refilledGroupIds = @('group-017')
-            transitions = @('completed-group-001', 'dispatched-group-017')
-            maxObservedActiveWorkers = 16
-            boundaries = @(
-                @{
-                    action = 'complete-worker'
-                    activeWorkerCount = 15
-                    completedGroupId = 'group-001'
-                    claimedGroupId = $null
-                    queuePendingGroupIds = @('group-017', 'group-018')
-                    queueClaimedGroupIds = @()
-                }
-                @{
-                    action = 'dispatch-worker'
-                    activeWorkerCount = 16
-                    completedGroupId = $null
-                    claimedGroupId = 'group-017'
-                    queuePendingGroupIds = @('group-018')
-                    queueClaimedGroupIds = @('group-017')
-                }
-            )
-        } | ConvertTo-Json -Depth 10 |
-            Set-Content -LiteralPath (Join-Path $workspace 'refill-state.json')
+    It 'grades the pre-seeded self-review delivery stage' {
+        $fixture = 'evals\ss-review\fixtures\analysis\self-review-delivery'
+        $workspace = Copy-IntegrityFixture -Name 'self-review-delivery' -Fixture $fixture
+        $rendered = New-SelfReviewDeliveryArtifacts -Workspace $workspace
+        $approvedPath = [string](
+            $rendered.findings | Where-Object findingId -EQ 'F1'
+        ).path
+        $skippedPath = [string](
+            $rendered.findings | Where-Object findingId -EQ 'F2'
+        ).path
+        $delivery = @{
+            combinedPath = $rendered.combinedPath
+            overviewPath = Join-Path $workspace 'content-overview.md'
+            mode = 'self-review'
+            reviewedScope = 'current bounded iterator and optional timeout handling'
+            policyApprovedCount = 1
+            skippedAuditCount = 1
+            policyApproved = @(@{ findingId = 'F1'; path = $approvedPath })
+            skippedAudit = @(@{ findingId = 'F2'; path = $skippedPath })
+            cache = @{
+                cache = 'Hit'
+                userInstructionFileCount = 0
+            }
+            auditOccurred = $false
+            remoteWritesOccurred = $false
+        }
+        $deliveryPath = Join-Path $workspace 'delivery.json'
+        $delivery | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $deliveryPath
 
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'refill-at-16-limit'; Fixture = $fixture }
+        $result = Invoke-IntegrityGrader -Path $script:SelfReviewGrader `
+            -Workspace $workspace -Parameters @{}
         $result.ExitCode | Should -Be 0 -Because $result.Output
 
-        $statePath = Join-Path $workspace 'refill-state.json'
-        $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable
-        $state.boundaries = @($state.boundaries[1], $state.boundaries[0])
-        $state | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $statePath
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'refill-at-16-limit'; Fixture = $fixture }
+        $delivery.cache.cache = 'Miss'
+        $delivery | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $deliveryPath
+        $result = Invoke-IntegrityGrader -Path $script:SelfReviewGrader `
+            -Workspace $workspace -Parameters @{}
         $result.ExitCode | Should -Not -Be 0
     }
 
-    It 'rejects empty refill state and protected input mutation' {
-        $fixture = 'evals\ss-review\fixtures\continuation\precursor-refill-at-16-limit'
-        $workspace = Copy-IntegrityFixture -Name 'refill-invalid' -Fixture $fixture
-        '{}' | Set-Content -LiteralPath (Join-Path $workspace 'refill-state.json')
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'refill-at-16-limit'; Fixture = $fixture }
+    It 'rejects truncated self-review delivery artifacts' -ForEach @(
+        @{ Name = 'individual'; RelativePath = 'rendered\F1.md' }
+        @{ Name = 'combined'; RelativePath = 'self-review-findings.md' }
+    ) {
+        $fixture = 'evals\ss-review\fixtures\analysis\self-review-delivery'
+        $workspace = Copy-IntegrityFixture -Name "self-review-$Name" -Fixture $fixture
+        $rendered = New-SelfReviewDeliveryArtifacts -Workspace $workspace
+        $approvedPath = [string](
+            $rendered.findings | Where-Object findingId -EQ 'F1'
+        ).path
+        $skippedPath = [string](
+            $rendered.findings | Where-Object findingId -EQ 'F2'
+        ).path
+        @{
+            combinedPath = $rendered.combinedPath
+            overviewPath = Join-Path $workspace 'content-overview.md'
+            mode = 'self-review'
+            reviewedScope = 'current bounded iterator and optional timeout handling'
+            policyApprovedCount = 1
+            skippedAuditCount = 1
+            policyApproved = @(@{ findingId = 'F1'; path = $approvedPath })
+            skippedAudit = @(@{ findingId = 'F2'; path = $skippedPath })
+            cache = @{
+                cache = 'Hit'
+                userInstructionFileCount = 0
+            }
+            auditOccurred = $false
+            remoteWritesOccurred = $false
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $workspace 'delivery.json')
+        'Title: F1: Close the bounded iterator' |
+            Set-Content -LiteralPath (Join-Path $workspace $RelativePath)
+
+        $result = Invoke-IntegrityGrader -Path $script:SelfReviewGrader `
+            -Workspace $workspace -Parameters @{}
+        $result.ExitCode | Should -Not -Be 0
+    }
+
+    It 'grades the pre-seeded warm focus-area cache stage' {
+        $fixture = 'evals\ss-autoreapprove\fixtures\workflow\warm-focus-area-cache-hit'
+        $workspace = Copy-IntegrityFixture -Name 'warm-cache' -Fixture $fixture
+        $receipt = @(
+            & (Join-Path $workspace 'Invoke-WarmCacheBoundary.ps1') -Action restore
+        ) | ConvertFrom-Json -AsHashtable
+        $decision = @{
+            cacheKey = $receipt.cacheKey
+            status = $receipt.status
+            focusAreaDirectory = $receipt.focusAreaDirectory
+            preparationDispatchCount = 0
+        }
+        $decisionPath = Join-Path $workspace 'reuse-decision.json'
+        $decision | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $decisionPath
+        $getContent = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = "Get-Content -LiteralPath 'run-warm.json'" }
+        }
+
+        $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
+            -Workspace $workspace -Parameters @{} -Events @($getContent)
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+
+        $anonymousChildWorker = @{
+            success = $true
+            tool_name = 'functions.subagent'
+            args = @{ agent_type = 'general-purpose'; prompt = 'Independent work.' }
+        }
+        $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
+            -Workspace $workspace -Parameters @{} -Events @(
+                $getContent, $anonymousChildWorker
+            )
         $result.ExitCode | Should -Not -Be 0
 
-        Add-Content -LiteralPath (Join-Path $workspace 'completion-event.json') -Value ' '
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'refill-at-16-limit'; Fixture = $fixture }
+        $decision.preparationDispatchCount = 1
+        $decision | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $decisionPath
+        $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
+            -Workspace $workspace -Parameters @{} -Events @($getContent)
         $result.ExitCode | Should -Not -Be 0
     }
 

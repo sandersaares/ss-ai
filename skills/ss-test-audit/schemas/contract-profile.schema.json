@@ -1,7 +1,57 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "interface": {
+      "type": "string"
+    },
+    "audience": {
+      "type": "string"
+    },
+    "entryPoints": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "internalSurfaces": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subjectScopes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ContractSubjectScope"
+      }
+    },
+    "authorities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ContractAuthority"
+      }
+    },
+    "cliHelp": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CliHelpEvidence"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "unresolved": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
   "required": [
     "name",
     "interface",
@@ -12,90 +62,138 @@
     "authorities",
     "unresolved"
   ],
-  "properties": {
-    "name": { "type": "string", "minLength": 1 },
-    "interface": { "type": "string", "minLength": 1 },
-    "audience": { "type": "string", "minLength": 1 },
-    "entryPoints": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
-    "internalSurfaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
-    "subjectScopes": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "pathPrefix"],
-        "properties": {
-          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
-          "pathPrefix": { "type": "string", "minLength": 1 }
+  "description": "Preserves the profile JSON grammar without implying that subject bindings were validated.",
+  "title": "RawContractProfile",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ContractSubjectScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifies the subject in classifications and authority bindings."
+        },
+        "pathPrefix": {
+          "type": "string",
+          "description": "Governs this repository-relative root and its descendants."
         }
-      }
+      },
+      "required": [
+        "id",
+        "pathPrefix"
+      ],
+      "description": "Defines one governed subject independently from the path of its evidence."
     },
-    "authorities": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["id", "pathPrefix", "interface", "purpose", "documentationScope", "subjectScopeIds", "sourceRoles", "admissible", "authority", "scope"],
-        "properties": {
-          "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
-          "pathPrefix": { "type": "string", "minLength": 1 },
-          "interface": { "type": "string", "minLength": 1 },
-          "purpose": {
-            "enum": ["behavioralDesign", "implementation", "cliHelp", "schema"]
+    "ContractAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Binds citations to one stable authority rule."
+        },
+        "pathPrefix": {
+          "type": "string",
+          "description": "Matches repository-relative evidence paths; longer prefixes take priority."
+        },
+        "interface": {
+          "type": "string",
+          "description": "Names the public interface to which this authority applies."
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Separates public behavior from implementation and CLI help evidence."
+        },
+        "documentationScope": {
+          "$ref": "#/$defs/DocumentationScope",
+          "description": "Identifies whether the documentation serves external or internal consumers."
+        },
+        "subjectScopeIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
           },
-          "documentationScope": { "enum": ["external", "internal"] },
-          "subjectScopeIds": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": { "type": "string", "minLength": 1 }
+          "description": "Binds this evidence authority to the subjects that it can govern."
+        },
+        "sourceRoles": {
+          "type": "array",
+          "items": {
+            "type": "string"
           },
-          "sourceRoles": {
-            "type": "array",
-            "uniqueItems": true,
-            "items": {
-              "enum": [
-                "markdownDocumentation",
-                "markdownExample",
-                "rustExample",
-                "rustItemDoc",
-                "rustPublicItemDoc",
-                "rustModuleDoc",
-                "rustPrivateModuleDoc",
-                "rustReachabilityUnresolvedDoc",
-                "rustPublicExample",
-                "rustTraitDoc",
-                "sourceLine"
-              ]
-            }
-          },
-          "admissible": { "type": "boolean" },
-          "authority": { "type": "string", "minLength": 1 },
-          "scope": { "type": "string", "minLength": 1 }
+          "description": "Restricts the rule to structural source roles, or all roles when empty."
+        },
+        "admissible": {
+          "type": "boolean",
+          "description": "Distinguishes promise support from non-authoritative context."
+        },
+        "authority": {
+          "type": "string",
+          "description": "Explains the rule's role in the selected public-interface policy."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Defines the behavioral scope in which the source is applicable."
         }
-      }
+      },
+      "required": [
+        "id",
+        "pathPrefix",
+        "interface",
+        "purpose",
+        "documentationScope",
+        "subjectScopeIds",
+        "sourceRoles",
+        "admissible",
+        "authority",
+        "scope"
+      ],
+      "description": "Names one admitted or rejected evidence source for a contract profile."
     },
-    "cliHelp": {
-      "oneOf": [
-        { "type": "null" },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["evidencePath", "command", "buildProvenance", "capture", "limitations"],
-          "properties": {
-            "evidencePath": { "type": "string", "minLength": 1 },
-            "command": { "type": "string", "minLength": 1 },
-            "buildProvenance": { "type": "string", "minLength": 1 },
-            "capture": { "enum": ["executed", "checkedInDeclaration"] },
-            "limitations": {
-              "type": "array",
-              "items": { "type": "string", "minLength": 1 }
-            }
-          }
+    "DocumentationScope": {
+      "type": "string",
+      "enum": [
+        "external",
+        "internal"
+      ],
+      "description": "Distinguishes evidence intended for consumers from internal-maintainer evidence."
+    },
+    "CliHelpEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "evidencePath": {
+          "type": "string",
+          "description": "Names the indexed snapshot file containing the help text."
+        },
+        "command": {
+          "type": "string",
+          "description": "Records the exact command that produced the captured help."
+        },
+        "buildProvenance": {
+          "type": "string",
+          "description": "Records the build or declaration provenance that binds the help to source."
+        },
+        "capture": {
+          "type": "string",
+          "description": "Distinguishes executed snapshots from checked-in declarations."
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "States what runtime behavior this help evidence cannot establish."
         }
-      ]
-    },
-    "unresolved": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      },
+      "required": [
+        "evidencePath",
+        "command",
+        "buildProvenance",
+        "capture",
+        "limitations"
+      ],
+      "description": "Describes reviewed CLI help evidence captured outside the audited process."
+    }
   }
 }

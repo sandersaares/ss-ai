@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ss_ai_runtime::fail;
 
@@ -12,7 +13,7 @@ use crate::focus_area_index::FocusAreaIndex;
 pub const FOCUS_AREA_GROUPS_SCHEMA_VERSION: u32 = 1;
 
 /// A complete path-scope selector for conservative applicability filtering.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -26,8 +27,11 @@ pub struct NecessaryPathScope {
 }
 
 /// One section-scoped applicability refinement.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("dependentRequired" = {
+    "necessaryPathScope": ["alternativeChain"]
+}))]
 #[expect(
     clippy::exhaustive_structs,
     reason = "The grouping schema fixes the override fields"
@@ -47,7 +51,7 @@ pub struct SectionOverride {
 }
 
 /// One LLM-authored focus area.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -66,7 +70,7 @@ pub struct FocusAreaGroup {
 }
 
 /// The sole LLM output accepted by `PublishFocusAreas`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -74,6 +78,7 @@ pub struct FocusAreaGroup {
 )]
 pub struct FocusAreaGroups {
     /// Version of the grouping record.
+    #[schemars(extend("const" = FOCUS_AREA_GROUPS_SCHEMA_VERSION))]
     pub schema_version: u32,
     /// Candidate link IDs that carry normative requirements.
     pub normative_links: Vec<String>,

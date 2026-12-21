@@ -169,6 +169,7 @@ Write profiles according to
 [Contract profile and authority rules](evidence-and-classification.md#contract-profile-and-authority-rules).
 Initialization stamps the persisted schema version and rejects profile fields outside that contract:
 
+<!-- contract: schemas/contract-profile.schema.json -->
 ```json
 {
   "name": "product-cli",
@@ -440,6 +441,7 @@ exact applicable promise quoted in `decisiveClause`.
 
 Fresh rows:
 
+<!-- contract: schemas/compact-submission.schema.json -->
 ```json
 {
   "rows": [
@@ -475,6 +477,7 @@ Fresh rows:
 
 Reuse rows explicitly name the accepted source and replace both evidence and caller attribution:
 
+<!-- contract: schemas/compact-submission.schema.json -->
 ```json
 {
   "rows": [
@@ -606,7 +609,7 @@ from a prior `report` directive.
 ## Refresh an existing viewer
 
 Use this read-only recipe when the existing `index.html` embeds a compatible
-schema-10 audit report and only the viewer presentation needs the current UI:
+schema-11 audit report and only the viewer presentation needs the current UI:
 
 ```powershell
 ss-ai test-audit render-viewer `

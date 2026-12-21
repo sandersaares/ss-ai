@@ -14,7 +14,7 @@ function New-SkillsUtilityCargoStartInfo {
     $start.WorkingDirectory = (Get-Location).Path
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    foreach ($argument in @('install', '--path', $UtilityPath, '--locked', '--message-format=json-render-diagnostics')) {
+    foreach ($argument in @('install', '--path', $UtilityPath, '--bin', 'ss-ai', '--locked', '--message-format=json-render-diagnostics')) {
         $start.ArgumentList.Add($argument)
     }
     # Encoded flags take precedence over plain flags in Cargo. Keep caller flags and

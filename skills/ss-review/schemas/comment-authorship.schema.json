@@ -1,26 +1,108 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "policyVersion", "captureHash", "decisions"],
   "properties": {
-    "schemaVersion": { "const": 1 },
-    "policyVersion": { "type": "string", "minLength": 1 },
-    "captureHash": { "type": "string", "pattern": "^[A-F0-9]{64}$" },
+    "schemaVersion": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "description": "Current sidecar schema.",
+      "const": 1
+    },
+    "policyVersion": {
+      "type": "string",
+      "description": "Policy version that authored the classifications.",
+      "minLength": 1
+    },
+    "captureHash": {
+      "type": "string",
+      "description": "Digest binding the sidecar to its exact capture.",
+      "pattern": "^[A-F0-9]{64}$"
+    },
     "decisions": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["threadId", "commentId", "inputHash", "kind", "origin"],
-        "properties": {
-          "threadId": { "type": "string", "minLength": 1 },
-          "commentId": { "type": "string", "minLength": 1 },
-          "inputHash": { "type": "string", "pattern": "^[A-F0-9]{64}$" },
-          "kind": { "enum": ["agent", "human"] },
-          "origin": { "enum": ["classified", "reused"] }
+        "$ref": "#/$defs/CommentAuthorshipDecision"
+      },
+      "description": "Stable classifications retained in provider order."
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "policyVersion",
+    "captureHash",
+    "decisions"
+  ],
+  "description": "Canonical sidecar schema for semantic comment authorship.",
+  "title": "CommentAuthorship",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "CommentAuthorshipDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "description": "Captured provider thread identity.",
+          "minLength": 1
+        },
+        "commentId": {
+          "type": "string",
+          "description": "Captured provider comment identity.",
+          "minLength": 1
+        },
+        "inputHash": {
+          "type": "string",
+          "description": "Uppercase digest of the exact comment evidence classified by this decision.",
+          "pattern": "^[A-F0-9]{64}$"
+        },
+        "kind": {
+          "$ref": "#/$defs/CommentAuthorshipKind",
+          "description": "Semantic author classification."
+        },
+        "origin": {
+          "$ref": "#/$defs/CommentAuthorshipOrigin",
+          "description": "Provenance of this sidecar entry."
         }
-      }
+      },
+      "required": [
+        "threadId",
+        "commentId",
+        "inputHash",
+        "kind",
+        "origin"
+      ],
+      "description": "Records one immutable semantic authorship decision."
+    },
+    "CommentAuthorshipKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "agent",
+          "description": "The comment was authored through an automated agent."
+        },
+        {
+          "type": "string",
+          "const": "human",
+          "description": "The comment was authored directly by a human."
+        }
+      ],
+      "description": "Identifies the semantic authorship assigned to one captured comment."
+    },
+    "CommentAuthorshipOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "classified",
+          "description": "The current batch classified this exact evidence for the first time."
+        },
+        {
+          "type": "string",
+          "const": "reused",
+          "description": "A previous batch decision remained valid for the same evidence."
+        }
+      ],
+      "description": "Identifies whether a decision was freshly classified or reused by policy identity."
     }
   }
 }

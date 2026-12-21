@@ -1,0 +1,180 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FocusAreaVerdictInput"
+      },
+      "description": "Verdicts in the same stable order as the immutable batch assignment.\n\nThe maximum matches the coordinator's bounded batch assignment size.",
+      "minItems": 1,
+      "maxItems": 4
+    }
+  },
+  "required": [
+    "verdicts"
+  ],
+  "description": "Captures worker verdicts for one bounded focus-area assignment.",
+  "title": "FocusAreaBatchVerdictInput",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "FocusAreaVerdictInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "focusAreaId": {
+          "type": "string",
+          "description": "Focus area whose examination produced this verdict.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "disposition": {
+          "$ref": "#/$defs/Disposition",
+          "description": "Focus-area outcome with the same fail-closed precedence as core judgments."
+        },
+        "rationale": {
+          "type": "string",
+          "description": "Explanation of the guideline result or uncertainty.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "violations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FocusAreaViolation"
+          },
+          "description": "Strong violations found by this examination.",
+          "default": []
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Exact evidence references supporting the verdict.",
+          "default": []
+        },
+        "selfAuthoredExemptions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelfAuthoredExemption"
+          },
+          "description": "Auditable explicit exceptions supported by qualifying self-authored requests.",
+          "default": []
+        }
+      },
+      "required": [
+        "focusAreaId",
+        "disposition",
+        "rationale"
+      ],
+      "description": "Captures one worker's semantic focus-area verdict before native binding."
+    },
+    "Disposition": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "insignificant",
+          "description": "Evidence supports renewal."
+        },
+        {
+          "type": "string",
+          "const": "significant",
+          "description": "Evidence requires human review."
+        },
+        {
+          "type": "string",
+          "const": "uncertain",
+          "description": "Evidence does not establish a safe decision."
+        }
+      ],
+      "description": "Possible conclusions for one change or the cumulative comparison."
+    },
+    "FocusAreaViolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "chapterId": {
+          "type": "string",
+          "description": "Chapter that contains the violated guideline.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "guidelineSummary": {
+          "type": "string",
+          "description": "Concise description of the mandatory guideline.",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "changeId": {
+          "type": "string",
+          "description": "Native inventory change implicated by the violation.",
+          "minLength": 1,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "chapterId",
+        "guidelineSummary",
+        "changeId"
+      ],
+      "description": "Identifies one mandatory guideline violation found in a change."
+    },
+    "SelfAuthoredExemption": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "providerCommentId": {
+          "type": "string",
+          "description": "Exact provider-qualified request identifier from the immutable extraction."
+        },
+        "authorAccountId": {
+          "type": "string",
+          "description": "Authenticated provider account that authored the request."
+        },
+        "changeId": {
+          "type": "string",
+          "description": "Canonical inventory change affected by the exception."
+        },
+        "fixingCommit": {
+          "type": "string",
+          "description": "Exact post-anchor commit that fixed the cited change."
+        },
+        "affectedEffect": {
+          "type": "string",
+          "description": "Concise description of the exempt diff effect."
+        },
+        "rationale": {
+          "type": "string",
+          "description": "Why the effect directly implements the cited request."
+        },
+        "overriddenFocusAreaId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Focus area whose user-scoped guideline is overridden, when any.",
+          "default": null
+        },
+        "overriddenChapterId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Chapter whose guideline is overridden, when any.",
+          "default": null
+        }
+      },
+      "required": [
+        "providerCommentId",
+        "authorAccountId",
+        "changeId",
+        "fixingCommit",
+        "affectedEffect",
+        "rationale"
+      ],
+      "description": "Audits one accepted exception to ordinary significance guidelines."
+    }
+  }
+}

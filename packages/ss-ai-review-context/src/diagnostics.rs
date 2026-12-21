@@ -11,11 +11,12 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use ohno::AppError;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
 
 use crate::json::parse_text;
+use crate::worker_assignment::WorkerAssignment;
 
 /// Names in the input diagnostics schema; unknown counters are not extensible.
 const COUNTERS: [&str; 6] = [
@@ -48,106 +49,6 @@ pub struct DiagnosticsSummary {
     pub record_count: usize,
     /// Validated aggregate diagnostics record.
     pub value: Value,
-}
-
-/// Closed assignment shape used only to authorize diagnostics collection.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "The closed projection deserializes the complete assignment authority"
-)]
-struct AssignmentAuthority {
-    schema_version: u32,
-    phase: AssignmentPhase,
-    resume: bool,
-    #[serde(deserialize_with = "required_nullable")]
-    source_root: Option<String>,
-    #[serde(deserialize_with = "required_nullable")]
-    source_generation: Option<u64>,
-    #[serde(deserialize_with = "required_nullable")]
-    pinned_commit: Option<String>,
-    output_path: String,
-    #[serde(default)]
-    input_path: Option<String>,
-    diagnostics_path: String,
-    #[serde(deserialize_with = "required_nullable")]
-    context_path: Option<String>,
-    #[serde(default)]
-    group_id: Option<String>,
-    #[serde(default)]
-    manifest_path: Option<String>,
-    #[serde(default)]
-    shard_manifest_path: Option<String>,
-    #[serde(default)]
-    shard_id: Option<String>,
-    #[serde(default)]
-    reviewer_id: Option<String>,
-    #[serde(default)]
-    progress_path: Option<String>,
-    #[serde(default)]
-    writeup_id: Option<String>,
-    #[serde(default)]
-    candidates_path: Option<String>,
-    #[serde(default)]
-    cluster_indices: Option<Vec<usize>>,
-    #[serde(default)]
-    component_id: Option<String>,
-    #[serde(default)]
-    grouped: Option<bool>,
-    #[serde(default)]
-    oversized_component: Option<bool>,
-    #[serde(default)]
-    component_cluster_count: Option<usize>,
-    #[serde(default)]
-    component_finding_count: Option<usize>,
-    #[serde(default)]
-    requires_coordinator_reconciliation: Option<bool>,
-    #[serde(default)]
-    finding_artifact_paths: Option<std::collections::BTreeMap<String, String>>,
-    #[serde(default)]
-    continuation_path: Option<String>,
-    #[serde(default)]
-    source_snapshot_path: Option<String>,
-    documents: Vec<AssignmentDocumentAuthority>,
-}
-
-/// Worker phases that distinguish explicit assignments from dispatched work.
-#[derive(Deserialize)]
-enum AssignmentPhase {
-    #[serde(rename = "references")]
-    References,
-    #[serde(rename = "fileGroups")]
-    FileGroups,
-    #[serde(rename = "focusAreas")]
-    FocusAreas,
-    #[serde(rename = "overview")]
-    Overview,
-    #[serde(rename = "filter")]
-    Filter,
-    #[serde(rename = "review")]
-    Review,
-    #[serde(rename = "autoApprove")]
-    AutoApprove,
-    #[serde(rename = "writeup")]
-    Writeup,
-    #[serde(rename = "adjudicate")]
-    Adjudicate,
-}
-
-/// Closed document descriptor carried by an assignment manifest.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[expect(
-    dead_code,
-    reason = "The closed projection validates every document descriptor field"
-)]
-struct AssignmentDocumentAuthority {
-    id: String,
-    path: String,
-    sha256: String,
-    size_bytes: usize,
-    line_count: usize,
 }
 
 /// Reads diagnostics and represents an absent directory as an empty summary.
@@ -230,19 +131,11 @@ pub fn committed_diagnostics_paths(path: &Path) -> Result<Vec<PathBuf>, AppError
     Ok(diagnostics)
 }
 /// Parses a committed worker assignment authority without accepting arbitrary JSON.
-fn read_assignment_authority(path: &Path) -> Option<AssignmentAuthority> {
+fn read_assignment_authority(path: &Path) -> Option<WorkerAssignment> {
     let bytes = fs::read(path).ok()?;
-    let assignment: AssignmentAuthority = serde_json::from_slice(&bytes).ok()?;
-    (assignment.schema_version == 5).then_some(assignment)
-}
-
-/// Deserializes a nullable field that the assignment schema requires to be present.
-fn required_nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
+    let assignment: WorkerAssignment = serde_json::from_slice(&bytes).ok()?;
+    assignment.validate_contract().ok()?;
+    Some(assignment)
 }
 
 /// Reads one diagnostic record or sums records in a run directory.

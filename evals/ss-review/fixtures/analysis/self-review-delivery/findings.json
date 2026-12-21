@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "kind": "consolidated",
+  "findings": [
+    {
+      "schemaVersion": 1,
+      "id": "F1",
+      "origin": "reviewer",
+      "title": "Close the bounded iterator",
+      "description": "The iterator remains open after the bounded read.",
+      "reasoning": "A retained iterator can delay cleanup.",
+      "consequence": "The operation can retain resources longer than intended.",
+      "recommendedAction": "Close the iterator when the bounded read finishes.",
+      "references": [],
+      "impactedLocations": [
+        {
+          "path": "src/lib.rs",
+          "startLine": 7,
+          "endLine": 7
+        }
+      ],
+      "anchor": {
+        "kind": "line",
+        "path": "src/lib.rs",
+        "startLine": 7,
+        "endLine": 7,
+        "side": "right"
+      },
+      "sourceFindingIds": []
+    },
+    {
+      "schemaVersion": 1,
+      "id": "F2",
+      "origin": "reviewer",
+      "title": "Validate the optional timeout",
+      "description": "The optional timeout accepts an unbounded value.",
+      "reasoning": "A caller can select a timeout outside the supported range.",
+      "consequence": "The request can remain pending for an unexpected duration.",
+      "recommendedAction": "Validate the configured timeout before scheduling work.",
+      "references": [],
+      "impactedLocations": [
+        {
+          "path": "src/config.rs",
+          "startLine": 12,
+          "endLine": 12
+        }
+      ],
+      "anchor": {
+        "kind": "line",
+        "path": "src/config.rs",
+        "startLine": 12,
+        "endLine": 12,
+        "side": "right"
+      },
+      "sourceFindingIds": []
+    }
+  ],
+  "removed": []
+}

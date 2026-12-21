@@ -52,8 +52,11 @@ mod error {
 pub use capture::{capture_target, collect_capture};
 #[doc(hidden)]
 pub use command::help as command_help;
+#[doc(hidden)]
+pub use command::parse_command_args;
 pub use command::{run, run_in};
 pub use final_review::{FinalReviewInput, final_review_check_prior, publish_final_review};
+pub use focus_areas::generated_focus_area_batch_assignment_schema;
 #[cfg(any(test, feature = "private-fuzz"))]
 #[doc(hidden)]
 pub const MAX_GITHUB_COMMENTS_PER_REVIEW: usize =

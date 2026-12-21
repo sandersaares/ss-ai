@@ -3,7 +3,7 @@
 Classify one assigned shard of consolidated findings for policy approval as the
 `ss-review-prep` worker. Do not delegate this work.
 
-The orchestrator supplies a validated v3 `autoApprove` assignment that binds the
+The orchestrator supplies a validated v6 `autoApprove` assignment that binds the
 skill root, resolved absolute `ss-ai` executable path, session state, immutable
 scope, review-work manifest, shard manifest, and shard ID. Invoke that exact
 executable for every native command. The assignment's `rules` document is
@@ -59,12 +59,13 @@ synthesis findings receive the same trace requirement.
 
 Create one sibling draft envelope with `create` or `apply_patch`:
 
+<!-- contract: schemas/workflow-data.schema.json#/$defs/shardDecisionsInput -->
 ```json
 {
   "decisions": [
     {
       "findingId": "{{FINDING_ID}}",
-      "decision": "{{DECISION}}",
+      "decision": "auto-approved",
       "reason": "{{REASON}}"
     }
   ]
@@ -83,7 +84,6 @@ ss-ai workflow plan-write --kind decisions --path "{{OUTPUT_PATH}}" --draft-path
 | Placeholder | Description |
 | --- | --- |
 | `FINDING_ID` | Identifier from the assigned shard. |
-| `DECISION` | `auto-approved` or `needs-audit`, selected under `auto-approval-rules.md`. |
 | `REASON` | Exact focus-area trace or a concrete explanation of the uncertain trace. |
 | `OUTPUT_PATH` | Exact staging destination bound by the assignment. |
 | `DRAFT_PATH` | Temporary sibling JSON draft created with `create` or `apply_patch`. |
@@ -103,7 +103,7 @@ workflow state.
 
 After compaction, retain only the exact assignment path, resolved executable,
 `SKILL_ROOT`, manifest path, shard identity, focus-area reload paths, and draft
-path. Reload the v4 assignment and all documents with
+path. Reload the v6 assignment and all documents with
 `worker-document --all`, then re-read the rules, every required focus-area
 snapshot, and the complete shard input instead of retaining accumulated finding
 bodies.

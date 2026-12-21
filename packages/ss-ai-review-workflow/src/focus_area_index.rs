@@ -32,6 +32,7 @@ use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
 use regex::Regex;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ss_ai_review_context::bytes_hash;
 use ss_ai_runtime::{Clock, caused_by, fail, read_bytes};
@@ -78,7 +79,7 @@ impl IndexLimits {
 }
 
 /// A compact byte range into the immutable decoded document.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -92,7 +93,7 @@ pub struct ByteSpan {
 }
 
 /// A compact line range into the immutable decoded document.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -106,7 +107,7 @@ pub struct LineSpan {
 }
 
 /// One immutable document copied or selected for focus-area preparation.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -136,7 +137,7 @@ pub struct IndexedDocument {
 }
 
 /// One source-defined Markdown section and its exact offsets.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -168,7 +169,7 @@ pub struct IndexedSection {
 }
 
 /// The result of retrieving one candidate link target.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::exhaustive_enums,
@@ -182,7 +183,7 @@ pub enum RetrievalStatus {
 }
 
 /// One compact link edge selected from exact immutable offsets.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -206,7 +207,7 @@ pub struct IndexedLink {
 }
 
 /// Complete immutable source index emitted by Phase 1.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -214,6 +215,7 @@ pub struct IndexedLink {
 )]
 pub struct FocusAreaIndex {
     /// Version of the index record.
+    #[schemars(extend("const" = FOCUS_AREA_INDEX_SCHEMA_VERSION))]
     pub schema_version: u32,
     /// Snapshot mode copied into the index for cache consumers.
     pub mode: InstructionSourceMode,

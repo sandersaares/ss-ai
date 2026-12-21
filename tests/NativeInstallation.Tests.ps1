@@ -133,7 +133,7 @@ Describe 'Skills utility installation' {
             $plain.UseShellExecute | Should -BeFalse
             $plain.RedirectStandardOutput | Should -BeTrue
             $plain.RedirectStandardError | Should -BeTrue
-            @($plain.ArgumentList) | Should -Be @('install', '--path', 'local package', '--locked', '--message-format=json-render-diagnostics')
+            @($plain.ArgumentList) | Should -Be @('install', '--path', 'local package', '--bin', 'ss-ai', '--locked', '--message-format=json-render-diagnostics')
             ($plain.Environment['CARGO_ENCODED_RUSTFLAGS'] -split [char]0x1f) | Should -Be @('-C', 'opt-level=2', '-C', 'target-cpu=native')
             $env:RUSTFLAGS | Should -Be '-C opt-level=2'
             $env:CARGO_ENCODED_RUSTFLAGS | Should -BeNullOrEmpty

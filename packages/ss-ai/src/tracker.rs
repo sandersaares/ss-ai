@@ -117,6 +117,14 @@ struct Acceptance {
     stored_body_hash: Option<String>,
 }
 
+/// Validates tracker arguments without resolving or publishing tracker state.
+pub(crate) fn parse_command_args(arguments: &[OsString]) -> Result<(), String> {
+    match parse(arguments) {
+        Ok(Ok(_) | Err(_)) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Leaves help separate from execution and rejects malformed command syntax.
 fn parse(arguments: &[OsString]) -> Result<Result<TrackerCli, String>, AppError> {
     let args = std::iter::once(OsString::from("ss-ai review publish-tracker-items"))

@@ -11,7 +11,7 @@ this delivery.
 
 # Stage 1: verify classification
 
-Use the phase 5 result from `pwsh-calls/get-next-auto-approval-finding.md` and require `isComplete: true`. Retain `auditFindingIds` as the findings whose audit is skipped. Resume incomplete classification through phase 5; never infer that a missing decision means approval.
+Use the phase 5 result from `pwsh-calls/poll-classification.md` and require `isComplete: true`. Retain `auditFindingIds` as the findings whose audit is skipped. Resume incomplete classification through phase 5; never infer that a missing decision means approval.
 
 Keep those findings and their `needs-audit` records unchanged. Do not build an approved set: it intentionally cannot include undecided findings, whereas this delivery must include them.
 

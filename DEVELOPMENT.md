@@ -244,11 +244,13 @@ under `evals/<skill-name>/<lane>.eval.yaml` (e.g. `trigger.eval.yaml`,
 `workflow.eval.yaml`).
 
 Root-level skill orchestration eval specs use `gpt-6.1-terra`, the default skill
-orchestrator model. Assessment and review worker specs use the model configured
-for those workers. `evals/ss-autoreapprove/workers.eval.yaml` and
-`evals/ss-review/workers.eval.yaml` use `gpt-6.2-sol`.
-`evals/ss-review/worker-native-io.eval.yaml` uses the same model, while
-`evals/ss-review/writeup.eval.yaml` uses `mai-code-2`.
+orchestrator model. Coordinator runs use long context when the installed Waza or
+Copilot SDK exposes that option, matching real review and autoreapproval usage.
+Assessment and review worker specs use the model configured for those workers.
+`evals/ss-autoreapprove/workers.eval.yaml` and
+`evals/ss-review/workers.eval.yaml` use `gpt-6.1-terra`. Specialized worker
+lanes retain a deliberately selected worker model when that is their production
+runtime.
 
 All eval commands are `just` recipes that wrap `waza run` and write
 results to `./eval-results`. Any extra arguments you pass after the
@@ -282,7 +284,12 @@ just eval-workflows --tags workflow
 Override the model used by the agent:
 
 ```powershell
-just eval-triggers --model gpt-6.2-sol
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+just eval-triggers --model gpt-6.1-terra
 ```
 
 Run a single spec file (the escape hatch when you want one skill + one
@@ -291,6 +298,45 @@ lane, or to target a single task id):
 ```powershell
 just eval evals/ss-cargo-deps-tidy/trigger.eval.yaml
 just eval evals/ss-cargo-deps-tidy/trigger.eval.yaml --task trigger-negative-unrelated
+```
+
+## Mandatory local pre-PR evals
+
+CI runs the deterministic suites but does not receive agent credits for paid
+model evals. Before opening or finalizing a pull request, run the relevant
+trigger spec and every affected non-`heavy` workflow or worker spec locally:
+
+```powershell
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+just eval evals/<skill>/trigger.eval.yaml --tags trigger
+just eval evals/<skill>/workflow.eval.yaml --tags workflow
+just eval evals/<skill>/workers.eval.yaml --tags workflow
+```
+
+Omit a spec that the affected skill does not provide. When a change affects the
+shared coordinator contract, run the corresponding trigger spec plus every
+affected workflow and worker spec for both `ss-review` and `ss-autoreapprove`.
+Use `gpt-6.1-terra` for coordinator runs and select long context through the
+installed Waza or Copilot SDK option when available. Do not replace a local
+stage eval with a `heavy` lane merely to avoid composing its pre-seeded fixture.
+
+The direct Waza form is equivalent and makes the requested model and output
+directory explicit:
+
+```powershell
+#Requires -Version 7.6
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+waza run evals/ss-review/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
+waza run evals/ss-review/workers.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
+waza run evals/ss-autoreapprove/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
+waza run evals/ss-autoreapprove/workers.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
 ```
 
 The `ss-autoreapprove` focus-area cache evaluation is opt-in because it runs a
@@ -327,6 +373,14 @@ Avoid inventing additional tags. Per-skill or per-fixture distinctions
 (e.g. "folo", "cargo-only") belong in the task `id` and `name`, not in
 tags - tags are a CI/cost selector, not a categorisation system.
 
+Evaluation coverage is cheap by construction. Use `trials_per_task: 1`,
+`parallel: true`, focused fixtures, and stage-specific timeouts. Decompose
+workflows into bounded instruction modules and subagents with explicit,
+immutable file-backed handoffs, then pre-seed each stage eval from its preceding
+stage's validated artifact. This keeps behavioral coverage in fast
+non-`heavy` specs. A `heavy` task is reserved for rare cross-stage integration
+smoke coverage and must never be the only coverage for an individual stage.
+
 CI uses [tests.yml](.github/workflows/tests.yml) on Ubuntu for the full Pester
 suite, native Clippy and Cargo tests, and release installation validation.
 Pull requests have no narrow path filter that could skip installer-only changes.
@@ -350,7 +404,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 & .\dev\ss-review\Invoke-ReviewEvaluation.ps1 `
     -WorkflowSpec 'evals\ss-review\workers.eval.yaml' `
     -Task 'judgment-boundaries' `
-    -Model 'gpt-6.2-sol' `
+    -Model 'gpt-6.1-terra' `
     -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-review-eval-results')
 ```
 

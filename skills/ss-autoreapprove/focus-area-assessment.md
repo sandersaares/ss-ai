@@ -42,15 +42,26 @@ once through the complete-comparison reader:
 ```
 
 Follow continuation offsets until all evidence is delivered. When relevant
-surrounding behavior is missing, use `read-source-range` for a bounded captured
-window. If either read command fails, report the failure; do not record a
-semantic refusal.
+surrounding behavior is missing, use the bounded captured-source reader:
+
+```powershell
+& '{{SS_AI}}' autoreapprove read-source-range --state-path '{{RUN}}' --pull-request-id '{{PR}}' --change-id '{{CHANGE_ID}}' --side '{{SIDE}}' --start-line '{{START_LINE}}' --line-count '{{LINE_COUNT}}' --offset '{{OFFSET}}' --limit '{{LIMIT}}'
+```
+
+| Placeholder | Description |
+| --- | --- |
+| `CHANGE_ID` | Exact native inventory change identifier. |
+| `SIDE` | Captured side to read: `old` or `new`. |
+| `START_LINE` | Positive one-based first line in the selected side. |
+| `LINE_COUNT` | Positive number of complete existing lines to read. |
+
+If any read command fails, report the failure; do not record a semantic refusal.
 
 When `selfRequestCount` is nonzero, read the complete request extraction before
 submitting `significant` or `uncertain`:
 
 ```powershell
-& '{{SS_AI}}' autoreapprove read-self-authored-requests --state-path '{{RUN}}' --pull-request-id '{{PR}}' --snapshot-digest '{{SNAPSHOT_DIGEST}}' --batch-id '{{BATCH_ID}}' --attempt-id '{{ATTEMPT_ID}}' --assignment-digest '{{ASSIGNMENT_DIGEST}}' --offset '{{OFFSET}}' --limit '{{LIMIT}}'
+& '{{SS_AI}}' autoreapprove read-self-authored-requests --state-path '{{RUN}}' --pull-request-id '{{PR}}' --snapshot-digest '{{SNAPSHOT}}' --batch-id '{{BATCH_ID}}' --attempt-id '{{ATTEMPT_ID}}' --assignment-digest '{{ASSIGNMENT_DIGEST}}' --offset '{{OFFSET}}' --limit '{{LIMIT}}'
 ```
 
 Continue until `complete: true`. Every page carries the immutable snapshot,
@@ -69,9 +80,9 @@ constraint, prohibition, invariant, or contractual requirement. A
 recommendation, optional style preference, or best practice is not a violation.
 An eligible self-authored request takes precedence over a conflicting
 guideline only for the explicitly cited direct implementation. Record a
-`selfAuthoredExemptions` entry naming the request, account, change, hunk or
-effect, `fixingCommit` OID, rationale, focus-area ID, and overridden chapter
-ID. Unrelated
+`selfAuthoredExemptions` entry with `providerCommentId`, `authorAccountId`,
+`changeId`, `fixingCommit`, `affectedEffect`, `rationale`,
+`overriddenFocusAreaId`, and `overriddenChapterId`. Unrelated
 guideline violations in the same diff or file remain significant.
 
 Record `insignificant` when the evidence supports no strong violation and
@@ -80,8 +91,12 @@ Do not represent worker interruption or command failure as uncertainty.
 
 # Stage 4: record the complete batch
 
-Write one verdict in assignment order for every focus area:
+Write verdicts in assignment order through the contiguous prefix examined.
+The draft is the closed
+[`focus-area-verdicts.schema.json`](schemas/focus-area-verdicts.schema.json)
+`FocusAreaBatchVerdictInput` contract:
 
+<!-- contract: schemas/focus-area-verdicts.schema.json -->
 ```json
 {
   "verdicts": [
@@ -90,7 +105,8 @@ Write one verdict in assignment order for every focus area:
       "disposition": "insignificant",
       "rationale": "The applicable mandatory guidelines are satisfied.",
       "violations": [],
-      "evidence": []
+      "evidence": [],
+      "selfAuthoredExemptions": []
     }
   ]
 }
@@ -108,13 +124,76 @@ assignment, then submit it through the attempt-bound command:
 | `FOCUS_AREA_ID` | One focus-area identifier in assignment order. |
 | `ASSIGNMENT_DIGEST` | SHA-256 from the immutable assignment envelope. |
 | `DRAFT_VERDICT_PATH` | Per-attempt worker draft path from `advance-focus-areas`. |
+| `CHAPTER_ID` | Exact chapter identifier from the assigned focus-area document. |
+| `GUIDELINE_SUMMARY` | Concise wording of the violated mandatory guideline. |
+| `CHANGE_ID` | Exact native inventory change identifier implicated by the violation. |
+| `EVIDENCE_REFERENCE` | Exact native evidence reference read from the active snapshot. |
+| `PROVIDER_COMMENT_ID` | Exact provider-qualified identifier of the qualifying self-authored request. |
+| `AUTHOR_ACCOUNT_ID` | Authenticated provider account identifier that authored the request. |
+| `FIXING_COMMIT` | Exact post-anchor commit OID that fixed the cited change. |
+| `AFFECTED_EFFECT` | Concise description of the directly implemented exempt effect. |
+| `EXEMPTION_RATIONALE` | Why the effect directly implements the cited request. |
 
 Do not repeat the snapshot or focus-area digests in the worker file. Native code
 derives both values from the active assessment and immutable assignment.
 
-For a `significant` verdict, include a `violations` item and exact native
-evidence reference. For `insignificant` and `uncertain`, use an empty violations
-array. If native code returns `alreadyComplete` with
+For a `significant` verdict, include a `violations` item containing
+`chapterId`, `guidelineSummary`, and the exact native `changeId`, plus an exact
+native evidence reference. For example:
+
+<!-- contract: schemas/focus-area-verdicts.schema.json -->
+```json
+{
+  "verdicts": [
+    {
+      "focusAreaId": "{{FOCUS_AREA_ID}}",
+      "disposition": "significant",
+      "rationale": "The change violates a mandatory guideline in the assigned chapter.",
+      "violations": [
+        {
+          "chapterId": "{{CHAPTER_ID}}",
+          "guidelineSummary": "{{GUIDELINE_SUMMARY}}",
+          "changeId": "{{CHANGE_ID}}"
+        }
+      ],
+      "evidence": ["{{EVIDENCE_REFERENCE}}"],
+      "selfAuthoredExemptions": []
+    }
+  ]
+}
+```
+
+For a qualifying override, use the complete exemption shape:
+
+<!-- contract: schemas/focus-area-verdicts.schema.json -->
+```json
+{
+  "verdicts": [
+    {
+      "focusAreaId": "{{FOCUS_AREA_ID}}",
+      "disposition": "insignificant",
+      "rationale": "The request directly implements the exempted effect.",
+      "violations": [],
+      "evidence": ["{{EVIDENCE_REFERENCE}}"],
+      "selfAuthoredExemptions": [
+        {
+          "providerCommentId": "{{PROVIDER_COMMENT_ID}}",
+          "authorAccountId": "{{AUTHOR_ACCOUNT_ID}}",
+          "changeId": "{{CHANGE_ID}}",
+          "fixingCommit": "{{FIXING_COMMIT}}",
+          "affectedEffect": "{{AFFECTED_EFFECT}}",
+          "rationale": "{{EXEMPTION_RATIONALE}}",
+          "overriddenFocusAreaId": "{{FOCUS_AREA_ID}}",
+          "overriddenChapterId": "{{CHAPTER_ID}}"
+        }
+      ]
+    }
+  ]
+}
+```
+
+For `insignificant` and `uncertain`, use an empty violations array. If native
+code returns `alreadyComplete` with
 `outcome: "shortCircuited"`, retain that result as successful completion; an
 earlier queue position already established significance.
 

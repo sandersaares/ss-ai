@@ -1,4 +1,4 @@
-For a worker's completed draft:
+For a worker's completed private draft, replace the placeholders and run:
 
 ```text
 ss-ai workflow record-filter-decision --manifest-path "{{FILTER_MANIFEST_PATH}}" --assignment-path "{{ASSIGNMENT_PATH}}" --decision-path "{{DECISION_DRAFT_PATH}}"
@@ -7,25 +7,15 @@ ss-ai workflow record-filter-decision --manifest-path "{{FILTER_MANIFEST_PATH}}"
 | Placeholder | Description |
 | --- | --- |
 | `FILTER_MANIFEST_PATH` | Absolute `review-filter/manifest.json`. |
-| `ASSIGNMENT_PATH` | Absolute worker assignment that binds this exact group. |
-| `DECISION_DRAFT_PATH` | Absolute valid `filterDecision` draft. |
+| `ASSIGNMENT_PATH` | Absolute assignment under `.attempt-<n>-assignment`. |
+| `DECISION_DRAFT_PATH` | Absolute assignment draft at `.attempt-<n>-assignment/draft.json`. |
 
-The command verifies the draft group against the assignment, validates complete
-focus-area coverage, and writes the manifest's
-generated decision target. It returns `groupId`, `decisionPath`, `relevantCount`,
-`excludedCount`, `inspectedFileContents`, and `alreadyRecorded`. An identical
-retry is accepted; conflicting content is an error.
+The command verifies that the draft path and reserved ordinal belong to the
+immutable assignment, validates the complete version-3 `filterDecision`, and
+publishes only to that assignment's `attempt-<n>.json`. It returns `groupId`,
+`decisionPath`, `relevantCount`, `excludedCount`, `inspectedFileContents`, and
+`alreadyRecorded`.
 
-Only the coordinator may repair an existing decision before sealing:
-
-```text
-ss-ai workflow record-filter-decision --manifest-path "{{FILTER_MANIFEST_PATH}}" --decision-path "{{DECISION_DRAFT_PATH}}" --replace --group-id "{{GROUP_ID}}"
-```
-
-| Placeholder | Description |
-| --- | --- |
-| `GROUP_ID` | Exact filter group whose pre-seal decision is being replaced. |
-
-Do not use `--assignment-path` in repair mode. Once validation seals the filter,
-all worker writes and repairs fail. On failure, preserve the draft and follow
-[error recovery](../error-recovery.md).
+An identical retry for the same assignment returns `alreadyRecorded: true`.
+Conflicting content, a different draft path, or a sealed filter is an error.
+On failure, preserve the draft and follow [error recovery](../error-recovery.md).

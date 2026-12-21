@@ -111,6 +111,7 @@ BeforeAll {
         $schema = Get-Content -LiteralPath (
             Join-Path $script:SkillRoot 'schemas\workflow-data.schema.json'
         ) -Raw | ConvertFrom-Json -AsHashtable
+        $schema.Remove('oneOf')
         $schema['$ref'] = "#/`$defs/$Definition"
         Test-Json -Json (Get-Content -LiteralPath $Path -Raw) `
             -Schema (ConvertTo-Json -InputObject $schema -Depth 100 -Compress) |
@@ -276,10 +277,10 @@ Describe 'PowerShell and native runtime interoperation' {
             ConvertFrom-Json -AsHashtable
 
         foreach ($group in $filterManifest.groups) {
-            $attempt = Join-Path $state "attempt-$($group.groupId)"
             $assignment = Invoke-NativeWorkflow -Arguments @(
                 'worker-assignment', '--phase', 'filter', '--session-state', $state,
-                '--scope-path', $filterManifest.scopePath, '--output-directory', $attempt,
+                '--scope-path', $filterManifest.scopePath,
+                '--output-directory', $group.outputDirectory,
                 '--skill-root', $script:SkillRoot, '--filter-manifest-path', $filterReceipt.manifestPath,
                 '--group-id', $group.groupId
             )
@@ -287,7 +288,10 @@ Describe 'PowerShell and native runtime interoperation' {
             $assignmentReceipt = $assignment.Output | ConvertFrom-Json -AsHashtable
             Assert-RuntimeWorkflowRecord -Path $assignmentReceipt.assignmentPath `
                 -Definition 'workerAssignment'
-            $decisionPath = Join-Path $attempt 'decision.json'
+            $assignmentRecord = Get-Content -LiteralPath $assignmentReceipt.assignmentPath -Raw |
+                ConvertFrom-Json -AsHashtable
+            $assignmentRecord.schemaVersion | Should -Be 6
+            $decisionPath = $assignmentRecord.outputPath
             Write-JsonFile -Path $decisionPath -Value @{
                 schemaVersion = 3
                 groupId = $group.groupId

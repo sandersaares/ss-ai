@@ -1,7 +1,170 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
+      "const": 7
+    },
+    "comparableContent": {
+      "type": "boolean"
+    },
+    "sameContractProfile": {
+      "type": "boolean"
+    },
+    "left": {
+      "$ref": "#/$defs/ComparisonRunIdentity"
+    },
+    "right": {
+      "$ref": "#/$defs/ComparisonRunIdentity"
+    },
+    "commonActiveAssertionCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "matchedAssertionCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "exactLabelAgreementCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "exactLabelAgreementRate": {
+      "type": "number",
+      "format": "double",
+      "minimum": 0.0,
+      "maximum": 1.0
+    },
+    "observedFactDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "changedRationaleCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "changedEvidenceStatusCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "changedReviewReasonCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "decisiveClauseDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "observationStrengthDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "passingCounterexampleDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "candidateRoleDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "callerSetDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "testPerspectiveDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "testPerspectiveDifferences": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "leftOnlySites": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rightOnlySites": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "denominatorDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "denominatorDifferences": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DenominatorDifference"
+      }
+    },
+    "transitionMatrix": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ClassificationTransition"
+      }
+    },
+    "authorityRuleUsage": {
+      "$ref": "#/$defs/ComparisonSides"
+    },
+    "authorityPolicyDifferenceCount": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "authorityPolicyDifferences": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AuthorityPolicyDifference"
+      }
+    },
+    "authorityRuleTransitions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AuthorityRuleTransition"
+      }
+    },
+    "noCountedAssertionTests": {
+      "$ref": "#/$defs/GapMembership"
+    },
+    "incidentalOnlyTests": {
+      "$ref": "#/$defs/GapMembership"
+    },
+    "agreementSampleAssertionKeys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reviewQueue": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ComparisonReviewItem"
+      }
+    }
+  },
   "required": [
     "schemaVersion",
     "comparableContent",
@@ -37,125 +200,79 @@
     "agreementSampleAssertionKeys",
     "reviewQueue"
   ],
-  "properties": {
-    "schemaVersion": { "const": 7 },
-    "comparableContent": {
-      "type": "boolean",
-      "description": "Reports whether evidence-index identity, repository revision, and scope paths are equal. This flag is independent of contract-profile equality; consult denominatorDifferences for counted-site membership."
-    },
-    "sameContractProfile": {
-      "type": "boolean",
-      "description": "Reports whether the contract-authority profiles are exactly identical. This flag is independent of comparableContent; consult denominatorDifferences for counted-site membership."
-    },
-    "left": { "$ref": "#/$defs/runIdentity" },
-    "right": { "$ref": "#/$defs/runIdentity" },
-    "commonActiveAssertionCount": { "type": "integer", "minimum": 0 },
-    "matchedAssertionCount": { "type": "integer", "minimum": 0 },
-    "exactLabelAgreementCount": { "type": "integer", "minimum": 0 },
-    "exactLabelAgreementRate": { "type": "number", "minimum": 0, "maximum": 1 },
-    "observedFactDifferenceCount": { "type": "integer", "minimum": 0 },
-    "changedRationaleCount": { "type": "integer", "minimum": 0 },
-    "changedEvidenceStatusCount": { "type": "integer", "minimum": 0 },
-    "changedReviewReasonCount": { "type": "integer", "minimum": 0 },
-    "decisiveClauseDifferenceCount": { "type": "integer", "minimum": 0 },
-    "observationStrengthDifferenceCount": { "type": "integer", "minimum": 0 },
-    "passingCounterexampleDifferenceCount": { "type": "integer", "minimum": 0 },
-    "candidateRoleDifferenceCount": { "type": "integer", "minimum": 0 },
-    "callerSetDifferenceCount": { "type": "integer", "minimum": 0 },
-    "testPerspectiveDifferenceCount": { "type": "integer", "minimum": 0 },
-    "testPerspectiveDifferences": { "type": "array", "items": { "type": "string" } },
-    "leftOnlySites": { "type": "array", "items": { "type": "string" } },
-    "rightOnlySites": { "type": "array", "items": { "type": "string" } },
-    "denominatorDifferenceCount": { "type": "integer", "minimum": 0 },
-    "denominatorDifferences": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["assertionKey", "left", "right"],
-        "properties": {
-          "assertionKey": { "type": "string" },
-          "left": { "type": "object" },
-          "right": { "type": "object" }
-        }
-      }
-    },
-    "transitionMatrix": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["left", "right", "count"],
-        "properties": {
-          "left": { "type": "string" },
-          "right": { "type": "string" },
-          "count": { "type": "integer", "minimum": 0 }
-        }
-      }
-    },
-    "authorityRuleUsage": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["left", "right"],
-      "properties": {
-        "left": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
-        "right": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
-      }
-    },
-    "authorityPolicyDifferenceCount": { "type": "integer", "minimum": 0 },
-    "authorityPolicyDifferences": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["pathPrefix", "sourceRoles", "left", "right"],
-        "properties": {
-          "pathPrefix": { "type": "string", "minLength": 1 },
-          "sourceRoles": { "type": "array", "items": { "type": "string" } },
-          "left": { "type": ["object", "null"] },
-          "right": { "type": ["object", "null"] }
-        }
-      }
-    },
-    "authorityRuleTransitions": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["left", "right", "leftAuthorityRules", "rightAuthorityRules", "assertionKeys", "count"],
-        "properties": {
-          "left": { "type": "string" },
-          "right": { "type": "string" },
-          "leftAuthorityRules": { "type": "array", "items": { "type": "string" } },
-          "rightAuthorityRules": { "type": "array", "items": { "type": "string" } },
-          "assertionKeys": { "type": "array", "items": { "type": "string" } },
-          "count": { "type": "integer", "minimum": 0 }
-        }
-      }
-    },
-    "noCountedAssertionTests": { "$ref": "#/$defs/gapMembership" },
-    "incidentalOnlyTests": { "$ref": "#/$defs/gapMembership" },
-    "agreementSampleAssertionKeys": { "type": "array", "items": { "type": "string" } },
-    "reviewQueue": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["priority", "kind", "detail", "assertionKeys", "count"],
-        "properties": {
-          "priority": { "enum": ["high", "medium", "low"] },
-          "kind": { "type": "string", "minLength": 1 },
-          "detail": { "type": "string", "minLength": 1 },
-          "assertionKeys": { "type": "array", "items": { "type": "string" } },
-          "count": { "type": "integer", "minimum": 0 }
-        }
-      }
-    }
-  },
+  "description": "Defines the stable comparison artifact used to compare completed audits.",
+  "title": "AuditComparison",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
-    "runIdentity": {
+    "ComparisonRunIdentity": {
       "type": "object",
       "additionalProperties": false,
+      "properties": {
+        "auditId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "snapshotSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "contentSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "indexSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "toolVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "rubricVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contractProfileSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "contractProfileName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "contractProfileInterface": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositoryRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "testCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "assertionCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "correctionCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "candidateCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
       "required": [
         "auditId",
         "snapshotSha256",
@@ -164,40 +281,244 @@
         "toolVersion",
         "rubricVersion",
         "contractProfileSha256",
-        "contractProfileName",
-        "contractProfileInterface",
         "repositoryRevision",
         "testCount",
         "assertionCount",
         "correctionCount",
-        "candidateCount"
+        "candidateCount",
+        "contractProfileName",
+        "contractProfileInterface"
       ],
-      "properties": {
-        "auditId": { "type": "string", "minLength": 1 },
-        "snapshotSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "contentSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "indexSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "toolVersion": { "type": "string", "minLength": 1 },
-        "rubricVersion": { "type": "string", "minLength": 1 },
-        "contractProfileSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "contractProfileName": { "type": ["string", "null"], "minLength": 1 },
-        "contractProfileInterface": { "type": ["string", "null"], "minLength": 1 },
-        "repositoryRevision": { "type": "string", "minLength": 1 },
-        "testCount": { "type": "integer", "minimum": 0 },
-        "assertionCount": { "type": "integer", "minimum": 0 },
-        "correctionCount": { "type": "integer", "minimum": 0 },
-        "candidateCount": { "type": "integer", "minimum": 0 }
-      }
+      "description": "Binds the immutable identities and counters for one comparison input."
     },
-    "gapMembership": {
+    "DenominatorDifference": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["leftOnly", "rightOnly", "both"],
       "properties": {
-        "leftOnly": { "type": "array", "items": { "type": "string" } },
-        "rightOnly": { "type": "array", "items": { "type": "string" } },
-        "both": { "type": "array", "items": { "type": "string" } }
-      }
+        "assertionKey": {
+          "type": "string"
+        },
+        "left": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "right": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "assertionKey",
+        "left",
+        "right"
+      ],
+      "description": "Records one assertion whose active denominator differs."
+    },
+    "ClassificationTransition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "type": "string"
+        },
+        "right": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "left",
+        "right",
+        "count"
+      ],
+      "description": "Records the number of transitions between two classification signatures."
+    },
+    "ComparisonSides": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "right": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "description": "Carries one left-right comparison count or membership."
+    },
+    "AuthorityPolicyDifference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pathPrefix": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceRoles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "left": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        },
+        "right": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "pathPrefix",
+        "sourceRoles",
+        "left",
+        "right"
+      ],
+      "description": "Records one contract-policy assignment difference."
+    },
+    "AuthorityRuleTransition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "type": "string"
+        },
+        "right": {
+          "type": "string"
+        },
+        "leftAuthorityRules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rightAuthorityRules": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "assertionKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "left",
+        "right",
+        "leftAuthorityRules",
+        "rightAuthorityRules",
+        "assertionKeys",
+        "count"
+      ],
+      "description": "Records one transition together with both sides' authority-rule sets."
+    },
+    "GapMembership": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leftOnly": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rightOnly": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "both": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "leftOnly",
+        "rightOnly",
+        "both"
+      ],
+      "description": "Partitions a test gap by comparison-side membership."
+    },
+    "ComparisonReviewItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "priority": {
+          "$ref": "#/$defs/ComparisonPriority"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assertionKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "priority",
+        "kind",
+        "detail",
+        "assertionKeys",
+        "count"
+      ],
+      "description": "Defines one prioritized comparison review item."
+    },
+    "ComparisonPriority": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "description": "Assigns an actionable priority to one comparison difference."
     }
   }
 }

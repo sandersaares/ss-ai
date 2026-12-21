@@ -18,7 +18,8 @@ PowerShell serialization or quote-escaping tutorials.
 | --- | --- |
 | `REPOSITORY` | Supported HTTPS repository browser URL for the active entry in skill stage 1's ordered repository list. Supplied once to `discover` and persisted in `RUN`. |
 | `RUN` | Fresh absolute session-state path for the active repository's run JSON. Use a separate path for every repository. |
-| `SKILL_ROOT` | Absolute sibling `ss-review` skill directory used to prepare focus areas. |
+| `REVIEW_SKILL_ROOT` | Absolute sibling `ss-review` skill directory used to snapshot, prepare, and assign focus areas. |
+| `AUTOREAPPROVE_SKILL_ROOT` | Absolute installed `ss-autoreapprove` skill directory used to materialize batch-assessment dispatch prompts. |
 | `FOCUS_AREAS_SESSION` | Fresh, empty **absolute** session-state directory for user-scoped focus-area preparation. |
 | `SOURCE_DIRECTORY` | Exact `sourceDirectory` returned by `snapshot-instructions`. |
 | `REPOSITORY_SCHEDULE_PATH` | Absolute output path of the natively materialized multi-repository `repository-schedule-plan` file. Omit this input for a convenient single-repository scalar invocation. |
@@ -90,7 +91,7 @@ instruction sources once per invocation. Retain the command result's
 `sourceDirectory`, persisted `snapshotPath`, and `externalFileCount`:
 
 ```powershell
-ss-ai workflow snapshot-instructions --session-state "{{FOCUS_AREAS_SESSION}}" --skill-root "{{SKILL_ROOT}}" --user-instructions-only
+ss-ai workflow snapshot-instructions --session-state "{{FOCUS_AREAS_SESSION}}" --skill-root "{{REVIEW_SKILL_ROOT}}" --user-instructions-only
 ```
 
 The snapshot result must report `externalFileCount`. If it is zero, use the
@@ -98,7 +99,7 @@ verified-empty focus-area session directly and skip cache restore and
 generation. Otherwise restore and validate the cache:
 
 ```powershell
-ss-ai workflow restore-focus-area-cache --session-state "{{FOCUS_AREAS_SESSION}}" --input-directory "{{SOURCE_DIRECTORY}}" --skill-root "{{SKILL_ROOT}}" --recipe-path (Join-Path "{{SKILL_ROOT}}" "prepare-focus-areas.md") --cache-directory "{{CACHE_DIRECTORY}}" --generator-profile "gpt-6.1-terra" --freshness-days 7
+ss-ai workflow restore-focus-area-cache --session-state "{{FOCUS_AREAS_SESSION}}" --input-directory "{{SOURCE_DIRECTORY}}" --skill-root "{{REVIEW_SKILL_ROOT}}" --recipe-path (Join-Path "{{REVIEW_SKILL_ROOT}}" "prepare-focus-areas.md") --cache-directory "{{CACHE_DIRECTORY}}" --generator-profile "gpt-6.1-terra" --freshness-days 7
 ss-ai workflow validate-focus-area-artifacts --session-state "{{FOCUS_AREAS_SESSION}}"
 ```
 
@@ -114,14 +115,17 @@ assignment binds the persisted source snapshot and workflow data:
 ```powershell
 ss-ai workflow begin-focus-area-generation --session-state "{{FOCUS_AREAS_SESSION}}" --preparation-identity "{{PREPARATION_IDENTITY}}"
 ss-ai workflow index-focus-area-sources --session-state "{{FOCUS_AREAS_SESSION}}" --generation-id "{{GENERATION_ID}}"
-ss-ai workflow worker-assignment --phase focusAreas --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{SKILL_ROOT}}"
+ss-ai workflow worker-assignment --phase focusAreas --session-state "{{FOCUS_AREAS_SESSION}}" --output-directory "{{FOCUS_ASSIGNMENT_OUTPUT}}" --skill-root "{{REVIEW_SKILL_ROOT}}"
 ```
 
 Read the result's `assignmentPath` and `dispatchPrompt`, retain the immutable
 assignment path, and forward `dispatchPrompt` verbatim to
 `ss-review-prep` with the fixed role and bounded execution settings. Do
 not summarize, truncate, rewrite, or replace the generated prompt with only
-the assignment path. Require the assignment's `sourceSnapshotPath` to match the retained snapshot.
+the assignment path. Require the assignment's closed v6 shape to carry
+`sourceRoot: null`, `sourceGeneration: null`, `pinnedCommit: null`, and a
+`sourceSnapshotPath` that matches the retained snapshot. The assignment must
+not require or name a checkout.
 A failure is a Phase 1 preparation failure and blocks
 `prepare`.
 
@@ -145,14 +149,14 @@ available deterministic batches in one atomic call:
 ```powershell
 $scope = @('--state-path', '{{RUN}}', '--pull-request-id', '{{PR}}')
 
-ss-ai autoreapprove advance-focus-areas @scope --skill-root '{{SKILL_ROOT}}' --executable '{{SS_AI}}' --max-concurrent 16
+ss-ai autoreapprove advance-focus-areas @scope --skill-root '{{AUTOREAPPROVE_SKILL_ROOT}}' --executable '{{SS_AI}}' --max-concurrent 16
 ```
 
 | Placeholder | Description |
 | --- | --- |
 | `RUN` | Absolute run path. |
 | `PR` | Positive pull-request identifier. |
-| `SKILL_ROOT` | Absolute installed `ss-autoreapprove` skill root. |
+| `AUTOREAPPROVE_SKILL_ROOT` | Absolute installed `ss-autoreapprove` skill root. |
 | `SS_AI` | Absolute resolved `ss-ai` executable path. |
 
 `dispatchBatches` can create up to sixteen immutable assignments in parallel.

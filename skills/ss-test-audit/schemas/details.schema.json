@@ -1,30 +1,11 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "schemaVersion",
-    "auditId",
-    "snapshotSha256",
-    "contentSha256",
-    "indexSha256",
-    "toolVersion",
-    "rubricVersion",
-    "contractProfileSha256",
-    "judgmentJournalSha256",
-    "contractProfile",
-    "repositoryRevision",
-    "repositoryRoot",
-    "scopePaths",
-    "selection",
-    "assertionTrace",
-    "testInventory",
-    "diagnostics",
-    "corrections",
-    "consistencyDiagnostics"
-  ],
   "properties": {
     "schemaVersion": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0,
       "const": 11
     },
     "auditId": {
@@ -60,7 +41,14 @@
       "pattern": "^[0-9a-f]{64}$"
     },
     "contractProfile": {
-      "type": ["object", "null"]
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ContractProfile"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "repositoryRevision": {
       "type": "string",
@@ -77,450 +65,1156 @@
       }
     },
     "selection": {
-      "$ref": "#/$defs/selection"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DiffSelection"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "assertionTrace": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/traceRow"
+        "$ref": "#/$defs/DetailsTraceRow"
       }
     },
     "testInventory": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/testRow"
+        "$ref": "#/$defs/DetailsTestRow"
       }
     },
     "diagnostics": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "kind",
-          "path",
-          "line",
-          "detail"
-        ],
-        "properties": {
-          "kind": { "type": "string", "minLength": 1 },
-          "path": { "type": "string", "minLength": 1 },
-          "line": { "type": ["integer", "null"], "minimum": 1 },
-          "detail": { "type": "string", "minLength": 1 }
-        }
+        "$ref": "#/$defs/ScanDiagnostic"
       }
     },
     "corrections": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "assertionId",
-          "path",
-          "line",
-          "endLine",
-          "column",
-          "expression",
-          "fileSha256",
-          "candidateRole",
-          "candidateDisposition",
-          "reason"
-        ],
-        "properties": {
-          "assertionId": { "type": "string", "pattern": "^A[0-9]{6}$" },
-          "path": { "type": "string", "minLength": 1 },
-          "line": { "type": "integer", "minimum": 1 },
-          "endLine": { "type": "integer", "minimum": 1 },
-          "column": { "type": "integer", "minimum": 1 },
-          "expression": { "type": "string", "minLength": 1 },
-          "fileSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "candidateRole": { "enum": ["fixtureSetup", "faultInjection", "cleanup"] },
-          "candidateDisposition": { "const": "excluded" },
-          "reason": { "type": "string", "minLength": 1 }
-        }
+        "$ref": "#/$defs/InventoryCorrection"
       }
     },
     "consistencyDiagnostics": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "kind",
-          "assertionIds",
-          "detail"
-        ],
-        "properties": {
-          "priority": { "enum": ["high", "medium", "low"] },
-          "kind": {
-            "type": "string",
-            "minLength": 1
-          },
-          "assertionIds": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^A[0-9]{6}$"
-            }
-          },
-          "detail": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
+        "$ref": "#/$defs/DetailsConsistencyDiagnostic"
       }
     }
   },
+  "required": [
+    "schemaVersion",
+    "auditId",
+    "snapshotSha256",
+    "contentSha256",
+    "indexSha256",
+    "toolVersion",
+    "rubricVersion",
+    "contractProfileSha256",
+    "judgmentJournalSha256",
+    "repositoryRevision",
+    "repositoryRoot",
+    "scopePaths",
+    "assertionTrace",
+    "testInventory",
+    "diagnostics",
+    "corrections",
+    "consistencyDiagnostics",
+    "contractProfile",
+    "selection"
+  ],
+  "description": "Defines the complete machine-readable trace published at audit completion.",
+  "title": "AuditDetails",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
-        "selection": {
-          "oneOf": [
-            { "type": "null" },
-            {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["baseRef", "headRef", "comparison", "baseRevision", "headRevision", "changedFiles", "selectedTests", "deletedTests"],
-              "properties": {
-                "baseRef": { "type": ["string", "null"], "minLength": 1 },
-                "headRef": { "type": ["string", "null"], "minLength": 1 },
-                "comparison": { "enum": ["exact", "merge-base"] },
-                "baseRevision": { "type": "string", "pattern": "^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$" },
-                "headRevision": { "type": "string", "pattern": "^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$" },
-                "changedFiles": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["path", "previousPath", "oldChangedLines", "newChangedLines"],
-                    "properties": {
-                      "path": { "type": "string", "minLength": 1 },
-                      "previousPath": { "type": ["string", "null"] },
-                      "oldChangedLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
-                      "newChangedLines": { "type": "array", "items": { "type": "integer", "minimum": 1 } }
-                    }
-                  }
-                },
-                "selectedTests": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["id", "name", "path", "line", "endLine", "reason"],
-                    "properties": {
-                      "id": { "type": "string", "pattern": "^T[0-9]{6}$" },
-                      "name": { "type": "string", "minLength": 1 },
-                      "path": { "type": "string", "minLength": 1 },
-                      "line": { "type": "integer", "minimum": 1 },
-                      "endLine": { "type": "integer", "minimum": 1 },
-                      "reason": { "type": "string", "minLength": 1 }
-                    }
-                  }
-                },
-                "deletedTests": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["name", "path", "line", "endLine", "reason"],
-                    "properties": {
-                      "name": { "type": "string", "minLength": 1 },
-                      "path": { "type": "string", "minLength": 1 },
-                      "line": { "type": "integer", "minimum": 1 },
-                      "endLine": { "type": "integer", "minimum": 1 },
-                      "reason": { "type": "string", "minLength": 1 }
-                    }
-                  }
-                }
-              }
-            }
-          ]
+    "ContractProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Identifies the profile record grammar independently from the audit schema.",
+          "const": 3
         },
-        "callerEvidence": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "testId", "path", "line", "endLine", "column", "expression"],
-          "properties": {
-            "kind": { "type": "string", "minLength": 1 },
-            "testId": { "type": "string", "pattern": "^T[0-9]{6}$" },
-            "path": { "type": "string", "minLength": 1 },
-            "line": { "type": "integer", "minimum": 1 },
-            "endLine": { "type": "integer", "minimum": 1 },
-            "column": { "type": "integer", "minimum": 1 },
-            "expression": { "type": "string", "minLength": 1 }
-          }
+        "name": {
+          "type": "string",
+          "description": "Names the policy so comparison receipts remain interpretable."
         },
-        "assertionSite": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "id", "kind", "language", "path", "line", "endLine", "column",
-            "expression", "fileSha256", "ownerLine", "ownerEndLine",
-            "containingTestId", "helperName", "testTraitCallback", "callingTestIds", "callerEvidence",
-            "unresolvedCallerCandidates"
-          ],
-          "properties": {
-            "id": { "type": "string", "pattern": "^A[0-9]{6}$" },
-            "kind": { "type": "string", "minLength": 1 },
-            "language": { "type": "string", "minLength": 1 },
-            "path": { "type": "string", "minLength": 1 },
-            "line": { "type": "integer", "minimum": 1 },
-            "endLine": { "type": "integer", "minimum": 1 },
-            "column": { "type": "integer", "minimum": 1 },
-            "expression": { "type": "string", "minLength": 1 },
-            "fileSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-            "ownerLine": { "type": "integer", "minimum": 1 },
-            "ownerEndLine": { "type": "integer", "minimum": 1 },
-            "containingTestId": {
-              "type": ["string", "null"],
-              "pattern": "^T[0-9]{6}$"
-            },
-            "helperName": { "type": ["string", "null"] },
-            "testTraitCallback": { "type": "boolean" },
-            "callingTestIds": {
-              "type": "array",
-              "items": { "type": "string", "pattern": "^T[0-9]{6}$" }
-            },
-            "callerEvidence": {
-              "type": "array",
-              "items": { "$ref": "#/$defs/callerEvidence" }
-            },
-            "unresolvedCallerCandidates": {
-              "type": "array",
-              "items": { "$ref": "#/$defs/callerEvidence" }
-            }
-          }
+        "interface": {
+          "type": "string",
+          "description": "Identifies the product-facing interface governed by the profile."
         },
-        "citation": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["path", "line", "endLine", "owner", "sourceRole", "excerpt"],
-          "properties": {
-            "path": { "type": "string", "minLength": 1 },
-            "line": { "type": "integer", "minimum": 1 },
-            "endLine": { "type": "integer", "minimum": 1 },
-            "owner": { "type": "string" },
-            "sourceRole": { "type": "string", "minLength": 1 },
-            "authorityRuleId": { "type": ["string", "null"], "minLength": 1 },
-            "excerpt": { "type": "string", "minLength": 1 }
-          }
+        "audience": {
+          "type": "string",
+          "description": "Identifies the users to whom the interface promises behavior."
         },
-        "classification": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "assertionId", "actualOutcome", "judgmentBasis", "labels", "callingTestIds", "testPerspectives",
-            "unlinkedReason", "unresolvedCallerReason", "reviewReason",
-            "clarificationGroup",
-            "candidateRole", "candidateDisposition"
-          ],
-          "properties": {
-            "assertionId": { "type": "string", "pattern": "^A[0-9]{6}$" },
-            "actualOutcome": { "type": "string", "minLength": 1 },
-            "judgmentBasis": {
-              "enum": ["predicateEvidence", "pathPrediction", "template"]
-            },
-            "labels": {
-              "type": "array",
-              "minItems": 1,
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "classification", "evidenceStatus", "observedFact",
-                  "rationale", "citations", "inspectedAuthorityRuleIds",
-                  "missingPremise", "incidentalReason",
-                  "decisiveClause", "observationStrength",
-                  "passingCounterexample", "claimScope"
-                ],
-                "properties": {
-                  "classification": {
-                    "enum": [
-                      "Documented",
-                      "Implicit",
-                      "Incidental",
-                      "IntentionalIncidental"
-                    ]
-                  },
-                  "evidenceStatus": { "enum": ["Confirmed", "Ambiguous"] },
-                  "observedFact": { "type": "string", "minLength": 1 },
-                  "rationale": { "type": "string", "minLength": 1 },
-                  "citations": {
-                    "type": "array",
-                    "items": { "$ref": "#/$defs/citation" }
-                  },
-                  "inspectedAuthorityRuleIds": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1 }
-                  },
-                  "missingPremise": {
-                    "type": ["string", "null"],
-                    "minLength": 1
-                  },
-                  "incidentalReason": {
-                    "type": ["string", "null"],
-                    "minLength": 1
-                  },
-                  "decisiveClause": {
-                    "type": ["string", "null"],
-                    "minLength": 1
-                  },
-                  "citationDecisiveClauses": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "minLength": 1
-                    }
-                  },
-                  "observationStrength": {
-                    "type": ["string", "null"],
-                    "enum": [
-                      "exact",
-                      "substring",
-                      "presence",
-                      "ordering",
-                      "controlFlow",
-                      "other",
-                      null
-                    ]
-                  },
-                  "passingCounterexample": {
-                    "type": ["string", "null"],
-                    "minLength": 1
-                  },
-                  "claimScope": {
-                    "type": ["string", "null"],
-                    "enum": ["helpSurface", "runtimeBehavior", null]
-                  }
-                }
-              }
-            },
-            "callingTestIds": {
-              "type": "array",
-              "items": { "type": "string", "pattern": "^T[0-9]{6}$" }
-            },
-            "testPerspectives": {
-              "type": "array",
-              "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["testId", "subjectScopeId", "perspective"],
-                "properties": {
-                  "testId": { "type": "string", "pattern": "^T[0-9]{6}$" },
-                  "subjectScopeId": { "type": "string", "minLength": 1 },
-                  "perspective": { "enum": ["internal", "external", "unresolved"] }
-                }
-              }
-            },
-            "unlinkedReason": { "type": ["string", "null"], "minLength": 1 },
-            "unresolvedCallerReason": { "type": ["string", "null"], "minLength": 1 },
-            "reviewReason": {
-              "type": ["string", "null"],
-              "pattern": "^(Documentation clarification:|Undecidable with available evidence:|Documentation alignment:)[\\s\\S]*\\S"
-            },
-            "clarificationGroup": {
-              "oneOf": [
-                { "type": "null" },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": ["id", "question", "rationale"],
-                  "properties": {
-                    "id": {
-                      "type": "string",
-                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
-                    },
-                    "question": { "type": "string", "minLength": 1 },
-                    "rationale": { "type": "string", "minLength": 1 }
-                  }
-                }
-              ]
-            },
-            "candidateRole": {
-              "type": ["string", "null"],
-              "enum": ["observation", "fixtureSetup", "faultInjection", "cleanup", "unresolved", null]
-            },
-            "candidateDisposition": {
-              "type": ["string", "null"],
-              "enum": ["included", "excluded", null]
-            }
+        "entryPoints": {
+          "type": "array",
+          "items": {
+            "type": "string"
           },
-          "allOf": [
+          "description": "Lists supported public invocation or construction surfaces."
+        },
+        "internalSurfaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lists explicitly internal surfaces that must not create public promises."
+        },
+        "subjectScopes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContractSubjectScope"
+          },
+          "description": "Defines the governed project or package subjects and their hierarchy."
+        },
+        "authorities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContractAuthority"
+          },
+          "description": "Resolves indexed source provenance to admitted or contextual authority."
+        },
+        "cliHelp": {
+          "anyOf": [
             {
-              "if": {
-                "properties": {
-                  "labels": {
-                    "contains": {
-                      "properties": { "classification": { "const": "Implicit" } },
-                      "required": ["classification"]
-                    }
-                  }
-                },
-                "required": ["labels"]
-              },
-              "then": {
-                "required": ["reviewReason"],
-                "properties": {
-                  "reviewReason": {
-                    "type": "string",
-                    "pattern": "^(Documentation clarification:|Undecidable with available evidence:)[\\s\\S]*\\S"
-                  }
-                }
-              }
+              "$ref": "#/$defs/CliHelpEvidence"
             },
             {
-              "if": {
-                "properties": { "clarificationGroup": { "type": "object" } },
-                "required": ["clarificationGroup"]
-              },
-              "then": {
-                "required": ["reviewReason"],
-                "properties": {
-                  "reviewReason": {
-                    "type": "string",
-                    "pattern": "^Documentation clarification:[\\s\\S]*\\S"
-                  }
-                }
-              }
+              "type": "null"
             }
+          ],
+          "description": "Supplies snapshot-bound CLI help evidence without executing audited code."
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Retains unresolved source-policy questions for reviewer follow-up."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "name",
+        "interface",
+        "audience",
+        "entryPoints",
+        "internalSurfaces",
+        "subjectScopes",
+        "authorities",
+        "unresolved"
+      ],
+      "description": "Establishes one interface's audience and admissible promise sources."
+    },
+    "ContractSubjectScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Identifies the subject in classifications and authority bindings."
+        },
+        "pathPrefix": {
+          "type": "string",
+          "description": "Governs this repository-relative root and its descendants."
+        }
+      },
+      "required": [
+        "id",
+        "pathPrefix"
+      ],
+      "description": "Defines one governed subject independently from the path of its evidence."
+    },
+    "ContractAuthority": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Binds citations to one stable authority rule."
+        },
+        "pathPrefix": {
+          "type": "string",
+          "description": "Matches repository-relative evidence paths; longer prefixes take priority."
+        },
+        "interface": {
+          "type": "string",
+          "description": "Names the public interface to which this authority applies."
+        },
+        "purpose": {
+          "type": "string",
+          "description": "Separates public behavior from implementation and CLI help evidence."
+        },
+        "documentationScope": {
+          "$ref": "#/$defs/DocumentationScope",
+          "description": "Identifies whether the documentation serves external or internal consumers."
+        },
+        "subjectScopeIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Binds this evidence authority to the subjects that it can govern."
+        },
+        "sourceRoles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Restricts the rule to structural source roles, or all roles when empty."
+        },
+        "admissible": {
+          "type": "boolean",
+          "description": "Distinguishes promise support from non-authoritative context."
+        },
+        "authority": {
+          "type": "string",
+          "description": "Explains the rule's role in the selected public-interface policy."
+        },
+        "scope": {
+          "type": "string",
+          "description": "Defines the behavioral scope in which the source is applicable."
+        }
+      },
+      "required": [
+        "id",
+        "pathPrefix",
+        "interface",
+        "purpose",
+        "documentationScope",
+        "subjectScopeIds",
+        "sourceRoles",
+        "admissible",
+        "authority",
+        "scope"
+      ],
+      "description": "Names one admitted or rejected evidence source for a contract profile."
+    },
+    "DocumentationScope": {
+      "type": "string",
+      "enum": [
+        "external",
+        "internal"
+      ],
+      "description": "Distinguishes evidence intended for consumers from internal-maintainer evidence."
+    },
+    "CliHelpEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "evidencePath": {
+          "type": "string",
+          "description": "Names the indexed snapshot file containing the help text."
+        },
+        "command": {
+          "type": "string",
+          "description": "Records the exact command that produced the captured help."
+        },
+        "buildProvenance": {
+          "type": "string",
+          "description": "Records the build or declaration provenance that binds the help to source."
+        },
+        "capture": {
+          "type": "string",
+          "description": "Distinguishes executed snapshots from checked-in declarations."
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "States what runtime behavior this help evidence cannot establish."
+        }
+      },
+      "required": [
+        "evidencePath",
+        "command",
+        "buildProvenance",
+        "capture",
+        "limitations"
+      ],
+      "description": "Describes reviewed CLI help evidence captured outside the audited process."
+    },
+    "DiffSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
           ]
         },
-        "traceRow": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["assertion", "classification"],
-          "properties": {
-            "assertion": { "$ref": "#/$defs/assertionSite" },
-            "classification": { "$ref": "#/$defs/classification" }
+        "headRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comparison": {
+          "type": "string"
+        },
+        "baseRevision": {
+          "type": "string"
+        },
+        "headRevision": {
+          "type": "string"
+        },
+        "changedFiles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChangedFileSelection"
           }
         },
-        "testRow": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "id", "name", "kind", "language", "path", "line", "endLine",
-            "repositoryRevision", "directAssertionIds", "sharedAssertionIds",
-            "assertionCount", "incidentalOnly"
-          ],
-          "properties": {
-            "id": { "type": "string", "pattern": "^T[0-9]{6}$" },
-            "name": { "type": "string", "minLength": 1 },
-            "kind": { "type": "string", "minLength": 1 },
-            "language": { "type": "string", "minLength": 1 },
-            "path": { "type": "string", "minLength": 1 },
-            "line": { "type": "integer", "minimum": 1 },
-            "endLine": { "type": "integer", "minimum": 1 },
-            "repositoryRevision": { "type": "string", "minLength": 1 },
-            "directAssertionIds": {
-              "type": "array",
-              "items": { "type": "string", "pattern": "^A[0-9]{6}$" }
-            },
-            "sharedAssertionIds": {
-              "type": "array",
-              "items": { "type": "string", "pattern": "^A[0-9]{6}$" }
-            },
-            "assertionCount": { "type": "integer", "minimum": 0 },
-            "incidentalOnly": { "type": "boolean" }
+        "selectedTests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectedTest"
+          }
+        },
+        "deletedTests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeletedTest"
+          },
+          "description": "Preserves deleted test declarations without treating them as live tests."
+        }
+      },
+      "required": [
+        "comparison",
+        "baseRevision",
+        "headRevision",
+        "changedFiles",
+        "selectedTests",
+        "deletedTests"
+      ],
+      "description": "Binds a Git-diff audit to exact endpoints and its authoritative live inventory."
+    },
+    "ChangedFileSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "previousPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oldChangedLines": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
+        "newChangedLines": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
           }
         }
-      }
+      },
+      "required": [
+        "path",
+        "oldChangedLines",
+        "newChangedLines"
+      ],
+      "description": "Records exact edited lines for one file in the pinned comparison."
+    },
+    "SelectedTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "path",
+        "line",
+        "endLine",
+        "reason"
+      ],
+      "description": "Identifies one live head test admitted into a diff-scoped denominator."
+    },
+    "DeletedTest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "line",
+        "endLine",
+        "reason"
+      ],
+      "description": "Identifies one test that existed only on the old side of the comparison."
+    },
+    "DetailsTraceRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assertion": {
+          "$ref": "#/$defs/AssertionSite"
+        },
+        "classification": {
+          "$ref": "#/$defs/Classification"
+        }
+      },
+      "required": [
+        "assertion",
+        "classification"
+      ],
+      "description": "Joins one assertion site with its accepted semantic classification."
+    },
+    "AssertionSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "column": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "expression": {
+          "type": "string"
+        },
+        "fileSha256": {
+          "type": "string"
+        },
+        "ownerLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "ownerEndLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "containingTestId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "helperName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "testTraitCallback": {
+          "type": "boolean",
+          "default": false
+        },
+        "callingTestIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lists test IDs accepted as effective native callers."
+        },
+        "callerEvidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CallerEvidence"
+          },
+          "description": "Retains syntax accepted as evidence for the effective native callers."
+        },
+        "unresolvedCallerCandidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CallerEvidence"
+          },
+          "description": "Retains ambiguous possible caller syntax for reviewer judgment."
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "language",
+        "path",
+        "line",
+        "endLine",
+        "column",
+        "expression",
+        "fileSha256",
+        "ownerLine",
+        "ownerEndLine",
+        "callingTestIds",
+        "callerEvidence",
+        "unresolvedCallerCandidates"
+      ],
+      "description": "Records one source predicate rather than a runtime iteration of that predicate."
+    },
+    "CallerEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "testId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "column": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "expression": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "testId",
+        "path",
+        "line",
+        "endLine",
+        "column",
+        "expression"
+      ],
+      "description": "Records syntax supporting a possible caller relationship.\n\nThe containing field determines whether that relationship is accepted\nattribution or an unresolved candidate."
+    },
+    "Classification": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assertionId": {
+          "type": "string"
+        },
+        "actualOutcome": {
+          "type": "string"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClassificationLabel"
+          }
+        },
+        "judgmentBasis": {
+          "$ref": "#/$defs/JudgmentBasis",
+          "description": "Distinguishes predicate review from unsupported semantic shortcuts."
+        },
+        "callingTestIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "testPerspectives": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TestPerspectiveRecord"
+          },
+          "description": "Binds each effective caller to its perspective for each applicable subject."
+        },
+        "unlinkedReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "unresolvedCallerReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "reviewReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "clarificationGroup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClarificationGroup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Binds one maintained question to a stable decision group in this audit.",
+          "default": null
+        },
+        "candidateRole": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CandidateRole"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Records why an uncertain source candidate belongs in the denominator.",
+          "default": null
+        },
+        "candidateDisposition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CandidateDisposition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Records the eligibility decision separately from the semantic category.",
+          "default": null
+        }
+      },
+      "required": [
+        "assertionId",
+        "actualOutcome",
+        "labels",
+        "judgmentBasis",
+        "callingTestIds",
+        "testPerspectives"
+      ],
+      "description": "Records one agent-owned semantic judgment and its exact evidence."
+    },
+    "ClassificationLabel": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "classification": {
+          "$ref": "#/$defs/ClassificationKind"
+        },
+        "evidenceStatus": {
+          "$ref": "#/$defs/EvidenceStatus"
+        },
+        "observedFact": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "citations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Citation"
+          }
+        },
+        "inspectedAuthorityRuleIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Records profile authorities inspected before concluding no premise exists.",
+          "default": []
+        },
+        "missingPremise": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Names the public premise missing from the inspected authority.",
+          "default": null
+        },
+        "incidentalReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "decisiveClause": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Quotes the admissible clause that requires this observed fact.",
+          "default": null
+        },
+        "citationDecisiveClauses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Supplies distinct verbatim clauses for citations when wording differs by source.",
+          "default": []
+        },
+        "observationStrength": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Identifies the weakest fact the literal predicate can establish.",
+          "default": null
+        },
+        "passingCounterexample": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Names a contract-relevant alternative that still satisfies this fact.",
+          "default": null
+        },
+        "claimScope": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Limits what a cited authority can contractually establish.",
+          "default": null
+        }
+      },
+      "required": [
+        "classification",
+        "evidenceStatus",
+        "observedFact",
+        "rationale",
+        "citations"
+      ],
+      "description": "Explains one independently observed relationship for a source predicate."
+    },
+    "ClassificationKind": {
+      "type": "string",
+      "enum": [
+        "Documented",
+        "Implicit",
+        "Incidental",
+        "IntentionalIncidental"
+      ],
+      "description": "Distinguishes one observed evidence relationship applied to an assertion."
+    },
+    "EvidenceStatus": {
+      "type": "string",
+      "enum": [
+        "Confirmed",
+        "Ambiguous"
+      ],
+      "description": "Distinguishes confirmed evidence from an intentionally ambiguous inference."
+    },
+    "Citation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "owner": {
+          "type": "string"
+        },
+        "sourceRole": {
+          "type": "string"
+        },
+        "excerpt": {
+          "type": "string"
+        },
+        "authorityRuleId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Binds this range to the exact contract-profile authority decision.",
+          "default": null
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "endLine",
+        "owner",
+        "sourceRole",
+        "excerpt"
+      ],
+      "description": "Anchors agent evidence to an exact indexed source range."
+    },
+    "JudgmentBasis": {
+      "type": "string",
+      "enum": [
+        "predicateEvidence",
+        "pathPrediction",
+        "template"
+      ],
+      "description": "Records whether a judgment came from predicate evidence or a shortcut."
+    },
+    "TestPerspectiveRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "testId": {
+          "type": "string"
+        },
+        "subjectScopeId": {
+          "type": "string"
+        },
+        "perspective": {
+          "$ref": "#/$defs/TestPerspective"
+        }
+      },
+      "required": [
+        "testId",
+        "subjectScopeId",
+        "perspective"
+      ],
+      "description": "Records the reviewer's perspective decision for one caller-subject pair."
+    },
+    "TestPerspective": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "external",
+        "unresolved"
+      ],
+      "description": "Identifies the relationship between a test caller and one governed subject."
+    },
+    "ClarificationGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "question",
+        "rationale"
+      ],
+      "description": "Identifies one agent-authored governing question shared by audited sites."
+    },
+    "CandidateRole": {
+      "type": "string",
+      "enum": [
+        "observation",
+        "fixtureSetup",
+        "faultInjection",
+        "cleanup",
+        "unresolved"
+      ],
+      "description": "Distinguishes a counted observation from candidate stimulus and setup sites."
+    },
+    "CandidateDisposition": {
+      "type": "string",
+      "enum": [
+        "included",
+        "excluded"
+      ],
+      "description": "Records whether a candidate entered or left the active assertion denominator."
+    },
+    "DetailsTestRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^T[0-9]{6}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "language": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "repositoryRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "directAssertionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^A[0-9]{6}$"
+          }
+        },
+        "sharedAssertionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^A[0-9]{6}$"
+          }
+        },
+        "assertionCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "incidentalOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "language",
+        "path",
+        "line",
+        "endLine",
+        "repositoryRevision",
+        "directAssertionIds",
+        "sharedAssertionIds",
+        "assertionCount",
+        "incidentalOnly"
+      ],
+      "description": "Defines the report-local test identity and coverage counters."
+    },
+    "ScanDiagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "detail"
+      ],
+      "description": "Preserves unsupported syntax and completeness observations for the reviewer."
+    },
+    "InventoryCorrection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assertionId": {
+          "type": "string",
+          "description": "Preserves the scanner's source-local ID even when the site is omitted."
+        },
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "column": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "expression": {
+          "type": "string"
+        },
+        "fileSha256": {
+          "type": "string",
+          "description": "Binds the correction to the exact audited source bytes."
+        },
+        "candidateRole": {
+          "$ref": "#/$defs/CandidateRole",
+          "description": "Identifies why the candidate is a denominator correction."
+        },
+        "candidateDisposition": {
+          "$ref": "#/$defs/CandidateDisposition",
+          "description": "Preserves the eligibility result independently from the semantic label."
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "assertionId",
+        "path",
+        "line",
+        "endLine",
+        "column",
+        "expression",
+        "fileSha256",
+        "candidateRole",
+        "candidateDisposition",
+        "reason"
+      ],
+      "description": "Retains exact provenance for one agent-supplied inventory correction."
+    },
+    "DetailsConsistencyDiagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComparisonPriority"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assertionIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^A[0-9]{6}$"
+          }
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "assertionIds",
+        "detail"
+      ],
+      "description": "Defines report diagnostics without changing their persisted priority semantics."
+    },
+    "ComparisonPriority": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "description": "Assigns an actionable priority to one comparison difference."
+    }
   }
+}

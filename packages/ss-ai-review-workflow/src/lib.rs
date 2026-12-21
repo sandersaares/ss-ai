@@ -7,6 +7,7 @@ pub mod approved;
 pub mod audit;
 pub mod classification_shards;
 pub mod completion;
+pub mod contracts;
 pub mod file_inventory;
 pub mod findings;
 pub mod focus_area_consumer;
@@ -29,6 +30,7 @@ pub mod review_publication_plan;
 #[cfg(feature = "private-test-util")]
 pub mod review_test_support;
 pub mod review_work;
+mod schema_contracts;
 pub mod source_checkout;
 pub mod tracker_publication_plan;
 pub mod worker_input;

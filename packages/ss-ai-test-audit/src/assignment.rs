@@ -9,6 +9,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf, absolute};
 
 use ohno::AppError;
+use schemars::JsonSchema;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail};
@@ -26,7 +27,7 @@ use crate::submission::validate_exported_batch;
 pub const AUDIT_ASSIGNMENT_SCHEMA_VERSION: u32 = 2;
 
 /// Bounds the authority granted to one test-audit worker.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[expect(
     clippy::exhaustive_enums,
@@ -40,7 +41,7 @@ pub enum AuditAssignmentAuthority {
 }
 
 /// Binds one worker to immutable audit inputs and an explicit authority boundary.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[expect(
     clippy::exhaustive_structs,
@@ -49,6 +50,7 @@ pub enum AuditAssignmentAuthority {
 pub struct AuditAssignment {
     /// Selects the only assignment grammar accepted by this utility version.
     #[serde(deserialize_with = "deserialize_schema_version")]
+    #[schemars(extend("const" = AUDIT_ASSIGNMENT_SCHEMA_VERSION))]
     pub schema_version: u32,
     /// Identifies the active audit state consumed by the assigned worker.
     pub state_dir: String,

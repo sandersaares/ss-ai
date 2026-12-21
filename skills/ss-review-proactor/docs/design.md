@@ -16,10 +16,12 @@ GitHub and Azure DevOps Services repositories are supported. Authentication is
 the same as in `ss-review`: the signed-in GitHub CLI account or the Azure CLI
 OAuth identity, respectively.
 
-The target repository is reviewed in a temporary checkout under session state
-by default. A checkout parent folder supplied in the user's prompt overrides
-that location. Each review gets its own subdirectory under the chosen
-parent rather than using the parent itself or an existing user checkout.
+The target repository is reviewed in a temporary checkout outside session
+state by default. Native workflow state remains under session state. The
+`SS_AI_WORKTREE_ROOT` environment variable or a checkout parent folder supplied
+in the user's prompt overrides the checkout location. Each review gets its own
+subdirectory under the chosen parent rather than using the parent itself or an
+existing user checkout.
 
 ## Loop mode
 

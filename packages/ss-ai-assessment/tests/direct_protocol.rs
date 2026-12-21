@@ -859,6 +859,30 @@ fn focus_area_batches_preserve_order_and_short_circuit_immediately() {
 }
 
 #[test]
+fn focus_area_batches_reject_empty_and_oversized_verdict_sets() {
+    let assessment = pause_for_focus_checks(1, 5);
+    for count in [0, 5] {
+        let batch = FocusAreaBatchVerdictInput {
+            verdicts: (0..count)
+                .map(|index| {
+                    FocusAreaVerdictInput::from(&focus_verdict(
+                        &format!("f{}", index + 1),
+                        &format!("d{}", index + 1),
+                        Disposition::Insignificant,
+                    ))
+                })
+                .collect(),
+        };
+        assert!(
+            assessment
+                .validate_focus_area_batch(&batch, "policy", "discussion")
+                .is_err(),
+            "native focus-area validation accepted {count} verdicts"
+        );
+    }
+}
+
+#[test]
 fn omitted_change_ids_read_the_full_comparison_including_empty_comparisons() {
     let assessment = pause_for_focus_checks(2, 1);
     let page = assessment.read_change_evidence(&[], 0, 16_384).unwrap();

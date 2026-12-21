@@ -715,6 +715,20 @@ pub fn help(arguments: &[OsString]) -> Result<String, AppError> {
     }
 }
 
+/// Validates a complete provider command without executing provider effects.
+///
+/// This shares the exact parser and bounded stack used by the production
+/// dispatcher so Markdown contract tests cannot drift from executable syntax.
+///
+/// # Errors
+///
+/// Returns an invalid-input error when clap rejects the command.
+#[doc(hidden)]
+pub fn parse_command_args(arguments: &[OsString]) -> Result<(), AppError> {
+    _ = parse(arguments)?;
+    Ok(())
+}
+
 fn execute(
     arguments: &[OsString],
     process: &dyn Process,

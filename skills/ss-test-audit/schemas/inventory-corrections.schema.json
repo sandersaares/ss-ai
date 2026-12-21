@@ -1,51 +1,67 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": [
-    "corrections"
-  ],
   "properties": {
     "corrections": {
       "type": "array",
-      "minItems": 1,
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "path",
-          "line",
-          "endLine",
-          "expression",
-          "candidateRole",
-          "reason"
-        ],
-        "properties": {
-          "path": {
-            "type": "string",
-            "minLength": 1
-          },
-          "line": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "endLine": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "expression": {
-            "type": "string",
-            "minLength": 1
-          },
-          "candidateRole": {
-            "enum": ["fixtureSetup", "faultInjection", "cleanup"]
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1
-          }
-        }
+        "$ref": "#/$defs/InventoryCorrectionDraft"
       }
+    }
+  },
+  "required": [
+    "corrections"
+  ],
+  "description": "Supplies one exact source-site exclusion when AST detection is ambiguous.",
+  "title": "InventoryCorrectionRequest",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "InventoryCorrectionDraft": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "expression": {
+          "type": "string"
+        },
+        "candidateRole": {
+          "$ref": "#/$defs/InventoryCorrectionRole",
+          "description": "Explains whether the excluded source site arranges, injects, or cleans up."
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "endLine",
+        "expression",
+        "candidateRole",
+        "reason"
+      ],
+      "description": "Names the immutable source predicate removed from one initialized audit."
+    },
+    "InventoryCorrectionRole": {
+      "type": "string",
+      "enum": [
+        "fixtureSetup",
+        "faultInjection",
+        "cleanup"
+      ],
+      "description": "Names the source roles that may exclude a candidate from the inventory."
     }
   }
 }

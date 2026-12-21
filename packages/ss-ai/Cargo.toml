@@ -13,6 +13,18 @@ include.workspace = true
 [package.metadata.docs.rs]
 all-features = true
 
+[[bin]]
+name = "ss-ai"
+path = "src/main.rs"
+
+[[bin]]
+name = "ss-ai-generate-schemas"
+path = "src/bin/ss-ai-generate-schemas.rs"
+required-features = ["schema-generator"]
+
+[features]
+schema-generator = []
+
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
 jiff = { workspace = true }
@@ -20,6 +32,7 @@ mimalloc = { workspace = true }
 ohno = { workspace = true, features = ["app-err"] }
 same-file = { workspace = true }
 serde_json = { workspace = true }
+ss-ai-assessment = { workspace = true }
 ss-ai-cargo = { workspace = true }
 ss-ai-git = { workspace = true }
 ss-ai-review = { workspace = true }
@@ -29,6 +42,8 @@ ss-ai-runtime = { workspace = true }
 ss-ai-test-audit = { workspace = true }
 
 [dev-dependencies]
+jsonschema = { workspace = true }
+serde_yml = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 url = { workspace = true }

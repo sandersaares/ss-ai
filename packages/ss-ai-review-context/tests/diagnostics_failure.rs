@@ -136,8 +136,8 @@ fn interrupted_explicit_assignment_does_not_authorize_partial_diagnostics() {
 
 /// Builds the closed assignment authority required for diagnostics visibility.
 fn assignment_manifest(directory: &std::path::Path, phase: &str) -> Value {
-    serde_json::json!({
-        "schemaVersion": 5,
+    let mut assignment = serde_json::json!({
+        "schemaVersion": 6,
         "phase": phase,
         "resume": false,
         "sourceRoot": null,
@@ -146,8 +146,78 @@ fn assignment_manifest(directory: &std::path::Path, phase: &str) -> Value {
         "outputPath": directory.join("attempt-1.json"),
         "diagnosticsPath": directory.join("input-diagnostics.json"),
         "contextPath": null,
-        "documents": []
-    })
+        "documents": [{
+            "id": "scope",
+            "path": directory.join("scope.md"),
+            "sha256": "A".repeat(64),
+            "sizeBytes": 1,
+            "lineCount": 1
+        }]
+    });
+    let fields = assignment
+        .as_object_mut()
+        .expect("assignment fixture is an object");
+    if phase == "adjudicate" {
+        fields.insert(
+            "candidatesPath".to_owned(),
+            serde_json::json!(directory.join("candidates.json")),
+        );
+        fields.insert("clusterIndices".to_owned(), serde_json::json!([0]));
+        fields.insert("componentId".to_owned(), serde_json::json!("component-1"));
+        fields.insert("grouped".to_owned(), serde_json::json!(false));
+        fields.insert("oversizedComponent".to_owned(), serde_json::json!(false));
+        fields.insert("componentClusterCount".to_owned(), serde_json::json!(1));
+        fields.insert("componentFindingCount".to_owned(), serde_json::json!(1));
+        fields.insert(
+            "findingArtifactPaths".to_owned(),
+            serde_json::json!({
+            "finding-1": directory.join("finding-1.json")
+            }),
+        );
+    } else if phase == "focusAreas" {
+        fields.insert(
+            "sourceSnapshotPath".to_owned(),
+            serde_json::json!(directory.join("source-snapshot.json")),
+        );
+    }
+    assignment
+}
+
+#[test]
+fn v5_assignment_does_not_authorize_diagnostics() {
+    let workspace = Workspace::new("retired-assignment");
+    let attempt = workspace.0.path().join("explicit-directory");
+    fs::create_dir_all(&attempt).unwrap();
+    fs::write(
+        attempt.join("input-diagnostics.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 1,
+            "counts": {
+                "setupCalls": 1,
+                "repeatedSetupCalls": 0,
+                "documentReadCalls": 0,
+                "firstReadFailures": 0,
+                "malformedQueryFailures": 0,
+                "cursorRestarts": 0
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut assignment = assignment_manifest(&attempt, "adjudicate");
+    assignment
+        .as_object_mut()
+        .expect("assignment fixture is an object")
+        .insert("schemaVersion".to_owned(), serde_json::json!(5));
+    fs::write(
+        attempt.join("assignment.json"),
+        serde_json::to_vec(&assignment).unwrap(),
+    )
+    .unwrap();
+
+    let summary = read_diagnostics_summary(workspace.0.path(), &ImmediateClock::default()).unwrap();
+    assert!(!summary.present);
+    assert_eq!(summary.record_count, 0);
 }
 
 impl Workspace {

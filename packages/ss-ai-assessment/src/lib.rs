@@ -16,6 +16,7 @@ pub use error::AssessmentError;
 pub use focus_areas::{
     FOCUS_AREA_BATCH_SIZE, FocusAreaBatchVerdict, FocusAreaBatchVerdictInput, FocusAreaBinding,
     FocusAreaRef, FocusAreaVerdict, FocusAreaVerdictInput, FocusAreaViolation,
+    generated_focus_area_contract_schemas,
 };
 pub use objects::{
     Change, ChronologyExclusionDiagnostic, Content, Inventory,
