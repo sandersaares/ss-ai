@@ -231,6 +231,11 @@ Describe 'PowerShell and native runtime interoperation' {
         $overview = Join-Path $state 'overview.md'
         [IO.File]::WriteAllText($scope, 'Review mode: change', [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText($overview, 'Review the selected files.', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText(
+            (Join-Path $state 'references.md'),
+            'The selected source snapshot is authoritative.',
+            [Text.UTF8Encoding]::new($false)
+        )
         [IO.File]::WriteAllText((Join-Path $areas 'focus-001.md'), 'Review correctness.', [Text.UTF8Encoding]::new($false))
         Write-JsonFile -Path (Join-Path $state 'catalog.json') -Value @{
             schemaVersion = 1
@@ -327,6 +332,139 @@ Describe 'PowerShell and native runtime interoperation' {
         $work.ExitCode | Should -Be 0 -Because $work.Errors
         $workReceipt = $work.Output | ConvertFrom-Json -AsHashtable
         Assert-RuntimeWorkflowRecord -Path $workReceipt.manifestPath -Definition 'reviewWork'
+
+        $preparedReviews = Invoke-NativeWorkflow -Arguments @(
+            'prepare-review-workers', '--manifest-path', $workReceipt.manifestPath,
+            '--session-state', $state, '--skill-root', $script:SkillRoot
+        )
+        $preparedReviews.ExitCode | Should -Be 0 -Because $preparedReviews.Errors
+        $reviewDispatch = $preparedReviews.Output | ConvertFrom-Json -AsHashtable
+        @($reviewDispatch.items).Count | Should -BeGreaterThan 1
+
+        $firstReview = @($reviewDispatch.items | Select-Object -First 1)[0]
+        $directReview = Invoke-NativeWorkflow -Arguments @(
+            'worker-assignment', '--phase', 'review', '--session-state', $state,
+            '--output-directory', $firstReview.outputDirectory,
+            '--skill-root', $script:SkillRoot, '--manifest-path', $workReceipt.manifestPath,
+            '--reviewer-id', $firstReview.reviewerId
+        )
+        $directReview.ExitCode | Should -Be 0 -Because $directReview.Errors
+
+        $reviewIndex = 0
+        foreach ($item in @($reviewDispatch.items)) {
+            $reviewIndex = $reviewIndex + 1
+            $assignmentPath = [string]$item.assignmentPath
+            $assignment = Get-Content -LiteralPath $assignmentPath -Raw |
+                ConvertFrom-Json -AsHashtable
+            Assert-RuntimeWorkflowRecord -Path $assignmentPath -Definition 'workerAssignment'
+            @($assignment.documents | Where-Object { $_.id -ceq 'reviewInput' }).Count |
+                Should -Be 0
+            ([IO.Path]::GetExtension([string]$assignment.inputPath)) | Should -Be '.json'
+            $structuredInput = Get-Content -LiteralPath ([string]$assignment.inputPath) -Raw |
+                ConvertFrom-Json -AsHashtable
+            $structuredInput.schemaVersion | Should -Be 1
+            @($structuredInput.assignedGroupIds).Count | Should -BeGreaterThan 0
+            @($structuredInput.items).Count | Should -BeGreaterThan 0
+            $structuredInput.ContainsKey('precursorExclusions') | Should -BeTrue
+
+            $nextDocumentId = $null
+            $nextOffset = 0
+            do {
+                $arguments = @(
+                    'worker-document', '--assignment-path', $assignmentPath,
+                    '--all', '--max-bytes', '4096'
+                )
+                if ($null -ne $nextDocumentId) {
+                    $arguments += @('--document-id', $nextDocumentId, '--offset', "$nextOffset")
+                }
+                $documents = Invoke-NativeWorkflow -Arguments $arguments
+                $documents.ExitCode | Should -Be 0 -Because $documents.Errors
+                $documentsPage = $documents.Output | ConvertFrom-Json -AsHashtable
+                $nextDocumentId = $documentsPage.nextDocumentId
+                $nextOffset = $documentsPage.nextOffset
+            } while (-not $documentsPage.complete)
+
+            Write-JsonFile -Path ([string]$item.attemptPath) -Value @{
+                schemaVersion = 1
+                reviewerId = [string]$item.reviewerId
+                excludedFiles = @()
+                assessments = @(
+                    @{
+                        findingId = "candidate-$reviewIndex"
+                        path = 'source-1.rs'
+                        title = 'Preserve review contract'
+                        evidence = @(@{ path = 'source-1.rs'; line = 1 })
+                        prose = 'The changed source may violate the selected review contract.'
+                    }
+                )
+            } | Out-Null
+        }
+
+        $detectionStatus = Invoke-NativeWorkflow -Arguments @(
+            'review-status', '--phase', 'detection', '--manifest-path', $workReceipt.manifestPath
+        )
+        $detectionStatus.ExitCode | Should -Be 0 -Because $detectionStatus.Errors
+        $detection = $detectionStatus.Output | ConvertFrom-Json -AsHashtable
+        @($detection.missingItemIds).Count | Should -Be 0
+        $aggregateDetection = Invoke-NativeWorkflow -Arguments @(
+            'aggregate-review-phase', '--phase', 'detection',
+            '--manifest-path', $workReceipt.manifestPath
+        )
+        $aggregateDetection.ExitCode | Should -Be 0 -Because $aggregateDetection.Errors
+        $validateDetection = Invoke-NativeWorkflow -Arguments @(
+            'validate-review-work', '--manifest-path', $workReceipt.manifestPath,
+            '--artifact-directory', (Join-Path $state 'findings'),
+            '--phase', 'detection'
+        )
+        $validateDetection.ExitCode | Should -Be 0 -Because $validateDetection.Errors
+
+        $preparedWriteups = Invoke-NativeWorkflow -Arguments @(
+            'prepare-writeup-workers', '--manifest-path', $workReceipt.manifestPath,
+            '--session-state', $state, '--skill-root', $script:SkillRoot, '--count', '20'
+        )
+        $preparedWriteups.ExitCode | Should -Be 0 -Because $preparedWriteups.Errors
+        $writeupDispatch = $preparedWriteups.Output | ConvertFrom-Json -AsHashtable
+        @($writeupDispatch.items).Count | Should -BeGreaterThan 0
+        foreach ($item in @($writeupDispatch.items)) {
+            Write-JsonFile -Path ([string]$item.attemptPath) -Value @{
+                schemaVersion = 1
+                finding = @{
+                    title = "Finding $($item.writeupId)"
+                    description = 'Preserve the contract.'
+                    reasoning = 'The changed source may violate the selected review contract.'
+                    consequence = 'Users can observe incorrect behavior.'
+                    recommendedAction = 'Preserve the documented contract.'
+                    references = @()
+                    impactedLocations = @()
+                    anchor = @{
+                        kind = 'line'
+                        path = 'source-1.rs'
+                        startLine = 1
+                        endLine = 1
+                        side = 'right'
+                    }
+                }
+            } | Out-Null
+        }
+        $writeupStatus = Invoke-NativeWorkflow -Arguments @(
+            'review-status', '--phase', 'writeups', '--manifest-path', $workReceipt.manifestPath
+        )
+        $writeupStatus.ExitCode | Should -Be 0 -Because $writeupStatus.Errors
+        $writeupProgress = $writeupStatus.Output | ConvertFrom-Json -AsHashtable
+        @($writeupProgress.missingItemIds).Count |
+            Should -Be 0 -Because ($writeupProgress.invalidAttempts -join "`n")
+        $aggregateWriteups = Invoke-NativeWorkflow -Arguments @(
+            'aggregate-review-phase', '--phase', 'writeups',
+            '--manifest-path', $workReceipt.manifestPath
+        )
+        $aggregateWriteups.ExitCode | Should -Be 0 -Because $aggregateWriteups.Errors
+        $validateWriteups = Invoke-NativeWorkflow -Arguments @(
+            'validate-review-work', '--manifest-path', $workReceipt.manifestPath,
+            '--artifact-directory', (Join-Path $state 'findings'),
+            '--phase', 'writeups'
+        )
+        $validateWriteups.ExitCode | Should -Be 0 -Because $validateWriteups.Errors
+        (ConvertFrom-Json $validateWriteups.Output -AsHashtable).isValid | Should -BeTrue
     }
 
     It 'executes copied worker commands with quoted paths and stops dependent work on failure' {

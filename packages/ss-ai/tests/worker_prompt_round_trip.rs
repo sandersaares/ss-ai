@@ -427,6 +427,53 @@ fn write_json(path: &Path, value: &Value) {
     .expect("write JSON output");
 }
 
+fn file_sha256(path: &Path) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(fs::read(path).expect("hashed artifact"))
+    )
+}
+
+fn producer_artifact_hashes(manifest_path: &Path) -> BTreeMap<PathBuf, String> {
+    let review_root = manifest_path
+        .parent()
+        .expect("review manifest has a parent directory");
+    let mut paths = vec![
+        manifest_path.to_owned(),
+        review_root.join("file-inventory.json"),
+        review_root.join("file-inventory-grouped.json"),
+    ];
+    for entry in fs::read_dir(review_root.join("inputs")).expect("review inputs directory") {
+        let path = entry.expect("review input entry").path();
+        if path.extension() == Some(OsStr::new("json")) {
+            paths.push(path);
+        }
+    }
+    assert!(
+        paths.len() > 3,
+        "review work contains producer-owned reviewer inputs"
+    );
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let hash = file_sha256(&path);
+            (path, hash)
+        })
+        .collect()
+}
+
+fn assert_producer_artifacts_unchanged(expected: &BTreeMap<PathBuf, String>, boundary: &str) {
+    for (path, digest) in expected {
+        assert_eq!(
+            file_sha256(path),
+            *digest,
+            "producer artifact changed at {boundary}: {}",
+            path.display()
+        );
+    }
+}
+
 fn skill_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../skills/ss-review")
@@ -444,6 +491,37 @@ fn run_workflow(arguments: &[&OsStr]) -> Output {
         .args(arguments)
         .output()
         .expect("run ss-ai workflow command")
+}
+
+fn run_cli_workflow_owned(arguments: &[OsString]) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .arg("workflow")
+        .args(arguments)
+        .output()
+        .expect("run ss-ai workflow command");
+    assert!(
+        output.status.success(),
+        "command failed: {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("ss-ai workflow JSON output")
+}
+
+fn assert_cli_failure_owned(arguments: &[OsString], diagnostic: &str) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .arg("workflow")
+        .args(arguments)
+        .output()
+        .expect("run failing ss-ai workflow command");
+    assert!(
+        !output.status.success(),
+        "command unexpectedly succeeded: {arguments:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+        "missing diagnostic {diagnostic:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn assert_success(output: &Output) {
@@ -1194,6 +1272,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
     .expect("review work from sealed filter");
     let review_manifest_path =
         PathBuf::from(work["manifestPath"].as_str().expect("review manifest path"));
+    let producer_hashes = producer_artifact_hashes(&review_manifest_path);
     let prepared_reviewers = prepare_review_workers(
         &PrepareReviewWorkersOptions {
             manifest_path: &review_manifest_path,
@@ -1210,6 +1289,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         &FixedClock,
     )
     .expect("real reviewer assignments");
+    assert_producer_artifacts_unchanged(&producer_hashes, "Phase 2B dispatch");
     let reviewer_item = &prepared_reviewers["items"][0];
     let reviewer_assignment_path = PathBuf::from(
         reviewer_item["assignmentPath"]
@@ -1268,6 +1348,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
     .expect("publish reviewer attempt");
     let detection = review_work::aggregate_detection(&review_manifest_path, &FixedClock)
         .expect("aggregate reviewer assessments");
+    assert_producer_artifacts_unchanged(&producer_hashes, "Phase 2B aggregation");
     assert_eq!(
         detection["reviewers"][0]["assessments"],
         reviewer_attempt["assessments"]
@@ -1289,6 +1370,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         &FixedClock,
     )
     .expect("real writeup assignments");
+    assert_producer_artifacts_unchanged(&producer_hashes, "Phase 2C dispatch");
     for (index, item) in prepared_writeups["items"]
         .as_array()
         .expect("writeup assignments")
@@ -1325,6 +1407,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
     }
     let index = review_work::aggregate_writeups(&review_manifest_path, &FixedClock)
         .expect("aggregate writeups");
+    assert_producer_artifacts_unchanged(&producer_hashes, "Phase 2C aggregation");
     assert_eq!(index["findings"].as_array().map(Vec::len), Some(2));
     let reviewer_artifact = artifacts.join(format!("{reviewer_id}.json"));
     let artifact = findings::read_artifact(&reviewer_artifact, &FixedClock)
@@ -1602,6 +1685,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
     )
     .expect("finalization verifies complete chain");
     assert!(completion.verified);
+    assert_producer_artifacts_unchanged(&producer_hashes, "workflow finalization");
 }
 
 fn manifest_field_path(manifest: &Value, field: &str) -> PathBuf {
@@ -1610,6 +1694,892 @@ fn manifest_field_path(manifest: &Value, field: &str) -> PathBuf {
             .as_str()
             .unwrap_or_else(|| panic!("manifest field {field}")),
     )
+}
+
+/// Drives native phase boundaries without changing any producer-owned review artifact.
+#[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "One end-to-end scenario keeps every phase authority and immutability assertion in one fixture"
+)]
+fn cli_review_workflow_round_trips_unaltered_artifacts_across_all_phases() {
+    let workspace = Workspace::new("unaltered CLI review");
+    let preparation = prepare_focus(&workspace, "unaltered CLI", true);
+    let session = &preparation.session;
+    let source = preparation.source.as_ref().expect("repository source");
+    let repository = PathBuf::from(&source.source_root);
+    for (name, contents) in [
+        ("src/first.rs", "pub fn first() {}\n"),
+        ("src/second file.rs", "pub fn second() {}\n"),
+        ("src/excluded's.rs", "pub fn excluded() {}\n"),
+    ] {
+        workspace.write(&format!("source copy/{name}"), contents);
+        let path = repository.join(name);
+        fs::create_dir_all(path.parent().expect("source parent")).expect("source parent");
+        fs::write(path, contents).expect("source file");
+    }
+    let inventory = json!([
+        {"path":repository.join("src/first.rs"),"sizeBytes":19,"change":"modified"},
+        {"path":repository.join("src/second file.rs"),"sizeBytes":20,"change":"modified"},
+        {"path":repository.join("src/excluded's.rs"),"sizeBytes":21,"change":"modified"}
+    ]);
+    let groups = json!([
+        {"groupId":"group-1","files":[inventory[0].clone()]},
+        {"groupId":"group-2","files":[inventory[1].clone()]},
+        {"groupId":"group-3","files":[inventory[2].clone()]}
+    ]);
+    let scope = workspace.write("cli inputs/scope.md", "# Scope\n\nReview changed source.\n");
+    let overview = workspace.write(
+        "cli inputs/overview.md",
+        "# Overview\n\nReview all selected files.\n",
+    );
+    let inventory_path = workspace.write_json("cli inputs/inventory.json", &inventory);
+    let groups_path = workspace.write_json("cli inputs/groups.json", &groups);
+    workspace.write(
+        "session references.md",
+        "# References\n\nThe source snapshot is authoritative.\n",
+    );
+    fs::copy(
+        workspace.path("session references.md"),
+        session.join("references.md"),
+    )
+    .expect("seed review references");
+    let mut context: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/ss-review-query-capture.json"
+    ))
+    .expect("PR context fixture");
+    context["pullRequestUrl"] = json!("https://github.com/example/widgets/pull/1");
+    context["repositoryUrl"] = json!("https://github.com/example/widgets");
+    context["pullRequest"]["reviewedSourceCommit"] = json!("source");
+    let context_path = session.join("pr-context.json");
+    write_json(&context_path, &context);
+
+    let filter_output = session.join("cli-review-filter");
+    let filter = run_cli_workflow_owned(&[
+        "create-review-filter".into(),
+        "--scope-path".into(),
+        scope.as_os_str().into(),
+        "--overview-path".into(),
+        overview.as_os_str().into(),
+        "--inventory-path".into(),
+        inventory_path.as_os_str().into(),
+        "--file-groups-path".into(),
+        groups_path.as_os_str().into(),
+        "--focus-area-directory".into(),
+        preparation.published_focus_directory.as_os_str().into(),
+        "--repository-root".into(),
+        repository.as_os_str().into(),
+        "--output-directory".into(),
+        filter_output.as_os_str().into(),
+        "--repository-instructions".into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--context-path".into(),
+        context_path.as_os_str().into(),
+    ]);
+    let filter_manifest_path = PathBuf::from(
+        filter["manifestPath"]
+            .as_str()
+            .expect("filter manifest path"),
+    );
+    let filter_manifest = read_json(&filter_manifest_path);
+
+    let overview_assignment = run_cli_workflow_owned(&[
+        "worker-assignment".into(),
+        "--phase".into(),
+        "overview".into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--scope-path".into(),
+        scope.as_os_str().into(),
+        "--output-directory".into(),
+        session.join("overview-assignment").as_os_str().into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+    ]);
+    let overview_assignment = read_json(Path::new(
+        overview_assignment["assignmentPath"]
+            .as_str()
+            .expect("overview assignment"),
+    ));
+    assert_eq!(
+        fs::canonicalize(Path::new(
+            overview_assignment["contextPath"]
+                .as_str()
+                .expect("overview context path")
+        ))
+        .expect("canonical overview context"),
+        fs::canonicalize(&context_path).expect("canonical fixture context")
+    );
+
+    let prepared_filters = run_cli_workflow_owned(&[
+        "prepare-filter-workers".into(),
+        "--manifest-path".into(),
+        filter_manifest_path.as_os_str().into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+        "--count".into(),
+        "3".into(),
+    ]);
+    assert_eq!(prepared_filters["items"].as_array().map(Vec::len), Some(3));
+    let direct_filter = run_cli_workflow_owned(&[
+        "worker-assignment".into(),
+        "--phase".into(),
+        "filter".into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--output-directory".into(),
+        filter_manifest["groups"][0]["outputDirectory"]
+            .as_str()
+            .expect("filter output directory")
+            .into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+        "--filter-manifest-path".into(),
+        filter_manifest_path.as_os_str().into(),
+        "--group-id".into(),
+        "group-1".into(),
+    ]);
+    let direct_filter = read_json(Path::new(
+        direct_filter["assignmentPath"]
+            .as_str()
+            .expect("direct filter assignment"),
+    ));
+    assert_eq!(
+        fs::canonicalize(Path::new(
+            direct_filter["contextPath"]
+                .as_str()
+                .expect("filter context path")
+        ))
+        .expect("canonical filter context"),
+        fs::canonicalize(&context_path).expect("canonical fixture context")
+    );
+
+    assert_cli_failure_owned(
+        &[
+            "worker-assignment".into(),
+            "--phase".into(),
+            "filter".into(),
+            "--session-state".into(),
+            session.as_os_str().into(),
+            "--scope-path".into(),
+            overview.as_os_str().into(),
+            "--output-directory".into(),
+            filter_manifest["groups"][0]["outputDirectory"]
+                .as_str()
+                .expect("filter output directory")
+                .into(),
+            "--skill-root".into(),
+            skill_root().as_os_str().into(),
+            "--filter-manifest-path".into(),
+            filter_manifest_path.as_os_str().into(),
+            "--group-id".into(),
+            "group-1".into(),
+        ],
+        "scope",
+    );
+
+    let focus_id = filter_manifest["focusAreas"][0]["focusAreaId"]
+        .as_str()
+        .expect("filter focus id");
+    for (index, item) in prepared_filters["items"]
+        .as_array()
+        .expect("filter assignments")
+        .iter()
+        .enumerate()
+    {
+        let assignment_path = PathBuf::from(
+            item["assignmentPath"]
+                .as_str()
+                .expect("filter assignment path"),
+        );
+        let decision = bundled_filter_decision(
+            item["groupId"].as_str().expect("filter group"),
+            focus_id,
+            index < 2,
+        );
+        let assignment = read_json(&assignment_path);
+        let draft_path = PathBuf::from(
+            assignment["outputPath"]
+                .as_str()
+                .expect("filter assignment draft"),
+        );
+        write_json(&draft_path, &decision);
+        run_cli_workflow_owned(&[
+            "record-filter-decision".into(),
+            "--manifest-path".into(),
+            filter_manifest_path.as_os_str().into(),
+            "--assignment-path".into(),
+            assignment_path.as_os_str().into(),
+            "--decision-path".into(),
+            draft_path.as_os_str().into(),
+        ]);
+    }
+    run_cli_workflow_owned(&[
+        "validate-review-filter".into(),
+        "--manifest-path".into(),
+        filter_manifest_path.as_os_str().into(),
+        "--seal".into(),
+    ]);
+
+    let review_root = session.join("cli-review-work");
+    let artifacts = session.join("cli-findings");
+    let work = run_cli_workflow_owned(&[
+        "create-review-work".into(),
+        "--filter-manifest-path".into(),
+        filter_manifest_path.as_os_str().into(),
+        "--artifact-directory".into(),
+        artifacts.as_os_str().into(),
+        "--output-directory".into(),
+        review_root.as_os_str().into(),
+        "--max-groups-per-reviewer".into(),
+        "2".into(),
+    ]);
+    let review_manifest_path =
+        PathBuf::from(work["manifestPath"].as_str().expect("review manifest path"));
+    let producer_hashes = producer_artifact_hashes(&review_manifest_path);
+
+    let prepared_review = run_cli_workflow_owned(&[
+        "prepare-review-workers".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+    ]);
+    assert_producer_artifacts_unchanged(&producer_hashes, "CLI Phase 2B dispatch");
+    let first_reviewer = &prepared_review["items"][0];
+    let reviewer_id = first_reviewer["reviewerId"].as_str().expect("reviewer id");
+    let direct_review = run_cli_workflow_owned(&[
+        "worker-assignment".into(),
+        "--phase".into(),
+        "review".into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--output-directory".into(),
+        first_reviewer["outputDirectory"]
+            .as_str()
+            .expect("review output directory")
+            .into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+        "--reviewer-id".into(),
+        reviewer_id.into(),
+        "--context-path".into(),
+        context_path.as_os_str().into(),
+        "--repository-instructions".into(),
+    ]);
+    let direct_review_path = PathBuf::from(
+        direct_review["assignmentPath"]
+            .as_str()
+            .expect("direct review assignment"),
+    );
+    let direct_review = read_json(&direct_review_path);
+    assert_eq!(
+        fs::canonicalize(Path::new(
+            direct_review["contextPath"]
+                .as_str()
+                .expect("review context path")
+        ))
+        .expect("canonical review context"),
+        fs::canonicalize(&context_path).expect("canonical fixture context")
+    );
+    assert!(
+        direct_review["documents"]
+            .as_array()
+            .expect("review documents")
+            .iter()
+            .all(|document| document["id"] != "reviewInput")
+    );
+    let reviewer_input = PathBuf::from(
+        direct_review["inputPath"]
+            .as_str()
+            .expect("direct review input path"),
+    );
+    assert_eq!(reviewer_input.extension(), Some(OsStr::new("json")));
+    assert_eq!(
+        read_json(&reviewer_input)["schemaVersion"],
+        json!(1),
+        "structured reviewer input remains JSON"
+    );
+    assert_cli_failure_owned(
+        &[
+            "worker-assignment".into(),
+            "--phase".into(),
+            "review".into(),
+            "--session-state".into(),
+            session.as_os_str().into(),
+            "--scope-path".into(),
+            overview.as_os_str().into(),
+            "--output-directory".into(),
+            first_reviewer["outputDirectory"]
+                .as_str()
+                .expect("review output directory")
+                .into(),
+            "--skill-root".into(),
+            skill_root().as_os_str().into(),
+            "--manifest-path".into(),
+            review_manifest_path.as_os_str().into(),
+            "--reviewer-id".into(),
+            reviewer_id.into(),
+        ],
+        "scope",
+    );
+    assert_cli_failure_owned(
+        &[
+            "worker-assignment".into(),
+            "--phase".into(),
+            "review".into(),
+            "--session-state".into(),
+            session.as_os_str().into(),
+            "--output-directory".into(),
+            first_reviewer["outputDirectory"]
+                .as_str()
+                .expect("review output directory")
+                .into(),
+            "--skill-root".into(),
+            skill_root().as_os_str().into(),
+            "--manifest-path".into(),
+            review_manifest_path.as_os_str().into(),
+            "--reviewer-id".into(),
+            reviewer_id.into(),
+            "--include-pre-existing".into(),
+        ],
+        "authorization",
+    );
+    assert_cli_failure_owned(
+        &[
+            "worker-assignment".into(),
+            "--phase".into(),
+            "review".into(),
+            "--session-state".into(),
+            session.as_os_str().into(),
+            "--output-directory".into(),
+            first_reviewer["outputDirectory"]
+                .as_str()
+                .expect("review output directory")
+                .into(),
+            "--skill-root".into(),
+            skill_root().as_os_str().into(),
+            "--manifest-path".into(),
+            review_manifest_path.as_os_str().into(),
+            "--reviewer-id".into(),
+            reviewer_id.into(),
+            "--context-path".into(),
+            overview.as_os_str().into(),
+        ],
+        "JSON",
+    );
+
+    let mut next_document = None;
+    let mut next_offset = 0_u64;
+    loop {
+        let mut arguments = vec![
+            OsString::from("worker-document"),
+            OsString::from("--assignment-path"),
+            direct_review_path.as_os_str().into(),
+            OsString::from("--all"),
+            OsString::from("--max-bytes"),
+            OsString::from("4096"),
+        ];
+        if let Some(document) = next_document {
+            arguments.extend([
+                OsString::from("--document-id"),
+                document,
+                OsString::from("--offset"),
+                next_offset.to_string().into(),
+            ]);
+        }
+        let page = run_cli_workflow_owned(&arguments);
+        if page["complete"] == true {
+            break;
+        }
+        next_document = Some(
+            page["nextDocumentId"]
+                .as_str()
+                .expect("next document id")
+                .into(),
+        );
+        next_offset = page["nextOffset"].as_u64().expect("next document offset");
+    }
+
+    for (index, item) in prepared_review["items"]
+        .as_array()
+        .expect("review assignments")
+        .iter()
+        .enumerate()
+    {
+        let id = item["reviewerId"].as_str().expect("reviewer id");
+        let path = if index == 0 {
+            "src/first.rs"
+        } else {
+            "src/second file.rs"
+        };
+        let mut assessments = vec![json!({
+            "findingId":format!("candidate-{index}"),
+            "path":path,
+            "title":"Review candidate",
+            "evidence":[{"path":path,"line":1}],
+            "prose":"The changed path violates the selected contract."
+        })];
+        if index == 0 {
+            assessments.push(json!({
+                "findingId":"candidate-duplicate",
+                "path":"src/second file.rs",
+                "title":"Related review candidate",
+                "evidence":[{"path":"src/second file.rs","line":1}],
+                "prose":"The changed path repeats the same contract violation."
+            }));
+        }
+        let attempt = json!({
+            "schemaVersion":1,
+            "reviewerId":id,
+            "excludedFiles":[],
+            "assessments":assessments
+        });
+        write_json(
+            &PathBuf::from(item["attemptPath"].as_str().expect("review attempt path")),
+            &attempt,
+        );
+    }
+    let detection_status = run_cli_workflow_owned(&[
+        "review-status".into(),
+        "--phase".into(),
+        "detection".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+    ]);
+    assert_eq!(detection_status["missingItemIds"], json!([]));
+    run_cli_workflow_owned(&[
+        "aggregate-review-phase".into(),
+        "--phase".into(),
+        "detection".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+    ]);
+    run_cli_workflow_owned(&[
+        "validate-review-work".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+        "--artifact-directory".into(),
+        artifacts.as_os_str().into(),
+        "--phase".into(),
+        "detection".into(),
+    ]);
+    assert_producer_artifacts_unchanged(&producer_hashes, "CLI Phase 2B aggregation");
+
+    let prepared_writeups = run_cli_workflow_owned(&[
+        "prepare-writeup-workers".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+        "--count".into(),
+        "20".into(),
+    ]);
+    assert!(
+        !prepared_writeups["items"]
+            .as_array()
+            .expect("writeups")
+            .is_empty()
+    );
+    assert_producer_artifacts_unchanged(&producer_hashes, "CLI Phase 2C dispatch");
+    let first_writeup = &prepared_writeups["items"][0];
+    let first_writeup_assignment = read_json(Path::new(
+        first_writeup["assignmentPath"]
+            .as_str()
+            .expect("writeup assignment path"),
+    ));
+    let direct_writeup = run_cli_workflow_owned(&[
+        "worker-assignment".into(),
+        "--phase".into(),
+        "writeup".into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--output-directory".into(),
+        first_writeup["outputDirectory"]
+            .as_str()
+            .expect("writeup output directory")
+            .into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+        "--reviewer-id".into(),
+        first_writeup_assignment["reviewerId"]
+            .as_str()
+            .expect("writeup reviewer")
+            .into(),
+        "--writeup-id".into(),
+        first_writeup["writeupId"]
+            .as_str()
+            .expect("writeup id")
+            .into(),
+    ]);
+    let direct_writeup = read_json(Path::new(
+        direct_writeup["assignmentPath"]
+            .as_str()
+            .expect("direct writeup assignment"),
+    ));
+    assert_eq!(
+        fs::canonicalize(Path::new(
+            direct_writeup["contextPath"]
+                .as_str()
+                .expect("writeup context path")
+        ))
+        .expect("canonical writeup context"),
+        fs::canonicalize(&context_path).expect("canonical fixture context")
+    );
+    let invalid_writeup = json!({
+        "schemaVersion":1,
+        "finding":authored_finding("Invalid inventory path", "outside/not-in-inventory.rs")
+    });
+    write_json(
+        &PathBuf::from(
+            first_writeup["attemptPath"]
+                .as_str()
+                .expect("invalid writeup attempt"),
+        ),
+        &invalid_writeup,
+    );
+    let pending = run_cli_workflow_owned(&[
+        "review-status".into(),
+        "--phase".into(),
+        "writeups".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+    ]);
+    assert!(
+        pending["missingItemIds"]
+            .as_array()
+            .expect("pending writeups")
+            .contains(&first_writeup["writeupId"].clone())
+    );
+    assert!(
+        !pending["invalidAttempts"]
+            .as_array()
+            .expect("invalid writeups")
+            .is_empty()
+    );
+    assert_cli_failure_owned(
+        &[
+            "aggregate-review-phase".into(),
+            "--phase".into(),
+            "writeups".into(),
+            "--manifest-path".into(),
+            review_manifest_path.as_os_str().into(),
+        ],
+        "no valid attempt",
+    );
+
+    for (index, item) in prepared_writeups["items"]
+        .as_array()
+        .expect("writeup items")
+        .iter()
+        .enumerate()
+    {
+        let attempt_path = if index == 0 {
+            PathBuf::from(
+                item["outputDirectory"]
+                    .as_str()
+                    .expect("writeup output directory"),
+            )
+            .join("attempt-2.json")
+        } else {
+            PathBuf::from(item["attemptPath"].as_str().expect("writeup attempt path"))
+        };
+        let path = if index == 0 {
+            "src/first.rs"
+        } else {
+            "src/second file.rs"
+        };
+        write_json(
+            &attempt_path,
+            &json!({"schemaVersion":1,"finding":authored_finding("Validated writeup", path)}),
+        );
+    }
+    let completed = run_cli_workflow_owned(&[
+        "review-status".into(),
+        "--phase".into(),
+        "writeups".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+    ]);
+    assert_eq!(completed["missingItemIds"], json!([]));
+    run_cli_workflow_owned(&[
+        "aggregate-review-phase".into(),
+        "--phase".into(),
+        "writeups".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+    ]);
+    let validated = run_cli_workflow_owned(&[
+        "validate-review-work".into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+        "--artifact-directory".into(),
+        artifacts.as_os_str().into(),
+        "--phase".into(),
+        "writeups".into(),
+    ]);
+    assert_eq!(validated["isValid"], true);
+    assert_producer_artifacts_unchanged(&producer_hashes, "CLI Phase 2C aggregation");
+
+    let manifest = read_json(&review_manifest_path);
+    let finding_ids = fs::read_dir(&artifacts)
+        .expect("review artifacts")
+        .flat_map(|entry| {
+            let path = entry.expect("artifact entry").path();
+            if !path.is_file() || path.extension() != Some(OsStr::new("json")) {
+                return Vec::new();
+            }
+            read_json(&path)["findings"]
+                .as_array()
+                .expect("artifact findings")
+                .iter()
+                .filter_map(|finding| finding["id"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let candidates_path = session.join("cli-merge-candidates.json");
+    write_json(
+        &candidates_path,
+        &json!({"schemaVersion":1,"clusters":[{"findingIds":finding_ids}]}),
+    );
+    let adjudication = run_cli_workflow_owned(&[
+        "prepare-adjudicator-assignments".into(),
+        "--candidates-path".into(),
+        candidates_path.as_os_str().into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--output-directory".into(),
+        session.join("adjudication").as_os_str().into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+        "--reviewer-directory".into(),
+        artifacts.as_os_str().into(),
+    ]);
+    assert!(
+        !adjudication["prepared"]
+            .as_array()
+            .expect("adjudication")
+            .is_empty()
+    );
+    let direct_adjudication = run_cli_workflow_owned(&[
+        "worker-assignment".into(),
+        "--phase".into(),
+        "adjudicate".into(),
+        "--session-state".into(),
+        session.as_os_str().into(),
+        "--output-directory".into(),
+        session.join("direct-adjudication").as_os_str().into(),
+        "--skill-root".into(),
+        skill_root().as_os_str().into(),
+        "--manifest-path".into(),
+        review_manifest_path.as_os_str().into(),
+        "--candidates-path".into(),
+        candidates_path.as_os_str().into(),
+        "--reviewer-directory".into(),
+        artifacts.as_os_str().into(),
+        "--cluster-index".into(),
+        "0".into(),
+    ]);
+    let direct_adjudication = read_json(Path::new(
+        direct_adjudication["assignmentPath"]
+            .as_str()
+            .expect("direct adjudication"),
+    ));
+    assert_eq!(
+        fs::canonicalize(Path::new(
+            direct_adjudication["documents"]
+                .as_array()
+                .expect("adjudication documents")
+                .iter()
+                .find(|document| document["id"] == "scope")
+                .expect("adjudication scope document")["path"]
+                .as_str()
+                .expect("adjudication scope path")
+        ))
+        .expect("canonical adjudication scope"),
+        fs::canonicalize(Path::new(
+            manifest["scopePath"].as_str().expect("manifest scope path")
+        ))
+        .expect("canonical manifest scope")
+    );
+    assert_cli_failure_owned(
+        &[
+            "prepare-adjudicator-assignments".into(),
+            "--candidates-path".into(),
+            candidates_path.as_os_str().into(),
+            "--session-state".into(),
+            session.as_os_str().into(),
+            "--scope-path".into(),
+            overview.as_os_str().into(),
+            "--output-directory".into(),
+            session.join("bad-adjudication").as_os_str().into(),
+            "--skill-root".into(),
+            skill_root().as_os_str().into(),
+            "--manifest-path".into(),
+            review_manifest_path.as_os_str().into(),
+            "--reviewer-directory".into(),
+            artifacts.as_os_str().into(),
+        ],
+        "scope",
+    );
+
+    let merged_finding_path = session.join("classification-merged-finding.json");
+    let mut merged_finding = authored_finding("Consolidated CLI finding", "src/first.rs");
+    merged_finding["impactedLocations"] = json!([
+        {"path":"src/first.rs","startLine":1,"endLine":1,"side":"right"},
+        {"path":"src/second file.rs","startLine":1,"endLine":1,"side":"right"}
+    ]);
+    write_json(&merged_finding_path, &merged_finding);
+    let adjudication_outcome_path = PathBuf::from(
+        adjudication["prepared"][0]["outcomeDraftPath"]
+            .as_str()
+            .expect("adjudication outcome draft path"),
+    );
+    write_json(
+        &adjudication_outcome_path,
+        &json!({
+            "merges":[{
+                "clusterIndices":[0],
+                "sourceFindingIds":adjudication["prepared"][0]["findingIds"],
+                "findingPath":merged_finding_path
+            }]
+        }),
+    );
+    let merge_plan_path = session.join("classification-merge-plan.json");
+    write_json(&merge_plan_path, &json!({"schemaVersion":3,"merges":[]}));
+    findings::build_index_result_with_manifest(
+        &artifacts,
+        &session.join("finding-index.json"),
+        Some(&review_manifest_path),
+        &FixedClock,
+    )
+    .expect("build adjudication finding index");
+    let findings_path = session.join("classification-findings.json");
+    findings::consolidate_result_from_adjudicator_drafts(
+        &artifacts,
+        &candidates_path,
+        &merge_plan_path,
+        &[adjudication_outcome_path],
+        &findings_path,
+        Some(&review_manifest_path),
+        None,
+        &FixedClock,
+    )
+    .expect("consolidate adjudication outcome");
+    let artifact = read_json(&findings_path);
+    assert!(
+        !artifact["findings"]
+            .as_array()
+            .expect("consolidated findings")
+            .is_empty()
+    );
+    let decisions_path = session.join("classification-decisions.json");
+    for (name, shard_context) in [
+        ("active-context", Some(context_path.as_path())),
+        ("absent-context", None),
+    ] {
+        let active_scope = scope.as_path();
+        let pass = classification_shards::prepare(
+            session,
+            &findings_path,
+            &decisions_path,
+            &review_manifest_path,
+            active_scope,
+            shard_context,
+            &session.join(format!("classification-{name}")),
+            NonZeroUsize::new(16).expect("classification shard size"),
+            NonZeroUsize::new(16384).expect("classification bytes"),
+            &FixedClock,
+        )
+        .expect("active classification pass");
+        let shard_manifest = session
+            .join(format!("classification-{name}"))
+            .join(pass["passId"].as_str().expect("classification pass id"))
+            .join("manifest.json");
+        let shard_id = pass["shards"][0]["shardId"]
+            .as_str()
+            .expect("classification shard id");
+        let assignment = run_cli_workflow_owned(&[
+            "worker-assignment".into(),
+            "--phase".into(),
+            "autoApprove".into(),
+            "--session-state".into(),
+            session.as_os_str().into(),
+            "--output-directory".into(),
+            session
+                .join(format!("auto-approve-{name}"))
+                .as_os_str()
+                .into(),
+            "--skill-root".into(),
+            skill_root().as_os_str().into(),
+            "--manifest-path".into(),
+            review_manifest_path.as_os_str().into(),
+            "--shard-manifest-path".into(),
+            shard_manifest.as_os_str().into(),
+            "--shard-id".into(),
+            shard_id.into(),
+        ]);
+        let assignment = read_json(Path::new(
+            assignment["assignmentPath"]
+                .as_str()
+                .expect("auto-approve assignment"),
+        ));
+        assert_eq!(
+            fs::canonicalize(Path::new(
+                assignment["documents"]
+                    .as_array()
+                    .expect("auto-approve documents")
+                    .iter()
+                    .find(|document| document["id"] == "scope")
+                    .expect("auto-approve scope document")["path"]
+                    .as_str()
+                    .expect("auto-approve scope path")
+            ))
+            .expect("canonical auto-approve scope"),
+            fs::canonicalize(active_scope).expect("canonical active shard scope")
+        );
+        if let Some(context_path) = shard_context {
+            assert_eq!(
+                fs::canonicalize(Path::new(
+                    assignment["contextPath"]
+                        .as_str()
+                        .expect("auto-approve context path")
+                ))
+                .expect("canonical auto-approve context"),
+                fs::canonicalize(context_path).expect("canonical shard context")
+            );
+        } else {
+            assert!(
+                assignment["contextPath"].is_null(),
+                "auto-approve preserves a shard with absent context"
+            );
+        }
+    }
+    let index_path = PathBuf::from(
+        manifest["findingsIndexPath"]
+            .as_str()
+            .expect("findings index path"),
+    );
+    assert!(
+        !read_json(&index_path)["findings"]
+            .as_array()
+            .expect("final findings")
+            .is_empty()
+    );
+    assert_producer_artifacts_unchanged(&producer_hashes, "all CLI downstream phases");
 }
 
 /// Covers the empty review path from sealed exclusions through consolidation.

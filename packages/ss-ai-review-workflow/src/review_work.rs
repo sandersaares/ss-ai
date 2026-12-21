@@ -1460,7 +1460,8 @@ pub(crate) fn validate_writeup_attempt_for_item_with_paths(
     }
     Ok(finding)
 }
-/// Returns pending writeups from the write-once Phase 2B aggregate.
+
+/// Returns the immutable manifest and Phase 2C writeup plan.
 pub(crate) fn collect_pending_writeups_for_manifest(
     manifest_path: &Path,
     clock: &dyn Clock,

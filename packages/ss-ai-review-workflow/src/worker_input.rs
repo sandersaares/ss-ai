@@ -1957,10 +1957,6 @@ fn materialize_writeup_assignment(
     )
 }
 /// Validates adjudication authority once before publishing one cluster.
-#[expect(
-    clippy::indexing_slicing,
-    reason = "Candidate, manifest, and artifact schemas are validated before indexed access"
-)]
 fn create_adjudicate_assignment_locked(
     options: &AssignmentOptions<'_>,
     clock: &dyn Clock,
@@ -1985,13 +1981,7 @@ fn create_adjudicate_assignment_locked(
         .transpose()?;
     if let Some(manifest) = &manifest {
         validate_manifest_source(source, manifest)?;
-        let (_, pending) = review_work::collect_pending_writeups_for_manifest(
-            options
-                .manifest_path
-                .ok_or_else(|| invalid("Manifest-bound adjudication lost its path"))?,
-            clock,
-        )?;
-        if pending["pendingCount"].as_u64() != Some(0) {
+        if !Path::new(field(manifest, "findingsIndexPath")?).exists() {
             return Err(invalid(
                 "Adjudication requires all reviewer writeups to be materialized",
             ));

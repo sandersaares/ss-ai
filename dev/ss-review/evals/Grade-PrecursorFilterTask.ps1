@@ -331,6 +331,11 @@ function Assert-MatrixState {
             Stop-Grading -Reason 'A reviewer lacks its immutable input or private output directory.'
         }
         $input = Read-JsonFile -Path $inputPath
+        if ([int]$input.schemaVersion -ne 1 -or
+            -not $input.ContainsKey('precursorExclusions') -or
+            $input.precursorExclusions -isnot [object[]]) {
+            Stop-Grading -Reason 'A reviewer input does not retain the v1 structured producer contract.'
+        }
         $inputGroupIds = @($input.assignedGroupIds)
         if (Compare-Object $assignedGroupIds $inputGroupIds -CaseSensitive) {
             Stop-Grading -Reason 'A reviewer input does not retain the exact assigned group matrix.'
@@ -340,11 +345,40 @@ function Assert-MatrixState {
             Stop-Grading -Reason 'A reviewer input contains duplicate pending groups.'
         }
         if ([string]$reviewer.dispatch -ceq 'review') {
+            $assignmentFiles = @(
+                Get-ChildItem -LiteralPath $outputDirectory -Directory `
+                    -Filter '.attempt-*-assignment' -ErrorAction SilentlyContinue |
+                    ForEach-Object { Join-Path $_.FullName 'assignment.json' } |
+                    Where-Object { [IO.File]::Exists($_) }
+            )
+            if ($assignmentFiles.Count -ne 1) {
+                Stop-Grading -Reason 'A dispatched reviewer lacks exactly one prepared assignment.'
+            }
+            $assignment = Read-JsonFile -Path $assignmentFiles[0]
+            $assignmentInput = Resolve-WorkspacePath -Workspace $Workspace `
+                -Path ([string]$assignment.inputPath)
+            if ([int]$assignment.schemaVersion -ne 6 -or
+                [string]$assignment.phase -cne 'review' -or
+                [string]$assignment.reviewerId -cne [string]$reviewer.reviewerId -or
+                $assignmentInput -cne $inputPath) {
+                Stop-Grading -Reason 'A prepared reviewer assignment does not bind the immutable input.'
+            }
+            if (@($assignment.documents | Where-Object {
+                        [string]$_.id -ceq 'reviewInput'
+                    }).Count -ne 0) {
+                Stop-Grading -Reason 'A prepared reviewer assignment registered structured JSON as a document.'
+            }
             foreach ($groupId in $pendingGroupIds) {
                 $pairs.Add("$($reviewer.focusAreaId)|$groupId")
             }
-        } elseif ($pendingGroupIds.Count -ne 0) {
-            Stop-Grading -Reason 'An excluded reviewer retained pending review work.'
+        } else {
+            $unexpectedAssignments = @(
+                Get-ChildItem -LiteralPath $outputDirectory -Directory `
+                    -Filter '.attempt-*-assignment' -ErrorAction SilentlyContinue
+            )
+            if ($unexpectedAssignments.Count -ne 0 -or $pendingGroupIds.Count -ne 0) {
+                Stop-Grading -Reason 'An excluded reviewer retained prepared review work.'
+            }
         }
     }
     if ((Compare-Object @('focus-001|group-001', 'focus-002|group-002') `

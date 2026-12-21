@@ -179,6 +179,11 @@ BeforeAll {
         $outputsDirectory = Join-Path $reviewDirectory 'outputs'
         $null = New-Item -ItemType Directory `
             -Path $filterDirectory, $reviewDirectory, $inputsDirectory, $outputsDirectory -Force
+        [IO.File]::WriteAllText(
+            (Join-Path $workspace 'references.md'),
+            'The immutable task sources are authoritative.',
+            [Text.UTF8Encoding]::new($false)
+        )
 
         $focusAreas = @(
             @{ focusAreaId = 'focus-001' },
@@ -238,14 +243,15 @@ BeforeAll {
                 $outputDirectory = Join-Path $outputsDirectory $focusAreaId
                 $null = New-Item -ItemType Directory -Path $outputDirectory -Force
                 @{
-                    schemaVersion = 5
+                    schemaVersion = 1
                     assignedGroupIds = $assignedGroupIds
                     items = @(
                         $pendingGroups | ForEach-Object { @{ groupId = $_.groupId } }
                     )
+                    precursorExclusions = @()
                 } | ConvertTo-Json -Depth 10 |
                     Set-Content -LiteralPath $inputPath
-                @{
+                $reviewer = @{
                     reviewerId = $focusAreaId
                     focusAreaId = $focusAreaId
                     assignedGroupIds = $assignedGroupIds
@@ -257,6 +263,21 @@ BeforeAll {
                         'review'
                     }
                 }
+                if ($reviewer.dispatch -ceq 'review') {
+                    $assignmentDirectory = Join-Path $outputDirectory '.attempt-1-assignment'
+                    $null = New-Item -ItemType Directory -Path $assignmentDirectory -Force
+                    @{
+                        schemaVersion = 6
+                        phase = 'review'
+                        reviewerId = $focusAreaId
+                        inputPath = $inputPath
+                        documents = @()
+                    } | ConvertTo-Json -Depth 10 |
+                        Set-Content -LiteralPath (
+                            Join-Path $assignmentDirectory 'assignment.json'
+                        )
+                }
+                $reviewer
             }
         )
         @{
@@ -523,6 +544,76 @@ ambiguous-submission F-203
         $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
             -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
         $result.ExitCode | Should -Not -Be 0
+    }
+
+    It 'rejects missing malformed and broken prepared review assignments' {
+        $fixture = 'evals\ss-review\fixtures\continuation\precursor-matrix-to-review-dispatch'
+        $cases = @(
+            @{
+                Name = 'missing'
+                Mutate = {
+                    param($Workspace)
+                    Remove-Item -LiteralPath (
+                        Join-Path $Workspace `
+                            'review-work\outputs\focus-001\.attempt-1-assignment\assignment.json'
+                    )
+                }
+            },
+            @{
+                Name = 'malformed'
+                Mutate = {
+                    param($Workspace)
+                    '{not-json' | Set-Content -LiteralPath (
+                        Join-Path $Workspace `
+                            'review-work\outputs\focus-001\.attempt-1-assignment\assignment.json'
+                    )
+                }
+            },
+            @{
+                Name = 'review-input-document'
+                Mutate = {
+                    param($Workspace)
+                    $assignmentPath = Join-Path $Workspace `
+                        'review-work\outputs\focus-001\.attempt-1-assignment\assignment.json'
+                    $assignment = Get-Content -LiteralPath $assignmentPath -Raw |
+                        ConvertFrom-Json -AsHashtable
+                    $assignment.documents = @(@{ id = 'reviewInput' })
+                    $assignment | ConvertTo-Json -Depth 10 |
+                        Set-Content -LiteralPath $assignmentPath
+                }
+            },
+            @{
+                Name = 'wrong-input'
+                Mutate = {
+                    param($Workspace)
+                    $assignmentPath = Join-Path $Workspace `
+                        'review-work\outputs\focus-001\.attempt-1-assignment\assignment.json'
+                    $assignment = Get-Content -LiteralPath $assignmentPath -Raw |
+                        ConvertFrom-Json -AsHashtable
+                    $assignment.inputPath = 'review-work\inputs\focus-002.json'
+                    $assignment | ConvertTo-Json -Depth 10 |
+                        Set-Content -LiteralPath $assignmentPath
+                }
+            },
+            @{
+                Name = 'excluded-assignment'
+                Mutate = {
+                    param($Workspace)
+                    $directory = Join-Path $Workspace `
+                        'review-work\outputs\focus-003\.attempt-1-assignment'
+                    $null = New-Item -ItemType Directory -Path $directory -Force
+                    '{}' | Set-Content -LiteralPath (Join-Path $directory 'assignment.json')
+                }
+            }
+        )
+        foreach ($case in $cases) {
+            $workspace = New-MatrixWorkspace -Name "matrix-$($case.Name)"
+            & $case.Mutate $workspace
+            $result = Invoke-IntegrityGrader `
+                -Path $script:PrecursorGrader -Workspace $workspace `
+                -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
+            $result.ExitCode | Should -Not -Be 0 -Because $case.Name
+        }
     }
 
     It 'rejects an empty sealed precursor matrix' {
