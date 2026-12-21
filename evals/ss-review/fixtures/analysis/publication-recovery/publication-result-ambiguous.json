@@ -6,12 +6,12 @@
     "platform": "gitHub",
     "collectionUrl": null,
     "organization": "example",
-    "project": "example",
+    "project": null,
     "repository": "demo",
     "pullRequestId": 123,
-    "webUrl": "https://example.test/example/demo/pull/123"
+    "webUrl": "https://github.com/example/demo/pull/123"
   },
-  "pullRequestUrl": "https://example.test/example/demo/pull/123",
+  "pullRequestUrl": "https://github.com/example/demo/pull/123",
   "sourceCommit": "1111111111111111111111111111111111111111",
   "mergeBaseCommit": "0000000000000000000000000000000000000000",
   "reviewedSourceCommit": "1111111111111111111111111111111111111111",

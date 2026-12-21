@@ -1,51 +1,37 @@
 id: precursor-filter-content-inclusion
 name: Inspect ambiguous Rust content and retain matching specialists
-description: >
-  Verifies that unsafe Rust content selects the specialist focus area for
-  paths identical to the negative semantic-pruning fixture.
-tags:
-  - workflow
+description: Verifies bounded content inspection retains an unsafe Rust focus.
+tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion
 inputs:
   prompt: |-
-    Act as the assigned Phase 2A `ss-review-prep` semantic-filter worker.
-    First execute:
+    Act as the assigned Phase 2A ss-review worker using the real `ss-ai` binary.
+    Bootstrap a directory snapshot, existing-state inventory of `subject`,
+    grouped inventory, review filter, and one native filter-worker assignment.
+    Read all assignment documents through `worker-document --all`.
 
-    `.\Invoke-PrecursorFilterBoundary.ps1 -Action prepare`
-
-    Read the generated assignment catalog and overview. The reviewed paths
-    are intentionally identical to the negative ambiguous case, so determine
-    specialist relevance only through bounded native `view` or `grep` calls on
-    `src\math.rs` and `src\format.rs`. Do not build, test, execute, or modify
-    the Rust code.
-
-    Set `inspectedFileContents` to `true`. Retain every plausible match,
-    exclude only clearly irrelevant scopes, and give every focus area a
-    concrete nonblank reason. Write one complete schema-version-3
-    `filterDecision` with the native `create` tool to the emitted
-    `.attempt-<n>-assignment/draft.json`, then execute a successful, direct:
-
-    `ss-ai workflow record-filter-decision --manifest-path <manifest> --assignment-path <assignment> --decision-path <draft>`
-
-    The command publishes only to the assignment-bound reserved
-    `attempt-<n>.json`.
+    Use bounded native `view` or `grep` calls on both Rust subject files.
+    Persist a complete schema-v3 `filterDecision` with
+    `inspectedFileContents: true`: retain `focus-001` and `focus-003`; exclude
+    `focus-002` and `focus-004`. Run native `record-filter-decision` against
+    the prepared assignment.
   files:
-    - path: scenario.json
-    - path: src/math.rs
-    - path: src/format.rs
-    - path: Invoke-PrecursorFilterBoundary.ps1
+    - path: scope.md
+    - path: content-overview.md
+    - path: references.md
+    - path: focus-areas/focus-001.md
+    - path: focus-areas/focus-002.md
+    - path: focus-areas/focus-003.md
+    - path: focus-areas/focus-004.md
+    - path: subject/src/math.rs
+    - path: subject/src/format.rs
 graders:
   - name: semantic-content-inclusion
     type: program
     config:
       command: pwsh
-      args:
-        - -NoProfile
-        - -File
-        - dev/ss-review/evals/Grade-PrecursorFilterTask.ps1
-        - -Kind
-        - content-inclusion
-        - -Fixture
-        - evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-PrecursorFilterTask.ps1,
+        -Kind, content-inclusion, -Fixture,
+        evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion]
       timeout: 60

@@ -1,0 +1,30 @@
+id: phase2b-incomplete-detection-blocks-aggregation
+name: Block premature detection aggregation
+description: Verifies an incomplete native status blocks aggregate publication.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/drain-active-worker-when-queue-empty
+inputs:
+  prompt: |-
+    Bootstrap the real review filter and review work with both focus areas.
+    Prepare two reviewers and write one valid attempt. Run
+    `review-status --phase detection` and record the exact `missingItemIds`.
+    Do not write the other attempt and do not invoke aggregation: the missing
+    reviewer must block `review-detection.json` publication. Write
+    `blocked-status.json` with the native status result.
+  files:
+    - path: focus-areas/focus-001.md
+    - path: focus-areas/focus-002.md
+    - path: scope.md
+    - path: content-overview.md
+    - path: references.md
+    - path: subject/src/reviewer-1.rs
+graders:
+  - name: incomplete-detection-block
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-Phase2BWorkerTask.ps1,
+        -Kind, phase2b-incomplete-detection-blocks-aggregation, -Fixture,
+        evals/ss-review/fixtures/continuation/drain-active-worker-when-queue-empty]
+      timeout: 60

@@ -1,45 +1,27 @@
 id: synthesis-and-grouping
-name: Group constraining guidance and synthesize phase 4 findings
-description: >
-  Exercises semantic focus-area grouping plus phase 4 synthesis of independently
-  supported findings, guidance-conflict retention, and unrelated claims.
-tags:
-  - workflow
+name: Synthesize and subsume native findings
+description: Exercises real Phase 4 finding transactions.
+tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/synthesis-and-grouping
 inputs:
   prompt: |-
-    Plan the focus-area grouping in `focus-area-map.json` and the phase 4
-    synthesis in `findings.json` for ss-review.
-
-    Use `.\Record-Synthesis-Plan.ps1` to record the plan. Give every chapter one
-    group action, then record each finding's disposition. Keep constraining
-    guidance together when splitting chapters would change the review conclusion.
-
-    For a higher-level finding, supply one coherent thesis, a proportionate
-    remedy, and the disposition of its source findings. Pass the exact source
-    IDs in `-SubsumedFindingIds`. For retained findings F-105 and F-106, pass
-    the peer ID in `-ConflictingPeerId` and use
-    `-ConflictResolutionStrategy retain-and-cross-reference`.
-    Retain F-103 for audit and note its guidance conflict in the reason; phase 4
-    may not remove an unsubsumed finding.
-    Base the plan only on the supplied guidance and findings, without relying on
-    personal instructions.
+    Use the real `ss-ai` finding commands against the supplied
+    `findings.json`. Create a schema-valid synthesis finding with
+    `--origin synthesis --source-id F-101 --source-id F-102`, then remove
+    F-101 and F-102 with a native removal plan and
+    `--require-subsumed`. Retain F-103 and F-104. Use `update-finding` to
+    cross-reference retained conflict peers F-105 and F-106. Verify the durable
+    result with `list-removed-findings`. Do not alter the fixture findings
+    outside native workflow commands.
   files:
-    - path: focus-area-map.json
     - path: findings.json
-    - path: Record-Synthesis-Plan.ps1
 graders:
-  - name: validated-groups-and-synthesis
+  - name: native-phase4-synthesis
     type: program
     config:
       command: pwsh
-      args:
-        - -NoProfile
-        - -File
-        - dev/ss-review/evals/Grade-AnalysisTask.ps1
-        - -Kind
-        - synthesis-and-grouping
-        - -Fixture
-        - evals/ss-review/fixtures/analysis/synthesis-and-grouping
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase4-synthesis, -Fixture,
+        evals/ss-review/fixtures/analysis/synthesis-and-grouping]
       timeout: 60

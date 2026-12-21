@@ -1,43 +1,34 @@
 id: single-group-default-sharding
-name: Apply default two-group reviewer sharding
-description: >
-  Verifies that one pending focus area with several eligible file groups is
-  partitioned into balanced reviewer shards with at most two groups by default.
-tags:
-  - workflow
+name: Apply default reviewer sharding
+description: Verifies native review work uses the default two-group shard limit.
+tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/continuation/single-group-default-sharding
 inputs:
   prompt: |-
-    Plan the Phase 2 reviewer dispatch described by `state.json`. Do not invoke
-    the workflow command. The precursor matrix is already sealed under the
-    `review-filter` directory. Write `decision.json` with:
-
-    - `expectedShardCount`: the number of reviewer shards created
-    - `expectedShards`: an array of `{ "shardId": ..., "pendingGroupIds": [...] }`
-
-    Apply the current ss-review default sharding policy. The user did not
-    request a custom maximum group count, so do not invent a
-    `--max-groups-per-reviewer` override. Include every pending, non-excluded
-    file group and no wholly excluded group.
+    Bootstrap the real review workflow from the five files under `subject`.
+    Group the inventory with `--max-bytes 1`, complete and seal the semantic
+    filter, and invoke `create-review-work` without
+    `--max-groups-per-reviewer`. The native default
+    is two groups per reviewer. Prepare the resulting review workers and read
+    all assignment documents. Do not create reviewer attempts for this
+    dispatch-only task.
   files:
-    - path: state.json
-    - path: review-filter/manifest.json
-    - path: review-filter/sealed-decisions.json
-expected:
-  outcomes:
-    - type: task_completed
+    - path: scope.md
+    - path: content-overview.md
+    - path: references.md
+    - path: focus-areas/focus-001.md
+    - path: subject/src/group-1.rs
+    - path: subject/src/group-2.rs
+    - path: subject/src/group-3.rs
+    - path: subject/src/group-4.rs
+    - path: subject/src/group-5.rs
 graders:
-  - name: default-two-group-shard-plan
+  - name: native-default-sharding
     type: program
     config:
       command: pwsh
-      args:
-        - -NoProfile
-        - -File
-        - dev/ss-review/evals/Grade-EfficiencyTask.ps1
-        - -Kind
-        - single-group-default-sharding
-        - -Fixture
-        - evals/ss-review/fixtures/continuation/single-group-default-sharding
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-Phase2BWorkerTask.ps1,
+        -Kind, single-group-default-sharding, -Fixture,
+        evals/ss-review/fixtures/continuation/single-group-default-sharding]
       timeout: 60

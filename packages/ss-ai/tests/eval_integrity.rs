@@ -198,10 +198,6 @@ fn precursor_filter_evals_use_only_v3_file_backed_contracts() {
         root.join("evals/ss-review/tasks/workers/precursor-filter-path-pruning.yaml"),
         root.join("evals/ss-review/tasks/workers/precursor-filter-content-pruning.yaml"),
         root.join("evals/ss-review/tasks/workers/precursor-filter-content-inclusion.yaml"),
-        root.join("evals/ss-review/fixtures/analysis/precursor-filter-path-pruning/Invoke-PrecursorFilterBoundary.ps1"),
-        root.join("evals/ss-review/fixtures/analysis/precursor-filter-content-pruning/Invoke-PrecursorFilterBoundary.ps1"),
-        root.join("evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion/Invoke-PrecursorFilterBoundary.ps1"),
-        root.join("evals/ss-review/fixtures/continuation/precursor-matrix-to-review-dispatch/Invoke-PrecursorHandoffBoundary.ps1"),
         root.join("dev/ss-review/evals/Grade-PrecursorFilterTask.ps1"),
     ];
     for path in paths {
@@ -229,6 +225,37 @@ fn precursor_filter_evals_use_only_v3_file_backed_contracts() {
                 !text.contains(retired_v2),
                 "{} retains a schema-version-2 precursor contract",
                 relative(&root, &path)
+            );
+        }
+    }
+}
+
+#[test]
+fn ss_review_fixtures_ban_simulation_scripts() {
+    let root = repository_root();
+    let fixtures = root.join("evals/ss-review/fixtures");
+    let mut files = Vec::new();
+    collect_all_files(&fixtures, &mut files);
+    for path in files {
+        let relative = relative(&root, &path).replace('\\', "/");
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        let is_script =
+            extension.eq_ignore_ascii_case("ps1") || extension.eq_ignore_ascii_case("psm1");
+        if is_script {
+            assert!(
+                relative.contains("/subject/"),
+                "ss-review fixture script is outside reviewed subject code: {relative}"
+            );
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            assert!(
+                !name.starts_with("Invoke-") && !name.starts_with("Record-"),
+                "ss-review fixture retains a simulation script: {relative}"
             );
         }
     }
@@ -304,6 +331,18 @@ fn collect_files(root: &Path, suffix: &str, output: &mut Vec<PathBuf>) {
             .file_name()
             .is_some_and(|name| name.to_string_lossy().ends_with(suffix))
         {
+            output.push(path);
+        }
+    }
+}
+
+/// Collects every file so fixture integrity tests can enforce executable boundaries.
+fn collect_all_files(root: &Path, output: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(root).expect("evaluation directory is readable") {
+        let path = entry.expect("evaluation entry is readable").path();
+        if path.is_dir() {
+            collect_all_files(&path, output);
+        } else {
             output.push(path);
         }
     }

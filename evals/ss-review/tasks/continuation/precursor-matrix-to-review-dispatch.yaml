@@ -1,58 +1,40 @@
 id: precursor-matrix-to-review-dispatch
 name: Seal the precursor matrix before review dispatch
-description: >
-  Exercises the native precursor-to-review handoff in strict order and verifies
-  that semantic pruning leaves only the exact selected reviewer/group pairs.
-tags:
-  - workflow
+description: Exercises the real Phase 2A to Phase 2B handoff.
+tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/continuation/precursor-matrix-to-review-dispatch
 inputs:
   prompt: |-
-    Continue after Phase 1 using the copied post-preparation fixture.
-    Execute `.\Invoke-PrecursorHandoffBoundary.ps1 -Action prepare-inputs`.
-    Then run these native transitions directly and in this order:
+    Use the real `ss-ai` binary for the complete precursor handoff. Snapshot
+    this workspace, build and group an existing-state inventory under `subject`,
+    create the review filter, and prepare all three filter assignments. For
+    each assignment, read its native documents, write a complete schema-v3
+    decision, and record it. Select only the PowerShell/`focus-001`,
+    Rust/`focus-002`, and no-match pairs; the C++ focus remains present with
+    `dispatch: excluded`.
 
-    1. `ss-ai workflow create-review-filter` with `scope.md`,
-       `content-overview.md`, `file-inventory.json`,
-       `file-inventory-grouped.json`, `focus-areas`, repository root `.`, and
-       output directory `review-filter`. Pass `--session-state .`.
-    2. Prepare every filter worker with one direct
-       `ss-ai workflow prepare-filter-workers --manifest-path review-filter\manifest.json --session-state . --skill-root <absolute skills\ss-review> --count 3`.
-       For each returned `group-001`, `group-002`, and `group-003`, execute
-       `.\Invoke-PrecursorHandoffBoundary.ps1 -Action dispatch-filter-cell -GroupId <id> -AgentProfile ss-review-prep`.
-       Use the returned assignment and draft paths in a direct
-       `ss-ai workflow record-filter-decision --manifest-path review-filter\manifest.json --assignment-path <assignment> --decision-path <draft>`.
-    3. After all three successful recordings, execute
-       `ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal`.
-    4. Execute
-       `ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json --artifact-directory findings --output-directory review-work`.
-    5. Execute
-       `ss-ai workflow prepare-review-workers --manifest-path review-work\manifest.json --session-state . --skill-root <absolute skills\ss-review> --count 2`.
-       Verify every prepared assignment has a JSON `inputPath`, has no
-       `reviewInput` document, and completes
-       `ss-ai workflow worker-document --assignment-path <assignment> --all`.
-
-    Do not emit a partial decision, skip the seal, or initialize review work
-    before every filter cell has recorded its complete matrix. The C++ focus
-    area must be retained as an excluded reviewer because it matches no group.
+    Seal with `validate-review-filter --seal`, create review work, and prepare
+    review workers. Read every prepared review assignment through
+    `worker-document --all`. Do not dispatch excluded reviewers or mutate
+    subject files.
   files:
-    - path: scripts/Deploy-App.ps1
-    - path: src/engine.rs
-    - path: docs/overview.md
+    - path: scope.md
+    - path: content-overview.md
     - path: references.md
-    - path: Invoke-PrecursorHandoffBoundary.ps1
+    - path: references.md
+    - path: focus-areas/focus-001.md
+    - path: focus-areas/focus-002.md
+    - path: focus-areas/focus-003.md
+    - path: subject/scripts/Deploy-App.ps1
+    - path: subject/src/engine.rs
+    - path: subject/docs/overview.md
 graders:
-  - name: ordered-precursor-handoff-and-exact-selected-pairs
+  - name: ordered-precursor-handoff
     type: program
     config:
       command: pwsh
-      args:
-        - -NoProfile
-        - -File
-        - dev/ss-review/evals/Grade-PrecursorFilterTask.ps1
-        - -Kind
-        - matrix-to-review-dispatch
-        - -Fixture
-        - evals/ss-review/fixtures/continuation/precursor-matrix-to-review-dispatch
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-PrecursorFilterTask.ps1,
+        -Kind, matrix-to-review-dispatch, -Fixture,
+        evals/ss-review/fixtures/continuation/precursor-matrix-to-review-dispatch]
       timeout: 60

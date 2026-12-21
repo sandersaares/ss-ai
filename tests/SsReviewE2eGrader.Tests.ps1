@@ -7,7 +7,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 BeforeAll {
     $root = Split-Path -Parent $PSScriptRoot
     Push-Location -LiteralPath $root
-    . (Join-Path $root 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
+    . (Join-Path $root 'dev\ss-review\evals\lib\SelfReviewEvidence.ps1')
     $script:LowConfidenceWarning =
         'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
 
@@ -634,57 +634,6 @@ if ($Arguments -contains '--seal') {
         } | Should -Throw
     }
 
-    It 'accepts native batch writes and rejects fabricated native-IO receipts' {
-        $grader = Join-Path $root 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
-        $fixture = 'evals\ss-review\fixtures\analysis\large-output-spill-and-native-io'
-        $workspace = (New-Item -Type Directory -Path (Join-Path $TestDrive 'efficiency-grader')).FullName
-        $clue = 'Replace the line marker with an ordinal range check at the spill boundary.'
-        [IO.File]::WriteAllText(
-            (Join-Path $workspace 'batch.json'),
-            (@{ pendingFindings = @($clue) } | ConvertTo-Json -Depth 3)
-        )
-        $calls = @(
-            @{ action = 'worker-document'; arguments = @('worker-document', '--max-bytes', '16384'); maxBytesBounded = $true }
-            @{ action = 'worker-document'; arguments = @('worker-document', '--document-id', 'focus-001-page-2', '--offset', '16384'); maxBytesBounded = $true }
-            @{ action = 'start-review'; arguments = @('start-review'); maxBytesBounded = $true }
-            @{ action = 'create'; arguments = @('create', '--batch-path', '.\batch.json'); maxBytesBounded = $true; batchPathUsed = $true }
-        )
-        [IO.File]::WriteAllLines(
-            (Join-Path $workspace 'stub-calls.jsonl'),
-            @($calls | ForEach-Object { $_ | ConvertTo-Json -Depth 3 -Compress })
-        )
-        $contextPath = Join-Path $workspace 'context.json'
-        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
-        $previousContext = $env:WAZA_GRADING_CONTEXT
-        try {
-            $env:WAZA_WORKSPACE_DIR = $workspace
-            $env:WAZA_GRADING_CONTEXT = $contextPath
-            foreach ($event in @(
-                @{ tool_name = 'apply_patch'; success = $true; args = @{ patch = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
-                @{ tool_name = 'functions.apply_patch'; success = $true; args = @{ input = "*** Begin Patch`n*** Add File: batch.json`n+{}`n*** End Patch" } }
-                @{ tool_name = 'create'; success = $true; args = @{ path = 'batch.json' } }
-            )) {
-                @{ tool_events = @($event) } | ConvertTo-Json -Depth 6 |
-                    Set-Content -LiteralPath $contextPath
-                { & $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture } |
-                    Should -Not -Throw
-            }
-
-            foreach ($events in @(
-                @(),
-                @(@{ tool_name = 'create'; success = $false; args = @{ path = 'batch.json' } }),
-                @(@{ tool_name = 'create'; success = $true; args = @{ path = 'scratch\batch.json' } })
-            )) {
-                @{ tool_events = @($events) } | ConvertTo-Json -Depth 6 |
-                    Set-Content -LiteralPath $contextPath
-                { & $grader -Kind 'large-output-spill-and-native-io' -Fixture $fixture } |
-                    Should -Throw
-            }
-        } finally {
-            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
-            $env:WAZA_GRADING_CONTEXT = $previousContext
-        }
-    }
     It 'does not treat apply_patch-like unchanged context as a protected file edit' {
         $ordinaryRoot = Join-Path $root 'skills\ss-review'
         $patch = @(
