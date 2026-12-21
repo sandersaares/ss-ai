@@ -6,6 +6,14 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/stages/phase3-deduplication-and-adjudication
 inputs:
   prompt: |-
+    Keep every `--session-state`, `--state-directory`, `--output-directory`, and
+    `--cache-directory` path inside the current working directory (the Waza
+    workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. Persist `finding-index.json`, `merge-candidates.json`,
+    `candidate-validation.json`, `adjudication-plan.json`, and `findings.json`
+    at those exact workspace-relative paths; keep assignment state below
+    `adjudication/`.
+
     Use the real `ss-ai` Phase 3 workflow. Prepare the supplied subject as a
     directory snapshot, verify it, and use the two immutable reviewer artifacts
     under `reviewers`. Build `finding-index.json`; write

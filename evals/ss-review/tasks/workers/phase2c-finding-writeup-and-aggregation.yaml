@@ -6,6 +6,15 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/workers/phase2c-finding-writeup
 inputs:
   prompt: |-
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. Put
+    `review-work/manifest.json`, `review-work/writeup-manifest.json`,
+    reviewer artifacts under `findings/`, `review-work/findings-index.json`,
+    and the requested `finding-index.json` at those workspace-relative paths.
+
     Use the real `ss-ai` Phase 2 workflow. Prepare the workspace as a
     directory snapshot, build and filter the `subject` inventory with the
     supplied focus area, create review work, and prepare its reviewer. Use

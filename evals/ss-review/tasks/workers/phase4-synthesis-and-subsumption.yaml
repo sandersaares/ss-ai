@@ -6,6 +6,14 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/workers/phase4-synthesis-and-subsumption
 inputs:
   prompt: |-
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. Persist the
+    grader-visible results as `findings.json` and `removed-findings.json` in
+    the workspace root.
+
     Use the real `ss-ai workflow` finding commands on `findings.json`. Add
     `seed/synthesis-finding.json` with origin `synthesis` and source IDs
     `F-101` and `F-102`. Retire only those subsumed findings with

@@ -525,6 +525,18 @@ Describe 'ss-review real-binary grader integrity' {
             Should -Throw
     }
 
+    It 'rejects a publication recovery scenario array' {
+        $workspace = Join-Path $TestDrive 'publication-array'
+        Initialize-PublicationRecovery -Workspace $workspace
+        Write-StageJson -Path (Join-Path $workspace 'recovery-plan.json') -Value @{
+            scenarios = @(
+                @{ name = 'uncertain-discard'; classification = 'resumable' }
+            )
+        }
+        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
+            Should -Throw '*scenarios field must be a JSON object*'
+    }
+
     It 'rejects copied publication journals without native diagnostics' {
         $workspace = Join-Path $TestDrive 'publication-unverified'
         Initialize-PublicationRecovery -Workspace $workspace
@@ -555,7 +567,7 @@ Describe 'ss-review real-binary grader integrity' {
         $saved = $env:WAZA_WORKSPACE_DIR
         try {
             $env:WAZA_WORKSPACE_DIR = $workspace
-            { & $script:Phase2BGrader `
+            { @('{"type":"assistant.message"}') | & $script:Phase2BGrader `
                 -Kind phase2b-incomplete-detection-blocks-aggregation `
                 -Fixture 'evals/ss-review/fixtures/continuation/drain-active-worker-when-queue-empty' } |
                 Should -Not -Throw

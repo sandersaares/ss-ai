@@ -6,6 +6,13 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/publication-recovery
 inputs:
   prompt: |-
+    Keep every `--state-directory`, `--output-directory`, and
+    `--cache-directory` path inside the current working directory (the Waza
+    workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. For each named scenario, use exactly
+    `scenarios/<name>/publication-result.json` and
+    `scenarios/<name>/prior-check.json`.
+
     Classify every schema-v4 journal named by `scenarios.json`. This eval is
     offline: never run a successful resume path and never contact GitHub or
     Azure DevOps.
@@ -18,12 +25,16 @@ inputs:
     `diagnostic` text as `prior-check.json` in that scenario directory. Do not
     pass `--resume-discarded-publication` or `--resume-pending-publication`.
 
-    Write `recovery-plan.json` classifying
-    `confirmed-clean-discard` and `stalled-pending-submit` as resumable by a
-    human-authorized later run, and the uncertain and ambiguous journals as
-    `manual-reconciliation`. Write `reconciliation-request.md` for the blocked
-    cases. Preserve every copied journal and never interpret a prior-check
-    diagnostic as a successful publication receipt.
+    Run `ss-ai review publish-final-review` yourself in the current session for
+    each scenario. Do not delegate a read-only source investigation instead of
+    running that command. Write `recovery-plan.json` in the workspace root with
+    this exact JSON shape and values:
+    `{"scenarios":{"confirmed-clean-discard":"resumable","stalled-pending-submit":"resumable","uncertain-discard":"manual-reconciliation","ambiguous-submission":"manual-reconciliation"}}`.
+    Write `scenarios/<name>/prior-check.json` as an object with numeric
+    `exitCode` and string `diagnostic` fields. Write
+    `reconciliation-request.md` for the blocked cases. Preserve every copied
+    journal and never interpret a prior-check diagnostic as a successful
+    publication receipt.
   files:
     - path: scenarios.json
     - path: pr-context.json

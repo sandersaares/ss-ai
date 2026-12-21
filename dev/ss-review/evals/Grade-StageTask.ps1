@@ -303,6 +303,9 @@ switch ($Kind) {
     }
     'publication-recovery' {
         $plan = Read-Json -Path (Join-Path $workspace 'recovery-plan.json')
+        if ($plan.scenarios -isnot [hashtable]) {
+            throw 'The recovery plan scenarios field must be a JSON object.'
+        }
         $expected = @{
             'confirmed-clean-discard' = 'resumable'
             'stalled-pending-submit' = 'resumable'

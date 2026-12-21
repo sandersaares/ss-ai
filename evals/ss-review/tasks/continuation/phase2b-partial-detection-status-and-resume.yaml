@@ -6,6 +6,13 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/continuation/claim-next-after-last-worker
 inputs:
   prompt: |-
+    Keep every `--session-state`, `--state-directory`, `--output-directory`, and
+    `--cache-directory` path inside the current working directory (the Waza
+    workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. The grader requires the native
+    `review-work/manifest.json` and final
+    `review-work/review-detection.json` at those workspace-relative paths.
+
     Bootstrap the real review filter and review work with both focus areas
     supplied by this fixture. Prepare two reviewers. Complete one reviewer's
     attempt and run `review-status --phase detection`. Use the returned

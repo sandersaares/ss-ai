@@ -6,6 +6,14 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/large-output-spill-and-native-io
 inputs:
   prompt: |-
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. The grader
+    requires `review-work/manifest.json` and
+    `review-work/review-detection.json` at those workspace-relative paths.
+
     Bootstrap real Phase 2A and Phase 2B workflow state with the same native
     `ss-ai` commands documented by ss-review. Read every assignment document
     through `worker-document --all --max-bytes 16384` and follow each returned

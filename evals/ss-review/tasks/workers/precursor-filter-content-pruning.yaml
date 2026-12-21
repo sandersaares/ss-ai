@@ -6,6 +6,14 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/precursor-filter-content-pruning
 inputs:
   prompt: |-
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. Put the native
+    semantic-filter manifest at `review-filter/manifest.json` and keep its
+    worker attempts beneath that directory as selected by the manifest.
+
     Act as the assigned Phase 2A ss-review semantic-filter worker using the real
     `ss-ai` binary. Bootstrap a directory snapshot, existing-state inventory of
     `subject`, grouped inventory, review filter, and one native filter-worker

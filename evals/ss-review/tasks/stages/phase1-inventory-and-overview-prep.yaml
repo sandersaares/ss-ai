@@ -6,6 +6,13 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/stages/phase1-inventory-and-overview-prep
 inputs:
   prompt: |-
+    Keep every `--session-state`, `--state-directory`, `--output-directory`, and
+    `--cache-directory` path inside the current working directory (the Waza
+    workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. Persist `review-source.json`, `file-inventory.json`,
+    `file-inventory-grouped.json`, and `content-overview.md` at those exact
+    workspace-relative paths.
+
     Use the real `ss-ai` workflow in this isolated workspace. Prepare a
     directory snapshot from the workspace, verify generation 1, build an
     existing-state file inventory for `subject`, group that inventory, and

@@ -6,6 +6,16 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/workers/phase5-policy-classification
 inputs:
   prompt: |-
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. Put the review
+    manifest at `review-work/manifest.json`, classification state below
+    `classification/`, and the aggregated decision journal at
+    `audit-decisions.json`; the classification pass must contain its native
+    `manifest.json` and `pass-commit.json`.
+
     Use the real `ss-ai` Phase 5 workflow. Prepare the supplied workspace as
     a directory snapshot. Create a minimal schema-v5 review-work manifest bound
     to that source and containing one review entry whose absolute

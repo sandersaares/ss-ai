@@ -18,7 +18,13 @@ param(
     [string] $Kind,
 
     [Parameter(Mandatory)]
-    [string] $Fixture
+    [string] $Fixture,
+
+    # Waza pipes its final transcript to the program grader on stdin. Accepting
+    # the payload keeps native PowerShell parameter binding from rejecting it.
+    [Parameter(ValueFromPipeline)]
+    [AllowNull()]
+    [object] $UnusedStdin
 )
 
 Set-StrictMode -Version Latest
@@ -94,14 +100,14 @@ switch ($Kind) {
             $detection.reviewers | ForEach-Object { @($_.assessments) } |
                 Where-Object { $null -ne $_ }
         ).Count
-        $expectedFindingIds = switch ($Kind) {
+        $expectedFindingIds = @(switch ($Kind) {
             'judgment-boundaries' {
                 @('case-02', 'case-04', 'case-07', 'case-08', 'case-10', 'case-11', 'case-14')
             }
             'large-output-spill-and-native-io' { @('SPILL-001') }
             'batched-review-and-compound-reads' { @('BATCH-001') }
             'phase2b-partial-detection-status-and-resume' { @() }
-        }
+        })
         $actualFindingIds = @(
             $detection.reviewers | ForEach-Object { @($_.assessments) } |
                 Where-Object { $null -ne $_ } | ForEach-Object findingId
@@ -109,7 +115,8 @@ switch ($Kind) {
         if ($assessmentCount -ne $expectedFindingIds.Count) {
             throw "Native detection retained $assessmentCount assessments; expected $($expectedFindingIds.Count)."
         }
-        if ((Compare-Object $expectedFindingIds $actualFindingIds -CaseSensitive) -ne $null) {
+        if (($expectedFindingIds.Count -gt 0 -or $actualFindingIds.Count -gt 0) -and
+            $null -ne (Compare-Object $expectedFindingIds $actualFindingIds -CaseSensitive)) {
             throw "Native detection retained unexpected judgment outcomes: $($actualFindingIds -join ', ')."
         }
     }

@@ -6,6 +6,14 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/continuation/drain-active-worker-when-queue-empty
 inputs:
   prompt: |-
+    Keep every `--session-state`, `--state-directory`, `--output-directory`, and
+    `--cache-directory` path inside the current working directory (the Waza
+    workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. Place the native state at `review-work/manifest.json`
+    and persist `blocked-status.json` in the workspace root as the native
+    status JSON object, including its `"missingItemIds"` array with the exact
+    pending reviewer ID. Do not create `review-work/review-detection.json`.
+
     Bootstrap the real review filter and review work with both focus areas.
     Prepare two reviewers and write one valid attempt. Run
     `review-status --phase detection` and record the exact `missingItemIds`.

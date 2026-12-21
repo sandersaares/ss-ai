@@ -6,6 +6,14 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/continuation/single-group-default-sharding
 inputs:
   prompt: |-
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. The grader
+    requires the native manifest at `review-work/manifest.json` and reads each
+    prepared review assignment through the exact `inputPath` it records.
+
     Bootstrap the real review workflow from the five files under `subject`.
     Group the inventory with `--max-bytes 1`, complete and seal the semantic
     filter, and invoke `create-review-work` without

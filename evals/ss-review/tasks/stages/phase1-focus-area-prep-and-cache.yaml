@@ -6,6 +6,14 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/stages/phase1-focus-area-prep
 inputs:
   prompt: |-
+    Keep every `--session-state`, `--state-directory`, `--output-directory`, and
+    `--cache-directory` path inside the current working directory (the Waza
+    workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. Persist `focus-session-cold/cold-restore.json`,
+    `focus-session-warm/warm-restore.json`, the cache below `focus-cache/`,
+    and native generation artifacts only below their named workspace-relative
+    session directories.
+
     Use only the real `ss-ai workflow` commands for Phase 1. Set
     `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` to the fixture's absolute
     `instructions` directory, then snapshot user instructions into
