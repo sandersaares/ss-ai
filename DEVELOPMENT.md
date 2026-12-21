@@ -273,7 +273,8 @@ just eval-workflows
 ```
 
 `just eval-all` runs every `.eval.yaml` spec, including specialized lanes such
-as `worker-native-io.eval.yaml` and `writeup.eval.yaml`.
+as `worker-native-io.eval.yaml` and `writeup.eval.yaml`. It does not include the
+opt-in top-level YAML specs for paid end-to-end runs.
 
 Filter by tag within a lane (e.g. skip `heavy` tasks in the workflow lane):
 
@@ -433,7 +434,7 @@ The opt-in `evals/ss-review/full-self-review.yaml` attempts a complete local
 self-review against a small fixture with the complete ordinary built-in
 guidance set. It uses the existing authenticated environment, a checkout-built
 utility and a temporary focus-area cache, and follows the self-review rule
-against remote writes.
+against remote writes. Run it with `just eval-self-review-full`.
 
 The separate opt-in `evals/ss-review/one-focus-self-review.yaml` evaluates the
 same end-to-end workflow with a task-specific skill copy whose
@@ -444,7 +445,26 @@ the two fixture files. This is a practical **reduced-guidance workflow**
 evaluation: it does not test full guidance coverage or the ordinary skill's
 multiple-focus-area behavior. The grader requires every command and preparation
 step to use the staged skill root and verifies that the native instruction
-snapshot contains the staged criterion.
+snapshot contains the staged criterion. Run it with
+`just eval-self-review-one-focus`.
+
+`evals/ss-review/hello-robots-self-review.yaml` is a smaller all-phase
+workflow check with an isolated staged skill, one synthetic user-instruction
+file and one JavaScript sample. The instruction says that the sample should use
+`hello robots` instead of `hello world`. Its dedicated recipe copies only that
+instruction into an isolated temporary directory, so
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS` cannot select personal or repository
+instructions:
+
+```powershell
+just eval-self-review-hello-robots
+```
+
+The hello-robots task remains disabled until
+[microsoft/waza#1274](https://github.com/microsoft/waza/issues/1274) supports
+the custom-agent configuration it requires. The opt-in recipes retain the
+temporary build, cache, staged skill, instruction copy, Waza workspace and
+results for inspection and re-grading.
 
 For repeated one-focus trials, set `SS_REVIEW_ONE_FOCUS_CACHE_DIR` to an
 explicit caller-owned directory under the operating system temporary directory.

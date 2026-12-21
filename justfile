@@ -75,6 +75,40 @@ eval-triggers *ARGS:
 eval-workflows *ARGS:
     Get-ChildItem evals/*/workflow.eval.yaml, evals/*/workers.eval.yaml | ForEach-Object { waza run $_.FullName --output-dir ./eval-results {{ARGS}}; if ($LASTEXITCODE -ne 0) { throw "Waza failed: $($_.FullName)" } }
 
+# Run the opt-in full self-review evaluation in an isolated checkout build.
+eval-self-review-full:
+    Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; \
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('ss-review-full-' + [guid]::NewGuid().ToString('N')); \
+    [void] [IO.Directory]::CreateDirectory($root); \
+    $env:SS_REVIEW_E2E_CHECKOUT = (Get-Location).ProviderPath; $env:CARGO_TARGET_DIR = Join-Path $root 'build'; \
+    cargo build --locked --package ss-ai --bin ss-ai; \
+    $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
+    & ./dev/ss-review/Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals/ss-review/full-self-review.yaml' -Task 'local-pass-validity' -Model 'gpt-6.1-terra' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
+
+# Run the opt-in one-focus self-review evaluation with a staged skill and cache.
+eval-self-review-one-focus:
+    Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; \
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('ss-review-one-focus-' + [guid]::NewGuid().ToString('N')); \
+    [void] [IO.Directory]::CreateDirectory($root); \
+    $env:SS_REVIEW_E2E_CHECKOUT = (Get-Location).ProviderPath; $env:CARGO_TARGET_DIR = Join-Path $root 'build'; \
+    $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = Join-Path $root 'skill'; $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = Join-Path $root 'cache'; \
+    cargo build --locked --package ss-ai --bin ss-ai; \
+    $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
+    & ./dev/ss-review/Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals/ss-review/one-focus-self-review.yaml' -Task 'one-focus-local-pass-validity' -Model 'gpt-6.1-terra' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
+
+# Run the fast opt-in self-review with one staged synthetic user instruction.
+eval-self-review-hello-robots:
+    Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; \
+    $root = Join-Path ([IO.Path]::GetTempPath()) ('ss-review-hello-robots-' + [guid]::NewGuid().ToString('N')); \
+    [void] [IO.Directory]::CreateDirectory($root); \
+    $env:SS_REVIEW_E2E_CHECKOUT = (Get-Location).ProviderPath; $env:CARGO_TARGET_DIR = Join-Path $root 'build'; \
+    $env:SS_REVIEW_HELLO_ROBOTS_SKILL_ROOT = Join-Path $root 'skill'; $env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR = Join-Path $root 'cache'; \
+    $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR = Join-Path $root 'instructions'; \
+    Copy-Item -LiteralPath ./evals/ss-review/fixtures/e2e/hello-robots/instructions -Destination $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR -Recurse; \
+    cargo build --locked --package ss-ai --bin ss-ai; \
+    $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
+    & ./dev/ss-review/Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals/ss-review/hello-robots-self-review.yaml' -Task 'hello-robots-self-review' -Model 'gpt-6.1-terra' -OutputDirectory (Join-Path $root 'results') -InstructionDirectory $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR -KeepWorkspace
+
 # Run every eval (both lanes, every skill). Extra args are forwarded to `waza run`.
 #   just eval-all
 #   just eval-all --tags trigger

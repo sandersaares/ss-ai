@@ -9,7 +9,8 @@ Improvement ideas to revisit when the repo matures.
   and released, re-enable
   `evals/ss-autoreapprove/tasks/e2e/focus-area-cache-reuse.yaml`,
   `evals/ss-review/tasks/e2e/local-pass-validity.yaml`, and
-  `evals/ss-review/tasks/e2e/one-focus-local-pass-validity.yaml`. Wire
+  `evals/ss-review/tasks/e2e/one-focus-local-pass-validity.yaml`, and
+  `evals/ss-review/tasks/e2e/hello-robots-self-review.yaml`. Wire
   `Agents.Directories` / custom agent-directory configuration into the
   corresponding evaluation specs at the same time.
 - **Investigate Windows atomic replacement error 1175.** The publication

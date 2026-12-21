@@ -83,6 +83,64 @@ function Resolve-WorkspacePath {
     return [IO.Path]::GetFullPath((Join-Path $Workspace $Path))
 }
 
+# Reads every page of the native assignment's shared Markdown documents.
+function Assert-WorkerDocumentsReadable {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string] $AssignmentPath)
+
+    $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+    $nextDocumentId = $null
+    $nextOffset = 0
+    $pageCount = 0
+    do {
+        $arguments = @(
+            'workflow', 'worker-document',
+            '--assignment-path', $AssignmentPath,
+            '--all',
+            '--max-bytes', '4096'
+        )
+        if ($null -ne $nextDocumentId) {
+            $arguments += @(
+                '--document-id', $nextDocumentId,
+                '--offset', [string]$nextOffset
+            )
+        }
+        $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $output = @(& $utility @arguments 2>&1)
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $previousNativePreference
+        }
+        if ($exitCode -ne 0) {
+            Stop-Grading -Reason (
+                'A prepared reviewer assignment did not pass worker-document --all: ' +
+                "$AssignmentPath. $($output -join [Environment]::NewLine)"
+            )
+        }
+        try {
+            $page = $output -join [Environment]::NewLine |
+                ConvertFrom-Json -AsHashtable
+        } catch {
+            Stop-Grading -Reason "Worker document returned malformed JSON for $AssignmentPath."
+        }
+        $pageCount++
+        if ($pageCount -gt 10) {
+            Stop-Grading -Reason "Worker document pagination did not complete for $AssignmentPath."
+        }
+        if ($page.complete -eq $true) {
+            return
+        }
+        $nextDocumentId = [string]$page.nextDocumentId
+        $nextOffset = [long]$page.nextOffset
+        if ([string]::IsNullOrWhiteSpace($nextDocumentId)) {
+            Stop-Grading -Reason "Worker document pagination omitted a continuation for $AssignmentPath."
+        }
+    } while ($true)
+}
+
 # Protects immutable task inputs from workspace mutation.
 function Assert-FixtureFilesUnchanged {
     [CmdletBinding(PositionalBinding = $false)]
@@ -360,7 +418,8 @@ function Assert-MatrixState {
             if ([int]$assignment.schemaVersion -ne 6 -or
                 [string]$assignment.phase -cne 'review' -or
                 [string]$assignment.reviewerId -cne [string]$reviewer.reviewerId -or
-                $assignmentInput -cne $inputPath) {
+                $assignmentInput -cne $inputPath -or
+                [IO.Path]::GetExtension($inputPath) -cne '.json') {
                 Stop-Grading -Reason 'A prepared reviewer assignment does not bind the immutable input.'
             }
             if (@($assignment.documents | Where-Object {
@@ -368,6 +427,7 @@ function Assert-MatrixState {
                     }).Count -ne 0) {
                 Stop-Grading -Reason 'A prepared reviewer assignment registered structured JSON as a document.'
             }
+            Assert-WorkerDocumentsReadable -AssignmentPath $assignmentFiles[0]
             foreach ($groupId in $pendingGroupIds) {
                 $pairs.Add("$($reviewer.focusAreaId)|$groupId")
             }
@@ -447,6 +507,7 @@ switch ($Kind) {
                 'scripts\Deploy-App.ps1',
                 'src\engine.rs',
                 'docs\overview.md',
+                'references.md',
                 'Invoke-PrecursorHandoffBoundary.ps1'
             )
         Assert-MatrixState -Workspace $workspace

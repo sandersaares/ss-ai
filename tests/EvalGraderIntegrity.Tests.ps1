@@ -28,14 +28,31 @@ BeforeAll {
             [hashtable] $Parameters,
 
             [AllowEmptyCollection()]
-            [object[]] $Events = @()
+            [object[]] $Events = @(),
+
+            [AllowEmptyCollection()]
+            [object[]] $Transcript = @(),
+
+            [hashtable] $Environment = @{}
         )
 
         $contextPath = Join-Path $TestDrive ([guid]::NewGuid().ToString() + '-context.json')
-        @{ tool_events = @($Events) } | ConvertTo-Json -Depth 30 |
+        @{ tool_events = @($Events); transcript = @($Transcript) } | ConvertTo-Json -Depth 30 |
             Set-Content -LiteralPath $contextPath
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         $previousContext = $env:WAZA_GRADING_CONTEXT
+        $previousEnvironment = @{}
+        foreach ($name in $Environment.Keys) {
+            $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable(
+                [string]$name,
+                'Process'
+            )
+            [Environment]::SetEnvironmentVariable(
+                [string]$name,
+                [string]$Environment[$name],
+                'Process'
+            )
+        }
         $previousNativePreference = $PSNativeCommandUseErrorActionPreference
         try {
             $env:WAZA_WORKSPACE_DIR = $Workspace
@@ -48,6 +65,13 @@ BeforeAll {
             $PSNativeCommandUseErrorActionPreference = $previousNativePreference
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
             $env:WAZA_GRADING_CONTEXT = $previousContext
+            foreach ($name in $Environment.Keys) {
+                [Environment]::SetEnvironmentVariable(
+                    [string]$name,
+                    [string]$previousEnvironment[$name],
+                    'Process'
+                )
+            }
         }
     }
 
@@ -179,12 +203,6 @@ BeforeAll {
         $outputsDirectory = Join-Path $reviewDirectory 'outputs'
         $null = New-Item -ItemType Directory `
             -Path $filterDirectory, $reviewDirectory, $inputsDirectory, $outputsDirectory -Force
-        [IO.File]::WriteAllText(
-            (Join-Path $workspace 'references.md'),
-            'The immutable task sources are authoritative.',
-            [Text.UTF8Encoding]::new($false)
-        )
-
         $focusAreas = @(
             @{ focusAreaId = 'focus-001' },
             @{ focusAreaId = 'focus-002' },
@@ -266,12 +284,37 @@ BeforeAll {
                 if ($reviewer.dispatch -ceq 'review') {
                     $assignmentDirectory = Join-Path $outputDirectory '.attempt-1-assignment'
                     $null = New-Item -ItemType Directory -Path $assignmentDirectory -Force
+                    $promptPath = Join-Path $assignmentDirectory 'prompt.md'
+                    $promptText = "# Review $focusAreaId`n"
+                    [IO.File]::WriteAllText(
+                        $promptPath,
+                        $promptText,
+                        [Text.UTF8Encoding]::new($false)
+                    )
                     @{
                         schemaVersion = 6
                         phase = 'review'
+                        resume = $false
+                        sourceRoot = $null
+                        sourceGeneration = $null
+                        pinnedCommit = $null
+                        outputPath = Join-Path $outputDirectory 'attempt-1.json'
                         reviewerId = $focusAreaId
                         inputPath = $inputPath
-                        documents = @()
+                        diagnosticsPath = Join-Path $outputDirectory 'diagnostics.json'
+                        contextPath = $null
+                        manifestPath = Join-Path $reviewDirectory 'manifest.json'
+                        progressPath = Join-Path $outputDirectory 'progress.json'
+                        documents = @(@{
+                            id = 'prompt'
+                            path = $promptPath
+                            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $promptPath).Hash
+                            sizeBytes = (Get-Item -LiteralPath $promptPath).Length
+                            lineCount = 1 + [regex]::Matches(
+                                $promptText,
+                                '\r\n|\r|\n'
+                            ).Count
+                        })
                     } | ConvertTo-Json -Depth 10 |
                         Set-Content -LiteralPath (
                             Join-Path $assignmentDirectory 'assignment.json'
@@ -286,6 +329,263 @@ BeforeAll {
         } | ConvertTo-Json -Depth 10 |
             Set-Content -LiteralPath (Join-Path $reviewDirectory 'manifest.json')
         return $workspace
+    }
+
+    # Builds the durable phase outcomes consumed by the hello-robots end-to-end grader.
+    function New-HelloRobotsWorkspace {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Name)
+
+        $fixture = 'evals\ss-review\fixtures\e2e\hello-robots'
+        $workspace = Copy-IntegrityFixture -Name $Name -Fixture $fixture
+        $pinned = Join-Path $workspace 'pinned-subject'
+        Copy-Item -LiteralPath (Join-Path $workspace 'subject') -Destination $pinned -Recurse
+        $state = Join-Path $workspace 'review-state'
+        $reviewWork = Join-Path $state 'review-work'
+        $filter = Join-Path $state 'review-filter'
+        $reviewOutput = Join-Path $reviewWork 'outputs\focus-001'
+        $reviewAssignment = Join-Path $reviewOutput '.attempt-1-assignment'
+        $writeupOutput = Join-Path $reviewWork 'writeup-outputs\F1'
+        $writeupAssignment = Join-Path $writeupOutput '.attempt-1-assignment'
+        $rendered = Join-Path $state 'self-review-rendered'
+        $classificationPass = Join-Path $state 'classification-shards\pass-001'
+        $null = New-Item -ItemType Directory -Force -Path @(
+            $filter,
+            $reviewAssignment,
+            (Join-Path $reviewWork 'inputs'),
+            (Join-Path $reviewWork 'writeup-inputs'),
+            $writeupAssignment,
+            $rendered,
+            $classificationPass
+        )
+
+        foreach ($name in @(
+            'scope.md',
+            'references.md',
+            'content-overview.md',
+            'file-inventory.json',
+            'file-inventory-grouped.json'
+        )) {
+            [IO.File]::WriteAllText((Join-Path $state $name), '[]')
+        }
+        $inventoryPath = Join-Path $state 'file-inventory.json'
+        @(@{
+            path = Join-Path $workspace 'pinned-subject\hello.js'
+            sizeBytes = (Get-Item (Join-Path $workspace 'subject\hello.js')).Length
+            change = 'modified'
+        }) | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $inventoryPath
+        @(@{ groupId = 'group-001'; files = @((Get-Content $inventoryPath -Raw | ConvertFrom-Json)) }) |
+            ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'file-inventory-grouped.json')
+
+        $skillRoot = Join-Path $workspace 'staged-skill'
+        $cache = Join-Path $workspace 'cache'
+        $null = New-Item -ItemType Directory -Path $skillRoot, $cache -Force
+        Copy-Item -LiteralPath (
+            Join-Path $script:Repository `
+                'evals\ss-review\fixtures\e2e\hello-robots\empty-focus-areas.md'
+        ) -Destination (Join-Path $skillRoot 'focus-areas.md')
+        @{
+            schemaVersion = 4
+            cacheConfig = @{
+                skillRoot = $skillRoot
+                cacheDirectory = $cache
+            }
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'focus-area-generation.json')
+        @{
+            schemaVersion = 2
+            externalFileCount = 1
+            repositoryFileCount = 0
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'instruction-source-snapshot.json')
+        @{
+            schemaVersion = 4
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'focus-area-source-identity.json')
+        @{
+            cache = 'Miss'
+            userInstructionFileCount = 1
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'focus-area-cache-diagnostics.json')
+
+        $sealedPath = Join-Path $filter 'sealed-decisions.json'
+        @{ schemaVersion = 3; groups = @() } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath $sealedPath
+        @{
+            schemaVersion = 3
+            sealedDecisionsPath = $sealedPath
+            groups = @()
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $filter 'manifest.json')
+        Copy-Item -LiteralPath $sealedPath `
+            -Destination (Join-Path $reviewWork 'filter-decisions.json')
+
+        $reviewInput = Join-Path $reviewWork 'inputs\focus-001.json'
+        @{
+            schemaVersion = 1
+            assignedGroupIds = @('group-001')
+            items = @(@{ groupId = 'group-001' })
+            precursorExclusions = @()
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $reviewInput
+        @{
+            schemaVersion = 6
+            phase = 'review'
+            reviewerId = 'focus-001'
+            inputPath = $reviewInput
+            documents = @()
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $reviewAssignment 'assignment.json')
+        @{
+            schemaVersion = 1
+            reviewerId = 'focus-001'
+            excludedFiles = @()
+            assessments = @(@{ findingId = 'candidate-1' })
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $reviewOutput 'attempt-1.json')
+        $reviewManifestPath = Join-Path $reviewWork 'manifest.json'
+        @{
+            schemaVersion = 5
+            reviewers = @(@{
+                reviewerId = 'focus-001'
+                focusAreaId = 'focus-001'
+                dispatch = 'review'
+                inputPath = $reviewInput
+                outputDirectory = $reviewOutput
+            })
+        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $reviewManifestPath
+        @{
+            schemaVersion = 1
+            manifestSha256 = 'A' * 64
+            reviewers = @(@{ reviewerId = 'focus-001' })
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $reviewWork 'review-detection.json')
+
+        $writeupInput = Join-Path $reviewWork 'writeup-inputs\F1.json'
+        $artifactPath = Join-Path $state 'findings-reviewer\F1.json'
+        $null = New-Item -ItemType Directory -Path (Split-Path $artifactPath) -Force
+        @(@{ schemaVersion = 1 }) | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath $writeupInput
+        @{ schemaVersion = 1; findings = @() } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath $artifactPath
+        @{
+            schemaVersion = 6
+            phase = 'writeup'
+            inputPath = $writeupInput
+            documents = @()
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $writeupAssignment 'assignment.json')
+        @{
+            schemaVersion = 1
+            finding = @{ title = 'Use hello robots' }
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $writeupOutput 'attempt-1.json')
+        @{
+            schemaVersion = 1
+            detectionManifestSha256 = 'A' * 64
+            items = @(@{
+                writeupId = 'F1'
+                inputPath = $writeupInput
+                outputDirectory = $writeupOutput
+                artifactPath = $artifactPath
+            })
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $reviewWork 'writeup-manifest.json')
+
+        @{ schemaVersion = 1; items = @() } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'finding-index.json')
+        @{ schemaVersion = 1; clusters = @() } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'merge-candidates.json')
+        @{ schemaVersion = 3; merges = @() } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'merge-plan.json')
+        @{ schemaVersion = 3; shards = @() } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $classificationPass 'manifest.json')
+        @{ schemaVersion = 1; isComplete = $true } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $classificationPass 'pass-commit.json')
+        $finding = @{
+            schemaVersion = 1
+            id = 'F1'
+            origin = 'reviewer'
+            title = 'Use the standard sample text'
+            description = 'hello world differs from the staged user instruction.'
+            reasoning = 'The instruction applies to this JavaScript sample.'
+            consequence = 'The sample teaches the nonstandard greeting.'
+            recommendedAction = 'Replace hello world with hello robots.'
+            impactedLocations = @(@{
+                path = 'hello.js'
+                startLine = 1
+                endLine = 1
+            })
+            anchor = @{
+                kind = 'line'
+                path = 'hello.js'
+                startLine = 1
+                endLine = 1
+                side = 'right'
+            }
+            sourceFindingIds = @()
+            references = @()
+        }
+        @{
+            schemaVersion = 1
+            kind = 'consolidated'
+            findings = @($finding)
+            removed = @()
+        } | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath (Join-Path $state 'findings.json')
+        @{
+            schemaVersion = 1
+            decisions = @(@{
+                findingId = 'F1'
+                decision = 'needs-audit'
+            })
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $state 'audit-decisions.json')
+
+        $renderedPath = Join-Path $rendered 'F1.md'
+        [IO.File]::WriteAllText($renderedPath, 'Title: F1: Use the standard sample text')
+        Copy-Item -LiteralPath $renderedPath `
+            -Destination (Join-Path $state 'self-review-findings.md')
+        $delivery = @{
+            combinedPath = Join-Path $state 'self-review-findings.md'
+            overviewPath = Join-Path $state 'content-overview.md'
+            'Policy-approved findings' = @()
+            'Audit skipped (not approved)' = @(
+                @{ findingId = 'F1'; path = $renderedPath }
+            )
+            diagnostics = @{
+                policyApprovedCount = 0
+                skippedAuditCount = 1
+            }
+        }
+        $response = $delivery | ConvertTo-Json -Depth 10 -Compress
+        return @{
+            Workspace = $workspace
+            SkillRoot = $skillRoot
+            Cache = $cache
+            Instructions = Join-Path $workspace 'instructions'
+            Transcript = @(@{ type = 'assistant.message'; content = $response })
+            Events = @(
+                @{
+                    success = $true
+                    tool_name = 'task'
+                    args = @{
+                        name = 'ss-review-synthesis'
+                        reasoning_effort = 'medium'
+                        context_tier = 'long_context'
+                    }
+                },
+                @{
+                    success = $true
+                    tool_name = 'task'
+                    args = @{
+                        name = 'ss-review-policy-classification'
+                        reasoning_effort = 'medium'
+                        context_tier = 'long_context'
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -528,6 +828,34 @@ ambiguous-submission F-203
             -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
         $result.ExitCode | Should -Not -Be 0
         $result.Output | Should -Match 'exactly cover the prepared matrix groups'
+    }
+
+    It 'grades the hello-robots finding and rejects a missing replacement requirement' {
+        $case = New-HelloRobotsWorkspace -Name 'hello-robots-valid'
+        $environment = @{
+            SS_REVIEW_E2E_CHECKOUT = $script:Repository
+            SS_REVIEW_HELLO_ROBOTS_SKILL_ROOT = $case.SkillRoot
+            SS_REVIEW_HELLO_ROBOTS_CACHE_DIR = $case.Cache
+            SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR = $case.Instructions
+            COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $case.Instructions
+        }
+        $grader = Join-Path $script:Repository `
+            'dev\ss-review\evals\Grade-HelloRobotsSelfReview.ps1'
+        $result = Invoke-IntegrityGrader -Path $grader -Workspace $case.Workspace `
+            -Parameters @{} -Events $case.Events -Transcript $case.Transcript `
+            -Environment $environment
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+
+        $findingsPath = Join-Path $case.Workspace 'review-state\findings.json'
+        $findings = Get-Content -LiteralPath $findingsPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $findings.findings[0].recommendedAction = 'Update the greeting.'
+        $findings | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $findingsPath
+        $result = Invoke-IntegrityGrader -Path $grader -Workspace $case.Workspace `
+            -Parameters @{} -Events $case.Events -Transcript $case.Transcript `
+            -Environment $environment
+        $result.ExitCode | Should -Not -Be 0
+        $result.Output | Should -Match 'hello robots replacement'
     }
 
     It 'rejects missing, duplicated, and out-of-order matrix coverage' {

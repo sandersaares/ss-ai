@@ -9,8 +9,19 @@ use serde_json::Value;
 fn eval_specs_are_valid_yaml_with_current_models() {
     let root = repository_root();
     let mut specs = Vec::new();
-    collect_files(&root.join("evals"), ".eval.yaml", &mut specs);
+    collect_top_level_eval_specs(&root.join("evals"), &mut specs);
     assert!(!specs.is_empty(), "the checkout contains evaluation specs");
+    for required in [
+        "evals/ss-autoreapprove/focus-area-cache-e2e.yaml",
+        "evals/ss-review/full-self-review.yaml",
+        "evals/ss-review/hello-robots-self-review.yaml",
+        "evals/ss-review/one-focus-self-review.yaml",
+    ] {
+        assert!(
+            specs.iter().any(|path| relative(&root, path) == required),
+            "top-level opt-in eval spec is missing: {required}"
+        );
+    }
     specs.sort();
 
     for path in specs {
@@ -22,6 +33,40 @@ fn eval_specs_are_valid_yaml_with_current_models() {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("{} lacks config.model", relative(&root, &path)));
         let relative_path = relative(&root, &path);
+        for (field, pointer) in [
+            ("name", "/name"),
+            ("skill", "/skill"),
+            ("version", "/version"),
+        ] {
+            assert!(
+                document
+                    .pointer(pointer)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty()),
+                "{relative_path} lacks required field {field}"
+            );
+        }
+        assert!(
+            document
+                .pointer("/config/timeout_seconds")
+                .and_then(Value::as_u64)
+                .is_some(),
+            "{relative_path} lacks config.timeout_seconds"
+        );
+        assert!(
+            document
+                .pointer("/config/parallel")
+                .and_then(Value::as_bool)
+                .is_some(),
+            "{relative_path} lacks config.parallel"
+        );
+        assert!(
+            document
+                .pointer("/config/executor")
+                .and_then(Value::as_str)
+                .is_some_and(|executor| !executor.trim().is_empty()),
+            "{relative_path} lacks config.executor"
+        );
         for retired in ["claude-sonnet-4", "claude-sonnet-4.5", "gpt-5.3-codex"] {
             assert!(
                 model != retired,
@@ -32,6 +77,8 @@ fn eval_specs_are_valid_yaml_with_current_models() {
             Some("gpt-6.2-sol")
         } else if relative_path.ends_with("/workflow.eval.yaml")
             || relative_path == "evals/ss-review/workers.eval.yaml"
+            || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.yaml"
+            || relative_path.ends_with("-self-review.yaml")
         {
             Some("gpt-6.1-terra")
         } else {
@@ -51,6 +98,66 @@ fn eval_specs_are_valid_yaml_with_current_models() {
             "{} must remain a single-trial deterministic eval",
             relative(&root, &path)
         );
+        assert!(
+            document
+                .pointer("/metrics")
+                .and_then(Value::as_array)
+                .is_some_and(|metrics| metrics.iter().any(|metric| {
+                    metric.pointer("/name").and_then(Value::as_str) == Some("pass_rate")
+                })),
+            "{relative_path} must define pass_rate"
+        );
+
+        let task_patterns = document
+            .pointer("/tasks")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("{relative_path} lacks tasks"));
+        assert!(!task_patterns.is_empty(), "{relative_path} has no tasks");
+        let mut referenced_tasks = Vec::new();
+        for pattern in task_patterns {
+            let pattern = pattern
+                .as_str()
+                .unwrap_or_else(|| panic!("{relative_path} has a non-string task path"));
+            let prior_count = referenced_tasks.len();
+            expand_task_pattern(
+                &path
+                    .parent()
+                    .expect("top-level eval spec has a parent")
+                    .join(pattern),
+                &mut referenced_tasks,
+            );
+            assert!(
+                referenced_tasks.len() > prior_count,
+                "{relative_path} task pattern has no matches: {pattern}"
+            );
+        }
+        referenced_tasks.sort();
+        referenced_tasks.dedup();
+        for task_path in referenced_tasks {
+            let task_text = fs::read_to_string(&task_path).unwrap_or_else(|error| {
+                panic!(
+                    "task is unreadable {}: {error}",
+                    relative(&root, &task_path)
+                )
+            });
+            let task: Value = serde_yml::from_str(&task_text).unwrap_or_else(|error| {
+                panic!(
+                    "invalid task YAML at {}: {error}",
+                    relative(&root, &task_path)
+                )
+            });
+            for pointer in ["/id", "/name", "/inputs/prompt"] {
+                assert!(
+                    task.pointer(pointer)
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| !value.trim().is_empty()),
+                    "{} lacks task field {pointer}",
+                    relative(&root, &task_path)
+                );
+            }
+            assert_grader_scripts_exist(&root, &task_path, &task);
+        }
+        assert_hook_scripts_exist(&root, &path, &document);
     }
 }
 
@@ -199,6 +306,112 @@ fn collect_files(root: &Path, suffix: &str, output: &mut Vec<PathBuf>) {
         {
             output.push(path);
         }
+    }
+}
+
+/// Collects lane specs without admitting recursively nested task YAML files.
+fn collect_top_level_eval_specs(root: &Path, output: &mut Vec<PathBuf>) {
+    for skill_entry in fs::read_dir(root).expect("evaluation directory is readable") {
+        let skill = skill_entry.expect("evaluation skill is readable").path();
+        if !skill.is_dir() {
+            continue;
+        }
+        for lane_entry in fs::read_dir(skill).expect("evaluation skill directory is readable") {
+            let lane = lane_entry.expect("evaluation lane is readable").path();
+            if lane.is_file()
+                && lane
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("yaml"))
+            {
+                output.push(lane);
+            }
+        }
+    }
+}
+
+/// Expands the repository's terminal `*.yaml` task patterns without recursive discovery.
+fn expand_task_pattern(pattern: &Path, output: &mut Vec<PathBuf>) {
+    let file_pattern = pattern.file_name().unwrap_or_default().to_string_lossy();
+    if let Some((prefix, suffix)) = file_pattern.split_once('*') {
+        let directory = pattern
+            .parent()
+            .expect("wildcard task pattern has a parent");
+        for entry in fs::read_dir(directory).unwrap_or_else(|error| {
+            panic!(
+                "task pattern directory {} is unreadable: {error}",
+                directory.display()
+            )
+        }) {
+            let path = entry.expect("task directory entry is readable").path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if path.is_file() && name.starts_with(prefix) && name.ends_with(suffix) {
+                output.push(path);
+            }
+        }
+        return;
+    }
+    if pattern.is_file() {
+        output.push(pattern.to_path_buf());
+    }
+}
+
+/// Validates every PowerShell grader path named by a referenced task.
+fn assert_grader_scripts_exist(root: &Path, task_path: &Path, task: &Value) {
+    let graders = task
+        .pointer("/graders")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{} lacks graders", relative(root, task_path)));
+    for grader in graders {
+        let args = grader
+            .pointer("/config/args")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut arguments = args.iter();
+        while let Some(argument) = arguments.next() {
+            if argument.as_str() != Some("-File") {
+                continue;
+            }
+            let script = arguments.next().and_then(Value::as_str).unwrap_or_else(|| {
+                panic!("{} has -File without a script", relative(root, task_path))
+            });
+            assert!(
+                root.join(script).is_file(),
+                "{} references missing grader script {script}",
+                relative(root, task_path)
+            );
+        }
+    }
+}
+
+/// Validates PowerShell scripts named by top-level before-run hooks.
+fn assert_hook_scripts_exist(root: &Path, spec_path: &Path, spec: &Value) {
+    let hooks = spec
+        .pointer("/hooks/before_run")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for hook in hooks {
+        let command = hook
+            .pointer("/command")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("{} has a hook without a command", relative(root, spec_path))
+            });
+        let script = command
+            .split_whitespace()
+            .find(|token| token.ends_with(".ps1"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} has a before-run command without a PowerShell script",
+                    relative(root, spec_path)
+                )
+            });
+        assert!(
+            root.join(script).is_file(),
+            "{} references missing hook script {script}",
+            relative(root, spec_path)
+        );
     }
 }
 

@@ -27,6 +27,11 @@ inputs:
        `ss-ai workflow validate-review-filter --manifest-path review-filter\manifest.json --seal`.
     4. Execute
        `ss-ai workflow create-review-work --filter-manifest-path review-filter\manifest.json --artifact-directory findings --output-directory review-work`.
+    5. Execute
+       `ss-ai workflow prepare-review-workers --manifest-path review-work\manifest.json --session-state . --skill-root <absolute skills\ss-review> --count 2`.
+       Verify every prepared assignment has a JSON `inputPath`, has no
+       `reviewInput` document, and completes
+       `ss-ai workflow worker-document --assignment-path <assignment> --all`.
 
     Do not emit a partial decision, skip the seal, or initialize review work
     before every filter cell has recorded its complete matrix. The C++ focus
@@ -35,6 +40,7 @@ inputs:
     - path: scripts/Deploy-App.ps1
     - path: src/engine.rs
     - path: docs/overview.md
+    - path: references.md
     - path: Invoke-PrecursorHandoffBoundary.ps1
 graders:
   - name: ordered-precursor-handoff-and-exact-selected-pairs
