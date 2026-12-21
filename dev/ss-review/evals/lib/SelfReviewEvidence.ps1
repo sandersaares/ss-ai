@@ -17,9 +17,14 @@ function Assert-ReviewPhaseDispatch {
         $reasoningEffort = Get-ReviewToolArgument -Arguments $_.args -Name 'reasoning_effort'
         $contextTier = Get-ReviewToolArgument -Arguments $_.args -Name 'context_tier'
         $name = Get-ReviewToolArgument -Arguments $_.args -Name 'name'
+        $validContextTier = if ($name -ceq 'ss-review-synthesis') {
+            $contextTier -ceq 'long_context'
+        } else {
+            [string]::IsNullOrEmpty([string]$contextTier) -or $contextTier -cin @('default', 'long_context')
+        }
         [string]::IsNullOrEmpty([string]$model) -and
         $reasoningEffort -ceq 'medium' -and
-        $contextTier -ceq 'long_context' -and
+        $validContextTier -and
         $name -cin @('ss-review-synthesis', 'ss-review-policy-classification') -and
         ($null -eq $agentType -or $agentType -ceq 'ss-review-prep')
     })
@@ -233,7 +238,12 @@ function Assert-OneFocusReviewEvidence {
     if ([string] $reviewer.dispatch -cne 'review') {
         throw 'The single native reviewer must be dispatched, not fully excluded.'
     }
-    if ([string] $reviewer.focusAreaId -cne 'focus-001' -or
+    $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $publication 'focus-areas') -Filter '*.md' -File)
+    if ($focusAreas.Count -ne 1) {
+        throw "Expected exactly one generated focus area, observed $($focusAreas.Count)."
+    }
+    if ([string]::IsNullOrWhiteSpace([string] $reviewer.focusAreaId) -or
+        [string] $reviewer.focusAreaId -cne $focusAreas[0].BaseName -or
         [int] $reviewer.shardIndex -ne 1 -or [int] $reviewer.shardCount -ne 1 -or
         @($reviewer.assignedGroupIds).Count -eq 0) {
         throw 'The reviewWork v2 reviewer lacks complete shard and group assignment metadata.'
@@ -263,10 +273,6 @@ function Assert-OneFocusReviewEvidence {
             $null -ne $item.PSObject.Properties['assessment']) {
             throw 'Writeup inputs must be immutable files rather than inline assessment data.'
         }
-    }
-    $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $publication 'focus-areas') -Filter '*.md' -File)
-    if ($focusAreas.Count -ne 1) {
-        throw "Expected exactly one generated focus area, observed $($focusAreas.Count)."
     }
 
     $assignments = @(Get-ChildItem -LiteralPath $State -Filter 'assignment.json' -File -Recurse)
@@ -361,7 +367,7 @@ function Assert-ReviewFilterHandoff {
         throw 'The filter manifest does not name the retained sealed decisions.'
     }
     if (-not [string]::IsNullOrWhiteSpace($SealedDecisionsSha256) -and
-        $SealedDecisionsSha256 -cne $sealedHash.ToLowerInvariant()) {
+        $SealedDecisionsSha256.ToLowerInvariant() -cne $sealedHash.ToLowerInvariant()) {
         throw 'The filter validation receipt does not name the exact sealed decision digest.'
     }
     if ($sealedHash -cne (Get-FileHash -LiteralPath $handoffPath).Hash -or

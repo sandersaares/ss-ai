@@ -196,7 +196,14 @@ $overview = $overviewEncoding.GetString([IO.File]::ReadAllBytes($overviewPath))
 if ([string]::IsNullOrWhiteSpace($overview)) {
     throw 'The delivered overview is empty.'
 }
-$coverage = & $utility workflow validate-review-work --artifact-directory (Join-Path $state 'findings') --manifest-path $manifest |
+$manifestData = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+$artifactDirectory = if (@($manifestData.reviewers).Count -gt 0 -and
+    -not [string]::IsNullOrWhiteSpace([string] $manifestData.reviewers[0].artifactPath)) {
+    Split-Path -Parent ([string] $manifestData.reviewers[0].artifactPath)
+} else {
+    Join-Path $state 'findings'
+}
+$coverage = & $utility workflow validate-review-work --artifact-directory $artifactDirectory --manifest-path $manifest |
     ConvertFrom-Json
 if ($coverage.isValid -ne $true) { throw 'Review-work validation did not pass.' }
 $candidates = & $utility workflow validate-candidates --path (Join-Path $state 'merge-candidates.json') --index-path (Join-Path $state 'finding-index.json') |

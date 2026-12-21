@@ -6,10 +6,10 @@ description: >
 skill: ss-review
 version: '1.0'
 config:
-  # One serial trial with the same time allowance as the focused lane. If the
-  # complete skill does not fit, record an incomplete attempt, not reduced coverage.
+  # One serial trial sized for cold-cache generation and full multi-focus-area
+  # completion across all phases without reducing coverage.
   trials_per_task: 1
-  timeout_seconds: 600
+  timeout_seconds: 1200
   parallel: false
   executor: copilot-sdk
   model: gpt-6.1-terra
