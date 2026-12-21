@@ -258,6 +258,13 @@ fn recipe_arguments(
 }
 
 fn run_recipe_command(arguments: &[String], expected_success: bool) -> Vec<u8> {
+    if !expected_success {
+        parse_command_args(std::iter::once("ss-ai").chain(arguments.iter().map(String::as_str)))
+            .unwrap_or_else(|error| {
+                panic!("negative recipe failed in Clap argument parsing: {arguments:?}: {error}")
+            });
+    }
+
     let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .args(arguments)
         .output()
