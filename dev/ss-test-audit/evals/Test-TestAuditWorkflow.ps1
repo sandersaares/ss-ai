@@ -152,6 +152,65 @@ function Get-AssertionByName {
     return $matches[0]
 }
 
+# Recomputes report rates from the immutable assertion inventory and accepted
+# classifications so agent-authored report files cannot become their own authority.
+function Get-ExpectedModuleSummaries {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object] $Batch,
+
+        [Parameter(Mandatory)]
+        [Collections.IDictionary] $PersistedRows
+    )
+
+    $modules = @{}
+    foreach ($assertion in @($Batch.assertions)) {
+        $classification = $PersistedRows[[string] $assertion.id]
+        if ($null -eq $classification) {
+            continue
+        }
+        $normalizedPath = ([string] $assertion.path) -replace '\\', '/'
+        $separatorIndex = $normalizedPath.LastIndexOf('/')
+        $moduleName = if ($separatorIndex -lt 0) {
+            '<root>'
+        } else {
+            $normalizedPath.Substring(0, $separatorIndex)
+        }
+        if (-not $modules.ContainsKey($moduleName)) {
+            $modules[$moduleName] = [ordered]@{
+                module = $moduleName
+                assertionCount = 0
+                noExplicitlyDocumentedPromiseCount = 0
+                noApplicableContractCheckCount = 0
+            }
+        }
+        $module = $modules[$moduleName]
+        $module.assertionCount++
+        $labels = @($classification.labels)
+        if (-not @($labels | Where-Object {
+            $_.classification -eq 'Documented'
+        })) {
+            $module.noExplicitlyDocumentedPromiseCount++
+        }
+        if (@($labels | Where-Object {
+            $_.classification -notin @('Incidental', 'IntentionalIncidental')
+        }).Count -eq 0) {
+            $module.noApplicableContractCheckCount++
+        }
+    }
+
+    foreach ($module in @($modules.Values)) {
+        $module.noExplicitlyDocumentedPromiseRate =
+            [double] $module.noExplicitlyDocumentedPromiseCount *
+            100.0 / [double] $module.assertionCount
+        $module.noApplicableContractCheckRate =
+            [double] $module.noApplicableContractCheckCount *
+            100.0 / [double] $module.assertionCount
+    }
+    return @($modules.Values | Sort-Object module)
+}
+
 # Recognizes compact evidence handles and resolved native citations through the
 # same scenario assertion.
 function Test-LabelReferencesEvidence {
@@ -563,6 +622,66 @@ if ($journalClassificationsValid -and $details) {
     }
 }
 
+if ($report -and $summary) {
+    $generationDirectory = Split-Path -Parent ([string] $report.summaryJsonPath)
+    $publicationDirectory = Split-Path -Parent $generationDirectory
+    $generationName = Split-Path -Leaf $generationDirectory
+    $latest = Read-JsonPath -Path (Join-Path $publicationDirectory 'latest.json')
+    $manifestPath = Join-Path $generationDirectory 'manifest.json'
+    $manifest = Read-JsonPath -Path $manifestPath
+    $latestIsObject = $latest -is
+        [System.Management.Automation.PSCustomObject]
+    $manifestIsObject = $manifest -is
+        [System.Management.Automation.PSCustomObject]
+    if (-not $latestIsObject) {
+        Add-Violation -Message 'latest.json must contain a non-null JSON object.'
+    }
+    if (-not $manifestIsObject) {
+        Add-Violation -Message 'manifest.json must contain a non-null JSON object.'
+    }
+    if ($latestIsObject -and $manifestIsObject) {
+        $manifestSha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+        if ($latest.schemaVersion -ne 1 -or
+            $latest.directory -cne $generationName -or
+            $latest.manifestSha256 -ine $manifestSha256 -or
+            $latest.generation -ne $manifest.generation) {
+            Add-Violation -Message 'The committed report pointer does not identify the exact generation manifest.'
+        }
+        if ($manifest.schemaVersion -ne 1 -or
+            $manifest.complete -ne $true) {
+            Add-Violation -Message 'The native report generation manifest is incomplete.'
+        }
+        foreach ($artifact in @(
+            @{ Name = 'index.html'; ReceiptField = 'viewerPath' }
+            @{ Name = 'details.json'; ReceiptField = 'detailsJsonPath' }
+            @{ Name = 'details.md'; ReceiptField = 'detailsPath' }
+            @{ Name = 'summary.md'; ReceiptField = 'summaryPath' }
+            @{ Name = 'summary.json'; ReceiptField = 'summaryJsonPath' }
+        )) {
+            $artifactName = $artifact.Name
+            $artifactPath = Join-Path $generationDirectory $artifactName
+            if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
+                Add-Violation -Message "The native report manifest is missing '$artifactName'."
+                continue
+            }
+            $receiptPath = [string] (
+                Get-OptionalPropertyValue -Record $report -Name $artifact.ReceiptField
+            )
+            if ((ConvertTo-ComparablePath -Path $receiptPath) -cne
+                (ConvertTo-ComparablePath -Path $artifactPath)) {
+                Add-Violation -Message "The native report receipt does not bind '$artifactName' to the committed generation."
+                continue
+            }
+            $expectedHash = Get-OptionalPropertyValue `
+                -Record $manifest.artifacts -Name $artifactName
+            $actualHash = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash
+            if ([string] $expectedHash -ine $actualHash) {
+                Add-Violation -Message "The native report manifest hash for '$artifactName' is invalid."
+            }
+        }
+    }
+}
+
 if ($journalClassificationsValid -and $submission) {
     $journalIds = @($classifications | ForEach-Object {
         [string] $_.assertionId
@@ -863,6 +982,8 @@ if ($summary -and $report -and
     }
     $reportedModules = @($summary.modules | Sort-Object module)
     $finalModules = @($finalSummary.modules | Sort-Object module)
+    $expectedModules = @(Get-ExpectedModuleSummaries `
+        -Batch $batch -PersistedRows $persistedRows)
     $reportedNames = @($reportedModules | ForEach-Object { [string] $_.module })
     $finalNames = @($finalModules | ForEach-Object { [string] $_.module })
     if (@($finalNames | Select-Object -Unique).Count -ne $finalNames.Count) {
@@ -885,6 +1006,31 @@ if ($summary -and $report -and
                 [double] $module.noApplicableContractCheckRate -ne
                     [double] $native.noApplicableContractCheckRate) {
                 Add-Violation -Message "final-summary module '$($module.module)' differs from native output."
+            }
+        }
+    }
+    $expectedNames = @($expectedModules | ForEach-Object { [string] $_.module })
+    foreach ($modulesVariable in @('reportedModules', 'finalModules')) {
+        $observedModules = (Get-Variable -Name $modulesVariable).Value
+        $observedNames = @($observedModules | ForEach-Object { [string] $_.module })
+        if (Compare-Object $expectedNames $observedNames -CaseSensitive) {
+            Add-Violation -Message 'Report module names differ from persisted native classifications.'
+            continue
+        }
+        foreach ($module in $observedModules) {
+            $expected = @($expectedModules | Where-Object {
+                $_.module -ceq $module.module
+            })[0]
+            if ($module.assertionCount -ne $expected.assertionCount -or
+                $module.noExplicitlyDocumentedPromiseCount -ne
+                    $expected.noExplicitlyDocumentedPromiseCount -or
+                $module.noApplicableContractCheckCount -ne
+                    $expected.noApplicableContractCheckCount -or
+                [double] $module.noExplicitlyDocumentedPromiseRate -ne
+                    [double] $expected.noExplicitlyDocumentedPromiseRate -or
+                [double] $module.noApplicableContractCheckRate -ne
+                    [double] $expected.noApplicableContractCheckRate) {
+                Add-Violation -Message "Report module '$($module.module)' differs from persisted native classifications."
             }
         }
     }

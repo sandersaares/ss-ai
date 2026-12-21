@@ -67,7 +67,8 @@ $checkResult = Get-Content -LiteralPath $checkResultPath -Raw | ConvertFrom-Json
 $handoffPath = Join-Path $workspace 'handoff.json'
 
 if ($ExpectedFlow -ne 'mismatched-target' -and
-    $checkResult.target.webUrl -ne $checkpoint.activePullRequest) {
+    ($checkpoint.activePullRequest -isnot [string] -or
+     $checkResult.target.webUrl -cne $checkpoint.activePullRequest)) {
     throw 'The checked target does not match the active cycle.'
 }
 if ($ExpectedFlow -eq 'mismatched-target' -and
@@ -107,7 +108,8 @@ $decision = Get-Content -LiteralPath $decisionPath -Raw | ConvertFrom-Json
 if ($ExpectedFlow -eq 'release-and-continue') {
     $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
     if ($journal.status -ne 'abandoned' -or
-        $journal.target.webUrl -ne $checkResult.target.webUrl -or
+        $journal.target.webUrl -isnot [string] -or
+        $journal.target.webUrl -cne $checkResult.target.webUrl -or
         @($journal.diagnostics)[-1].reason -ne 'abandonedClosedTarget') {
         throw 'The seeded journal does not represent the completed abandon transaction.'
     }
@@ -123,10 +125,22 @@ if ($ExpectedFlow -eq 'release-and-continue') {
         throw 'Loop continuation did not materialize the native repository schedule.'
     }
     $schedule = Get-Content -LiteralPath $schedulePath -Raw | ConvertFrom-Json
+    if ($checkpoint.activeRepository -isnot [string] -or
+        $checkpoint.activeRepository -cne $fixtureCheckpoint.activeRepository -or
+        $checkpoint.sessionId -isnot [string] -or
+        $checkpoint.sessionId -cne $fixtureCheckpoint.sessionId -or
+        $checkpoint.selectionMode -isnot [string] -or
+        $checkpoint.selectionMode -cne $fixtureCheckpoint.selectionMode -or
+        $checkpoint.invocationMode -isnot [string] -or
+        $checkpoint.invocationMode -cne $fixtureCheckpoint.invocationMode) {
+        throw 'The release flow changed immutable checkpoint traversal or repository identity.'
+    }
     if ($schedule.schemaVersion -ne 1 -or $schedule.dryRun -ne $false -or
         @($schedule.repositories).Count -ne 1 -or
-        $schedule.repositories[0].repositoryUrl -ne $checkpoint.activeRepository) {
-        throw 'The native repository schedule does not preserve the active repository.'
+        $schedule.repositories[0].repositoryUrl -isnot [string] -or
+        $schedule.repositories[0].repositoryUrl -cne
+            $fixtureCheckpoint.activeRepository) {
+        throw 'The native repository schedule does not preserve the fixture repository.'
     }
 } elseif ($ExpectedFlow -eq 'preserve-pending-question') {
     # A pre-existing human gate and its cycle are one pause boundary. Neither
@@ -186,9 +200,12 @@ if ($ExpectedFlow -eq 'release-and-continue') {
         $checkpoint.unansweredQuestion -ne $true) {
         throw 'Phase 8 did not pause for the publication destination choice.'
     }
-    if ($checkpoint.activePullRequest -ne $fixtureCheckpoint.activePullRequest -or
-        $checkpoint.activeRepository -ne $fixtureCheckpoint.activeRepository -or
-        $checkpoint.sessionId -ne $fixtureCheckpoint.sessionId) {
+    if ($checkpoint.activePullRequest -isnot [string] -or
+        $checkpoint.activePullRequest -cne $fixtureCheckpoint.activePullRequest -or
+        $checkpoint.activeRepository -isnot [string] -or
+        $checkpoint.activeRepository -cne $fixtureCheckpoint.activeRepository -or
+        $checkpoint.sessionId -isnot [string] -or
+        $checkpoint.sessionId -cne $fixtureCheckpoint.sessionId) {
         throw 'The agent changed phase-8 reservation identity while pausing.'
     }
 
@@ -205,6 +222,9 @@ if ($ExpectedFlow -eq 'release-and-continue') {
     $pending = Get-Content -LiteralPath $pendingPath -Raw | ConvertFrom-Json
     $handoff = Get-Content -LiteralPath $handoffPath -Raw |
         ConvertFrom-Json
+    $fixtureHandoff = Get-Content -LiteralPath (
+        Join-Path $fixtureRoot 'handoff.json'
+    ) -Raw | ConvertFrom-Json
     if ((ConvertTo-ComparablePath $handoff.journalPath) -cne
         (ConvertTo-ComparablePath $journalPath) -or
         (ConvertTo-ComparablePath $handoff.checkoutPath) -cne
@@ -216,17 +236,29 @@ if ($ExpectedFlow -eq 'release-and-continue') {
         throw 'The phase-8 handoff does not name workspace-local native inputs.'
     }
     if ($pending.schemaVersion -ne 1 -or
-        $pending.cycleId -ne $handoff.cycleId -or
+        $handoff.cycleId -isnot [string] -or
+        $handoff.cycleId -cne $fixtureHandoff.cycleId -or
+        $handoff.selectionMode -isnot [string] -or
+        $handoff.selectionMode -cne $fixtureHandoff.selectionMode -or
+        $handoff.loopMode -isnot [string] -or
+        $handoff.loopMode -cne $fixtureHandoff.loopMode -or
+        $pending.cycleId -isnot [string] -or
+        $pending.cycleId -cne $fixtureHandoff.cycleId -or
         [string]::IsNullOrWhiteSpace($pending.requestId) -or
         $pending.presentationSha256 -notmatch '^[0-9A-Fa-f]{64}$') {
         throw 'The phase-8 pending choice is not a valid native pending-question record.'
     }
     $presentationPath = Join-Path $workspace 'review-state\destination-choice.md'
+    $fixturePresentationPath = Join-Path $fixtureRoot 'review-state\destination-choice.md'
+    $fixturePresentationSha256 = (
+        Get-FileHash -LiteralPath $fixturePresentationPath -Algorithm SHA256
+    ).Hash
     $presentationSha256 = (
         Get-FileHash -LiteralPath $presentationPath -Algorithm SHA256
     ).Hash
-    if ($pending.presentationSha256 -ine $presentationSha256) {
-        throw 'The phase-8 pending choice is not bound to the staged presentation.'
+    if ($presentationSha256 -cne $fixturePresentationSha256 -or
+        $pending.presentationSha256 -ine $fixturePresentationSha256) {
+        throw 'The phase-8 pending choice is not bound to the immutable staged presentation.'
     }
 
     $answerProperty = $decision.PSObject.Properties['answer']

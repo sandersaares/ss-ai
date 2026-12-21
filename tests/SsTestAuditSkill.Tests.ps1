@@ -283,6 +283,48 @@ Describe 'ss-test-audit skill contract' {
         $invalid.Output | Should -Match "test perspective count 'external' differs"
     }
 
+    It 'rejects module rate tampering in both native summary and final summary' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $report = Get-Content -LiteralPath (
+            Join-Path $workspace 'report-receipt.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $summaryPath = [string] $report.summaryJsonPath
+        $summary = Get-Content -LiteralPath $summaryPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $summary.modules[0].noExplicitlyDocumentedPromiseRate += 0.5
+        $summary | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $summaryPath
+        $finalPath = Join-Path $workspace 'final-summary.json'
+        $final = Get-Content -LiteralPath $finalPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $final.modules = $summary.modules
+        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
+
+        $generationDirectory = Split-Path -Parent $summaryPath
+        $manifestPath = Join-Path $generationDirectory 'manifest.json'
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $manifest.artifacts.'summary.json' = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData(
+                [IO.File]::ReadAllBytes($summaryPath)
+            )
+        )
+        $manifest | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $manifestPath
+        $latestPath = Join-Path (Split-Path -Parent $generationDirectory) 'latest.json'
+        $latest = Get-Content -LiteralPath $latestPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $latest.manifestSha256 = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData(
+                [IO.File]::ReadAllBytes($manifestPath)
+            )
+        )
+        $latest | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $latestPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match 'differs from persisted native classifications'
+    }
+
     It 'rejects boolean final perspective counts' {
         $workspace = New-TestAuditWorkflowWorkspace
         $finalPath = Join-Path $workspace 'final-summary.json'
