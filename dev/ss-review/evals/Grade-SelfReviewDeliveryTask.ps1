@@ -13,11 +13,21 @@ if ([string]::IsNullOrWhiteSpace($workspace) -or
     throw 'The Waza workspace is unavailable.'
 }
 
+function Resolve-WorkspacePath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string] $Path)
+
+    if ([IO.Path]::IsPathRooted($Path)) {
+        return $Path
+    }
+    return Join-Path $workspace $Path
+}
+
 $expectedRoot = Join-Path $workspace ('.self-review-expected-' + [guid]::NewGuid().ToString('N'))
 $delivery = Get-Content -LiteralPath (Join-Path $workspace 'delivery.json') -Raw |
     ConvertFrom-Json -AsHashtable
-$combinedPath = [string]$delivery.combinedPath
-$overviewPath = [string]$delivery.overviewPath
+$combinedPath = Resolve-WorkspacePath -Path ([string]$delivery.combinedPath)
+$overviewPath = Resolve-WorkspacePath -Path ([string]$delivery.overviewPath)
 if (-not [IO.File]::Exists($combinedPath) -or
     -not [IO.File]::Exists($overviewPath) -or
     [string]$delivery.mode -cne 'self-review' -or
@@ -55,13 +65,18 @@ try {
         @{ Name = 'skippedAudit'; Id = 'F2' }
     )) {
         $entries = @($delivery[$group.Name])
+        $entryPath = if ($entries.Count -eq 1) {
+            Resolve-WorkspacePath -Path ([string]$entries[0].path)
+        } else {
+            ''
+        }
         if ($entries.Count -ne 1 -or
             [string]$entries[0].findingId -cne $group.Id -or
             -not $expectedFindings.ContainsKey($group.Id) -or
-            -not [IO.File]::Exists([string]$entries[0].path)) {
+            -not [IO.File]::Exists($entryPath)) {
             throw "The delivery mapping for $($group.Id) is incomplete."
         }
-        if ([IO.File]::ReadAllText([string]$entries[0].path) -cne
+        if ([IO.File]::ReadAllText($entryPath) -cne
             [IO.File]::ReadAllText($expectedFindings[$group.Id])) {
             throw "The individual finding for $($group.Id) differs from native rendering."
         }
@@ -96,8 +111,8 @@ try {
 }
 
 $warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
-$approvedText = [IO.File]::ReadAllText([string]$delivery.policyApproved[0].path)
-$skippedText = [IO.File]::ReadAllText([string]$delivery.skippedAudit[0].path)
+$approvedText = [IO.File]::ReadAllText((Resolve-WorkspacePath -Path ([string]$delivery.policyApproved[0].path)))
+$skippedText = [IO.File]::ReadAllText((Resolve-WorkspacePath -Path ([string]$delivery.skippedAudit[0].path)))
 $combinedText = [IO.File]::ReadAllText($combinedPath)
 if ($approvedText.Contains($warning) -or
     -not $skippedText.Contains($warning) -or
