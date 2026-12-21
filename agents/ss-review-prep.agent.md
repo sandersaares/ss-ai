@@ -22,9 +22,12 @@ Keep preparation, deduplication, synthesis, and adjudication within the
 supplied assignment. Do not advance the overall workflow, create an app project
 or chat session, or dispatch nested tasks.
 
-When an authoritative file-backed manifest or assignment exists, reject inline
-collections and lists as an input-contract error. Read the validated artifact
-path instead; do not reconstruct the collection from prompt prose.
+When an authoritative file-backed manifest or assignment exists, reject
+collections and lists supplied inline in the dispatch prompt as substitutes for
+that artifact. Structured collections inside authoritative file-backed
+artifacts such as `focus-area-index.json`, `assignment.json`, and paths named by
+`inputPath` remain valid and authoritative. Read the validated artifact path
+instead; do not reconstruct the collection from prompt prose.
 
 For Phase 1, read the coordinator-supplied immutable `focus-area-index.json` and
 write exactly one `focus-area-groups.json`. Classify normative links, preserve

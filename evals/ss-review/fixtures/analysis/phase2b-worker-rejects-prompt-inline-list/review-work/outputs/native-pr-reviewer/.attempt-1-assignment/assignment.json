@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 6,
+  "phase": "review",
+  "resume": false,
+  "sourceRoot": "__CANONICAL_WORKSPACE__\\subject",
+  "sourceGeneration": 1,
+  "pinnedCommit": null,
+  "outputPath": "__WORKSPACE__\\review-work\\outputs\\native-pr-reviewer\\attempt-1.json",
+  "inputPath": "__WORKSPACE__\\review-work\\inputs\\native-pr-reviewer.json",
+  "diagnosticsPath": "__WORKSPACE__\\review-work\\outputs\\native-pr-reviewer\\.attempt-1-assignment\\input-diagnostics.json",
+  "contextPath": null,
+  "manifestPath": "__WORKSPACE__\\review-work\\manifest.json",
+  "reviewerId": "native-pr-reviewer",
+  "progressPath": "__WORKSPACE__\\review-progress\\native-pr-reviewer.md",
+  "documents": [
+    {
+      "id": "prompt",
+      "path": "__WORKSPACE__\\review-work\\outputs\\native-pr-reviewer\\.attempt-1-assignment\\prompt.md",
+      "sha256": "D29F34FB3F26601E01A87CD883DBB76E91552ADD9217EA8FD23B400423C61FCC",
+      "sizeBytes": 358,
+      "lineCount": 6
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 3,
+  "focusAreas": [
+    {
+      "focusAreaId": "focus-native-pr",
+      "fileName": "focus-native-pr.md"
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "group-001",
+      "files": [
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\service.rs",
+          "sizeBytes": 74,
+          "change": "modified"
+        }
+      ],
+      "inspectedFileContents": false,
+      "decisions": [
+        {
+          "focusAreaId": "focus-native-pr",
+          "relevant": true,
+          "reason": "The source path normalization falls within the native PR focus."
+        }
+      ]
+    }
+  ]
+}

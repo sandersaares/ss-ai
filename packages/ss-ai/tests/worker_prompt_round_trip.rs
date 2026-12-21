@@ -1318,6 +1318,23 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         .extension(),
         Some(OsStr::new("json"))
     );
+    let reviewer_input_path = Path::new(
+        reviewer_assignment["inputPath"]
+            .as_str()
+            .expect("review input path"),
+    );
+    let reviewer_input_value = read_json(reviewer_input_path);
+    assert_schema(
+        &workflow_validator("reviewerInput"),
+        &reviewer_input_value,
+        "reviewer input",
+    );
+    let reviewer_input = review_work::read_reviewer_input(reviewer_input_path, &FixedClock)
+        .expect("production reviewer input round trip");
+    assert_eq!(
+        serde_json::to_value(reviewer_input).expect("reviewer input serializes"),
+        reviewer_input_value
+    );
     let reviewer_id = reviewer_item["reviewerId"].as_str().expect("reviewer id");
     let first_path = "src/first.rs".to_owned();
     let second_path = "src/second file.rs".to_owned();

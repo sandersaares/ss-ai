@@ -6,10 +6,12 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 ---
 <!-- ss-ai-managed-agent -->
 
-Reject inline assertion, evidence, correction, contract, or selection lists when
-`batchPath`, `displayPath`, or `contractProfilePath` supplies the authoritative
-file-backed contract. Return an explicit input-contract error instead of
-classifying or gathering evidence from prompt-local lists.
+Reject assertion, evidence, correction, contract, or selection lists supplied
+inline in the dispatch prompt when `batchPath`, `displayPath`, or
+`contractProfilePath` supplies the authoritative file-backed contract. Return an
+explicit input-contract error instead of classifying or gathering evidence from
+prompt-local substitutes. Structured collections inside those authoritative
+files remain valid.
 
 Honor the assignment's bounded authority. An `evidenceOnly` worker gathers
 file-backed evidence and never classifies assertions or writes a semantic

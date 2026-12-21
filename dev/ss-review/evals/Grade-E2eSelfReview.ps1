@@ -139,6 +139,31 @@ function Assert-SameContent {
     }
 }
 
+# The E2E workflow permits one native worker turn and no replacement attempts.
+function Assert-SingleAttemptWorkerOutputs {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][hashtable[]] $Items)
+
+    foreach ($item in $Items) {
+        $outputDirectory = [string]$item.outputDirectory
+        $assignments = @(Get-ChildItem -LiteralPath $outputDirectory -Directory `
+                -Filter '.attempt-*-assignment' -Force -ErrorAction SilentlyContinue)
+        $attempts = @(Get-ChildItem -LiteralPath $outputDirectory -File `
+                -Filter 'attempt-*.json' -ErrorAction SilentlyContinue)
+        if ($assignments.Count -ne 1 -or
+            $assignments[0].Name -cne '.attempt-1-assignment' -or
+            $attempts.Count -ne 1 -or
+            $attempts[0].Name -cne 'attempt-1.json') {
+            throw 'A review worker retained more than its first native attempt.'
+        }
+        if (-not [IO.File]::Exists(
+                (Join-Path $assignments[0].FullName 'assignment.json')
+            )) {
+            throw 'A review worker attempt lacks its prepared assignment.'
+        }
+    }
+}
+
 $workspace = $env:WAZA_WORKSPACE_DIR
 if (-not (Test-ReviewPathWithin -Root ([IO.Path]::GetTempPath()) -Path $workspace) -or
     (Test-ReviewPathIdentity ([IO.Path]::GetTempPath()) $workspace)) {
@@ -197,6 +222,16 @@ if ([string]::IsNullOrWhiteSpace($overview)) {
     throw 'The delivered overview is empty.'
 }
 $manifestData = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+$reviewManifest = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json -AsHashtable
+$reviewItems = @(
+    $reviewManifest.reviewers | Where-Object dispatch -ceq 'review'
+)
+$writeupManifest = Get-Content -Raw -LiteralPath (
+    [string]$reviewManifest.writeupManifestPath
+) | ConvertFrom-Json -AsHashtable
+Assert-SingleAttemptWorkerOutputs -Items @($reviewItems + @($writeupManifest.items))
+Assert-ReviewWorkerTurnZeroAcceptance -Events $context.tool_events `
+    -Manifest $reviewManifest -WriteupManifest $writeupManifest
 $artifactDirectory = if (@($manifestData.reviewers).Count -gt 0 -and
     -not [string]::IsNullOrWhiteSpace([string] $manifestData.reviewers[0].artifactPath)) {
     Split-Path -Parent ([string] $manifestData.reviewers[0].artifactPath)

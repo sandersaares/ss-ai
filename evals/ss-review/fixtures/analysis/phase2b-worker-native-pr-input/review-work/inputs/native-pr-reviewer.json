@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "assignedGroupIds": ["group-001"],
+  "items": [
+    {
+      "groupId": "group-001",
+      "files": [
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\service.rs",
+          "sizeBytes": 74,
+          "change": "modified"
+        }
+      ]
+    }
+  ],
+  "precursorExclusions": [
+    {
+      "groupId": "group-002",
+      "path": "__CANONICAL_WORKSPACE__\\subject\\src\\retired-service.rs",
+      "disposition": "excluded",
+      "scope": "Semantic relevance filter (precursor matrix): Native PR input (focus-native-pr)",
+      "reason": "The sealed precursor excluded this group because it cannot affect the reviewed behavior."
+    }
+  ]
+}

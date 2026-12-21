@@ -130,6 +130,8 @@ it selects valid attempts and publishes `sealed-decisions.json` once.
 Review-work copies that sealed record and binds reviewer inputs to focus areas,
 inventory, groups, and the verified source. Status reads attempts without
 changing workflow state.
+The generated `reviewerInput` is a typed, versioned record with nonempty assigned
+group identities; its selected groups may be empty for wholly excluded shards.
 Consolidation validates the candidate snapshot and schema-version-3 merge-only
 plan inside the output transaction. Before publication, it validates every
 positive merge, full source coverage for each merge, publication destination,

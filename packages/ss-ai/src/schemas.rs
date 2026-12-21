@@ -184,6 +184,7 @@ fn workflow_data_schema() -> Value {
         "filterDecision",
         "sealedFilterDecisions",
         "reviewWork",
+        "reviewerInput",
         "reviewerAttempt",
         "writeupAttempt",
         "findingArtifact",

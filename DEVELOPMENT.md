@@ -252,9 +252,10 @@ orchestrator model. Coordinator runs use long context when the installed Waza or
 Copilot SDK exposes that option, matching real review and autoreapproval usage.
 Assessment and review worker specs use the model configured for those workers.
 `evals/ss-autoreapprove/workers.eval.yaml` and
-`evals/ss-review/workers.eval.yaml` use `gpt-6.1-terra`. Specialized worker
+`evals/ss-review/workers.eval.yaml` use `gpt-6.2-sol`. Specialized worker
 lanes retain a deliberately selected worker model when that is their production
-runtime.
+runtime. Standard evals must pass on the first attempt without retries or
+ad-hoc fixes; reserve retry behavior for dedicated recovery tasks.
 
 All eval commands are `just` recipes that wrap `waza run` and write
 results to `./eval-results`. Any extra arguments you pass after the
@@ -339,9 +340,9 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 waza run evals/ss-review/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
-waza run evals/ss-review/workers.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
+waza run evals/ss-review/workers.eval.yaml --tags workflow --model gpt-6.2-sol --output-dir .\eval-results
 waza run evals/ss-autoreapprove/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
-waza run evals/ss-autoreapprove/workers.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
+waza run evals/ss-autoreapprove/workers.eval.yaml --tags workflow --model gpt-6.2-sol --output-dir .\eval-results
 ```
 
 The `ss-autoreapprove` focus-area cache evaluation is opt-in because it runs a
@@ -418,7 +419,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 & .\dev\ss-review\Invoke-ReviewEvaluation.ps1 `
     -WorkflowSpec 'evals\ss-review\workers.eval.yaml' `
     -Task 'judgment-boundaries' `
-    -Model 'gpt-6.1-terra' `
+    -Model 'gpt-6.2-sol' `
     -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-review-eval-results')
 ```
 

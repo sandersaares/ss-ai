@@ -141,6 +141,11 @@ Each local worker phase creates a manifest directory containing a versioned
 `attempt-<n>.json`; overlapping launches use different ordinals and cannot
 replace an earlier accepted result.
 
+Phase 2B supplies each reviewer an authoritative structured `reviewerInput`
+at `INPUT_PATH`. Its assigned group identities, selected file collections, and
+precursor exclusions stay in that file rather than being substituted into the
+dispatch prompt.
+
 Phase 2A publishes `sealed-decisions.json`, Phase 2B publishes
 `review-detection.json` and `writeup-manifest.json`, Phase 2C publishes
 `findings-index.json`, and Phase 5 publishes `pass-commit.json`. Each aggregate

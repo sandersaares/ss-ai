@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 3,
+  "repositoryRoot": "__CANONICAL_WORKSPACE__\\subject",
+  "sourceRoot": "__CANONICAL_WORKSPACE__\\subject",
+  "pinnedCommit": null,
+  "sourceGeneration": 1,
+  "upstreamArtifactDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "scopePath": "__WORKSPACE__\\review-filter\\scope.md",
+  "overviewPath": "__WORKSPACE__\\review-filter\\content-overview.md",
+  "includePreExisting": true,
+  "repositoryInstructions": false,
+  "inventoryPath": "__WORKSPACE__\\review-work\\file-inventory.json",
+  "fileGroupsPath": "__WORKSPACE__\\review-work\\file-inventory-grouped.json",
+  "focusAreaDirectory": "__WORKSPACE__\\review-filter\\focus-areas",
+  "catalogPath": "__WORKSPACE__\\review-filter\\focus-area-catalog.md",
+  "inputsDirectory": "__WORKSPACE__\\review-filter\\inputs",
+  "outputsDirectory": "__WORKSPACE__\\review-filter\\outputs",
+  "sealedDecisionsPath": "__WORKSPACE__\\review-filter\\sealed-decisions.json",
+  "focusAreas": [
+    {
+      "focusAreaId": "focus-native-pr",
+      "title": "Native PR path normalization",
+      "fileName": "focus-native-pr.md",
+      "focusAreaPath": "__WORKSPACE__\\review-filter\\focus-areas\\focus-native-pr.md",
+      "applicability": [
+        {
+          "sectionId": "s1",
+          "alternativeChain": [],
+          "necessaryPathScope": {
+            "base": ".",
+            "include": ["**/*.rs"]
+          },
+          "uncertainties": []
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "group-001",
+      "fileCount": 1,
+      "files": [
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\service.rs",
+          "sizeBytes": 74,
+          "change": "modified"
+        }
+      ],
+      "inputPath": "__WORKSPACE__\\review-filter\\inputs\\group-001.json",
+      "outputDirectory": "__WORKSPACE__\\review-filter\\outputs\\group-001"
+    }
+  ],
+  "historicalPullRequest": {
+    "provider": "gitHub",
+    "origin": "https://github.com/example/native-review",
+    "repository": ["example", "native-review"],
+    "pullRequestId": 42
+  },
+  "preparation": null
+}

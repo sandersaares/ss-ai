@@ -1184,7 +1184,7 @@ fn create_assignment_inner(
             header.push(shard_context);
         }
         header.push(
-            "Read the structured JSON reviewer input directly from INPUT_PATH, using view or read-spill if it is oversized. Write exactly one private OUTPUT_PATH containing schemaVersion, reviewerId, excludedFiles, and assessments; do not mutate shared state or spawn nested finding-writeup tasks.".to_owned(),
+            "INPUT_PATH is the authoritative structured reviewerInput JSON. Its assignedGroupIds, items[].files, and precursorExclusions collections are required contract fields. Read it directly with view or read-spill if it is oversized; reject prompt-inline collection substitutes, not the structured fields inside INPUT_PATH. Write exactly one private OUTPUT_PATH containing schemaVersion, reviewerId, excludedFiles, and assessments; do not mutate shared state or spawn nested finding-writeup tasks.".to_owned(),
         );
         header.push(
             "Batch independent, scope-faithful reads with compound commands or parallel read-only tool calls. Split compound output that truncates before recording complete coverage.".to_owned(),

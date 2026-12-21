@@ -18,9 +18,11 @@ subagents. Read the structured reviewer input directly from `INPUT_PATH` and
 write the private reviewer attempt to the assigned `OUTPUT_PATH`. Do not pause
 for nested writeup dispatch.
 
-When the review assignment supplies a file-backed manifest or queue contract,
-reject inline file, focus-area, group, reference, or finding collections as an
-input-contract error. Consume the authoritative validated paths and preserve
+When the dispatch prompt supplies inline file, focus-area, group, reference, or
+finding collections as substitutes for a file-backed artifact, reject them as an
+input-contract error. Structured `assignedGroupIds`, `items[].files`, and
+`precursorExclusions` collections inside the authoritative `INPUT_PATH` JSON
+are required and valid. Consume the authoritative validated paths and preserve
 the review phase's existing evidence and authority boundaries.
 
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe

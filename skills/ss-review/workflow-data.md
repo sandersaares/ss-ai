@@ -15,6 +15,9 @@ Use the exact fields, empty values, and versions defined by the assigned data
 guide and schema. Unsupported versions require explicit new preparation or
 reassessment, not silent migration.
 
+Phase 2B uses the named `reviewerInput` and `reviewerAttempt` contracts from
+`schemas/workflow-data.schema.json`.
+
 Plain-text feedback, reference documents, overview prose, and personal compaction
 notes remain text. Mechanical state does not live in those notes.
 

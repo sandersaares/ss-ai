@@ -181,3 +181,20 @@ implementation details.
   call a particular cmdlet, or express a pipeline in a particular way.
 - **Preferred:** Execute the script in an isolated workspace and verify
   its observable result, exit behavior, and persisted state.
+
+### Require zero-retry acceptance with the real worker profile
+
+Every standard eval must pass on its first attempt. Do not coach a worker after
+dispatch, retry the run, or fix failed output ad hoc. Put retry and recovery
+behavior in dedicated recovery tasks instead of accepting those behaviors in
+standard graders.
+
+Worker evals dispatch the real managed agent profile without a `model` override
+and pass its verbatim native bootstrap prompt. Do not disable delegation to
+simulate a worker with the coordinator or another ad-hoc profile.
+
+Grade turn-zero structural acceptance: dispatch parity, zero `write_agent`
+coaching, zero reads with `since_turn > 0`, and exactly one `attempt-1.json`.
+When a defect escapes an eval, add a negative trace-based Pester regression
+test for the missed behavior so the same escape remains observable without
+requiring another paid-model run.

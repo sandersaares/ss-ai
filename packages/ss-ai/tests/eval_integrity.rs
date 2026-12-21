@@ -555,11 +555,13 @@ fn repository_root() -> PathBuf {
 
 /// Selects the production coordinator model required by each constrained lane.
 fn required_eval_model(relative_path: &str) -> Option<&'static str> {
-    if relative_path == "evals/ss-autoreapprove/workers.eval.yaml" {
+    if relative_path == "evals/ss-autoreapprove/workers.eval.yaml"
+        || relative_path == "evals/ss-review/workers.eval.yaml"
+        || relative_path == "evals/ss-review/worker-boundary.eval.yaml"
+    {
         Some("gpt-6.2-sol")
     } else if relative_path.ends_with("/workflow.eval.yaml")
         || relative_path == "evals/ss-review/trigger.eval.yaml"
-        || relative_path == "evals/ss-review/workers.eval.yaml"
         || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.yaml"
         || relative_path.ends_with("-self-review.yaml")
     {

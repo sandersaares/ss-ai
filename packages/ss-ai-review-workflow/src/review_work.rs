@@ -18,7 +18,8 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
@@ -64,24 +65,46 @@ pub(crate) struct ValidatedManifest {
 }
 
 /// Typed immutable input consumed by one Phase 2B reviewer shard.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct ReviewerInput {
+#[non_exhaustive]
+pub struct ReviewerInput {
     /// Input contract version; only the active version is accepted.
-    schema_version: u32,
+    #[schemars(extend("const" = REVIEWER_INPUT_SCHEMA_VERSION))]
+    pub schema_version: u32,
     /// File-group identities assigned to this reviewer shard.
-    assigned_group_ids: Vec<String>,
+    #[schemars(length(min = 1), inner(length(min = 1), pattern(r"\S")))]
+    pub assigned_group_ids: Vec<String>,
     /// Inventory groups assigned to this reviewer shard.
-    items: Vec<FileGroup>,
+    pub items: Vec<FileGroup>,
     /// Findings excluded by the sealed Phase 2A precursor.
-    precursor_exclusions: Vec<Value>,
+    pub precursor_exclusions: Vec<Value>,
+}
+
+impl ReviewerInput {
+    /// Validates semantic requirements shared by producers and file-backed readers.
+    pub fn validate_contract(&self) -> Result<(), AppError> {
+        if self.schema_version != REVIEWER_INPUT_SCHEMA_VERSION {
+            return Err(invalid("Invalid reviewer input schema version"));
+        }
+        if self.assigned_group_ids.is_empty() {
+            return Err(invalid(
+                "Reviewer input contains no assigned group identities",
+            ));
+        }
+        if self
+            .assigned_group_ids
+            .iter()
+            .any(|id| id.trim().is_empty())
+        {
+            return Err(invalid("Reviewer input contains an empty group identity"));
+        }
+        Ok(())
+    }
 }
 
 /// Reads one reviewer input as its versioned production contract.
-pub(crate) fn read_reviewer_input(
-    path: &Path,
-    clock: &dyn Clock,
-) -> Result<ReviewerInput, AppError> {
+pub fn read_reviewer_input(path: &Path, clock: &dyn Clock) -> Result<ReviewerInput, AppError> {
     let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("Reviewer input is missing"))?;
     let input: ReviewerInput = serde_json::from_slice(&bytes).map_err(|error| {
         caused_by(
@@ -90,9 +113,7 @@ pub(crate) fn read_reviewer_input(
             error,
         )
     })?;
-    if input.schema_version != REVIEWER_INPUT_SCHEMA_VERSION {
-        return Err(invalid("Invalid reviewer input schema version"));
-    }
+    input.validate_contract()?;
     Ok(input)
 }
 
@@ -737,10 +758,10 @@ fn create_internal(
                 .into_iter()
                 .map(|group_index| (group_index, &inventory_groups[group_index]))
                 .collect();
-            let assigned_group_ids: Vec<_> = shard_groups
+            let assigned_group_ids = shard_groups
                 .iter()
-                .map(|(_, group)| group["groupId"].clone())
-                .collect();
+                .map(|(_, group)| Ok(nonblank(group.get("groupId"), "groupId")?.to_owned()))
+                .collect::<Result<Vec<_>, AppError>>()?;
             let input_path = inputs_directory.join(format!("{reviewer_id}.json"));
             let reviewer_output_directory = outputs_directory.join(&reviewer_id);
             #[expect(
@@ -765,22 +786,33 @@ fn create_internal(
                 "outputDirectory": path_text(&reviewer_output_directory)?,
                 "dispatch": if pending_count == 0 { "excluded" } else { "review" }
             });
-            let items: Vec<_> = shard_pending_indices
+            let items = shard_pending_indices
                 .iter()
-                .map(|&group_index| inventory_groups[group_index].clone())
-                .collect();
+                .map(|&group_index| {
+                    serde_json::from_value::<FileGroup>(inventory_groups[group_index].clone())
+                        .map_err(|error| {
+                            caused_by(
+                                ss_ai_runtime::ErrorKind::InvalidInput,
+                                "Invalid review inventory group",
+                                error,
+                            )
+                            .into()
+                        })
+                })
+                .collect::<Result<Vec<_>, AppError>>()?;
             let mut shard_assessments = Vec::new();
-            for group_id in assigned_group_ids.iter().filter_map(Value::as_str) {
+            for group_id in &assigned_group_ids {
                 if let Some(assessments) = excluded_by_group.get(group_id) {
                     shard_assessments.extend(assessments.iter().cloned());
                 }
             }
-            let input = json!({
-                "schemaVersion": 1,
-                "assignedGroupIds": assigned_group_ids,
-                "items": items,
-                "precursorExclusions": shard_assessments
-            });
+            let input = ReviewerInput {
+                schema_version: REVIEWER_INPUT_SCHEMA_VERSION,
+                assigned_group_ids,
+                items,
+                precursor_exclusions: shard_assessments,
+            };
+            let input = serde_json::to_value(input).map_err(AppError::from)?;
             write_new(&input_path, &input, clock)?;
             if let Some(directory) = &artifact_directory {
                 reviewer["artifactPath"] =

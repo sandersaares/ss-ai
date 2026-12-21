@@ -170,14 +170,141 @@ Describe 'Custom agent profile installation' {
         [IO.File]::ReadAllText($managed.FullName) | Should -BeExactly $originalTarget
     }
 
-    It 'preserves unrelated user agent profiles' {
+    It 'probes source and destination path case behavior independently' {
+        Mock Get-AgentPathComparison {
+            if ($Root -ceq $script:AgentsSource) {
+                return [StringComparison]::Ordinal
+            }
+            return [StringComparison]::OrdinalIgnoreCase
+        }
+        Mock Test-AgentInstallationOwned {
+            if ($PathComparison -ne [StringComparison]::OrdinalIgnoreCase -or
+                $SourcePathComparison -ne [StringComparison]::Ordinal) {
+                throw 'Installation reused destination case behavior for the source path.'
+            }
+            return $true
+        }
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File `
+            -Filter '*.agent.md' | Select-Object -First 1
+        [IO.File]::WriteAllText(
+            (Join-Path $script:TargetRoot $managed.Name),
+            '<!-- ss-ai-managed-agent --> stale'
+        )
+
+        Install-CopilotAgents -AgentsSource $script:AgentsSource `
+            -TargetRoot $script:TargetRoot
+
+        Should -Invoke Get-AgentPathComparison -Times 1 -Exactly `
+            -ParameterFilter { $Root -ceq $script:AgentsSource }
+        Should -Invoke Get-AgentPathComparison -Times 1 -Exactly `
+            -ParameterFilter { $Root -ceq $script:TargetRoot }
+    }
+
+    It 'prunes retired managed regular agent profiles' {
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $retiredProfile = Join-Path $script:TargetRoot 'retired.agent.md'
+        [IO.File]::WriteAllText(
+            $retiredProfile,
+            '<!-- ss-ai-managed-agent --> retired profile'
+        )
+
+        Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
+
+        Test-Path -LiteralPath $retiredProfile | Should -BeFalse
+    }
+
+    It 'prunes retired managed agent symlinks without modifying their targets' {
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $managed = Get-ChildItem -LiteralPath $script:AgentsSource -File -Filter '*.agent.md' |
+            Select-Object -First 1
+        $retiredLink = Join-Path $script:TargetRoot 'retired.agent.md'
+        $originalTarget = [IO.File]::ReadAllText($managed.FullName)
+        New-Item -ItemType SymbolicLink -Path $retiredLink -Target $managed.FullName | Out-Null
+
+        Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
+
+        Test-Path -LiteralPath $retiredLink | Should -BeFalse
+        [IO.File]::ReadAllText($managed.FullName) | Should -BeExactly $originalTarget
+    }
+
+    It 'preserves external symlinks while pruning retired symlinks into the source' {
+        $agentsSource = Join-Path $TestDrive 'source-agents'
+        [void][IO.Directory]::CreateDirectory($agentsSource)
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $currentSource = Join-Path $agentsSource 'current.agent.md'
+        [IO.File]::WriteAllText(
+            $currentSource,
+            '<!-- ss-ai-managed-agent --> current profile'
+        )
+        $retiredLink = Join-Path $script:TargetRoot 'retired.agent.md'
+        New-Item -ItemType SymbolicLink -Path $retiredLink -Target $currentSource |
+            Out-Null
+        $externalTarget = Join-Path $TestDrive 'external.agent.md'
+        [IO.File]::WriteAllText($externalTarget, 'external profile')
+        $externalLink = Join-Path $script:TargetRoot 'external.agent.md'
+        New-Item -ItemType SymbolicLink -Path $externalLink -Target $externalTarget |
+            Out-Null
+
+        Install-CopilotAgents `
+            -AgentsSource $agentsSource -TargetRoot $script:TargetRoot
+
+        Get-Item -LiteralPath $retiredLink -Force -ErrorAction SilentlyContinue |
+            Should -BeNullOrEmpty
+        $preserved = Get-Item -LiteralPath $externalLink -Force
+        $preserved.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) |
+            Should -BeTrue
+        [IO.File]::ReadAllText($preserved.FullName) |
+            Should -BeExactly 'external profile'
+        [IO.File]::ReadAllText($currentSource) |
+            Should -BeExactly '<!-- ss-ai-managed-agent --> current profile'
+    }
+
+    It 'prunes a retired managed symlink after its source file is deleted' {
+        $agentsSource = Join-Path $TestDrive 'retired-agent-source'
+        [void][IO.Directory]::CreateDirectory($agentsSource)
+        [void][IO.Directory]::CreateDirectory($script:TargetRoot)
+        $sourceProfile = Join-Path $agentsSource 'retired.agent.md'
+        [IO.File]::WriteAllText($sourceProfile, '<!-- ss-ai-managed-agent --> retired')
+        $retiredLink = Join-Path $script:TargetRoot 'retired.agent.md'
+        New-Item -ItemType SymbolicLink -Path $retiredLink -Target $sourceProfile |
+            Out-Null
+        Remove-Item -LiteralPath $sourceProfile -Force
+        Get-Item -LiteralPath $retiredLink -Force -ErrorAction Stop |
+            Should -Not -BeNullOrEmpty
+
+        Install-CopilotAgents `
+            -AgentsSource $agentsSource -TargetRoot $script:TargetRoot
+
+        Get-Item -LiteralPath $retiredLink -Force -ErrorAction SilentlyContinue |
+            Should -BeNullOrEmpty
+    }
+
+    It 'preserves unrelated files, directories, profiles, and external symlinks' {
         [void][IO.Directory]::CreateDirectory($script:TargetRoot)
         $personalProfile = Join-Path $script:TargetRoot 'personal.agent.md'
         [IO.File]::WriteAllText($personalProfile, 'personal profile')
+        $nonProfileFile = Join-Path $script:TargetRoot 'keep.txt'
+        [IO.File]::WriteAllText($nonProfileFile, 'not an agent profile')
+        $profileDirectory = Join-Path $script:TargetRoot 'keep.agent.md'
+        [void][IO.Directory]::CreateDirectory($profileDirectory)
+        $externalTarget = Join-Path $TestDrive 'external.agent.md'
+        [IO.File]::WriteAllText(
+            $externalTarget,
+            '<!-- ss-ai-managed-agent --> user-owned target'
+        )
+        $externalLink = Join-Path $script:TargetRoot 'external-link.agent.md'
+        New-Item -ItemType SymbolicLink -Path $externalLink -Target $externalTarget | Out-Null
 
         Install-CopilotAgents -AgentsSource $script:AgentsSource -TargetRoot $script:TargetRoot
 
         [IO.File]::ReadAllText($personalProfile) | Should -BeExactly 'personal profile'
+        [IO.File]::ReadAllText($nonProfileFile) | Should -BeExactly 'not an agent profile'
+        Test-Path -LiteralPath $profileDirectory -PathType Container | Should -BeTrue
+        $preservedLink = Get-Item -LiteralPath $externalLink -Force
+        $preservedLink.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) | Should -BeTrue
+        [IO.File]::ReadAllText($preservedLink.FullName) |
+            Should -BeExactly '<!-- ss-ai-managed-agent --> user-owned target'
     }
 
     It 'rejects an unmanaged profile collision without overwriting it' {

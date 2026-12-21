@@ -9,7 +9,7 @@ config:
   executor: copilot-sdk
   # Matches agents/ss-review-prep.agent.md and
   # agents/ss-review-worker.agent.md.
-  model: gpt-6.1-terra
+  model: gpt-6.2-sol
   agent_directories: [../../agents]
 metrics:
   # Every behavioral regression assertion is required to pass.

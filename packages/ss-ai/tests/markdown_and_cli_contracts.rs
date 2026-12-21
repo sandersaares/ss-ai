@@ -20,7 +20,9 @@ use jsonschema::draft202012;
 use serde_json::{Value, json};
 use ss_ai::parse_command_args;
 use ss_ai_assessment::FocusAreaBatchVerdictInput;
-use ss_ai_review_workflow::contracts::{FilterDecision, ReviewerAttempt, WriteupAttempt};
+use ss_ai_review_workflow::contracts::{
+    FilterDecision, ReviewerAttempt, ReviewerInput, WriteupAttempt,
+};
 use ss_ai_review_workflow::focus_area_groups::FocusAreaGroups;
 use ss_ai_review_workflow::learning::{ApprovedLearningPlan, LearningProposals};
 use ss_ai_review_workflow::workflow_input::MergeClusterOutcomeFile;
@@ -614,6 +616,15 @@ fn validate_rust_contract(schema_path: &str, fragment: Option<&str>, value: &Val
         }
         ("schemas/workflow-data.schema.json", "/$defs/reviewerAttempt") => {
             assert_deserialized(serde_json::from_value::<ReviewerAttempt>(value.clone()));
+        }
+        ("schemas/workflow-data.schema.json", "/$defs/reviewerInput") => {
+            let input = serde_json::from_value::<ReviewerInput>(value.clone());
+            assert!(
+                input
+                    .as_ref()
+                    .is_ok_and(|input| input.validate_contract().is_ok())
+            );
+            assert_deserialized(input);
         }
         ("schemas/workflow-data.schema.json", "/$defs/writeupAttempt") => {
             assert_deserialized(serde_json::from_value::<WriteupAttempt>(value.clone()));
