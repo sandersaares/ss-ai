@@ -636,14 +636,14 @@ fn parse_markdown_document(path: PathBuf, markdown: &str) -> MarkdownDocument {
 
         if let Some(name) = direct_dispatch_start(raw_line) {
             open_dispatch = Some((name, line_number));
-        } else if direct_dispatch_end(raw_line) {
-            if let Some((name, start_line)) = open_dispatch.take() {
-                direct_dispatches.push(MarkdownDirectDispatch {
-                    name,
-                    start_line,
-                    end_line: line_number,
-                });
-            }
+        } else if direct_dispatch_end(raw_line)
+            && let Some((name, start_line)) = open_dispatch.take()
+        {
+            direct_dispatches.push(MarkdownDirectDispatch {
+                name,
+                start_line,
+                end_line: line_number,
+            });
         }
 
         let (visible, in_comment) = remove_html_comments(raw_line, inside_html_comment);
@@ -706,7 +706,7 @@ fn fence_start(line: &str) -> Option<(char, usize)> {
     (length >= 3).then_some((marker, length))
 }
 
-/// Recognizes a valid CommonMark closing fence.
+/// Recognizes a valid `CommonMark` closing fence.
 fn fence_end(line: &str, marker: char, opening_length: usize) -> bool {
     let length = line
         .chars()
@@ -803,10 +803,10 @@ fn heading_slug(heading: &str) -> String {
             };
             plain.push_str(&after_open[..close]);
             remainder = &after_open[close + 1..];
-            if let Some(after_destination) = remainder.strip_prefix('(') {
-                if let Some(close_destination) = after_destination.find(')') {
-                    remainder = &after_destination[close_destination + 1..];
-                }
+            if let Some(after_destination) = remainder.strip_prefix('(')
+                && let Some(close_destination) = after_destination.find(')')
+            {
+                remainder = &after_destination[close_destination + 1..];
             }
             continue;
         }
@@ -836,13 +836,6 @@ fn heading_slug(heading: &str) -> String {
 /// Extracts links and code spans while ignoring link syntax inside inline code.
 fn markdown_tokens(markdown: &str) -> (Vec<MarkdownLink>, Vec<MarkdownCodeSpan>) {
     let code_ranges = inline_code_ranges(markdown);
-    let spans = code_ranges
-        .iter()
-        .map(|range| MarkdownCodeSpan {
-            line: line_at(markdown, range.start),
-            text: markdown[range.clone()].to_owned(),
-        })
-        .collect::<Vec<_>>();
     let mut links = Vec::new();
     let mut cursor = 0;
     let mut link_ranges = Vec::new();
@@ -891,14 +884,16 @@ fn markdown_tokens(markdown: &str) -> (Vec<MarkdownLink>, Vec<MarkdownCodeSpan>)
         cursor = end + 1;
     }
 
-    let spans = spans
+    let spans = code_ranges
         .into_iter()
-        .zip(code_ranges)
-        .filter_map(|(span, range)| {
-            (!link_ranges
+        .filter(|range| {
+            !link_ranges
                 .iter()
-                .any(|link| *link.start() <= range.start && range.end <= *link.end()))
-            .then_some(span)
+                .any(|link| *link.start() <= range.start && range.end <= *link.end())
+        })
+        .map(|range| MarkdownCodeSpan {
+            line: line_at(markdown, range.start),
+            text: markdown[range].to_owned(),
         })
         .collect();
     (links, spans)
@@ -940,7 +935,7 @@ fn inline_code_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
         };
         if end > content_start {
             ranges.push(content_start..end);
-        };
+        }
         cursor = end + length;
     }
     ranges
@@ -1086,7 +1081,7 @@ fn validate_bare_document_references(
 
 /// Limits basename lookup to the authority scope that an agent or skill can cite.
 fn bare_reference_scope(repository_root: &Path, source: &Path, candidate: &Path) -> bool {
-    if source.starts_with(&repository_root.join("agents")) {
+    if source.starts_with(repository_root.join("agents")) {
         return true;
     }
     authority_root(repository_root, source).is_some_and(|root| candidate.starts_with(root))
