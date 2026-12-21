@@ -1,0 +1,27 @@
+# Opt in by naming this file explicitly; this synthetic-instruction E2E lane is not part of eval-all.
+name: ss-review-hello-robots-self-review
+description: >
+  Opt-in end-to-end local self-review of a tiny JavaScript sample against one
+  evaluator-owned user instruction.
+skill: ss-review
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 600
+  parallel: false
+  executor: copilot-sdk
+  model: gpt-6.1-terra
+  agent_directories: [../../agents]
+  inject_skill_body: false
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-review/evals/Prepare-HelloRobotsSelfReview.ps1
+      error_on_fail: true
+    - command: pwsh -NoProfile -File dev/ss-review/evals/Grade-HelloRobotsSelfReview.ps1 -Preflight
+      error_on_fail: true
+tasks:
+  - tasks/e2e/hello-robots-self-review.yaml

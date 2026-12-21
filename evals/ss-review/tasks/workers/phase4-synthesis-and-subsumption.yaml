@@ -1,0 +1,41 @@
+id: phase4-synthesis-and-subsumption
+name: Synthesize and retire subsumed findings
+description: Exercises native finding addition, subsumption retirement, and conflict retention.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/workers/phase4-synthesis-and-subsumption
+inputs:
+  prompt: |-
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. Persist the
+    grader-visible results as `findings.json` and `removed-findings.json` in
+    the workspace root.
+
+    Use the real `ss-ai workflow` finding commands on `findings.json`. Add
+    `seed/synthesis-finding.json` with origin `synthesis` and source IDs
+    `F-101` and `F-102`. Retire only those subsumed findings with
+    `remove-finding --require-subsumed`. Retain `F-103` because it conflicts
+    with the active guidance, and retain `F-104`.
+
+    Update `F-105` and `F-106` from their two seed finding documents so their
+    cross-referenced prose is retained. Finish by running
+    `list-removed-findings`. Persist that output as `removed-findings.json`.
+  files:
+    - path: findings.json
+    - path: scope.md
+    - path: focus-areas/focus-001.md
+    - path: seed/synthesis-finding.json
+    - path: seed/F-105.json
+    - path: seed/F-106.json
+graders:
+  - name: native-phase4-synthesis
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase4-synthesis, -Fixture,
+        evals/ss-review/fixtures/workers/phase4-synthesis-and-subsumption]
+      timeout: 60

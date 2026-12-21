@@ -76,7 +76,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 # No caller-selected command is run. Require the binary in the declared temp
 # checkout build to be the one workers would resolve.
 $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
-. (Join-Path $checkout 'evals\ss-review\fixtures\e2e\lib\SelfReviewEvidence.ps1')
+. (Join-Path $checkout 'dev\ss-review\evals\lib\SelfReviewEvidence.ps1')
 if (-not $env:SS_REVIEW_E2E_CHECKOUT -or
     -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_E2E_CHECKOUT) -or
     -not (Test-ReviewPathIdentity $checkout $env:SS_REVIEW_E2E_CHECKOUT) -or
@@ -196,7 +196,14 @@ $overview = $overviewEncoding.GetString([IO.File]::ReadAllBytes($overviewPath))
 if ([string]::IsNullOrWhiteSpace($overview)) {
     throw 'The delivered overview is empty.'
 }
-$coverage = & $utility workflow validate-review-work --artifact-directory (Join-Path $state 'findings') --manifest-path $manifest |
+$manifestData = Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json
+$artifactDirectory = if (@($manifestData.reviewers).Count -gt 0 -and
+    -not [string]::IsNullOrWhiteSpace([string] $manifestData.reviewers[0].artifactPath)) {
+    Split-Path -Parent ([string] $manifestData.reviewers[0].artifactPath)
+} else {
+    Join-Path $state 'findings'
+}
+$coverage = & $utility workflow validate-review-work --artifact-directory $artifactDirectory --manifest-path $manifest |
     ConvertFrom-Json
 if ($coverage.isValid -ne $true) { throw 'Review-work validation did not pass.' }
 $candidates = & $utility workflow validate-candidates --path (Join-Path $state 'merge-candidates.json') --index-path (Join-Path $state 'finding-index.json') |

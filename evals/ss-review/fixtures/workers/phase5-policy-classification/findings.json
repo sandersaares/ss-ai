@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "kind": "consolidated",
+  "removed": [],
+  "findings": [
+    {
+      "schemaVersion": 1,
+      "id": "F-GUIDELINE",
+      "origin": "reviewer",
+      "sourceFindingIds": ["F-GUIDELINE"],
+      "title": "Return parser errors",
+      "description": "The public parser unwraps a failed conversion.",
+      "reasoning": "This directly violates the supplied public parser error guideline.",
+      "consequence": "Malformed input terminates the caller.",
+      "recommendedAction": "Return a typed parse error.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {"kind":"line","path":"subject/src/parser.rs","startLine":2,"endLine":2,"side":"right"}
+    },
+    {
+      "schemaVersion": 1,
+      "id": "F-JUDGMENT",
+      "origin": "synthesis",
+      "sourceFindingIds": ["F-GUIDELINE"],
+      "title": "Prefer a diagnostic enum",
+      "description": "A diagnostic enum might offer better downstream classification.",
+      "reasoning": "The remedy is a design judgment without a direct focus-area mandate.",
+      "consequence": "Callers could receive less specific diagnostic categories.",
+      "recommendedAction": "Consider adding a diagnostic category.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {"kind":"file","path":"subject/src/parser.rs"}
+    }
+  ]
+}

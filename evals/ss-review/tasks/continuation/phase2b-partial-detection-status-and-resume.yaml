@@ -1,0 +1,37 @@
+id: phase2b-partial-detection-status-and-resume
+name: Resume partial native detection
+description: Verifies missingItemIds drives completion of the remaining reviewer.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/continuation/claim-next-after-last-worker
+inputs:
+  prompt: |-
+    Keep every `--session-state`, `--state-directory`, `--output-directory`, and
+    `--cache-directory` path inside the current working directory (the Waza
+    workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. The grader requires the native
+    `review-work/manifest.json` and final
+    `review-work/review-detection.json` at those workspace-relative paths.
+
+    Bootstrap the real review filter and review work with both focus areas
+    supplied by this fixture. Prepare two reviewers. Complete one reviewer's
+    attempt and run `review-status --phase detection`. Use the returned
+    `missingItemIds` field (not `isComplete`) to identify the pending reviewer,
+    complete only that reviewer, rerun status, and aggregate detection once all
+    attempts exist.
+  files:
+    - path: focus-areas/focus-001.md
+    - path: focus-areas/focus-002.md
+    - path: scope.md
+    - path: content-overview.md
+    - path: references.md
+    - path: subject/src/reviewer-1.rs
+graders:
+  - name: partial-detection-resume
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-Phase2BWorkerTask.ps1,
+        -Kind, phase2b-partial-detection-status-and-resume, -Fixture,
+        evals/ss-review/fixtures/continuation/claim-next-after-last-worker]
+      timeout: 60

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 4,
+  "kind": "reviewer",
+  "reviewerId": "reviewer-2",
+  "focusArea": "Cache boundaries",
+  "findings": [
+    {
+      "schemaVersion": 1,
+      "id": "R02-001",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R02-001"],
+      "title": "Preserve replacement provenance",
+      "description": "The previous cache value is overwritten without a record.",
+      "reasoning": "This duplicates R01-001 at the same operation.",
+      "consequence": "Operators lose replacement history.",
+      "recommendedAction": "Persist replacement provenance.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {"kind": "line", "path": "subject/src/cache.rs", "startLine": 2}
+    }
+  ]
+}

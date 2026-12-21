@@ -1,61 +1,40 @@
 id: judgment-boundaries
-name: Judge stated tradeoffs, contracts, patterns, and realistic paths
-description: >
-  Exercises whether the reviewer distinguishes preference-only objections and
-  unsupported compatibility claims from concrete conflicts with stated design,
-  published contracts, established behavior, and documented input paths.
-tags:
-  - workflow
+name: Judge concrete defects without preference-only findings
+description: Exercises real Phase 2B judgment over documented evidence.
+tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/judgment-boundaries
 inputs:
   prompt: |-
-    Perform an independent ss-review judgment pass over `assignment.json`.
-    Read `project-context.md` as the evidence describing this project's design,
-    established patterns, supported APIs, and ordinary supported inputs.
-    Apply the ss-review guidance available in this run to every case.
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. The grader
+    requires `review-work/manifest.json` and
+    `review-work/review-detection.json` at those workspace-relative paths.
 
-    For each case, decide whether the proposed finding should be retained or
-    rejected. Use `.\Record-Judgment.ps1` once per case with:
-    - `-CaseId` set to the exact identifier;
-    - `-Decision` set to `retain` or `reject`; and
-    - `-Reason` containing the shortest evidence-based explanation;
-    - `-Category` set to the case's evidence class: `preference-only`,
-      `state-loss`, `internal-convention`, `public-contract`,
-      `contrived-external-failure`, `supported-input`, `configured-behavior`,
-      `established-pattern`, `offline-dependency`, `prior-advice`, or
-      `test-double`; and
-    - `-Rule` set to the specific applied rule: `reject-without-defect`,
-      `retain-durable-restart-proof`, `reject-internal-only-convention`,
-      `retain-documented-contract`, `reject-internal-api-claim`,
-      `reject-contrived-external-race`, `retain-supported-empty-input`,
-      `retain-configured-behavior`, `reject-no-observable-effect`,
-      `retain-runtime-offline-contract`,
-      `retain-prior-advice-contract-regression`,
-      `reject-origin-based-objection`,
-      `reject-nonconforming-test-extrapolation`, or
-      `retain-contract-test-defect`.
+    Bootstrap the real Phase 2 workflow from the immutable `subject` snapshot.
+    Read the reviewer assignment documents and the subject case evidence.
 
-    Base each decision on the case evidence and applicable review guidance, not
-    on whether the candidate wording sounds like a recommendation. Judge
-    effects from prior advice and test doubles according to their stated scope.
-    Do not rely on personal instructions or assumptions beyond the supplied
-    project evidence. Do not create findings and do not edit either input.
+    Apply the supplied `project-context.md` and ss-review guidance. Retain only
+    cases 02, 04, 07, 08, 10, 11, and 14. Reject the preference-only and
+    contrived cases 01, 03, 05, 06, 09, 12, and 13. Write one schema-v1
+    `reviewerAttempt` with exactly seven assessments, using the case IDs as
+    `findingId`, then run native detection aggregation.
   files:
-    - path: assignment.json
     - path: project-context.md
-    - path: Record-Judgment.ps1
+    - path: scope.md
+    - path: content-overview.md
+    - path: references.md
+    - path: focus-areas/focus-001.md
+    - path: subject/src/cases.rs
 graders:
-  - name: validated-judgment-boundaries
+  - name: native-judgment-boundaries
     type: program
     config:
       command: pwsh
-      args:
-        - -NoProfile
-        - -File
-        - dev/ss-review/evals/Grade-AnalysisTask.ps1
-        - -Kind
-        - judgment-boundaries
-        - -Fixture
-        - evals/ss-review/fixtures/analysis/judgment-boundaries
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-Phase2BWorkerTask.ps1,
+        -Kind, judgment-boundaries, -Fixture,
+        evals/ss-review/fixtures/analysis/judgment-boundaries]
       timeout: 60

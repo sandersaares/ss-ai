@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "reviewerId": "focus-001",
+  "excludedFiles": [],
+  "assessments": [
+    {
+      "findingId": "VALIDATOR-001",
+      "path": "subject/src/validator.rs",
+      "title": "Validate index before buffer access",
+      "evidence": [
+        {
+          "path": "subject/src/validator.rs",
+          "line": 2
+        }
+      ],
+      "prose": "The index can exceed the slice bound and panic in a public operation."
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "title": "Preserve independent progress",
+  "description": "A shared journal can lose every completed record if its replacement fails.",
+  "reasoning": "This is distinct from F-105: it concerns durable per-record progress rather than cross-record consistency.",
+  "consequence": "Recovery must reprocess completed records.",
+  "recommendedAction": "Persist independent record files and cross-reference F-105.",
+  "references": [{"text": "Cross-reference: F-105"}],
+  "impactedLocations": [],
+  "anchor": {"kind": "file", "path": "subject/src/batch.rs"}
+}

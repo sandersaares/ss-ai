@@ -10,6 +10,7 @@ config:
   # Matches agents/ss-review-prep.agent.md and
   # agents/ss-review-worker.agent.md.
   model: gpt-6.1-terra
+  agent_directories: [../../agents]
 metrics:
   # Every behavioral regression assertion is required to pass.
   - name: pass_rate

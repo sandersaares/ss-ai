@@ -660,6 +660,8 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         count: Option<NonZeroUsize>,
         #[arg(long)]
+        context_path: Option<PathBuf>,
+        #[arg(long)]
         expected_commit: Option<String>,
         #[arg(long)]
         expected_generation: Option<u64>,
@@ -675,6 +677,8 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         count: NonZeroUsize,
         #[arg(long)]
+        context_path: Option<PathBuf>,
+        #[arg(long)]
         expected_commit: Option<String>,
         #[arg(long)]
         expected_generation: Option<u64>,
@@ -689,6 +693,8 @@ enum WorkerPreparationCommand {
         skill_root: PathBuf,
         #[arg(long)]
         count: NonZeroUsize,
+        #[arg(long)]
+        context_path: Option<PathBuf>,
         #[arg(long)]
         expected_commit: Option<String>,
         #[arg(long)]
@@ -2907,6 +2913,7 @@ fn run_worker_preparation(
             session_state,
             skill_root,
             count,
+            context_path,
             expected_commit,
             expected_generation,
         } => {
@@ -2919,7 +2926,7 @@ fn run_worker_preparation(
                     skill_root: &absolute(skill_root)?,
                     executable: &absolute(std::env::current_exe()?)?,
                     count,
-                    context_path: None,
+                    context_path: context_path.as_deref(),
                     max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),
                     expected_generation,
@@ -2933,6 +2940,7 @@ fn run_worker_preparation(
             session_state,
             skill_root,
             count,
+            context_path,
             expected_commit,
             expected_generation,
         } => {
@@ -2945,7 +2953,7 @@ fn run_worker_preparation(
                     skill_root: &absolute(skill_root)?,
                     executable: &absolute(std::env::current_exe()?)?,
                     count,
-                    context_path: None,
+                    context_path: context_path.as_deref(),
                     max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),
                     expected_generation,
@@ -2959,6 +2967,7 @@ fn run_worker_preparation(
             session_state,
             skill_root,
             count,
+            context_path,
             expected_commit,
             expected_generation,
         } => {
@@ -2971,7 +2980,7 @@ fn run_worker_preparation(
                     skill_root: &absolute(skill_root)?,
                     executable: &absolute(std::env::current_exe()?)?,
                     count,
-                    context_path: None,
+                    context_path: context_path.as_deref(),
                     max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),
                     expected_generation,
@@ -3109,8 +3118,8 @@ fn run_worker_preparation(
                         .transpose()?
                         .as_deref(),
                     cluster_indices: &cluster_index,
-                    repository_instructions,
-                    include_pre_existing,
+                    repository_instructions: repository_instructions.then_some(true),
+                    include_pre_existing: include_pre_existing.then_some(true),
                     max_bytes,
                     expected_commit: expected_commit.as_deref(),
                     expected_generation,
@@ -3204,8 +3213,8 @@ fn run_worker_assignment(
                 .as_deref(),
             context_path: context_path.as_deref(),
             resume,
-            repository_instructions,
-            include_pre_existing,
+            repository_instructions: repository_instructions.then_some(true),
+            include_pre_existing: include_pre_existing.then_some(true),
         },
         expected_commit.as_deref(),
         expected_generation,

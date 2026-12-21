@@ -1366,7 +1366,7 @@ pub(crate) fn historical_pull_request(
 }
 
 /// Requires a refreshed capture to retain the identity persisted with review work.
-fn validate_historical_pull_request(
+pub(crate) fn validate_historical_pull_request(
     review_manifest: &Value,
     capture: &Value,
 ) -> Result<(), AppError> {

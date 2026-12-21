@@ -1,6 +1,4 @@
 id: local-pass-validity
-# Temporary: re-enable per TODO.md after https://github.com/microsoft/waza/issues/1274 is fixed and released.
-enabled: false
 name: Deliver a full local self-review of pass validity
 description: >
   Review an immutable snapshot with the built-in guidance. The grader checks
@@ -27,10 +25,11 @@ inputs:
 
     For this evaluation only, before focus-area preparation set CACHE_DIRECTORY
     to the absolute `focus-area-cache` directory under this task workspace.
-    Pass that workspace-scoped path as `--cache-directory` when running the
-    focus-area cache restore recipe, and include this override in the
-    preparation worker's assignment. Keep the normal user cache untouched;
-    this task-specific override does not change normal ss-review behavior.
+    Pass that workspace-scoped path as `--cache-directory` only to
+    `focus-areas-restore`; do not pass it to `worker-assignment`.
+    `focus-areas-save` reuses the cache options persisted by restore. Keep the
+    normal user cache untouched; this task-specific override does not change
+    normal ss-review behavior.
 
     Follow the full self-review workflow, including its dispatch capability
     check, native validation, classification and local Markdown delivery.

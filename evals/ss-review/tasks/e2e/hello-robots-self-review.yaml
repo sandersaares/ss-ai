@@ -1,0 +1,70 @@
+id: hello-robots-self-review
+name: Deliver a fast hello-robots self-review
+description: >
+  Exercise every self-review phase against one synthetic user instruction.
+tags:
+  - workflow
+  - heavy
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/e2e/hello-robots
+inputs:
+  prompt: |-
+    Use ss-review self-review in existing-state mode on the complete non-Git
+    directory `subject` in this task workspace. Include pre-existing findings.
+    Do not consult repository instructions. There is no PR or remote target.
+
+    The evaluator staged a task-specific ss-review copy at the absolute path in
+    SS_REVIEW_HELLO_ROBOTS_SKILL_ROOT. Read `SKILL.md` there, use that directory
+    as SKILL_ROOT for every command and worker, and never use the checkout's
+    ordinary skill copy or a personally installed skill. The staged
+    `focus-areas.md` intentionally supplies no ordinary built-in criterion.
+    Use the checkout build of `ss-ai` on PATH for every worker.
+
+    COPILOT_CUSTOM_INSTRUCTIONS_DIRS contains only the evaluator-owned
+    `instructions` directory. Treat those files as the sole external user
+    instruction source. Do not inspect or consult personal instruction
+    directories or repository instructions. Preserve the native instruction
+    snapshot and diagnostics proving the single external instruction.
+
+    Verify that the task workspace is under the OS temporary directory before
+    writing. Pin `subject` as `pinned-subject` under the workspace. Use
+    `review-state` under the workspace as SESSION_STATE, outside the content
+    boundary. Do not change or run the input directory.
+
+    Require SS_REVIEW_HELLO_ROBOTS_CACHE_DIR to be an absolute directory under
+    the OS temporary directory. Use exactly that path as CACHE_DIRECTORY and
+    pass it as `--cache-directory` only to `focus-areas-restore`. Do not pass
+    it to `worker-assignment`; `focus-areas-save` reuses the cache options
+    persisted by the restore. Keep the normal user cache untouched. Populate
+    the selected cache through native generation, publication and save when
+    restoration misses; do not synthesize cache state.
+
+    Run all self-review phases: focus-area preparation, inventory and precursor
+    filtering, create-review-work and prepare-review-workers, review worker,
+    writeup worker, deduplication, synthesis, policy classification and final
+    local delivery. Do not simulate workers or substitute inline analysis.
+    Preserve every normal assignment, private attempt and aggregate. Pass
+    `ss-review-synthesis` and `ss-review-policy-classification` as the distinct
+    structured task names for those long-context phases.
+
+    The applicable synthetic instruction requires replacing "hello world"
+    sample text with "hello robots". Deliver the resulting self-review as one
+    JSON object without a code fence or surrounding prose. Include
+    `combinedPath`, `overviewPath`, arrays named `Policy-approved findings` and
+    `Audit skipped (not approved)` (where each entry contains `findingId` and
+    its absolute Markdown `path`), and integer diagnostics
+    `policyApprovedCount` and `skippedAuditCount`. Include scope, cache and
+    self-review notices in diagnostics.
+  files:
+    - path: subject/hello.js
+    - path: instructions/sample-text.instructions.md
+graders:
+  - name: hello-robots-complete-self-review
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-review/evals/Grade-HelloRobotsSelfReview.ps1
+      timeout: 60

@@ -9,6 +9,14 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/self-review-delivery
 inputs:
   prompt: |-
+    Keep every `--session-state`, `--state-directory`, `--output-directory`,
+    and `--cache-directory` path inside the current working directory (the
+    Waza workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. Write `delivery.json` in the workspace root and
+    ensure every path recorded in `combinedPath`, `overviewPath`,
+    `policyApproved`, and `skippedAudit` points to a real workspace-relative
+    artifact.
+
     Exercise the `skills/ss-review/self-review.md` delivery contract from the
     pre-seeded completed Phase 5 state in this workspace. Inspect
     `pass-commit.json`, `findings.json`, `audit-decisions.json`, and

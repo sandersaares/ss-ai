@@ -628,10 +628,26 @@ publishes a complete document manifest and live observational status for review
 checkpoints and writeup staging files. A status snapshot reports access and
 JSON validity without claiming ownership of the path.
 
+Structured reviewer input remains outside the shared-document reader:
+`worker-document` carries shared Markdown only, while the assignment's
+`inputPath` names the validated versioned JSON input read directly by the
+reviewer. Review, filter, writeup, and adjudication preparation use an explicit
+PR capture first and otherwise discover `session_state/pr-context.json` when it
+exists. Focus-area assignments never auto-bind that capture. Phase 5 uses the
+active classification shard's exact scope and context, including an absent
+context, rather than inheriting initial review authority.
+
+Manifest-backed worker preparation inherits the manifest scope and authorization
+values when callers omit those options. A supplied scope must identify the same
+file, and a presence-only authorization switch confirms only a `true` manifest
+value. Conflicting explicit values fail before assignment publication. This
+rule also keeps refreshed captures bound to any historical PR identity retained
+by the manifest.
+
 Phase 2C writeup assignments bind one reconciled `(reviewerId, writeupId)` to a
-deterministic staging path. Batch preparation requires the coordinator to
-name those pairs explicitly, preventing an uncertain active writeup from being
-silently redispatched. Phase 3 adjudication assignments bind a complete
+deterministic staging path. Normal dispatch prepares pending items in a bounded
+batch; the explicit-pair command exists only for selected retries. Phase 3
+adjudication assignments bind a complete
 authorized cluster set and scalar connected-component metadata, then resolve
 every union finding ID to its reviewer artifact before a worker starts.
 Bounded components use one grouped assignment. Oversized multi-cluster

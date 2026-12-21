@@ -1,0 +1,45 @@
+id: phase2c-finding-writeup-and-aggregation
+name: Write up a finding with relative anchors
+description: Exercises native detection-to-writeup transition and repository-relative anchor validation.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/workers/phase2c-finding-writeup
+inputs:
+  prompt: |-
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. Put
+    `review-work/manifest.json`, `review-work/writeup-manifest.json`,
+    reviewer artifacts under `findings/`, `review-work/findings-index.json`,
+    and the requested `finding-index.json` at those workspace-relative paths.
+
+    Use the real `ss-ai` Phase 2 workflow. Prepare the workspace as a
+    directory snapshot, build and filter the `subject` inventory with the
+    supplied focus area, create review work, and prepare its reviewer. Use
+    `seed/detection-attempt.json` as the private reviewer attempt at the exact
+    attempt path. Aggregate detection, then run `prepare-writeup-workers`.
+
+    Read the immutable writeup assignment, including its absolute inventory
+    paths, and the reviewed source. Write the schema-v1 `writeupAttempt` to
+    the assignment-owned path. Its anchor and impacted-location paths must be
+    repository-relative (`subject/src/validator.rs`), not absolute. Run
+    `review-status --phase writeups` and
+    `aggregate-review-phase --phase writeups`, then build `finding-index.json`.
+  files:
+    - path: scope.md
+    - path: content-overview.md
+    - path: references.md
+    - path: focus-areas/focus-001.md
+    - path: subject/src/validator.rs
+    - path: seed/detection-attempt.json
+graders:
+  - name: native-phase2c-writeup
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase2c-writeup, -Fixture,
+        evals/ss-review/fixtures/workers/phase2c-finding-writeup]
+      timeout: 60

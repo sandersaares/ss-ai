@@ -9,8 +9,19 @@ use serde_json::Value;
 fn eval_specs_are_valid_yaml_with_current_models() {
     let root = repository_root();
     let mut specs = Vec::new();
-    collect_files(&root.join("evals"), ".eval.yaml", &mut specs);
+    collect_top_level_eval_specs(&root.join("evals"), &mut specs);
     assert!(!specs.is_empty(), "the checkout contains evaluation specs");
+    for required in [
+        "evals/ss-autoreapprove/focus-area-cache-e2e.yaml",
+        "evals/ss-review/full-self-review.yaml",
+        "evals/ss-review/hello-robots-self-review.yaml",
+        "evals/ss-review/one-focus-self-review.yaml",
+    ] {
+        assert!(
+            specs.iter().any(|path| relative(&root, path) == required),
+            "top-level opt-in eval spec is missing: {required}"
+        );
+    }
     specs.sort();
 
     for path in specs {
@@ -22,21 +33,47 @@ fn eval_specs_are_valid_yaml_with_current_models() {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("{} lacks config.model", relative(&root, &path)));
         let relative_path = relative(&root, &path);
+        for (field, pointer) in [
+            ("name", "/name"),
+            ("skill", "/skill"),
+            ("version", "/version"),
+        ] {
+            assert!(
+                document
+                    .pointer(pointer)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.trim().is_empty()),
+                "{relative_path} lacks required field {field}"
+            );
+        }
+        assert!(
+            document
+                .pointer("/config/timeout_seconds")
+                .and_then(Value::as_u64)
+                .is_some(),
+            "{relative_path} lacks config.timeout_seconds"
+        );
+        assert!(
+            document
+                .pointer("/config/parallel")
+                .and_then(Value::as_bool)
+                .is_some(),
+            "{relative_path} lacks config.parallel"
+        );
+        assert!(
+            document
+                .pointer("/config/executor")
+                .and_then(Value::as_str)
+                .is_some_and(|executor| !executor.trim().is_empty()),
+            "{relative_path} lacks config.executor"
+        );
         for retired in ["claude-sonnet-4", "claude-sonnet-4.5", "gpt-5.3-codex"] {
             assert!(
                 model != retired,
                 "{relative_path} uses genuinely retired model {retired}"
             );
         }
-        let required_model = if relative_path == "evals/ss-autoreapprove/workers.eval.yaml" {
-            Some("gpt-6.2-sol")
-        } else if relative_path.ends_with("/workflow.eval.yaml")
-            || relative_path == "evals/ss-review/workers.eval.yaml"
-        {
-            Some("gpt-6.1-terra")
-        } else {
-            None
-        };
+        let required_model = required_eval_model(&relative_path);
         if let Some(required_model) = required_model {
             assert_eq!(
                 model, required_model,
@@ -51,6 +88,67 @@ fn eval_specs_are_valid_yaml_with_current_models() {
             "{} must remain a single-trial deterministic eval",
             relative(&root, &path)
         );
+        assert!(
+            document
+                .pointer("/metrics")
+                .and_then(Value::as_array)
+                .is_some_and(|metrics| metrics.iter().any(|metric| {
+                    metric.pointer("/name").and_then(Value::as_str) == Some("pass_rate")
+                })),
+            "{relative_path} must define pass_rate"
+        );
+        assert_trigger_contract(&relative_path, &document);
+
+        let task_patterns = document
+            .pointer("/tasks")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("{relative_path} lacks tasks"));
+        assert!(!task_patterns.is_empty(), "{relative_path} has no tasks");
+        let mut referenced_tasks = Vec::new();
+        for pattern in task_patterns {
+            let pattern = pattern
+                .as_str()
+                .unwrap_or_else(|| panic!("{relative_path} has a non-string task path"));
+            let prior_count = referenced_tasks.len();
+            expand_task_pattern(
+                &path
+                    .parent()
+                    .expect("top-level eval spec has a parent")
+                    .join(pattern),
+                &mut referenced_tasks,
+            );
+            assert!(
+                referenced_tasks.len() > prior_count,
+                "{relative_path} task pattern has no matches: {pattern}"
+            );
+        }
+        referenced_tasks.sort();
+        referenced_tasks.dedup();
+        for task_path in referenced_tasks {
+            let task_text = fs::read_to_string(&task_path).unwrap_or_else(|error| {
+                panic!(
+                    "task is unreadable {}: {error}",
+                    relative(&root, &task_path)
+                )
+            });
+            let task: Value = serde_yml::from_str(&task_text).unwrap_or_else(|error| {
+                panic!(
+                    "invalid task YAML at {}: {error}",
+                    relative(&root, &task_path)
+                )
+            });
+            for pointer in ["/id", "/name", "/inputs/prompt"] {
+                assert!(
+                    task.pointer(pointer)
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| !value.trim().is_empty()),
+                    "{} lacks task field {pointer}",
+                    relative(&root, &task_path)
+                );
+            }
+            assert_grader_scripts_exist(&root, &task_path, &task);
+        }
+        assert_hook_scripts_exist(&root, &path, &document);
     }
 }
 
@@ -91,10 +189,6 @@ fn precursor_filter_evals_use_only_v3_file_backed_contracts() {
         root.join("evals/ss-review/tasks/workers/precursor-filter-path-pruning.yaml"),
         root.join("evals/ss-review/tasks/workers/precursor-filter-content-pruning.yaml"),
         root.join("evals/ss-review/tasks/workers/precursor-filter-content-inclusion.yaml"),
-        root.join("evals/ss-review/fixtures/analysis/precursor-filter-path-pruning/Invoke-PrecursorFilterBoundary.ps1"),
-        root.join("evals/ss-review/fixtures/analysis/precursor-filter-content-pruning/Invoke-PrecursorFilterBoundary.ps1"),
-        root.join("evals/ss-review/fixtures/analysis/precursor-filter-content-inclusion/Invoke-PrecursorFilterBoundary.ps1"),
-        root.join("evals/ss-review/fixtures/continuation/precursor-matrix-to-review-dispatch/Invoke-PrecursorHandoffBoundary.ps1"),
         root.join("dev/ss-review/evals/Grade-PrecursorFilterTask.ps1"),
     ];
     for path in paths {
@@ -128,9 +222,75 @@ fn precursor_filter_evals_use_only_v3_file_backed_contracts() {
 }
 
 #[test]
+fn ss_review_fixtures_ban_simulation_scripts() {
+    let root = repository_root();
+    let fixtures = root.join("evals/ss-review/fixtures");
+    let mut files = Vec::new();
+    collect_all_files(&fixtures, &mut files);
+    for path in files {
+        let relative = relative(&root, &path).replace('\\', "/");
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        let is_script =
+            extension.eq_ignore_ascii_case("ps1") || extension.eq_ignore_ascii_case("psm1");
+        if is_script {
+            assert!(
+                relative.split('/').any(|part| part == "subject"),
+                "ss-review fixture script is outside reviewed subject code: {relative}"
+            );
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            assert!(
+                !name.starts_with("Invoke-") && !name.starts_with("Record-"),
+                "ss-review fixture retains a simulation script: {relative}"
+            );
+        }
+    }
+}
+
+#[test]
 fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
     let root = repository_root();
     let cases = [
+        (
+            "evals/ss-review/tasks/stages/phase1-focus-area-prep-and-cache.yaml",
+            "evals/ss-review/workflow.eval.yaml",
+            "tasks/stages/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/stages/phase1-inventory-and-overview-prep.yaml",
+            "evals/ss-review/workflow.eval.yaml",
+            "tasks/stages/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/workers/phase2c-finding-writeup-and-aggregation.yaml",
+            "evals/ss-review/workers.eval.yaml",
+            "tasks/workers/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/stages/phase3-deduplication-and-adjudication.yaml",
+            "evals/ss-review/workflow.eval.yaml",
+            "tasks/stages/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/workers/phase4-synthesis-and-subsumption.yaml",
+            "evals/ss-review/workers.eval.yaml",
+            "tasks/workers/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/workers/phase5-policy-classification-and-auto-approval.yaml",
+            "evals/ss-review/workers.eval.yaml",
+            "tasks/workers/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/analysis/publication-recovery.yaml",
+            "evals/ss-review/workflow.eval.yaml",
+            "tasks/analysis/*.yaml",
+        ),
         (
             "evals/ss-review/tasks/analysis/self-review-delivery.yaml",
             "evals/ss-review/workflow.eval.yaml",
@@ -188,6 +348,64 @@ fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
     }
 }
 
+#[test]
+fn ss_review_trigger_lane_has_balanced_skill_invocation_tasks() {
+    let root = repository_root();
+    let task_directory = root.join("evals/ss-review/tasks/trigger");
+    let mut tasks = Vec::new();
+    collect_files(&task_directory, ".yaml", &mut tasks);
+    assert_eq!(
+        tasks.len(),
+        6,
+        "the trigger lane must cover six focused prompts"
+    );
+    let mut positive = 0;
+    let mut negative = 0;
+    for path in tasks {
+        let task: Value = serde_yml::from_str(&fs::read_to_string(&path).expect("trigger task"))
+            .unwrap_or_else(|error| {
+                panic!("invalid trigger task {}: {error}", relative(&root, &path))
+            });
+        assert!(
+            task.pointer("/tags")
+                .and_then(Value::as_array)
+                .is_some_and(|tags| tags.iter().any(|tag| tag == "trigger")),
+            "{} is not tagged trigger",
+            relative(&root, &path)
+        );
+        let graders = task
+            .pointer("/graders")
+            .and_then(Value::as_array)
+            .expect("trigger task has graders");
+        assert_eq!(
+            graders.len(),
+            1,
+            "trigger tasks use one exact invocation grader"
+        );
+        let grader = graders.first().expect("one trigger grader");
+        assert_eq!(
+            grader.pointer("/type").and_then(Value::as_str),
+            Some("skill_invocation")
+        );
+        if grader
+            .pointer("/config/required_skills")
+            .and_then(Value::as_array)
+            .is_some_and(|skills| skills.iter().any(|skill| skill == "ss-review"))
+        {
+            positive += 1;
+        } else if grader
+            .pointer("/config/forbidden_skills")
+            .and_then(Value::as_array)
+            .is_some_and(|skills| skills.iter().any(|skill| skill == "ss-review"))
+        {
+            negative += 1;
+        } else {
+            panic!("{} does not target ss-review", relative(&root, &path));
+        }
+    }
+    assert_eq!((positive, negative), (3, 3));
+}
+
 fn collect_files(root: &Path, suffix: &str, output: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(root).expect("evaluation directory is readable") {
         let path = entry.expect("evaluation entry is readable").path();
@@ -199,6 +417,124 @@ fn collect_files(root: &Path, suffix: &str, output: &mut Vec<PathBuf>) {
         {
             output.push(path);
         }
+    }
+}
+
+/// Collects every file so fixture integrity tests can enforce executable boundaries.
+fn collect_all_files(root: &Path, output: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(root).expect("evaluation directory is readable") {
+        let path = entry.expect("evaluation entry is readable").path();
+        if path.is_dir() {
+            collect_all_files(&path, output);
+        } else {
+            output.push(path);
+        }
+    }
+}
+
+/// Collects lane specs without admitting recursively nested task YAML files.
+fn collect_top_level_eval_specs(root: &Path, output: &mut Vec<PathBuf>) {
+    for skill_entry in fs::read_dir(root).expect("evaluation directory is readable") {
+        let skill = skill_entry.expect("evaluation skill is readable").path();
+        if !skill.is_dir() {
+            continue;
+        }
+        for lane_entry in fs::read_dir(skill).expect("evaluation skill directory is readable") {
+            let lane = lane_entry.expect("evaluation lane is readable").path();
+            if lane.is_file()
+                && lane
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("yaml"))
+            {
+                output.push(lane);
+            }
+        }
+    }
+}
+
+/// Expands the repository's terminal `*.yaml` task patterns without recursive discovery.
+fn expand_task_pattern(pattern: &Path, output: &mut Vec<PathBuf>) {
+    let file_pattern = pattern.file_name().unwrap_or_default().to_string_lossy();
+    if let Some((prefix, suffix)) = file_pattern.split_once('*') {
+        let directory = pattern
+            .parent()
+            .expect("wildcard task pattern has a parent");
+        for entry in fs::read_dir(directory).unwrap_or_else(|error| {
+            panic!(
+                "task pattern directory {} is unreadable: {error}",
+                directory.display()
+            )
+        }) {
+            let path = entry.expect("task directory entry is readable").path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if path.is_file() && name.starts_with(prefix) && name.ends_with(suffix) {
+                output.push(path);
+            }
+        }
+        return;
+    }
+    if pattern.is_file() {
+        output.push(pattern.to_path_buf());
+    }
+}
+
+/// Validates every PowerShell grader path named by a referenced task.
+fn assert_grader_scripts_exist(root: &Path, task_path: &Path, task: &Value) {
+    let graders = task
+        .pointer("/graders")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{} lacks graders", relative(root, task_path)));
+    for grader in graders {
+        let args = grader
+            .pointer("/config/args")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut arguments = args.iter();
+        while let Some(argument) = arguments.next() {
+            if argument.as_str() != Some("-File") {
+                continue;
+            }
+            let script = arguments.next().and_then(Value::as_str).unwrap_or_else(|| {
+                panic!("{} has -File without a script", relative(root, task_path))
+            });
+            assert!(
+                root.join(script).is_file(),
+                "{} references missing grader script {script}",
+                relative(root, task_path)
+            );
+        }
+    }
+}
+
+/// Validates PowerShell scripts named by top-level before-run hooks.
+fn assert_hook_scripts_exist(root: &Path, spec_path: &Path, spec: &Value) {
+    let hooks = spec
+        .pointer("/hooks/before_run")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for hook in hooks {
+        let command = hook
+            .pointer("/command")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!("{} has a hook without a command", relative(root, spec_path))
+            });
+        let script = command
+            .split_whitespace()
+            .find(|token| token.ends_with(".ps1"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{} has a before-run command without a PowerShell script",
+                    relative(root, spec_path)
+                )
+            });
+        assert!(
+            root.join(script).is_file(),
+            "{} references missing hook script {script}",
+            relative(root, spec_path)
+        );
     }
 }
 
@@ -215,4 +551,33 @@ fn repository_root() -> PathBuf {
         .and_then(Path::parent)
         .expect("ss-ai package is two levels below the repository root")
         .to_path_buf()
+}
+
+/// Selects the production coordinator model required by each constrained lane.
+fn required_eval_model(relative_path: &str) -> Option<&'static str> {
+    if relative_path == "evals/ss-autoreapprove/workers.eval.yaml" {
+        Some("gpt-6.2-sol")
+    } else if relative_path.ends_with("/workflow.eval.yaml")
+        || relative_path == "evals/ss-review/trigger.eval.yaml"
+        || relative_path == "evals/ss-review/workers.eval.yaml"
+        || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.yaml"
+        || relative_path.ends_with("-self-review.yaml")
+    {
+        Some("gpt-6.1-terra")
+    } else {
+        None
+    }
+}
+
+/// Enforces trigger eval discovery without pre-injecting the target skill body.
+fn assert_trigger_contract(relative_path: &str, document: &Value) {
+    if relative_path == "evals/ss-review/trigger.eval.yaml" {
+        assert_eq!(
+            document
+                .pointer("/config/inject_skill_body")
+                .and_then(Value::as_bool),
+            Some(false),
+            "{relative_path} must preserve natural skill discovery"
+        );
+    }
 }

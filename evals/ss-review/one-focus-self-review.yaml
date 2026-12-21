@@ -7,11 +7,14 @@ description: >
 skill: ss-review
 version: '1.0'
 config:
+  # One serial trial sized for cold-cache generation and all five review phases
+  # with headroom for normal model latency.
   trials_per_task: 1
-  timeout_seconds: 600
+  timeout_seconds: 900
   parallel: false
   executor: copilot-sdk
   model: gpt-6.1-terra
+  agent_directories: [../../agents]
   inject_skill_body: false
 metrics:
   - name: pass_rate

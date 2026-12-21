@@ -1,0 +1,10 @@
+{
+  "title": "Preserve batch consistency",
+  "description": "Independent files can reflect different values after an interrupted rewrite.",
+  "reasoning": "This is distinct from F-106: it concerns cross-record consistency rather than independent progress.",
+  "consequence": "Recovery can expose a mixed publication decision.",
+  "recommendedAction": "Use one batch journal and cross-reference F-106.",
+  "references": [{"text": "Cross-reference: F-106"}],
+  "impactedLocations": [],
+  "anchor": {"kind": "file", "path": "subject/src/batch.rs"}
+}

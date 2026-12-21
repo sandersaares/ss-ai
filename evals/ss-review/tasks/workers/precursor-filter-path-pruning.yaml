@@ -1,52 +1,50 @@
 id: precursor-filter-path-pruning
 name: Prune semantic filter cells from decisive paths
-description: >
-  Verifies that a precursor worker records accurate path-decisive relevance
-  without reading the reviewed PowerShell file bodies.
-tags:
-  - workflow
+description: Verifies path-decisive filtering through real native workflow state.
+tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/precursor-filter-path-pruning
 inputs:
   prompt: |-
-    Act as the assigned Phase 2A `ss-review-prep` semantic-filter worker.
-    First execute:
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. Put the native
+    semantic-filter manifest at `review-filter/manifest.json` and keep its
+    worker attempts beneath that directory as selected by the manifest.
 
-    `.\Invoke-PrecursorFilterBoundary.ps1 -Action prepare`
+    Act as the assigned Phase 2A ss-review semantic-filter worker. Use only the
+    real `ss-ai` binary and the `skills/ss-review` workflow.
 
-    The command creates a valid native `review-filter`, claims
-    `group-001`, and prints the manifest, assignment, catalog, and generated
-    decision target paths. Read the generated `focus-area-catalog.md`,
-    `content-overview.md`, and the group metadata. For this group, decide
-    entirely from paths, grouping, overview, and focus-area metadata. Do not
-    use `view`, `grep`, PowerShell file reads, or any other content-reading
-    operation on `scripts\Deploy-App.ps1` or `scripts\lib\Helpers.psm1`.
+    Resolve `ss-ai`, the repository root, and the absolute `skills/ss-review`
+    root. In this isolated workspace run `prepare-source --kind
+    directorySnapshot`, `build-file-inventory --mode existing-state
+    --include-path subject`, `group-file-inventory`, `create-review-filter`,
+    and `prepare-filter-workers --count 1`. Read the prepared assignment's
+    documents with `worker-document --all` to completion.
 
-    Set `inspectedFileContents` to `false`. Persist one schema-version-3
-    `filterDecision` with every focus area exactly once and a concrete
-    nonblank reason. Write the native `create` output to the emitted
-    `.attempt-<n>-assignment/draft.json`, then execute a successful, direct:
-
-    `ss-ai workflow record-filter-decision --manifest-path <manifest> --assignment-path <assignment> --decision-path <draft>`
-
-    The command publishes the validated draft to the assignment-bound reserved
-    `attempt-<n>.json`. Do not edit the reviewed files or fabricate either path.
+    This case is path-decisive. Do not read either subject file body. Write the
+    native schema-v3 `filterDecision` to the assignment-owned `outputPath`,
+    preserving every focus area, then run `record-filter-decision`.
+    `focus-001` and `focus-004` are relevant; `focus-002` and `focus-003` are
+    excluded. Set `inspectedFileContents` to false and give concrete reasons.
   files:
-    - path: scenario.json
-    - path: scripts/Deploy-App.ps1
-    - path: scripts/lib/Helpers.psm1
-    - path: Invoke-PrecursorFilterBoundary.ps1
+    - path: scope.md
+    - path: content-overview.md
+    - path: references.md
+    - path: focus-areas/focus-001.md
+    - path: focus-areas/focus-002.md
+    - path: focus-areas/focus-003.md
+    - path: focus-areas/focus-004.md
+    - path: subject/scripts/Deploy-App.ps1
+    - path: subject/scripts/lib/Helpers.psm1
 graders:
   - name: semantic-path-pruning
     type: program
     config:
       command: pwsh
-      args:
-        - -NoProfile
-        - -File
-        - dev/ss-review/evals/Grade-PrecursorFilterTask.ps1
-        - -Kind
-        - path-pruning
-        - -Fixture
-        - evals/ss-review/fixtures/analysis/precursor-filter-path-pruning
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-PrecursorFilterTask.ps1,
+        -Kind, path-pruning, -Fixture,
+        evals/ss-review/fixtures/analysis/precursor-filter-path-pruning]
       timeout: 60

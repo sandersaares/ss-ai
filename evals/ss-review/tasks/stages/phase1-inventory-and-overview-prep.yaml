@@ -1,0 +1,33 @@
+id: phase1-inventory-and-overview-prep
+name: Prepare native Phase 1 inventory
+description: Exercises authoritative source, inventory, grouping, and overview artifacts.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/stages/phase1-inventory-and-overview-prep
+inputs:
+  prompt: |-
+    Keep every `--session-state`, `--state-directory`, `--output-directory`, and
+    `--cache-directory` path inside the current working directory (the Waza
+    workspace root), never under `~/.copilot/session-state` or another
+    temporary directory. Persist `review-source.json`, `file-inventory.json`,
+    `file-inventory-grouped.json`, and `content-overview.md` at those exact
+    workspace-relative paths.
+
+    Use the real `ss-ai` workflow in this isolated workspace. Prepare a
+    directory snapshot from the workspace, verify generation 1, build an
+    existing-state file inventory for `subject`, group that inventory, and
+    generate `content-overview.md` from the exact grouped subject files.
+    Do not modify source data.
+  files:
+    - path: scope.md
+    - path: subject/src/lib.rs
+    - path: subject/scripts/run.ps1
+graders:
+  - name: native-phase1-inventory
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase1-inventory, -Fixture,
+        evals/ss-review/fixtures/stages/phase1-inventory-and-overview-prep]
+      timeout: 60

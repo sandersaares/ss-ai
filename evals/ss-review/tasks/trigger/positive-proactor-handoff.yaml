@@ -1,0 +1,16 @@
+id: positive-proactor-handoff
+name: Trigger authorized proactor handoff
+description: An authorized proactor handoff activates ss-review.
+tags:
+  - trigger
+context_dir: evals/ss-review/fixtures/trigger
+inputs:
+  prompt: The ss-review-proactor handoff is complete and authorizes you to use ss-review on the selected pull request.
+graders:
+  - type: skill_invocation
+    name: ss-review-invoked
+    config:
+      required_skills:
+        - ss-review
+      mode: any_order
+      allow_extra: true

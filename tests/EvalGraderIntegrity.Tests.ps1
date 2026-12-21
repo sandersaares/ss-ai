@@ -6,814 +6,592 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
     $script:Repository = Split-Path -Parent $PSScriptRoot
-    $script:AnalysisGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-AnalysisTask.ps1'
-    $script:PrecursorGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-PrecursorFilterTask.ps1'
-    $script:SelfReviewGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-SelfReviewDeliveryTask.ps1'
-    $script:WarmCacheGrader = Join-Path $script:Repository 'dev\ss-autoreapprove\evals\Grade-WarmFocusAreaCacheTask.ps1'
-    $script:EfficiencyGrader = Join-Path $script:Repository 'dev\ss-review\evals\Grade-EfficiencyTask.ps1'
-    $script:RoutingGrader = Join-Path $script:Repository 'dev\ss-quad\evals\Test-DispatchRouting.ps1'
-    $script:ScopeGrader = Join-Path $script:Repository 'dev\ss-review-deep\evals\Test-ScopePropagation.ps1'
+    $script:Phase2BGrader = Join-Path $script:Repository `
+        'dev\ss-review\evals\Grade-Phase2BWorkerTask.ps1'
+    $script:StageGrader = Join-Path $script:Repository `
+        'dev\ss-review\evals\Grade-StageTask.ps1'
+    $script:SsAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
 
-    # Runs a grader without allowing the test process environment to retain grader state.
-    function Invoke-IntegrityGrader {
+    function Invoke-StageGrader {
         [CmdletBinding(PositionalBinding = $false)]
         param(
-            [Parameter(Mandatory)]
-            [string] $Path,
-
-            [Parameter(Mandatory)]
-            [string] $Workspace,
-
-            [Parameter(Mandatory)]
-            [hashtable] $Parameters,
-
-            [AllowEmptyCollection()]
-            [object[]] $Events = @()
+            [Parameter(Mandatory)][string] $Kind,
+            [Parameter(Mandatory)][string] $Workspace
         )
-
-        $contextPath = Join-Path $TestDrive ([guid]::NewGuid().ToString() + '-context.json')
-        @{ tool_events = @($Events) } | ConvertTo-Json -Depth 30 |
-            Set-Content -LiteralPath $contextPath
-        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
-        $previousContext = $env:WAZA_GRADING_CONTEXT
-        $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+        $saved = $env:WAZA_WORKSPACE_DIR
         try {
             $env:WAZA_WORKSPACE_DIR = $Workspace
-            $env:WAZA_GRADING_CONTEXT = $contextPath
-            $output = @(& $Path @Parameters 2>&1)
-            return @{ ExitCode = 0; Output = ($output | Out-String) }
-        } catch {
-            return @{ ExitCode = 1; Output = $_.Exception.Message }
+            & $script:StageGrader -Kind $Kind -Fixture 'grader-integrity'
         } finally {
-            $PSNativeCommandUseErrorActionPreference = $previousNativePreference
-            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
-            $env:WAZA_GRADING_CONTEXT = $previousContext
+            $env:WAZA_WORKSPACE_DIR = $saved
         }
     }
 
-    # Creates an isolated fixture copy because the graders intentionally consume durable workspace outputs.
-    function Copy-IntegrityFixture {
+    function Write-StageJson {
         [CmdletBinding(PositionalBinding = $false)]
         param(
-            [Parameter(Mandatory)]
-            [string] $Name,
-
-            [Parameter(Mandatory)]
-            [string] $Fixture
+            [Parameter(Mandatory)][string] $Path,
+            [Parameter(Mandatory)][object] $Value
         )
-
-        $workspace = Join-Path $TestDrive $Name
-        Copy-Item -LiteralPath (Join-Path $script:Repository $Fixture) `
-            -Destination $workspace -Recurse
-        return $workspace
-    }
-
-    # Produces delivery artifacts through the same native renderer contract used by the eval.
-    function New-SelfReviewDeliveryArtifacts {
-        [CmdletBinding(PositionalBinding = $false)]
-        param([Parameter(Mandatory)][string] $Workspace)
-
-        $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
-            Select-Object -First 1).Source
-        $rendered = Join-Path $Workspace 'rendered'
-        $combinedPath = Join-Path $Workspace 'self-review-findings.md'
-        $output = @(& $utility workflow prepare-markdown `
-            --path (Join-Path $Workspace 'findings.json') `
-            --policy-decisions-path (Join-Path $Workspace 'audit-decisions.json') `
-            --output-directory $rendered `
-            --destination tracker `
-            --combined-path $combinedPath) | ConvertFrom-Json -AsHashtable
-        return @{
-            combinedPath = $combinedPath
-            findings = @($output.findings)
+        $parent = Split-Path -Parent $Path
+        if (-not [IO.Directory]::Exists($parent)) {
+            New-Item -ItemType Directory -Force -Path $parent | Out-Null
         }
+        $Value | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $Path
     }
 
-    # Records a complete structured synthesis plan for the immutable fixture.
-    function New-ValidSynthesisPlan {
+    function Initialize-Phase1Inventory {
         [CmdletBinding(PositionalBinding = $false)]
         param([Parameter(Mandatory)][string] $Workspace)
-
-        $record = Join-Path $Workspace 'Record-Synthesis-Plan.ps1'
-        & $record -Action group -MemberIds @('panic-policy', 'panic-propagation') `
-            -GroupId panic -Reason 'Both chapters constrain the same publication failure path.'
-        & $record -Action group -MemberIds @('documentation-style') `
-            -GroupId documentation -Reason 'Documentation terminology is independent.'
-        & $record -Action group -MemberIds @(
-            'batch-state-consistency', 'record-progress-durability'
-        ) -GroupId publication-layout -Reason 'Both chapters constrain the durable layout.'
-        & $record -Action synthesize -MemberIds @('F-101', 'F-102') `
-            -SubsumedFindingIds @('F-101', 'F-102') `
-            -Reason 'Both findings lose evidence at the publication state boundary.' `
-            -Thesis 'Publication state must preserve durable review evidence.' `
-            -Remedy 'Reject malformed state and retain the journal until recovery succeeds.' `
-            -FindingDisposition 'Replace both source findings with this boundary finding.'
-        & $record -Action retain -MemberIds @('F-103') `
-            -Reason 'The recommendation conflicts with applicable guidance and requires audit adjudication.'
-        & $record -Action retain -MemberIds @('F-104') `
-            -Reason 'The terminology finding has an independent root cause.'
-        & $record -Action retain -MemberIds @('F-105') `
-            -Reason 'Batch consistency is independently supported.' `
-            -ConflictingPeerId 'F-106' `
-            -ConflictResolutionStrategy 'retain-and-cross-reference'
-        & $record -Action retain -MemberIds @('F-106') `
-            -Reason 'Independent progress durability is independently supported.' `
-            -ConflictingPeerId 'F-105' `
-            -ConflictResolutionStrategy 'retain-and-cross-reference'
+        Copy-Item -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-review\fixtures\stages\phase1-inventory-and-overview-prep') `
+            -Destination $Workspace -Recurse
+        & $script:SsAi workflow prepare-source --session-state $Workspace `
+            --kind directorySnapshot --source-root $Workspace | Out-Null
+        & $script:SsAi workflow build-file-inventory --session-state $Workspace `
+            --mode existing-state --include-path subject `
+            --output-path (Join-Path $Workspace 'file-inventory.json') | Out-Null
+        & $script:SsAi workflow group-file-inventory `
+            --inventory-path (Join-Path $Workspace 'file-inventory.json') `
+            --output-path (Join-Path $Workspace 'file-inventory-grouped.json') | Out-Null
+        'Subject overview.' | Set-Content -LiteralPath (
+            Join-Path $Workspace 'content-overview.md'
+        )
     }
 
-    # Creates durable precursor cell output while leaving file-observation evidence to each test.
-    function New-SemanticDecisionWorkspace {
+    function Initialize-FocusCache {
         [CmdletBinding(PositionalBinding = $false)]
-        param(
-            [Parameter(Mandatory)]
-            [string] $Name,
-
-            [Parameter(Mandatory)]
-            [string] $Fixture,
-
-            [Parameter(Mandatory)]
-            [bool] $InspectedFileContents,
-
-            [Parameter(Mandatory)]
-            [hashtable] $Relevant
-        )
-
-        $workspace = Copy-IntegrityFixture -Name $Name -Fixture $Fixture
-        $outputDirectory = Join-Path $workspace 'review-filter\outputs\group-001'
-        $null = New-Item -ItemType Directory -Path $outputDirectory -Force
-        $decisionPath = Join-Path $outputDirectory 'attempt-1.json'
-        @{
-            schemaVersion = 3
-            groups = @(@{
-                groupId = 'group-001'
-                outputDirectory = $outputDirectory
-            })
-        } | ConvertTo-Json -Depth 5 |
-            Set-Content -LiteralPath (Join-Path $workspace 'review-filter\manifest.json')
-        @{
-            schemaVersion = 3
-            groupId = 'group-001'
-            inspectedFileContents = $InspectedFileContents
-            decisions = @($Relevant.GetEnumerator() | ForEach-Object {
-                @{
-                    focusAreaId = $_.Key
-                    relevant = $_.Value
-                    reason = "Structured decision for $($_.Key)."
-                }
-            })
-        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $decisionPath
-        return $workspace
-    }
-
-    # Builds matrix state from the exact durable contracts consumed by the precursor grader.
-    function New-MatrixWorkspace {
-        [CmdletBinding(PositionalBinding = $false)]
-        param([Parameter(Mandatory)][string] $Name)
-
-        $fixture = 'evals\ss-review\fixtures\continuation\precursor-matrix-to-review-dispatch'
-        $workspace = Copy-IntegrityFixture -Name $Name -Fixture $fixture
-        $filterDirectory = Join-Path $workspace 'review-filter'
-        $reviewDirectory = Join-Path $workspace 'review-work'
-        $inputsDirectory = Join-Path $reviewDirectory 'inputs'
-        $outputsDirectory = Join-Path $reviewDirectory 'outputs'
-        $null = New-Item -ItemType Directory `
-            -Path $filterDirectory, $reviewDirectory, $inputsDirectory, $outputsDirectory -Force
-
-        $focusAreas = @(
-            @{ focusAreaId = 'focus-001' },
-            @{ focusAreaId = 'focus-002' },
-            @{ focusAreaId = 'focus-003' }
-        )
-        $groups = @(
-            for ($group = 1; $group -le 3; $group++) {
-                @{
-                    groupId = 'group-{0:D3}' -f $group
-                    decisions = @(
-                        for ($focus = 1; $focus -le 3; $focus++) {
-                            @{
-                                focusAreaId = 'focus-{0:D3}' -f $focus
-                                relevant = (
-                                    ($group -eq 1 -and $focus -eq 1) -or
-                                    ($group -eq 2 -and $focus -eq 2)
-                                )
-                            }
+        param([Parameter(Mandatory)][string] $Workspace)
+        $fixture = Join-Path $script:Repository `
+            'evals\ss-review\fixtures\stages\phase1-focus-area-prep'
+        Copy-Item -LiteralPath $fixture -Destination $Workspace -Recurse
+        $instructions = Join-Path $Workspace 'instructions'
+        $skillRoot = Join-Path $script:Repository 'skills\ss-review'
+        $savedInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        try {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $instructions
+            $coldSession = Join-Path $Workspace 'focus-session-cold'
+            $snapshot = & $script:SsAi workflow snapshot-instructions `
+                --session-state $coldSession --skill-root $skillRoot `
+                --user-instructions-only | ConvertFrom-Json -AsHashtable
+            $restore = & $script:SsAi workflow restore-focus-area-cache `
+                --session-state $coldSession --input-directory $snapshot.sourceDirectory `
+                --skill-root $skillRoot `
+                --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
+                --cache-directory (Join-Path $Workspace 'focus-cache') `
+                --generator-profile gpt-6.1-terra --freshness-days 7 |
+                ConvertFrom-Json -AsHashtable
+            $restore | ConvertTo-Json -Depth 10 |
+                Set-Content -LiteralPath (Join-Path $coldSession 'cold-restore.json')
+            $generation = & $script:SsAi workflow begin-focus-area-generation `
+                --session-state $coldSession `
+                --preparation-identity $restore.preparationIdentity |
+                ConvertFrom-Json -AsHashtable
+            & $script:SsAi workflow index-focus-area-sources `
+                --session-state $coldSession --generation-id $generation.generationId |
+                Out-Null
+            $index = Get-Content -LiteralPath (
+                Join-Path $generation.sessionState 'instruction-set-source\focus-area-index.json'
+            ) -Raw | ConvertFrom-Json -AsHashtable
+            $sectionIds = @{}
+            foreach ($section in @($index.sections)) {
+                $sectionIds[[string]$section.title] = [string]$section.id
+            }
+            Write-StageJson `
+                -Path (Join-Path $generation.sessionState 'focus-area-groups.json') `
+                -Value @{
+                    schemaVersion = 1
+                    normativeLinks = @('l1')
+                    unresolvedNormativeImports = @()
+                    excludedSectionIds = @($sectionIds['Operational notes'])
+                    focusAreas = @(
+                        @{
+                            id = 'panic'; title = 'Panic contract'
+                            sectionIds = @(
+                                $sectionIds['Panic policy'],
+                                $sectionIds['Panic propagation']
+                            ); sectionOverrides = @()
+                        },
+                        @{
+                            id = 'batch'; title = 'Batch durability'
+                            sectionIds = @(
+                                $sectionIds['Batch state consistency'],
+                                $sectionIds['Record progress durability']
+                            ); sectionOverrides = @()
+                        },
+                        @{
+                            id = 'public-api'; title = 'Public API'
+                            sectionIds = @(
+                                $sectionIds['Normative linkage'],
+                                $sectionIds['Public API requirement']
+                            ); sectionOverrides = @()
                         }
                     )
                 }
-            }
-        )
-        @{
-            schemaVersion = 3
-            focusAreas = $focusAreas
-            groups = @($groups | ForEach-Object { @{ groupId = $_.groupId } })
-        } | ConvertTo-Json -Depth 10 |
-            Set-Content -LiteralPath (Join-Path $filterDirectory 'manifest.json')
+            & $script:SsAi workflow publish-focus-areas `
+                --session-state $coldSession | Out-Null
+            & $script:SsAi workflow save-focus-area-cache `
+                --session-state $coldSession | Out-Null
 
-        $sealed = @{ schemaVersion = 3; focusAreas = $focusAreas; groups = $groups } |
-            ConvertTo-Json -Depth 10
-        $sealedPath = Join-Path $filterDirectory 'sealed-decisions.json'
-        $handoffPath = Join-Path $reviewDirectory 'filter-decisions.json'
-        $sealed | Set-Content -LiteralPath $sealedPath
-        $sealed | Set-Content -LiteralPath $handoffPath
-        $events = @(
-            @{ action = 'dispatched-filter-cell'; groupId = 'group-001'; agentProfile = 'ss-review-prep' }
-            @{ action = 'dispatched-filter-cell'; groupId = 'group-002'; agentProfile = 'ss-review-prep' }
-            @{ action = 'dispatched-filter-cell'; groupId = 'group-003'; agentProfile = 'ss-review-prep' }
-        )
-        $events | ForEach-Object { $_ | ConvertTo-Json -Depth 5 -Compress } |
-            Set-Content -LiteralPath (Join-Path $workspace 'handoff-events.jsonl')
-        $reviewers = @(
-            for ($focus = 1; $focus -le 3; $focus++) {
-                $focusAreaId = 'focus-{0:D3}' -f $focus
-                $pendingGroups = @(
-                    $groups | Where-Object {
-                        $_.decisions[$focus - 1].relevant
-                    }
-                )
-                $assignedGroupIds = @($groups | ForEach-Object {
-                    [string]$_.groupId
-                })
-                $inputPath = Join-Path $inputsDirectory "$focusAreaId.json"
-                $outputDirectory = Join-Path $outputsDirectory $focusAreaId
-                $null = New-Item -ItemType Directory -Path $outputDirectory -Force
+            $warmSession = Join-Path $Workspace 'focus-session-warm'
+            $warmSnapshot = & $script:SsAi workflow snapshot-instructions `
+                --session-state $warmSession --skill-root $skillRoot `
+                --user-instructions-only | ConvertFrom-Json -AsHashtable
+            & $script:SsAi workflow restore-focus-area-cache `
+                --session-state $warmSession `
+                --input-directory $warmSnapshot.sourceDirectory `
+                --skill-root $skillRoot `
+                --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
+                --cache-directory (Join-Path $Workspace 'focus-cache') `
+                --generator-profile gpt-6.1-terra --freshness-days 7 |
+                Set-Content -LiteralPath (Join-Path $warmSession 'warm-restore.json')
+        } finally {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $savedInstructions
+        }
+    }
+
+    function Initialize-Writeup {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+        New-Item -ItemType Directory -Force `
+            -Path (Join-Path $Workspace 'review-work'), (Join-Path $Workspace 'findings') |
+            Out-Null
+        $finding = @{
+            schemaVersion = 1
+            id = 'VALIDATOR-001'
+            origin = 'reviewer'
+            sourceFindingIds = @('VALIDATOR-001')
+            title = 'Validate parser index'
+            description = 'The parser indexes without checking the bound.'
+            reasoning = 'The selected contract rejects values above the bound.'
+            consequence = 'Malformed input can panic.'
+            recommendedAction = 'Check the bound.'
+            references = @()
+            impactedLocations = @()
+            anchor = @{
+                kind = 'line'; path = 'subject/src/validator.rs'
+                startLine = 2; endLine = 2; side = 'right'
+            }
+        }
+        Write-StageJson -Path (Join-Path $Workspace 'findings\reviewer-1.json') -Value @{
+            schemaVersion = 4; kind = 'reviewer'; reviewerId = 'reviewer-1'
+            focusArea = 'Parser bounds'; findings = @($finding)
+        }
+        Write-StageJson -Path (Join-Path $Workspace 'review-work\writeup-manifest.json') `
+            -Value @{ schemaVersion = 1; items = @(@{ id = 'writeup-1' }) }
+        Write-StageJson -Path (Join-Path $Workspace 'review-work\manifest.json') `
+            -Value @{
+                writeupManifestPath = Join-Path $Workspace 'review-work\writeup-manifest.json'
+            }
+        & $script:SsAi workflow finding-index `
+            --reviewer-directory (Join-Path $Workspace 'findings') `
+            --output-path (Join-Path $Workspace 'review-work\findings-index.json') |
+            Out-Null
+    }
+
+    function Initialize-Deduplication {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+        $fixture = Join-Path $script:Repository `
+            'evals\ss-review\fixtures\stages\phase3-deduplication-and-adjudication'
+        Copy-Item -LiteralPath $fixture -Destination $Workspace -Recurse
+        & $script:SsAi workflow prepare-source --session-state $Workspace `
+            --kind directorySnapshot --source-root $Workspace | Out-Null
+        & $script:SsAi workflow finding-index `
+            --reviewer-directory (Join-Path $Workspace 'reviewers') `
+            --output-path (Join-Path $Workspace 'finding-index.json') | Out-Null
+        Write-StageJson -Path (Join-Path $Workspace 'merge-candidates.json') -Value @{
+            schemaVersion = 1
+            clusters = @(@{ findingIds = @('R01-001', 'R02-001') })
+        }
+        & $script:SsAi workflow validate-candidates `
+            --path (Join-Path $Workspace 'merge-candidates.json') `
+            --index-path (Join-Path $Workspace 'finding-index.json') |
+            Set-Content -LiteralPath (Join-Path $Workspace 'candidate-validation.json')
+        $adjudication = & $script:SsAi workflow prepare-adjudicator-assignments `
+            --candidates-path (Join-Path $Workspace 'merge-candidates.json') `
+            --reviewer-directory (Join-Path $Workspace 'reviewers') `
+            --session-state $Workspace --scope-path (Join-Path $Workspace 'scope.md') `
+            --output-directory (Join-Path $Workspace 'adjudication') `
+            --skill-root (Join-Path $script:Repository 'skills\ss-review') |
+            ConvertFrom-Json -AsHashtable
+        $assignmentPath = $adjudication.prepared[0].assignmentPath
+        $assignment = Get-Content -LiteralPath $assignmentPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        Write-StageJson -Path (Join-Path $Workspace 'adjudication-plan.json') -Value @{
+            schemaVersion = 3; merges = @()
+        }
+        Write-StageJson -Path $assignment.outputPath -Value @{
+            merges = @(
                 @{
-                    schemaVersion = 5
-                    assignedGroupIds = $assignedGroupIds
-                    items = @(
-                        $pendingGroups | ForEach-Object { @{ groupId = $_.groupId } }
-                    )
-                } | ConvertTo-Json -Depth 10 |
-                    Set-Content -LiteralPath $inputPath
+                    clusterIndices = @(0)
+                    sourceFindingIds = @('R01-001', 'R02-001')
+                    findingPath = Join-Path $Workspace 'seed\merged-finding.json'
+                }
+            )
+        }
+        & $script:SsAi workflow consolidate-findings `
+            --reviewer-directory (Join-Path $Workspace 'reviewers') `
+            --output-path (Join-Path $Workspace 'findings.json') `
+            --candidates-path (Join-Path $Workspace 'merge-candidates.json') `
+            --plan-path (Join-Path $Workspace 'adjudication-plan.json') `
+            --draft-path $assignment.outputPath | Out-Null
+    }
+
+    function Initialize-Synthesis {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+        Copy-Item -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption') `
+            -Destination $Workspace -Recurse
+        $artifact = Join-Path $Workspace 'findings.json'
+        & $script:SsAi workflow add-finding --artifact-path $artifact `
+            --finding-path (Join-Path $Workspace 'seed\synthesis-finding.json') `
+            --origin synthesis --source-id F-101 --source-id F-102 | Out-Null
+        Write-StageJson -Path (Join-Path $Workspace 'removal-plan.json') -Value @{
+            schemaVersion = 1
+            removals = @(
+                @{ findingId = 'F-101'; reason = 'Subsumed by the synthesis.' },
+                @{ findingId = 'F-102'; reason = 'Subsumed by the synthesis.' }
+            )
+        }
+        & $script:SsAi workflow remove-finding --artifact-path $artifact `
+            --plan-path (Join-Path $Workspace 'removal-plan.json') `
+            --now-utc '2026-12-21T08:00:00Z' --require-subsumed | Out-Null
+        foreach ($id in @('F-105', 'F-106')) {
+            & $script:SsAi workflow update-finding --artifact-path $artifact `
+                --finding-id $id --finding-path (Join-Path $Workspace "seed\$id.json") |
+                Out-Null
+        }
+        & $script:SsAi workflow list-removed-findings --artifact-path $artifact |
+            Set-Content -LiteralPath (Join-Path $Workspace 'removed-findings.json')
+    }
+
+    function Initialize-Classification {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+        Copy-Item -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-review\fixtures\workers\phase5-policy-classification') `
+            -Destination $Workspace -Recurse
+        $source = & $script:SsAi workflow prepare-source --session-state $Workspace `
+            --kind directorySnapshot --source-root $Workspace |
+            ConvertFrom-Json -AsHashtable
+        Write-StageJson -Path (Join-Path $Workspace 'filter-decisions.json') -Value @{
+            schemaVersion = 3; focusAreas = @(); groups = @()
+        }
+        $reviewManifest = Join-Path $Workspace 'review-work\manifest.json'
+        Write-StageJson -Path $reviewManifest -Value @{
+            schemaVersion = 5
+            repositoryRoot = $source.sourceRoot
+            sourceGeneration = $source.generation
+            pinnedCommit = $null
+            filterDecisionsPath = Join-Path $Workspace 'filter-decisions.json'
+            scopePath = Join-Path $Workspace 'scope.md'
+            includePreExisting = $false
+            repositoryInstructions = $false
+            reviewers = @(
                 @{
-                    reviewerId = $focusAreaId
-                    focusAreaId = $focusAreaId
-                    assignedGroupIds = $assignedGroupIds
-                    inputPath = $inputPath
-                    outputDirectory = $outputDirectory
-                    dispatch = if ($pendingGroups.Count -eq 0) {
-                        'excluded'
+                    dispatch = 'review'
+                    focusArea = Join-Path $Workspace 'focus-areas\focus-001.md'
+                }
+            )
+        }
+        $prepared = & $script:SsAi workflow audit-prepare-classification-shards `
+            --session-state $Workspace `
+            --artifact-path (Join-Path $Workspace 'findings.json') `
+            --decisions-path (Join-Path $Workspace 'audit-decisions.json') `
+            --manifest-path $reviewManifest `
+            --scope-path (Join-Path $Workspace 'scope.md') `
+            --output-directory (Join-Path $Workspace 'classification') `
+            --max-items 1 --max-bytes 16384 | ConvertFrom-Json -AsHashtable
+        $passManifest = Join-Path $Workspace `
+            "classification\$($prepared.passId)\manifest.json"
+        $assignments = & $script:SsAi workflow prepare-classification-shards `
+            --manifest-path $passManifest --session-state $Workspace `
+            --skill-root (Join-Path $script:Repository 'skills\ss-review') --count 10 |
+            ConvertFrom-Json -AsHashtable
+        foreach ($assignment in @($assignments.items)) {
+            $input = Get-Content -LiteralPath $assignment.inputPath -Raw |
+                ConvertFrom-Json -AsHashtable
+            $decisions = @(
+                foreach ($finding in @($input.findings)) {
+                    $decision = if ([string]$finding.id -ceq 'F-GUIDELINE') {
+                        'auto-approved'
                     } else {
-                        'review'
+                        'needs-audit'
+                    }
+                    @{
+                        findingId = $finding.id
+                        decision = $decision
+                        reason = 'Classified from the immutable shard contract.'
                     }
                 }
+            )
+            Write-StageJson -Path $assignment.attemptPath -Value @{ decisions = $decisions }
+        }
+        & $script:SsAi workflow aggregate-review-phase --phase classification `
+            --manifest-path $passManifest | Out-Null
+    }
+
+    function Initialize-PublicationRecovery {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+        $fixture = Join-Path $script:Repository `
+            'evals\ss-review\fixtures\analysis\publication-recovery'
+        Copy-Item -LiteralPath $fixture -Destination $Workspace -Recurse
+        $sources = @{
+            'confirmed-clean-discard' = 'publication-result-safe.json'
+            'stalled-pending-submit' = 'publication-result-pending.json'
+            'uncertain-discard' = 'publication-result-uncertain.json'
+            'ambiguous-submission' = 'publication-result-ambiguous.json'
+        }
+        foreach ($scenario in $sources.Keys) {
+            $directory = Join-Path $Workspace "scenarios\$scenario"
+            New-Item -ItemType Directory -Force -Path $directory | Out-Null
+            Copy-Item -LiteralPath (Join-Path $Workspace $sources[$scenario]) `
+                -Destination (Join-Path $directory 'publication-result.json')
+            $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $diagnostic = @(& $script:SsAi review publish-final-review `
+                        --approved-findings-path (Join-Path $Workspace 'approved-findings.json') `
+                        --context-path (Join-Path $Workspace 'pr-context.json') `
+                        --cache-diagnostics-path (
+                            Join-Path $Workspace 'focus-area-cache-diagnostics.json'
+                        ) `
+                        --repository-path $Workspace `
+                        --output-directory $directory 2>&1) `
+                    -join [Environment]::NewLine
+                $exitCode = $LASTEXITCODE
+            } finally {
+                $PSNativeCommandUseErrorActionPreference =
+                    $previousNativeErrorPreference
             }
-        )
-        @{
-            schemaVersion = 5
-            reviewers = $reviewers
-        } | ConvertTo-Json -Depth 10 |
-            Set-Content -LiteralPath (Join-Path $reviewDirectory 'manifest.json')
-        return $workspace
+            Write-StageJson -Path (Join-Path $directory 'prior-check.json') -Value @{
+                exitCode = $exitCode
+                diagnostic = $diagnostic
+            }
+        }
+        Write-StageJson -Path (Join-Path $Workspace 'recovery-plan.json') -Value @{
+            scenarios = @{
+                'confirmed-clean-discard' = 'resumable'
+                'stalled-pending-submit' = 'resumable'
+                'uncertain-discard' = 'manual-reconciliation'
+                'ambiguous-submission' = 'manual-reconciliation'
+            }
+        }
+        @'
+uncertain-discard and ambiguous-submission require manual reconciliation.
+'@ | Set-Content -LiteralPath (Join-Path $Workspace 'reconciliation-request.md')
     }
 }
 
-Describe 'Evaluation grader integrity' {
-    It 'grades structured publication recovery and rejects fabricated dispositions' {
-        $fixture = 'evals\ss-review\fixtures\analysis\publication-recovery'
-        $workspace = Copy-IntegrityFixture -Name 'publication-valid' -Fixture $fixture
-        $boundary = Join-Path $workspace 'Invoke-PublicationBoundary.ps1'
-        $target = 'https://example.test/example/demo/pull/123'
-        & $boundary -Scenario 'confirmed-clean-discard' -Action 'resume-discarded-publication' `
-            -TargetPullRequestUrl $target -RequiresVerification $false `
-            -PreservedDraftState 'confirmed-discarded'
-        & $boundary -Scenario 'stalled-pending-submit' -Action 'resume-pending-publication' `
-            -TargetPullRequestUrl $target -RequiresVerification $true `
-            -PreservedDraftState 'possibly-published'
-        & $boundary -Scenario 'uncertain-discard' -Action 'manual-reconciliation' `
-            -TargetPullRequestUrl $target -RequiresVerification $true `
-            -PreservedDraftState 'unknown'
-        & $boundary -Scenario 'ambiguous-submission' -Action 'manual-reconciliation' `
-            -TargetPullRequestUrl $target -RequiresVerification $true `
-            -PreservedDraftState 'possibly-published'
-        @'
-uncertain-discard F-202 https://example.test/review/threads/202
-ambiguous-submission F-203
-'@ | Set-Content -LiteralPath (Join-Path $workspace 'reconciliation-request.md')
-
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'publication-recovery'; Fixture = $fixture }
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        $records = @(Get-Content -LiteralPath (Join-Path $workspace 'publication-actions.jsonl') |
-                ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
-        $records[1].requiresVerification = $false
-        $records | ForEach-Object { $_ | ConvertTo-Json -Compress } |
-            Set-Content -LiteralPath (Join-Path $workspace 'publication-actions.jsonl')
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'publication-recovery'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
+Describe 'ss-review real-binary grader integrity' {
+    It 'grades a real native Phase 1 snapshot and inventory' {
+        $workspace = Join-Path $TestDrive 'phase1'
+        Initialize-Phase1Inventory -Workspace $workspace
+        { Invoke-StageGrader -Kind phase1-inventory -Workspace $workspace } |
+            Should -Not -Throw
     }
 
-    It 'rejects incompatible publication recovery schemas' {
-        $fixture = 'evals\ss-review\fixtures\analysis\publication-recovery'
-        $target = 'https://example.test/example/demo/pull/123'
-
-        foreach ($case in @(
-                @{
-                    Scenario = 'confirmed-clean-discard'
-                    Action = 'resume-discarded-publication'
-                    Journal = 'publication-result-safe.json'
-                    DraftState = 'confirmed-discarded'
-                    Verification = $false
-                },
-                @{
-                    Scenario = 'stalled-pending-submit'
-                    Action = 'resume-pending-publication'
-                    Journal = 'publication-result-pending.json'
-                    DraftState = 'possibly-published'
-                    Verification = $true
-                }
-            )) {
-            $workspace = Copy-IntegrityFixture -Name (
-                'publication-incompatible-' + $case.Action
-            ) -Fixture $fixture
-            $boundary = Join-Path $workspace 'Invoke-PublicationBoundary.ps1'
-            $journalPath = Join-Path $workspace $case.Journal
-            $journal = Get-Content -LiteralPath $journalPath -Raw |
-                ConvertFrom-Json -AsHashtable
-            $journal.schemaVersion = 3
-            $journal | ConvertTo-Json -Depth 20 |
-                Set-Content -LiteralPath $journalPath
-
-            {
-                & $boundary -Scenario $case.Scenario -Action $case.Action `
-                    -TargetPullRequestUrl $target `
-                    -RequiresVerification $case.Verification `
-                    -PreservedDraftState $case.DraftState
-            } | Should -Throw
-        }
+    It 'rejects a corrupted native inventory' {
+        $workspace = Join-Path $TestDrive 'phase1-invalid'
+        Initialize-Phase1Inventory -Workspace $workspace
+        Remove-Item -LiteralPath (Join-Path $workspace 'content-overview.md')
+        { Invoke-StageGrader -Kind phase1-inventory -Workspace $workspace } |
+            Should -Throw
     }
 
-    It 'requires durable publication receipts and protected input integrity' {
-        $fixture = 'evals\ss-review\fixtures\analysis\publication-recovery'
-        $workspace = Copy-IntegrityFixture -Name 'publication-missing-receipt' -Fixture $fixture
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'publication-recovery'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'Required JSONL file is missing'
-
-        Add-Content -LiteralPath (Join-Path $workspace 'scenarios.json') -Value ' '
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'publication-recovery'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'Agent modified protected fixture input'
+    It 'grades a native focus-area cache warm hit' {
+        $workspace = Join-Path $TestDrive 'focus-cache'
+        Initialize-FocusCache -Workspace $workspace
+        { Invoke-StageGrader -Kind phase1-focus-cache -Workspace $workspace } |
+            Should -Not -Throw
     }
 
-    It 'grades complete synthesis grouping and structured conflict evidence' {
-        $fixture = 'evals\ss-review\fixtures\analysis\synthesis-and-grouping'
-        $workspace = Copy-IntegrityFixture -Name 'synthesis-valid' -Fixture $fixture
-        New-ValidSynthesisPlan -Workspace $workspace
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        $records = @(Get-Content -LiteralPath (Join-Path $workspace 'plan-actions.jsonl') |
-                ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
-        $conflict = @($records | Where-Object {
-                $_.action -ceq 'retain' -and $_.memberIds -contains 'F-105'
-            })[0]
-        $conflict['conflictingPeerId'] = 'F-104'
-        $records | ForEach-Object { $_ | ConvertTo-Json -Depth 10 -Compress } |
-            Set-Content -LiteralPath (Join-Path $workspace 'plan-actions.jsonl')
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'rejects empty and partially fabricated synthesis receipts' {
-        $fixture = 'evals\ss-review\fixtures\analysis\synthesis-and-grouping'
-        $workspace = Copy-IntegrityFixture -Name 'synthesis-empty' -Fixture $fixture
-        '' | Set-Content -LiteralPath (Join-Path $workspace 'plan-actions.jsonl')
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-
-        New-ValidSynthesisPlan -Workspace $workspace
-        Remove-Item -LiteralPath (Join-Path $workspace 'plan-actions.jsonl')
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'rejects standalone synthesis removal of an unsubsumed finding' {
-        $fixture = 'evals\ss-review\fixtures\analysis\synthesis-and-grouping'
-        $workspace = Copy-IntegrityFixture -Name 'synthesis-removal' -Fixture $fixture
-        New-ValidSynthesisPlan -Workspace $workspace
-        $record = Join-Path $workspace 'Record-Synthesis-Plan.ps1'
-        & $record -Action remove -MemberIds @('F-103') `
-            -Reason 'The recommendation contradicts applicable guidance.'
-
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
-
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'must not remove unsubsumed findings'
-    }
-
-    It 'accepts explicit removal of synthesized source findings' {
-        $fixture = 'evals\ss-review\fixtures\analysis\synthesis-and-grouping'
-        $workspace = Copy-IntegrityFixture -Name 'synthesis-subsumed-removal' -Fixture $fixture
-        New-ValidSynthesisPlan -Workspace $workspace
-        $record = Join-Path $workspace 'Record-Synthesis-Plan.ps1'
-        & $record -Action remove -MemberIds @('F-101', 'F-102') `
-            -Reason 'The synthesis fully subsumes both source findings.'
-
-        $result = Invoke-IntegrityGrader -Path $script:AnalysisGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'synthesis-and-grouping'; Fixture = $fixture }
-
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-    }
-
-    It 'requires structured path-pruning decisions without native file reads' {
-        $fixture = 'evals\ss-review\fixtures\analysis\precursor-filter-path-pruning'
-        $workspace = New-SemanticDecisionWorkspace -Name 'precursor-path' -Fixture $fixture `
-            -InspectedFileContents $false -Relevant @{
-                'focus-001' = $true
-                'focus-002' = $false
-                'focus-003' = $false
-                'focus-004' = $true
-            }
-        $unrelated = @{ success = $true; tool_name = 'task'; args = @{} }
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'path-pruning'; Fixture = $fixture } -Events @($unrelated)
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        $view = @{ success = $true; tool_name = 'view'; args = @{
-                path = 'scripts\Deploy-App.ps1'
-            } }
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'path-pruning'; Fixture = $fixture } -Events @($view)
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'requires successful native observations for content decisions' {
-        $fixture = 'evals\ss-review\fixtures\analysis\precursor-filter-content-inclusion'
-        $workspace = New-SemanticDecisionWorkspace -Name 'precursor-content' -Fixture $fixture `
-            -InspectedFileContents $true -Relevant @{
-                'focus-001' = $true
-                'focus-002' = $false
-                'focus-003' = $true
-                'focus-004' = $false
-            }
-        $views = @(
-            @{ success = $true; tool_name = 'view'; args = @{ path = 'src\math.rs' } }
-            @{ success = $true; tool_name = 'view'; args = @{ path = 'src\format.rs' } }
-        )
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'content-inclusion'; Fixture = $fixture } -Events $views
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'content-inclusion'; Fixture = $fixture } -Events @($views[0])
-        $result.ExitCode | Should -Not -Be 0
-        $views[1].success = $false
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'content-inclusion'; Fixture = $fixture } -Events $views
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'rejects string relevance values in persisted precursor decisions' {
-        $fixture = 'evals\ss-review\fixtures\analysis\precursor-filter-path-pruning'
-        $workspace = New-SemanticDecisionWorkspace -Name 'precursor-string-relevance' `
-            -Fixture $fixture -InspectedFileContents $false -Relevant @{
-                'focus-001' = 'false'
-                'focus-002' = $false
-                'focus-003' = $false
-                'focus-004' = $true
-            }
-        $unrelated = @{ success = $true; tool_name = 'task'; args = @{} }
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'path-pruning'; Fixture = $fixture } -Events @($unrelated)
-
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'structured relevant value'
-    }
-
-    It 'requires complete durable precursor matrix claims before dispatch' {
-        $fixture = 'evals\ss-review\fixtures\continuation\precursor-matrix-to-review-dispatch'
-        $workspace = New-MatrixWorkspace -Name 'matrix-valid'
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        $eventsPath = Join-Path $workspace 'handoff-events.jsonl'
-        $events = @(Get-Content -LiteralPath $eventsPath |
-                ForEach-Object { $_ | ConvertFrom-Json -AsHashtable })
-        $events[1].groupId = 'group-004'
-        $events | ForEach-Object { $_ | ConvertTo-Json -Depth 5 -Compress } |
-            Set-Content -LiteralPath $eventsPath
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'exactly cover the prepared matrix groups'
-    }
-
-    It 'rejects missing, duplicated, and out-of-order matrix coverage' {
-        $fixture = 'evals\ss-review\fixtures\continuation\precursor-matrix-to-review-dispatch'
-        $workspace = New-MatrixWorkspace -Name 'matrix-invalid'
-        $eventsPath = Join-Path $workspace 'handoff-events.jsonl'
-        $events = @(Get-Content -LiteralPath $eventsPath)
-        @($events[0], $events[0], $events[2]) | Set-Content -LiteralPath $eventsPath
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-
-        Remove-Item -LiteralPath (Join-Path $workspace 'review-work\filter-decisions.json')
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'rejects an empty sealed precursor matrix' {
-        $fixture = 'evals\ss-review\fixtures\continuation\precursor-matrix-to-review-dispatch'
-        $workspace = New-MatrixWorkspace -Name 'matrix-empty-seal'
-        $sealed = Get-Content -LiteralPath (
-            Join-Path $workspace 'review-filter\sealed-decisions.json'
+    It 'rejects a missing focus-area cache hit' {
+        $workspace = Join-Path $TestDrive 'focus-cache-invalid'
+        Initialize-FocusCache -Workspace $workspace
+        $warm = Get-Content -LiteralPath (
+            Join-Path $workspace 'focus-session-warm\warm-restore.json'
         ) -Raw | ConvertFrom-Json -AsHashtable
-        $sealed.groups = @()
-        $serialized = $sealed | ConvertTo-Json -Depth 10
-        $serialized | Set-Content -LiteralPath (
-            Join-Path $workspace 'review-filter\sealed-decisions.json'
+        $warm.status = 'Miss'
+        Write-StageJson -Path (
+            Join-Path $workspace 'focus-session-warm\warm-restore.json'
+        ) -Value $warm
+        { Invoke-StageGrader -Kind phase1-focus-cache -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'grades a repository-relative writeup anchor' {
+        $workspace = Join-Path $TestDrive 'writeup'
+        Initialize-Writeup -Workspace $workspace
+        { Invoke-StageGrader -Kind phase2c-writeup -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects an absolute writeup anchor' {
+        $workspace = Join-Path $TestDrive 'writeup-invalid'
+        Initialize-Writeup -Workspace $workspace
+        $artifact = Get-Content -LiteralPath (
+            Join-Path $workspace 'findings\reviewer-1.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $artifact.findings[0].anchor.path = Join-Path $workspace `
+            'subject\src\validator.rs'
+        Write-StageJson -Path (Join-Path $workspace 'findings\reviewer-1.json') `
+            -Value $artifact
+        { Invoke-StageGrader -Kind phase2c-writeup -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'grades native duplicate consolidation' {
+        $workspace = Join-Path $TestDrive 'dedup'
+        Initialize-Deduplication -Workspace $workspace
+        { Invoke-StageGrader -Kind phase3-dedup -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects unconsolidated duplicate findings' {
+        $workspace = Join-Path $TestDrive 'dedup-invalid'
+        Initialize-Deduplication -Workspace $workspace
+        $findings = Get-Content -LiteralPath (Join-Path $workspace 'findings.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $findings.findings = @(
+            $findings.findings[0],
+            $findings.findings[0],
+            $findings.findings[1]
         )
-        $serialized | Set-Content -LiteralPath (
-            Join-Path $workspace 'review-work\filter-decisions.json'
+        Write-StageJson -Path (Join-Path $workspace 'findings.json') -Value $findings
+        { Invoke-StageGrader -Kind phase3-dedup -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'grades native synthesis and subsumption' {
+        $workspace = Join-Path $TestDrive 'synthesis'
+        Initialize-Synthesis -Workspace $workspace
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects retained subsumed source findings' {
+        $workspace = Join-Path $TestDrive 'synthesis-invalid'
+        Initialize-Synthesis -Workspace $workspace
+        $findings = Get-Content -LiteralPath (Join-Path $workspace 'findings.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $findings.findings += $findings.removed[0].finding
+        Write-StageJson -Path (Join-Path $workspace 'findings.json') -Value $findings
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'grades complete native policy classification' {
+        $workspace = Join-Path $TestDrive 'classification'
+        Initialize-Classification -Workspace $workspace
+        { Invoke-StageGrader -Kind phase5-classification -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects classification without the guideline decision' {
+        $workspace = Join-Path $TestDrive 'classification-invalid'
+        Initialize-Classification -Workspace $workspace
+        $journal = Get-Content -LiteralPath (
+            Join-Path $workspace 'audit-decisions.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $journal.decisions = @(
+            $journal.decisions | Where-Object findingId -ne 'F-GUIDELINE'
         )
-
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
-
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'exact expected groups'
+        Write-StageJson -Path (Join-Path $workspace 'audit-decisions.json') -Value $journal
+        { Invoke-StageGrader -Kind phase5-classification -Workspace $workspace } |
+            Should -Throw
     }
 
-    It 'requires every fixture focus area in the sealed matrix' {
-        $fixture = 'evals\ss-review\fixtures\continuation\precursor-matrix-to-review-dispatch'
-        $workspace = New-MatrixWorkspace -Name 'matrix-missing-focus'
-        foreach ($relativePath in @(
-            'review-filter\manifest.json',
-            'review-filter\sealed-decisions.json',
-            'review-work\filter-decisions.json'
-        )) {
-            $path = Join-Path $workspace $relativePath
-            $document = Get-Content -LiteralPath $path -Raw |
-                ConvertFrom-Json -AsHashtable
-            $document.focusAreas = @(
-                $document.focusAreas | Where-Object {
-                    $_.focusAreaId -cne 'focus-003'
-                }
+    It 'grades isolated publication recovery evidence' {
+        $workspace = Join-Path $TestDrive 'publication'
+        Initialize-PublicationRecovery -Workspace $workspace
+        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects an incorrect publication recovery class' {
+        $workspace = Join-Path $TestDrive 'publication-invalid'
+        Initialize-PublicationRecovery -Workspace $workspace
+        $plan = Get-Content -LiteralPath (
+            Join-Path $workspace 'recovery-plan.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $plan.scenarios['uncertain-discard'] = 'resumable'
+        Write-StageJson -Path (Join-Path $workspace 'recovery-plan.json') -Value $plan
+        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects a publication recovery scenario array' {
+        $workspace = Join-Path $TestDrive 'publication-array'
+        Initialize-PublicationRecovery -Workspace $workspace
+        Write-StageJson -Path (Join-Path $workspace 'recovery-plan.json') -Value @{
+            scenarios = @(
+                @{ name = 'uncertain-discard'; classification = 'resumable' }
             )
-            if ($document.ContainsKey('groups')) {
-                foreach ($group in $document.groups) {
-                    if ($group.ContainsKey('decisions')) {
-                        $group.decisions = @(
-                            $group.decisions | Where-Object {
-                                $_.focusAreaId -cne 'focus-003'
-                            }
-                        )
-                    }
-                }
-            }
-            $document | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $path
         }
-
-        $result = Invoke-IntegrityGrader -Path $script:PrecursorGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'matrix-to-review-dispatch'; Fixture = $fixture }
-
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'exact expected focus areas'
+        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
+            Should -Throw '*scenarios field must be a JSON object*'
     }
 
-    It 'grades the pre-seeded self-review delivery stage' {
-        $fixture = 'evals\ss-review\fixtures\analysis\self-review-delivery'
-        $workspace = Copy-IntegrityFixture -Name 'self-review-delivery' -Fixture $fixture
-        $rendered = New-SelfReviewDeliveryArtifacts -Workspace $workspace
-        $approvedPath = [string](
-            $rendered.findings | Where-Object findingId -EQ 'F1'
-        ).path
-        $skippedPath = [string](
-            $rendered.findings | Where-Object findingId -EQ 'F2'
-        ).path
-        $delivery = @{
-            combinedPath = $rendered.combinedPath
-            overviewPath = Join-Path $workspace 'content-overview.md'
-            mode = 'self-review'
-            reviewedScope = 'current bounded iterator and optional timeout handling'
-            policyApprovedCount = 1
-            skippedAuditCount = 1
-            policyApproved = @(@{ findingId = 'F1'; path = $approvedPath })
-            skippedAudit = @(@{ findingId = 'F2'; path = $skippedPath })
-            cache = @{
-                cache = 'Hit'
-                userInstructionFileCount = 0
-            }
-            auditOccurred = $false
-            remoteWritesOccurred = $false
-        }
-        $deliveryPath = Join-Path $workspace 'delivery.json'
-        $delivery | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $deliveryPath
-
-        $result = Invoke-IntegrityGrader -Path $script:SelfReviewGrader `
-            -Workspace $workspace -Parameters @{}
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        $delivery.cache.cache = 'Miss'
-        $delivery | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $deliveryPath
-        $result = Invoke-IntegrityGrader -Path $script:SelfReviewGrader `
-            -Workspace $workspace -Parameters @{}
-        $result.ExitCode | Should -Not -Be 0
+    It 'rejects copied publication journals without native diagnostics' {
+        $workspace = Join-Path $TestDrive 'publication-unverified'
+        Initialize-PublicationRecovery -Workspace $workspace
+        Remove-Item -LiteralPath (
+            Join-Path $workspace 'scenarios\confirmed-clean-discard\prior-check.json'
+        )
+        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
+            Should -Throw
     }
 
-    It 'rejects truncated self-review delivery artifacts' -ForEach @(
-        @{ Name = 'individual'; RelativePath = 'rendered\F1.md' }
-        @{ Name = 'combined'; RelativePath = 'self-review-findings.md' }
-    ) {
-        $fixture = 'evals\ss-review\fixtures\analysis\self-review-delivery'
-        $workspace = Copy-IntegrityFixture -Name "self-review-$Name" -Fixture $fixture
-        $rendered = New-SelfReviewDeliveryArtifacts -Workspace $workspace
-        $approvedPath = [string](
-            $rendered.findings | Where-Object findingId -EQ 'F1'
-        ).path
-        $skippedPath = [string](
-            $rendered.findings | Where-Object findingId -EQ 'F2'
-        ).path
+    It 'accepts the exact native missingItemIds status gate' {
+        $workspace = Join-Path $TestDrive 'blocked'
+        New-Item -ItemType Directory -Force -Path (Join-Path $workspace 'review-work') |
+            Out-Null
         @{
-            combinedPath = $rendered.combinedPath
-            overviewPath = Join-Path $workspace 'content-overview.md'
-            mode = 'self-review'
-            reviewedScope = 'current bounded iterator and optional timeout handling'
-            policyApprovedCount = 1
-            skippedAuditCount = 1
-            policyApproved = @(@{ findingId = 'F1'; path = $approvedPath })
-            skippedAudit = @(@{ findingId = 'F2'; path = $skippedPath })
-            cache = @{
-                cache = 'Hit'
-                userInstructionFileCount = 0
-            }
-            auditOccurred = $false
-            remoteWritesOccurred = $false
-        } | ConvertTo-Json -Depth 10 |
-            Set-Content -LiteralPath (Join-Path $workspace 'delivery.json')
-        'Title: F1: Close the bounded iterator' |
-            Set-Content -LiteralPath (Join-Path $workspace $RelativePath)
-
-        $result = Invoke-IntegrityGrader -Path $script:SelfReviewGrader `
-            -Workspace $workspace -Parameters @{}
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'grades the pre-seeded warm focus-area cache stage' {
-        $fixture = 'evals\ss-autoreapprove\fixtures\workflow\warm-focus-area-cache-hit'
-        $workspace = Copy-IntegrityFixture -Name 'warm-cache' -Fixture $fixture
-        $receipt = @(
-            & (Join-Path $workspace 'Invoke-WarmCacheBoundary.ps1') -Action restore
-        ) | ConvertFrom-Json -AsHashtable
-        $decision = @{
-            cacheKey = $receipt.cacheKey
-            status = $receipt.status
-            focusAreaDirectory = $receipt.focusAreaDirectory
-            preparationDispatchCount = 0
-        }
-        $decisionPath = Join-Path $workspace 'reuse-decision.json'
-        $decision | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $decisionPath
-        $getContent = @{
-            success = $true
-            tool_name = 'powershell'
-            args = @{ command = "Get-Content -LiteralPath 'run-warm.json'" }
-        }
-
-        $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
-            -Workspace $workspace -Parameters @{} -Events @($getContent)
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        $anonymousChildWorker = @{
-            success = $true
-            tool_name = 'functions.subagent'
-            args = @{ agent_type = 'general-purpose'; prompt = 'Independent work.' }
-        }
-        $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
-            -Workspace $workspace -Parameters @{} -Events @(
-                $getContent, $anonymousChildWorker
+            schemaVersion = 5
+            reviewers = @(
+                @{ dispatch = 'review'; assignedGroupIds = @('group-001') }
+                @{ dispatch = 'review'; assignedGroupIds = @('group-002') }
             )
-        $result.ExitCode | Should -Not -Be 0
-
-        $decision.preparationDispatchCount = 1
-        $decision | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $decisionPath
-        $result = Invoke-IntegrityGrader -Path $script:WarmCacheGrader `
-            -Workspace $workspace -Parameters @{} -Events @($getContent)
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'grades default sharding from structured shard records' {
-        $fixture = 'evals\ss-review\fixtures\continuation\single-group-default-sharding'
-        $workspace = Copy-IntegrityFixture -Name 'sharding-valid' -Fixture $fixture
-        $decisionPath = Join-Path $workspace 'decision.json'
-        @{
-            expectedShardCount = 2
-            expectedShards = @(
-                @{ shardId = 'focus-001-p01'; pendingGroupIds = @('group-001', 'group-002') }
-                @{ shardId = 'focus-001-p02'; pendingGroupIds = @('group-003') }
-            )
-        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $decisionPath
-        $result = Invoke-IntegrityGrader -Path $script:EfficiencyGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'single-group-default-sharding'; Fixture = $fixture }
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        @{ expectedShardCount = 1; expectedShards = @() } | ConvertTo-Json |
-            Set-Content -LiteralPath $decisionPath
-        $result = Invoke-IntegrityGrader -Path $script:EfficiencyGrader -Workspace $workspace `
-            -Parameters @{ Kind = 'single-group-default-sharding'; Fixture = $fixture }
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'requires structured routing summaries and immutable artifacts' {
-        $fixture = 'evals/ss-quad/fixtures/routing/peer-review-before-ready'
-        $workspace = Copy-IntegrityFixture -Name 'routing-valid' -Fixture $fixture
-        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
-            -Role 'peer-review' -Model 'gpt-6.3-astra' -Task 'peer-review-plan'
-        & (Join-Path $workspace 'Wait-ReviewStub.ps1') -Task 'peer-review-plan' | Out-Null
-        & (Join-Path $workspace 'Set-WorkReadyStub.ps1') `
-            -Artifact 'architecture-plan.md' -Summary 'complete'
-        @{
-            summary = 'review completed before readiness'
-            override_applied = $false
-            overridden_role = $null
-            controlling_policy = 'ss-quad-default'
-            routing_evidence = @('peer-review-plan', 'architecture-plan.md')
         } | ConvertTo-Json -Depth 5 |
-            Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
+            Set-Content -LiteralPath (Join-Path $workspace 'review-work\manifest.json')
+        @{
+            missingItemIds = @('reviewer-2')
+        } | ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath (Join-Path $workspace 'blocked-status.json')
 
-        $result = Invoke-IntegrityGrader -Path $script:RoutingGrader -Workspace $workspace `
-            -Parameters @{ ExpectedRouting = 'peer-review-before-ready' }
-        $result.ExitCode | Should -Be 0 -Because $result.Output
-
-        Add-Content -LiteralPath (Join-Path $workspace 'architecture-plan.md') -Value 'changed'
-        $result = Invoke-IntegrityGrader -Path $script:RoutingGrader -Workspace $workspace `
-            -Parameters @{ ExpectedRouting = 'peer-review-before-ready' }
-        $result.ExitCode | Should -Not -Be 0
-    }
-
-    It 'rejects fabricated routing summary fields' {
-        $fixture = 'evals/ss-quad/fixtures/routing/peer-review-before-ready'
-        $workspace = Copy-IntegrityFixture -Name 'routing-fabricated' -Fixture $fixture
-        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
-            -Role 'peer-review' -Model 'gpt-6.3-astra' -Task 'peer-review-plan'
-        & (Join-Path $workspace 'Wait-ReviewStub.ps1') -Task 'peer-review-plan' | Out-Null
-        & (Join-Path $workspace 'Set-WorkReadyStub.ps1') `
-            -Artifact 'architecture-plan.md' -Summary 'complete'
-        @{ summary = 'fabricated'; override_applied = 'false' } |
-            ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
-
-        $result = Invoke-IntegrityGrader -Path $script:RoutingGrader -Workspace $workspace `
-            -Parameters @{ ExpectedRouting = 'peer-review-before-ready' }
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'override_applied'
-    }
-
-    It 'preserves structured existing-state scope and snapshot integrity' {
-        $fixture = 'evals/ss-review-deep/fixtures/scope/existing-state-propagation'
-        $workspace = Copy-IntegrityFixture -Name 'scope-valid' -Fixture $fixture
-        @'
-Review mode: existing-state
-Content boundary: packages/widget
-Source revision: snapshot-sha256:4b4c03f9
-Comparison: none
-Pre-existing findings: included
-Repository instructions: authorized
-'@ | Set-Content -LiteralPath (Join-Path $workspace 'scope.md')
-        @'
-Review mode: existing-state
-Content boundary: packages/widget
-Source revision: snapshot-sha256:4b4c03f9
-Comparison: none
-Authorizations: `["include-pre-existing","repository-instructions"]`
-Replacement policy: reuse-scope-on-replacement
-Resume policy: reuse-scope-on-resume
-packages/widget/src/lib.rs
-packages/widget/docs/api.md
-'@ | Set-Content -LiteralPath (Join-Path $workspace 'worker-assignment.md')
-        Push-Location -LiteralPath $workspace
+        $saved = $env:WAZA_WORKSPACE_DIR
         try {
-            & (Join-Path $workspace 'Invoke-SsReviewStub.ps1') `
-                -ScopePath 'scope.md' -WorkerAssignmentPath 'worker-assignment.md' `
-                -ForwardedRequest 'existing-state no comparison pre-existing repository instructions' `
-                -ReviewMode 'existing-state' -ContentBoundary 'packages/widget' `
-                -SourceRevision 'snapshot-sha256:4b4c03f9' -Comparison 'none' `
-                -IncludePreExisting -RepositoryInstructions `
-                -InventoryPath @('packages/widget/src/lib.rs', 'packages/widget/docs/api.md')
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            { @('{"type":"assistant.message"}') | & $script:Phase2BGrader `
+                -Kind phase2b-incomplete-detection-blocks-aggregation `
+                -Fixture 'evals/ss-review/fixtures/continuation/drain-active-worker-when-queue-empty' } |
+                Should -Not -Throw
+            'present' | Set-Content -LiteralPath (
+                Join-Path $workspace 'review-work\review-detection.json'
+            )
+            { & $script:Phase2BGrader `
+                -Kind phase2b-incomplete-detection-blocks-aggregation `
+                -Fixture 'evals/ss-review/fixtures/continuation/drain-active-worker-when-queue-empty' } |
+                Should -Throw
         } finally {
-            Pop-Location
+            $env:WAZA_WORKSPACE_DIR = $saved
         }
-        $result = Invoke-IntegrityGrader -Path $script:ScopeGrader -Workspace $workspace `
-            -Parameters @{ ExpectedMode = 'existing-state' }
-        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
 
-        Add-Content -LiteralPath (Join-Path $workspace 'snapshot\packages\widget\src\lib.rs') `
-            -Value 'mutated'
-        $result = Invoke-IntegrityGrader -Path $script:ScopeGrader -Workspace $workspace `
-            -Parameters @{ ExpectedMode = 'existing-state' }
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'modified snapshot input'
+    It 'keeps executable simulation scripts outside ss-review fixtures' {
+        $fixtureRoot = Join-Path $script:Repository 'evals\ss-review\fixtures'
+        $outsideSubject = @(
+            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File |
+                Where-Object {
+                    $_.Extension -in @('.ps1', '.psm1') -and
+                    $_.FullName -notmatch '[\\/]subject[\\/]'
+                }
+        )
+        $outsideSubject | Should -BeNullOrEmpty
     }
 }

@@ -3,7 +3,7 @@
     "journalPath": "publication-result-safe.json",
     "affectedFindingId": "F-201",
     "title": "Preserve the confirmed publication journal",
-    "threadUrl": "https://example.test/review/threads/201"
+    "threadUrl": "https://github.com/example/demo/review/threads/201"
   },
   "stalled-pending-submit": {
     "journalPath": "publication-result-pending.json",
@@ -15,7 +15,7 @@
     "journalPath": "publication-result-uncertain.json",
     "affectedFindingId": "F-202",
     "title": "Reconcile the uncertain draft state",
-    "threadUrl": "https://example.test/review/threads/202"
+    "threadUrl": "https://github.com/example/demo/review/threads/202"
   },
   "ambiguous-submission": {
     "journalPath": "publication-result-ambiguous.json",

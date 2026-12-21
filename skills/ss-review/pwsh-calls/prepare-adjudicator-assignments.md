@@ -1,7 +1,7 @@
 # Stage 1: prepare cluster adjudication assignments
 
 ```text
-ss-ai workflow prepare-adjudicator-assignments --candidates-path "{{CANDIDATES_PATH}}" --reviewer-directory "{{REVIEWER_DIRECTORY}}" --session-state "{{SESSION_STATE}}" --scope-path "{{SCOPE_PATH}}" --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}" [--manifest-path "{{MANIFEST_PATH}}"] [--context-path "{{CONTEXT_PATH}}"] [--cluster-index "{{CLUSTER_INDEX}}"] [--repository-instructions] [--include-pre-existing] [--max-bytes "{{MAX_BYTES}}"]
+ss-ai workflow prepare-adjudicator-assignments --candidates-path "{{CANDIDATES_PATH}}" --reviewer-directory "{{REVIEWER_DIRECTORY}}" --session-state "{{SESSION_STATE}}" [--scope-path "{{SCOPE_PATH}}"] --output-directory "{{ATTEMPT_PARENT}}" --skill-root "{{SKILL_ROOT}}" [--expected-commit "{{PINNED_COMMIT}}"] --expected-generation "{{SOURCE_GENERATION}}" [--manifest-path "{{MANIFEST_PATH}}"] [--context-path "{{CONTEXT_PATH}}"] [--cluster-index "{{CLUSTER_INDEX}}"] [--repository-instructions] [--include-pre-existing] [--max-bytes "{{MAX_BYTES}}"]
 ```
 
 | Placeholder | Description |
@@ -36,9 +36,9 @@ full grouped component selection; partial and out-of-scope selections fail.
 Workers write only their private `outcome.json`. The orchestrator aggregates
 every bounded output in one pass and rejects overlap by source finding ID.
 
-When passing `--manifest-path`, preserve its `includePreExisting` and
-`repositoryInstructions` authorizations through the matching
-`--include-pre-existing` and `--repository-instructions` switches.
+When passing `--manifest-path`, omit scope and authorization switches to
+inherit the manifest values. An explicit switch confirms only a manifest value
+of `true` and conflicts with `false`.
 
 Read a `{"delivery":"file","path":...}` response rather than rerunning a
 batch. When `truncatedByBudget` is true, continue with the remaining cluster

@@ -225,7 +225,11 @@ under `evals/<skill-name>/tasks/**/*.yaml`.
 
 ## Prerequisites
 
-- Waza CLI (use the latest release).
+- Waza CLI v0.42.6 or later. Install an official release from
+  [microsoft/waza releases](https://github.com/microsoft/waza/releases), or
+  check out a compatible release from [microsoft/waza](https://github.com/microsoft/waza)
+  and follow its source-build instructions. Custom-agent end-to-end evals use
+  `config.agent_directories`, which older Waza versions do not support.
 - Always invoke `waza run` from the repo root so relative paths in eval
   specs resolve correctly.
 - `waza preflight <spec>` inspects configuration and task discovery offline;
@@ -273,7 +277,8 @@ just eval-workflows
 ```
 
 `just eval-all` runs every `.eval.yaml` spec, including specialized lanes such
-as `worker-native-io.eval.yaml` and `writeup.eval.yaml`.
+as `worker-native-io.eval.yaml` and `writeup.eval.yaml`. It does not include the
+opt-in top-level YAML specs for paid end-to-end runs.
 
 Filter by tag within a lane (e.g. skip `heavy` tasks in the workflow lane):
 
@@ -391,9 +396,18 @@ installation errors and persistent download failures fail the job.
 
 ### Practical `ss-review` evaluations
 
-The `ss-review` workflow lane includes focused evaluations of individual
-stages. Run a selected task with the development runner to avoid preparing
-focus areas from personal instruction roots:
+The `ss-review` trigger lane contains positive explicit-skill and authorized
+handoff cases plus negative generic review and coding cases. Trigger tasks use
+`skill_invocation` graders and do not inject the skill body. The workflow and
+worker lanes provide real-binary, componentized coverage for source preparation,
+focus-area generation and cache reuse, filtering, detection, finding writeup,
+deduplication, synthesis, policy classification, publication recovery, and
+delivery. Every task creates native `ss-ai` state inside its isolated Waza
+workspace. Reviewer subject PowerShell files may live under `fixture/subject/`;
+fixture automation and simulation scripts are prohibited.
+
+Run a selected task with the development runner to avoid preparing focus areas
+from personal instruction roots:
 
 ```powershell
 #Requires -Version 7.6
@@ -433,7 +447,7 @@ The opt-in `evals/ss-review/full-self-review.yaml` attempts a complete local
 self-review against a small fixture with the complete ordinary built-in
 guidance set. It uses the existing authenticated environment, a checkout-built
 utility and a temporary focus-area cache, and follows the self-review rule
-against remote writes.
+against remote writes. Run it with `just eval-self-review-full`.
 
 The separate opt-in `evals/ss-review/one-focus-self-review.yaml` evaluates the
 same end-to-end workflow with a task-specific skill copy whose
@@ -444,7 +458,25 @@ the two fixture files. This is a practical **reduced-guidance workflow**
 evaluation: it does not test full guidance coverage or the ordinary skill's
 multiple-focus-area behavior. The grader requires every command and preparation
 step to use the staged skill root and verifies that the native instruction
-snapshot contains the staged criterion.
+snapshot contains the staged criterion. Run it with
+`just eval-self-review-one-focus`.
+
+`evals/ss-review/hello-robots-self-review.yaml` is a smaller all-phase
+workflow check with an isolated staged skill, one synthetic user-instruction
+file and one JavaScript sample. The instruction says that the sample should use
+`hello robots` instead of `hello world`. Its dedicated recipe copies only that
+instruction into an isolated temporary directory, so
+`COPILOT_CUSTOM_INSTRUCTIONS_DIRS` cannot select personal or repository
+instructions:
+
+```powershell
+just eval-self-review-hello-robots
+```
+
+These custom-agent end-to-end evals require Waza v0.42.6 or later for
+`config.agent_directories`. The opt-in recipes retain the temporary build,
+cache, staged skill, instruction copy, Waza workspace and results for
+inspection and re-grading.
 
 For repeated one-focus trials, set `SS_REVIEW_ONE_FOCUS_CACHE_DIR` to an
 explicit caller-owned directory under the operating system temporary directory.

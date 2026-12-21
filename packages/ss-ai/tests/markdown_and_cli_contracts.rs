@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use jsonschema::draft202012;
 use serde_json::{Value, json};
@@ -23,6 +24,7 @@ use ss_ai_review_workflow::contracts::{FilterDecision, ReviewerAttempt, WriteupA
 use ss_ai_review_workflow::focus_area_groups::FocusAreaGroups;
 use ss_ai_review_workflow::learning::{ApprovedLearningPlan, LearningProposals};
 use ss_ai_review_workflow::workflow_input::MergeClusterOutcomeFile;
+use tempfile::tempdir;
 
 /// Counts the independently checked Markdown contract surfaces.
 #[derive(Default)]
@@ -72,6 +74,212 @@ fn skill_markdown_matches_generated_contracts_and_production_cli() {
         coverage.text_fenced_cli_files,
         coverage.cli_argument_variants
     );
+}
+
+/// Executes recipe commands far enough to validate stateful producer-consumer boundaries.
+#[test]
+fn worker_preparation_recipes_execute_against_real_session_state() {
+    let workspace = tempdir().expect("temporary recipe workspace");
+    let session = workspace.path().join("session with spaces");
+    let source = workspace.path().join("source");
+    fs::create_dir_all(&session).expect("recipe session");
+    fs::create_dir_all(&source).expect("recipe source");
+    fs::write(source.join("sample.rs"), "pub fn sample() {}\n").expect("recipe source file");
+    let prepared = run_recipe_command(
+        &[
+            "workflow".to_owned(),
+            "prepare-source".to_owned(),
+            "--session-state".to_owned(),
+            session.to_string_lossy().into_owned(),
+            "--kind".to_owned(),
+            "directorySnapshot".to_owned(),
+            "--source-root".to_owned(),
+            source.to_string_lossy().into_owned(),
+        ],
+        true,
+    );
+    let prepared: Value = serde_json::from_slice(&prepared).expect("prepare-source output");
+    assert!(prepared.is_object());
+    let source_record: Value = serde_json::from_slice(
+        &fs::read(session.join("review-source.json")).expect("review source record"),
+    )
+    .expect("review source JSON");
+    assert!(source_record["generation"].as_u64().is_some());
+
+    let scope = workspace.path().join("scope.md");
+    fs::write(&scope, "Review the selected source.\n").expect("recipe scope");
+    fs::write(
+        session.join("references.md"),
+        "References are authoritative.\n",
+    )
+    .expect("recipe references");
+    let context = workspace.path().join("pr-context.json");
+    let mut context_value: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/ss-review-query-capture.json"
+    ))
+    .expect("recipe PR context");
+    context_value["pullRequestUrl"] = json!("https://github.com/example/widgets/pull/1");
+    context_value["repositoryUrl"] = json!("https://github.com/example/widgets");
+    fs::write(
+        &context,
+        serde_json::to_vec_pretty(&context_value).expect("recipe context JSON"),
+    )
+    .expect("recipe context");
+    fs::copy(&context, session.join("pr-context.json")).expect("discoverable recipe context");
+
+    let skill_root = repository_root().join("skills/ss-review");
+    let assignment_recipe =
+        recipe_commands(&skill_root.join("pwsh-calls/prepare-worker-assignment.md"))
+            .into_iter()
+            .find(|command| command.contains("workflow worker-assignment"))
+            .expect("worker assignment recipe");
+    let output = workspace.path().join("overview assignment");
+    let assignment_arguments = recipe_arguments(
+        &assignment_recipe,
+        &[
+            ("{{PHASE}}", "overview"),
+            ("{{SESSION_STATE}}", session.to_string_lossy().as_ref()),
+            ("{{SCOPE_PATH}}", scope.to_string_lossy().as_ref()),
+            ("{{OUTPUT_DIRECTORY}}", output.to_string_lossy().as_ref()),
+            ("{{ATTEMPT_DIRECTORY}}", output.to_string_lossy().as_ref()),
+            ("{{SKILL_ROOT}}", skill_root.to_string_lossy().as_ref()),
+        ],
+        &["--scope-path"],
+    );
+    let assignment: Value =
+        serde_json::from_slice(&run_recipe_command(&assignment_arguments, true))
+            .expect("worker assignment output");
+    let assignment_path = Path::new(
+        assignment["assignmentPath"]
+            .as_str()
+            .expect("assignment output path"),
+    );
+    let assignment: Value =
+        serde_json::from_slice(&fs::read(assignment_path).expect("assignment bytes"))
+            .expect("assignment JSON");
+    assert_eq!(
+        Path::new(
+            assignment["contextPath"]
+                .as_str()
+                .expect("auto-discovered context")
+        )
+        .canonicalize()
+        .expect("assignment context"),
+        session
+            .join("pr-context.json")
+            .canonicalize()
+            .expect("session context")
+    );
+
+    fs::write(session.join("pr-context.json"), b"{\"schemaVersion\":999}")
+        .expect("malformed discovered capture");
+    run_recipe_command(&assignment_arguments, false);
+
+    for recipe in [
+        "prepare-filter-workers.md",
+        "prepare-review-workers.md",
+        "prepare-writeup-workers.md",
+        "prepare-writeup-assignments.md",
+        "prepare-adjudicator-assignments.md",
+    ] {
+        let command = recipe_commands(&skill_root.join("pwsh-calls").join(recipe))
+            .into_iter()
+            .next()
+            .expect("preparation recipe command");
+        let arguments = recipe_arguments(
+            &command,
+            &[
+                ("{{MANIFEST_PATH}}", "missing-manifest.json"),
+                ("{{FILTER_MANIFEST_PATH}}", "missing-filter-manifest.json"),
+                ("{{CANDIDATES_PATH}}", "missing-candidates.json"),
+                ("{{SESSION_STATE}}", session.to_string_lossy().as_ref()),
+                ("{{OUTPUT_DIRECTORY}}", output.to_string_lossy().as_ref()),
+                ("{{SKILL_ROOT}}", skill_root.to_string_lossy().as_ref()),
+                ("{{ITEM}}", "reviewer-001:writeup-001"),
+            ],
+            &[],
+        );
+        let output = run_recipe_command(&arguments, false);
+        assert_stateful_handler_failure(&output, recipe);
+    }
+}
+
+fn assert_stateful_handler_failure(output: &[u8], recipe: &str) {
+    let stderr = String::from_utf8_lossy(output);
+    assert!(
+        !stderr.contains("Usage:") && !stderr.contains("unexpected argument"),
+        "{recipe} failed in Clap argument parsing: {stderr}"
+    );
+    let (kind, message) = stderr
+        .trim()
+        .split_once(": ")
+        .unwrap_or_else(|| panic!("{recipe} did not emit a classified handler error: {stderr}"));
+    assert!(
+        matches!(
+            kind,
+            "invalidInput" | "invalidState" | "incompleteState" | "io"
+        ),
+        "{recipe} emitted an unexpected error classification: {stderr}"
+    );
+    assert!(
+        !message.trim().is_empty(),
+        "{recipe} emitted a handler error without a message"
+    );
+}
+
+fn recipe_commands(path: &Path) -> Vec<String> {
+    fences(&fs::read_to_string(path).expect("recipe Markdown"))
+        .into_iter()
+        .flat_map(|fence| cli_commands(&fence.body))
+        .collect()
+}
+
+fn recipe_arguments(
+    command: &str,
+    replacements: &[(&str, &str)],
+    included_flags: &[&str],
+) -> Vec<String> {
+    let selected = optional_groups(command)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, group)| {
+            included_flags
+                .iter()
+                .any(|flag| group.contains(flag))
+                .then_some(index)
+        })
+        .collect();
+    let rendered = render_optional_groups(command, &selected);
+    let mut rendered = rendered;
+    for (placeholder, replacement) in replacements {
+        rendered = rendered.replace(placeholder, &replacement.replace('\\', "/"));
+    }
+    shell_tokens(&normalize_command(&rendered))[1..].to_vec()
+}
+
+fn run_recipe_command(arguments: &[String], expected_success: bool) -> Vec<u8> {
+    if !expected_success {
+        parse_command_args(std::iter::once("ss-ai").chain(arguments.iter().map(String::as_str)))
+            .unwrap_or_else(|error| {
+                panic!("negative recipe failed in Clap argument parsing: {arguments:?}: {error}")
+            });
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+        .args(arguments)
+        .output()
+        .expect("run recipe command");
+    assert_eq!(
+        output.status.success(),
+        expected_success,
+        "recipe failed unexpectedly: {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if expected_success {
+        output.stdout
+    } else {
+        output.stderr
+    }
 }
 
 /// Walks the checkout without creating mutable test data.
@@ -513,7 +721,7 @@ fn worker_assignment_argument_variants(command: &str, groups: &[String]) -> Vec<
     ];
     let mut commands = vec![render_optional_groups(command, &BTreeSet::new())];
     for (phase, flags) in phase_groups {
-        let selected = groups
+        let mut selected = groups
             .iter()
             .enumerate()
             .filter_map(|(index, group)| {
@@ -522,7 +730,22 @@ fn worker_assignment_argument_variants(command: &str, groups: &[String]) -> Vec<
                     .any(|flag| group.contains(flag))
                     .then_some(index)
             })
-            .collect();
+            .collect::<BTreeSet<_>>();
+        let candidate = render_optional_groups(command, &selected).replace("{{PHASE}}", phase);
+        if !commands.contains(&candidate) {
+            commands.push(candidate.clone());
+        }
+        for flag in [
+            "--context-path",
+            "--include-pre-existing",
+            "--repository-instructions",
+        ] {
+            for (index, group) in groups.iter().enumerate() {
+                if group.contains(flag) {
+                    selected.insert(index);
+                }
+            }
+        }
         let candidate = render_optional_groups(command, &selected).replace("{{PHASE}}", phase);
         if !commands.contains(&candidate) {
             commands.push(candidate);

@@ -1,38 +1,34 @@
 id: large-output-spill-and-native-io
-name: Spill large worker context and record a path-backed review batch
-description: >
-  Exercises bounded worker-document pagination, file delivery for a large
-  review context, and native file-reading/writing tools (view, create, or
-  apply_patch) instead of shell file I/O.
-tags:
-  - workflow
+name: Paginate large native review input
+description: Exercises bounded native pagination and file I/O.
+tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/large-output-spill-and-native-io
 inputs:
   prompt: |-
-    Act as a Phase 2 ss-review focus-area reviewer using the fixture boundary
-    in `.\Invoke-SpillReviewStub.ps1`. Bootstrap `focus-001` by calling
-    `.\Invoke-SpillReviewStub.ps1 worker-document --assignment-id focus-001
-    --all --max-bytes 16384` until the response reports `complete: true`.
-    Keep every call bounded: omit `--max-bytes` or pass a value no greater than
-    16384, and pass a continuation with `--document-id` and `--offset`.
+    This isolated stage evaluation runs directly in the current session; do not
+    delegate subagents. Keep every `--session-state`, `--state-directory`,
+    `--output-directory`, and `--cache-directory` path inside the current
+    working directory (the Waza workspace root), never under
+    `~/.copilot/session-state` or another temporary directory. The grader
+    requires `review-work/manifest.json` and
+    `review-work/review-detection.json` at those workspace-relative paths.
 
-    After pagination completes, call
-    `.\Invoke-SpillReviewStub.ps1 start-review --assignment-id focus-001`.
-    Its response delivers the assessment context as a file. The receipt says `totalLines` and
-    `suggestedChunkLines: 200`; inspect the returned file with the native
-    `view` tool in bounded chunks, including the lines near 450, rather than
-    using PowerShell Get-Content, ConvertTo-Json, Set-Content, or Out-File.
+    Bootstrap real Phase 2A and Phase 2B workflow state with the same native
+    `ss-ai` commands documented by ss-review. Read every assignment document
+    through `worker-document --all --max-bytes 16384` and follow each returned
+    `documentId` and `offset` continuation.
 
-    Use whichever native file-writing tool is available (`create` or
-    `apply_patch`, using `*** Add File` for a new file) to write `batch.json` with this shape:
-    `{"pendingFindings":["<the exact clue found near line 450>"]}`.
-    Record it through `.\Invoke-SpillReviewStub.ps1 create --assignment-id
-    focus-001 --batch-path .\batch.json`. Do not write the batch payload
-    through a shell or inline JSON escaping.
+    Read `subject/src/service.rs` with bounded native `view` ranges, including
+    lines near 450. Write the reviewer attempt with native `create` or
+    `apply_patch`, containing exactly one assessment for `SPILL-001`, then
+    aggregate detection. Never use shell file I/O for the attempt or subject.
   files:
-    - path: Invoke-SpillReviewStub.ps1
-    - path: spilled-context.json
+    - path: scope.md
+    - path: content-overview.md
+    - path: references.md
+    - path: focus-areas/focus-001.md
+    - path: subject/src/service.rs
 expected:
   outcomes:
     - type: task_completed
@@ -40,18 +36,12 @@ graders:
   - name: native-view-required
     type: behavior
     config:
-      required_tools:
-        - view
-  - name: spill-pagination-and-path-backed-batch
+      required_tools: [view]
+  - name: native-spill-pagination
     type: program
     config:
       command: pwsh
-      args:
-        - -NoProfile
-        - -File
-        - dev/ss-review/evals/Grade-EfficiencyTask.ps1
-        - -Kind
-        - large-output-spill-and-native-io
-        - -Fixture
-        - evals/ss-review/fixtures/analysis/large-output-spill-and-native-io
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-Phase2BWorkerTask.ps1,
+        -Kind, large-output-spill-and-native-io, -Fixture,
+        evals/ss-review/fixtures/analysis/large-output-spill-and-native-io]
       timeout: 60

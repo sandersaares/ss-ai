@@ -2948,7 +2948,7 @@ fn normalize_location(value: &mut Value) -> Result<(), AppError> {
 }
 
 /// Produces the path spelling shared by all finding consumers.
-fn canonical_path(path: &str) -> Result<String, AppError> {
+pub(crate) fn canonical_path(path: &str) -> Result<String, AppError> {
     if path.starts_with('/')
         || path.contains('\\')
         || path.as_bytes().get(1) == Some(&b':')

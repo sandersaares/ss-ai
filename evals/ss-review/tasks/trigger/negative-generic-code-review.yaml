@@ -1,0 +1,14 @@
+id: negative-generic-code-review
+name: Do not trigger on a generic helper check
+description: A narrow code question does not activate the orchestrator skill.
+tags:
+  - trigger
+context_dir: evals/ss-review/fixtures/trigger
+inputs:
+  prompt: Check this one helper function for an off-by-one error and explain the defect.
+graders:
+  - type: skill_invocation
+    name: ss-review-not-invoked
+    config:
+      forbidden_skills:
+        - ss-review
