@@ -110,7 +110,15 @@ switch ($Kind) {
         })
         $actualFindingIds = @(
             $detection.reviewers | ForEach-Object { @($_.assessments) } |
-                Where-Object { $null -ne $_ } | ForEach-Object findingId
+                Where-Object { $null -ne $_ } | ForEach-Object {
+                    foreach ($prop in @('findingId', 'candidateId', 'id')) {
+                        if ($_.PSObject.Properties[$prop] -and
+                            -not [string]::IsNullOrWhiteSpace([string]$_.$prop)) {
+                            return [string]$_.$prop
+                        }
+                    }
+                    throw 'Reviewer assessment does not include a findingId, candidateId, or id.'
+                }
         )
         if ($assessmentCount -ne $expectedFindingIds.Count) {
             throw "Native detection retained $assessmentCount assessments; expected $($expectedFindingIds.Count)."
