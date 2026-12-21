@@ -1,0 +1,38 @@
+diff --git a/src/retry.rs b/src/retry.rs
+index 1111111..2222222 100644
+--- a/src/retry.rs
++++ b/src/retry.rs
+@@ -8,2 +8,5 @@ pub fn retry_delay(attempts: u32) -> u32 {
+-    100 / attempts
++    if attempts == 0 {
++        return 0;
++    }
++    100 / attempts
+ }
+diff --git a/src/backoff.rs b/src/backoff.rs
+index 1111111..2222222 100644
+--- a/src/backoff.rs
++++ b/src/backoff.rs
+@@ -12,5 +12,10 @@ pub fn delay(attempt: u32, base: u32) -> u32 {
+     let exp = attempt;
+-    base << exp
++    let exp = exp.min(30);
++    base << exp
+ }
++
++pub fn jitter(seed: u64) -> u64 {
++    seed.rotate_left(17)
++}
+ 
+ // End retry backoff helpers.
+diff --git a/src/legacy.rs b/src/legacy.rs
+deleted file mode 100644
+index 1111111..0000000
+--- a/src/legacy.rs
++++ /dev/null
+@@ -1,5 +0,0 @@
+-pub fn jitter(seed: u64) -> u64 {
+-    seed.rotate_left(17)
+-}
+-
+-// Legacy retry backoff helper.

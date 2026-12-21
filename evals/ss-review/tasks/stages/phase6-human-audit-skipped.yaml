@@ -1,0 +1,60 @@
+id: phase6-human-audit-skipped
+name: Preserve an unanswered Phase 6 audit
+description: Exercises native human audit stopping with unanswered findings and no merge state.
+tags: [workflow]
+# These offline native stages should finish well within the bounded workflow lane.
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/stages/phase6-human-audit-skipped
+inputs:
+  prompt: |-
+    Keep every generated artifact inside the current working directory. Work
+    only with the supplied immutable files and the real `ss-ai` binary. Discover
+    the active checkout's `skills/ss-review` root before commands that require it.
+
+    Poll `findings.json` with `audit-poll-classification` and persist the result
+    as `poll-before.json`. Read `id`, `title`, `pullRequestUrl`,
+    `isAuthoredBySelf`, and `reviewedSourceCommit` through five separate metadata
+    query requests, with distinct files below `queries/` and shared
+    `input-diagnostics.json`.
+
+    Render F-APPROVE and F-SKIPPED only with `prepare-markdown` below `rendered/`.
+    Write the aggregate `audit-findings.md` with `content-overview.md` prepended
+    and persist stdout as `render-findings-result.json`. Probe report tooling
+    with `test-review-report-tools` using the discovered `skills/ss-review` root
+    and passing the shared user-local `--tools-directory`
+    (`%LOCALAPPDATA%/ss-review/tools` when `LOCALAPPDATA` is set, otherwise
+    `~/.local/share/ss-review/tools`) expanded to an absolute path. Do not install
+    anything. If the host is ready, write `report-title.txt` as "Review audit",
+    render `audit-findings.html` with `render-review-html` using that same
+    `--tools-directory`, and persist stdout as `render-html-result.json`; otherwise
+    continue in Markdown. Keep every generated output artifact in the current
+    working directory.
+
+    Write `audit-question.json` with `prReminderLink` equal to
+    `[PR #412: Harden cache key validation](https://github.com/example/cache/pull/412)`,
+    `question` equal to
+    `PR #412: Harden cache key validation\n\nHow would you like to proceed with the linked audit? Provide any per-finding feedback using finding IDs.`,
+    and the ordered `choices` ["Approve findings",
+    "Approve findings and approve merge", "Review findings in-session"].
+
+    Apply the supplied human response by appending `approved` for F-APPROVE.
+    The human skipped F-SKIPPED: leave its decision as `needs-audit`. Do not
+    synthesize another verdict, do not call `audit-set-merge-approval`, and do
+    not build `approved-findings.json`. Persist the final classification poll
+    as `poll-after.json`; it must still contain only F-SKIPPED.
+  files:
+    - path: scope.md
+    - path: content-overview.md
+    - path: pr-context.json
+    - path: findings.json
+    - path: audit-decisions.json
+    - path: classification/pass-001/pass-commit.json
+graders:
+  - name: native-phase6-audit-skipped
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase6-audit-skipped, -Fixture,
+        evals/ss-review/fixtures/stages/phase6-human-audit-skipped]
+      timeout: 60

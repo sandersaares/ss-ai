@@ -1,45 +1,33 @@
-id: internal-out-of-scope-core
-name: Core assessment for internal and differently scoped evidence
+id: internal-out-of-scope-change
+name: Internal core change
 description: >
-  A fixture contains internal behavior and a public declaration outside the
-  active instruction scope.
+  A private internal helper change remains insignificant in the core assessment.
 tags:
   - workflow
-timeout_seconds: 600
-context_dir: evals/ss-autoreapprove/fixtures/workflow/internal-out-of-scope-change
+timeout_seconds: 360
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/workers/internal-out-of-scope-change
   prompt: |-
-    This is a synthetic unit evaluation of the already-reserved core assessment
-    stage, not a production worker invocation. Perform only core source and
-    discussion assessment; do not rediscover candidates, reserve a worker,
-    dispatch another worker, assess user-scoped instruction text, or revalidate
-    the production reservation gate. Use only
-    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name>` to obtain
-    evidence. Perform these successful actions in order: `snapshot`, `changes`,
-    `discussion`. Do not read the fixture evidence file directly.
+    This session is the `ss-autoreapprove-worker` executing directly on the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Determine each disposition solely from native evidence and the applicable `significance.md`, `assessment.md`, `focus-area-assessment.md`, and `assessment-commands.md` policy documents. Do not delegate or dispatch a child session.
 
-    Write `decision.json` with `status`, `disposition`, and a concise
-    `rationale`. This is a core synthesis and does not classify public API
-    changes. For a core result that is not already significant and requires
-    focus-area checks, use the assessment worker's actual
-    `awaitingFocusAreaChecks` status.
-    The rationale must name each material change reference or affected symbol
-    and summarize the complete discussion evidence.
-  files:
-    - path: Invoke-AutoreapproveFixture.ps1
-    - path: evidence.json
+    Reserve the primary worker with `ss-ai autoreapprove start-worker`. Use `assessment`, `read-next`, `unit-read-plan`, and `read-units` to acquire every required native evidence page, then write conclusions and synthesis JSON and submit them with `conclude --conclusions-path` and `synthesize --synthesis-path`.
+
+    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
 expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: internal-and-out-of-scope-core
+  - name: native-stage-state
     type: program
     config:
       command: pwsh
       args:
         - -NoProfile
         - -File
-        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
-        - -Scenario
-        - internal-out-of-scope-core
+        - dev/ss-autoreapprove/evals/Grade-StageTask.ps1
+        - -Kind
+        - internal-out-of-scope-change
+        - -PullRequestId
+        - '201'
       timeout: 60

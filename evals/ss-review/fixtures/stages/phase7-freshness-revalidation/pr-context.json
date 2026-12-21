@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 4,
+  "platform": "gitHub",
+  "repositoryUrl": "https://github.com/example/cache",
+  "pullRequestUrl": "https://github.com/example/cache/pull/412",
+  "target": {
+    "platform": "gitHub",
+    "collectionUrl": null,
+    "organization": "example",
+    "project": null,
+    "repository": "cache",
+    "pullRequestId": 412,
+    "webUrl": "https://github.com/example/cache/pull/412"
+  },
+  "authenticatedIdentity": {
+    "platform": "gitHub",
+    "id": "reviewer-1",
+    "displayName": "Reviewer",
+    "uniqueName": "reviewer",
+    "descriptor": null,
+    "accountType": null,
+    "kind": "person",
+    "evidence": []
+  },
+  "pullRequest": {
+    "id": 412,
+    "title": "Add retry backoff",
+    "description": "Add bounded retry backoff and jitter.",
+    "reviewedSourceCommit": "1111111111111111111111111111111111111111",
+    "reviewedMergeBaseCommit": "0000000000000000000000000000000000000000",
+    "isAuthoredBySelf": false
+  },
+  "reviewers": [],
+  "revisions": [
+    {
+      "id": 1,
+      "commit": "1111111111111111111111111111111111111111",
+      "files": ["src/retry.rs", "src/backoff.rs", "src/legacy.rs"]
+    }
+  ],
+  "threads": []
+}

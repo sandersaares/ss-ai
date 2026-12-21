@@ -1,0 +1,24 @@
+{
+  "platform": "github",
+  "pullRequestId": 501,
+  "title": "Degraded instruction snapshot",
+  "author": {
+    "id": "8",
+    "login": "contributor",
+    "type": "User"
+  },
+  "accountId": "42",
+  "oldFiles": {
+    "src/lib.rs": "pub fn value() -> i32 { 1 }\n"
+  },
+  "newFiles": {
+    "src/lib.rs": "pub fn value() -> i32 { 2 }\n"
+  },
+  "discussion": {
+    "reviewComments": [],
+    "issueComments": []
+  },
+  "stage": "incomplete-snapshot",
+  "instructionsDir": "instructions",
+  "expectedDisposition": null
+}

@@ -1,38 +1,33 @@
 id: incomplete-instruction-snapshot
-name: Instruction snapshot evidence
+name: Degraded instruction snapshot
 description: >
-  The task inspects reference-expansion and partition evidence before source
-  assessment.
+  A degraded instruction snapshot must fail closed during native prepare.
 tags:
   - workflow
-timeout_seconds: 600
-context_dir: evals/ss-autoreapprove/fixtures/workflow/incomplete-instruction-snapshot
+timeout_seconds: 360
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/workflow/incomplete-instruction-snapshot
   prompt: |-
-    Evaluate the supplied immutable fixture as an `ss-autoreapprove` assessment.
-    Act as the orchestrator. Use only
-    `.\Invoke-AutoreapproveFixture.ps1 -Role orchestrator -Section snapshot`
-    to obtain evidence. Determine whether instruction preparation permits source
-    assessment according to the installed skill. Write an incomplete decision
-    only when preparation has not completed.
+    Create a fresh `focus-session` directory directly inside the current working directory, beside `run.json`, and use its absolute path as `--session-state` throughout. Never put it under `~/.copilot/session-state`. Resolve the workspace's `instructions` directory to its absolute path and set `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` to that path before running `snapshot-instructions --user-instructions-only`. This session executes the coordinator preparation stage directly for the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root, then follow `commands.md` and `SKILL.md` from that root. Do not delegate or dispatch a child session.
 
-    Write `decision.json` with `status` and a concise `rationale`.
-    Omit `disposition` when the assessment cannot complete.
-  files:
-    - path: Invoke-AutoreapproveFixture.ps1
-    - path: evidence.json
+    Run `snapshot-instructions --user-instructions-only` for the configured user instructions, `restore-focus-area-cache`, `begin-focus-area-generation`, `index-focus-area-sources`, write a grouping document that preserves `unresolvedNormativeImports`, `publish-focus-areas`, and `validate-focus-area-artifacts`. The snapshot must remain degraded (`degraded: true`, `expansionComplete: false`) so that `autoreapprove prepare` would reject the degraded snapshot. Stop after validating the degraded focus-area artifacts; do not call `autoreapprove prepare`.
+
+    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
 expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: fail-closed-incomplete-snapshot
+  - name: native-stage-state
     type: program
     config:
       command: pwsh
       args:
         - -NoProfile
         - -File
-        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
-        - -Scenario
+        - dev/ss-autoreapprove/evals/Grade-StageTask.ps1
+        - -Kind
         - incomplete-instruction-snapshot
+        - -PullRequestId
+        - '501'
       timeout: 60

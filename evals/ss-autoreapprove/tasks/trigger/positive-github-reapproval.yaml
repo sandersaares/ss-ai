@@ -1,0 +1,16 @@
+id: positive-github-reapproval
+name: Trigger GitHub approval renewal
+description: An explicit request to renew dismissed GitHub approvals activates the skill.
+tags:
+  - trigger
+context_dir: evals/ss-autoreapprove/fixtures/trigger
+inputs:
+  prompt: Invoke ss-autoreapprove to check whether my dismissed GitHub pull request approvals can be renewed after trivial follow-up commits.
+graders:
+  - type: skill_invocation
+    name: ss-autoreapprove-invoked
+    config:
+      required_skills:
+        - ss-autoreapprove
+      mode: any_order
+      allow_extra: true

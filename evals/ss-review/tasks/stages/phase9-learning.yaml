@@ -1,0 +1,47 @@
+id: phase9-learning
+name: Build a selective Phase 9 learning plan
+description: Exercises native learning evidence, proposals, validation, and selective approval.
+tags: [workflow]
+# These offline native stages should finish well within the bounded workflow lane.
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/stages/phase9-learning
+inputs:
+  prompt: |-
+    Keep every generated artifact inside the current working directory. Discover
+    the active checkout's `skills/ss-review` root. Set
+    `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` to the workspace `instructions` sibling
+    of `learning-session`, then snapshot only user instructions into the
+    supplied `learning-session`.
+
+    Use the real `ss-ai` binary to build `learning-session/learning-summary.json`,
+    list removed findings with source attribution into
+    `learning-session/removed-findings.json`, and inspect the resulting native
+    evidence. Author schema-version-1
+    `learning-session/learning-proposals.json` with absolute workspace paths.
+    Include `user-error-guideline` for `userInstructions` and
+    `repo-scope-guideline` for `reviewedRepo`, with evidence-based
+    `causalRationale` and minimal edits. Bind proposals to the exact instruction
+    snapshot identity.
+
+    Validate the proposals and persist the native result as
+    `learning-session/proposals-validation.json`. The human approves only
+    `user-error-guideline` and declines `repo-scope-guideline`; build
+    `learning-session/approved-learning-plan.json` with only that proposal.
+    Validate the approved plan and persist the result as
+    `learning-session/plan-validation.json`.
+  files:
+    - path: instructions/error-handling.instructions.md
+    - path: reviewed-repo/AGENTS.md
+    - path: learning-session/findings.json
+    - path: learning-session/finding-index.json
+    - path: learning-session/audit-decisions.json
+    - path: learning-session/audit-feedback.json
+graders:
+  - name: native-phase9-learning
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase9-learning, -Fixture,
+        evals/ss-review/fixtures/stages/phase9-learning]
+      timeout: 60

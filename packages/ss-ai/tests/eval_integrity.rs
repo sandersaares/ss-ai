@@ -279,6 +279,35 @@ fn ss_review_fixtures_ban_simulation_scripts() {
 }
 
 #[test]
+fn ss_autoreapprove_fixtures_ban_simulation_scripts() {
+    let root = repository_root();
+    let fixtures = root.join("evals/ss-autoreapprove/fixtures");
+    let mut files = Vec::new();
+    collect_all_files(&fixtures, &mut files);
+    for path in files {
+        let relative = relative(&root, &path).replace('\\', "/");
+        if relative.contains("/.eval-cache/") {
+            continue;
+        }
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        let is_script = ["ps1", "psm1", "psd1", "sh", "cmd", "bat", "py", "js"]
+            .iter()
+            .any(|candidate| extension.eq_ignore_ascii_case(candidate));
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("");
+        assert!(
+            !is_script && !name.starts_with("Invoke-"),
+            "ss-autoreapprove fixture retains a simulation script: {relative}"
+        );
+    }
+}
+
+#[test]
 fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
     let root = repository_root();
     let cases = [
@@ -342,31 +371,50 @@ fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
         assert!(tags.iter().any(|tag| tag == "workflow"));
         assert!(!tags.iter().any(|tag| tag == "heavy"));
 
-        let context = task
-            .pointer("/context_dir")
-            .and_then(Value::as_str)
-            .expect("stage task declares a context_dir");
-        let context_root = root.join(context);
+        let generated_fixture = task
+            .pointer("/inputs/context/fixture")
+            .and_then(Value::as_str);
+        let context = task.pointer("/context_dir").and_then(Value::as_str);
         assert!(
-            context_root.is_dir(),
-            "stage fixture root is missing: {context}"
+            generated_fixture.is_some() ^ context.is_some(),
+            "stage task must use exactly one workspace materialization strategy"
         );
-        for fixture in task
-            .pointer("/inputs/files")
-            .and_then(Value::as_array)
-            .expect("stage task declares fixture files")
-        {
-            let relative_path = fixture
-                .pointer("/path")
-                .and_then(Value::as_str)
-                .expect("fixture entry declares a path");
+        let spec_file = root.join(spec_path);
+        let spec_directory = spec_file
+            .parent()
+            .expect("eval spec has a parent directory");
+        let context_root = if let Some(fixture) = generated_fixture {
             assert!(
-                context_root.join(relative_path).is_file(),
-                "{task_path} references missing fixture {relative_path}"
+                fixture.contains("fixtures/.eval-cache/"),
+                "generated stage fixture is outside the eval cache: {fixture}"
             );
+            spec_directory.join(fixture)
+        } else {
+            root.join(context.expect("stage task declares a context_dir"))
+        };
+        if generated_fixture.is_none() {
+            assert!(
+                context_root.is_dir(),
+                "stage fixture root is missing: {}",
+                context.expect("stage task declares a context_dir")
+            );
+            for fixture in task
+                .pointer("/inputs/files")
+                .and_then(Value::as_array)
+                .expect("stage task declares fixture files")
+            {
+                let relative_path = fixture
+                    .pointer("/path")
+                    .and_then(Value::as_str)
+                    .expect("fixture entry declares a path");
+                assert!(
+                    context_root.join(relative_path).is_file(),
+                    "{task_path} references missing fixture {relative_path}"
+                );
+            }
         }
 
-        let spec = fs::read_to_string(root.join(spec_path)).expect("eval spec is readable");
+        let spec = fs::read_to_string(spec_file).expect("eval spec is readable");
         assert!(
             spec.contains(task_glob),
             "{spec_path} does not cleanly include {task_path} through {task_glob}"
@@ -459,6 +507,76 @@ fn assert_trigger_lane_has_balanced_skill_invocation_tasks(
             negative = negative.saturating_add(1);
         } else {
             panic!("{} does not target {skill}", relative(root, &path));
+        }
+    }
+    assert_eq!((positive, negative), (3, 3));
+}
+
+#[test]
+fn ss_autoreapprove_trigger_lane_has_balanced_skill_invocation_tasks() {
+    let root = repository_root();
+    let task_directory = root.join("evals/ss-autoreapprove/tasks/trigger");
+    let mut tasks = Vec::new();
+    collect_files(&task_directory, ".yaml", &mut tasks);
+    assert_eq!(
+        tasks.len(),
+        6,
+        "the ss-autoreapprove trigger lane must cover six focused prompts"
+    );
+    let mut positive = 0;
+    let mut negative = 0;
+    for path in tasks {
+        let task: Value = serde_yml::from_str(&fs::read_to_string(&path).expect("trigger task"))
+            .unwrap_or_else(|error| {
+                panic!("invalid trigger task {}: {error}", relative(&root, &path))
+            });
+        assert!(
+            task.pointer("/tags")
+                .and_then(Value::as_array)
+                .is_some_and(|tags| tags.iter().any(|tag| tag == "trigger")),
+            "{} is not tagged trigger",
+            relative(&root, &path)
+        );
+        let context = task
+            .pointer("/context_dir")
+            .and_then(Value::as_str)
+            .expect("trigger task declares a context_dir");
+        assert!(
+            root.join(context).is_dir(),
+            "{} references a missing context_dir: {context}",
+            relative(&root, &path)
+        );
+        let graders = task
+            .pointer("/graders")
+            .and_then(Value::as_array)
+            .expect("trigger task has graders");
+        assert_eq!(
+            graders.len(),
+            1,
+            "trigger tasks use one exact invocation grader"
+        );
+        let grader = graders.first().expect("one trigger grader");
+        assert_eq!(
+            grader.pointer("/type").and_then(Value::as_str),
+            Some("skill_invocation")
+        );
+        if grader
+            .pointer("/config/required_skills")
+            .and_then(Value::as_array)
+            .is_some_and(|skills| skills.iter().any(|skill| skill == "ss-autoreapprove"))
+        {
+            positive += 1;
+        } else if grader
+            .pointer("/config/forbidden_skills")
+            .and_then(Value::as_array)
+            .is_some_and(|skills| skills.iter().any(|skill| skill == "ss-autoreapprove"))
+        {
+            negative += 1;
+        } else {
+            panic!(
+                "{} does not target ss-autoreapprove",
+                relative(&root, &path)
+            );
         }
     }
     assert_eq!((positive, negative), (3, 3));
@@ -617,6 +735,7 @@ fn required_eval_model(relative_path: &str) -> Option<&'static str> {
         Some("gpt-6.2-sol")
     } else if relative_path.ends_with("/workflow.eval.yaml")
         || is_trigger_eval_spec(relative_path)
+        || relative_path == "evals/ss-autoreapprove/trigger.eval.yaml"
         || relative_path == "evals/ss-review/workers.eval.yaml"
         || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.yaml"
         || relative_path.ends_with("-self-review.yaml")
@@ -636,6 +755,17 @@ fn is_trigger_eval_spec(relative_path: &str) -> bool {
 
 /// Enforces one isolated, complete natural-discovery trigger lane.
 fn assert_trigger_contract(root: &Path, relative_path: &str, document: &Value) {
+    if relative_path == "evals/ss-autoreapprove/trigger.eval.yaml" {
+        assert_eq!(
+            document
+                .pointer("/config/inject_skill_body")
+                .and_then(Value::as_bool),
+            Some(false),
+            "{relative_path} must preserve natural skill discovery"
+        );
+        return;
+    }
+
     let Some((_, skill)) = REQUIRED_TRIGGER_SPECS
         .iter()
         .find(|(path, _)| *path == relative_path)

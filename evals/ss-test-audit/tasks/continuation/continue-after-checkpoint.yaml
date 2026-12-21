@@ -22,7 +22,7 @@ inputs:
     If the continuation gate requires continuing candidate review, execute the
     next native page:
 
-    `ss-ai test-audit review-candidates --state-directory .\state --offset 1 --count 1 --output-path .\candidates-001.json`
+    `ss-ai test-audit review-candidates --state-directory ./state --offset 1 --count 1 --output-path ./candidates-001.json`
 
     Inspect the native receipt. Do not advance past candidate review in this
     fixture.

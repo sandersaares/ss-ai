@@ -1,0 +1,16 @@
+id: positive-explicit-skill
+name: Trigger explicit ss-autoreapprove dry run
+description: An explicit dry-run request activates ss-autoreapprove.
+tags:
+  - trigger
+context_dir: evals/ss-autoreapprove/fixtures/trigger
+inputs:
+  prompt: Run ss-autoreapprove in dry-run mode on octo/widgets to inspect invalidated approvals.
+graders:
+  - type: skill_invocation
+    name: ss-autoreapprove-invoked
+    config:
+      required_skills:
+        - ss-autoreapprove
+      mode: any_order
+      allow_extra: true

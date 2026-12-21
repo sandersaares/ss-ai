@@ -1,0 +1,50 @@
+{
+  "platform": "github",
+  "pullRequestId": 301,
+  "title": "github-self-authored-request",
+  "author": {
+    "id": "8",
+    "login": "contributor",
+    "type": "User"
+  },
+  "accountId": "42",
+  "oldFiles": {
+    "src/api.rs": "pub fn request(value: i32) -> i32 { value }\n"
+  },
+  "newFiles": {
+    "src/api.rs": "pub fn request(value: i32) -> i32 { value + 1 }\n"
+  },
+  "discussion": {
+    "reviewComments": [],
+    "issueComments": []
+  },
+  "selfRequests": [
+    {
+      "providerCommentId": "github:issue-comment:6",
+      "authorType": "User",
+      "fixingCommitOffset": 1,
+      "authorAccountId": "42",
+      "body": "Add one to the requested result.",
+      "kind": "githubIssueComment"
+    },
+    {
+      "providerCommentId": "github:review-comment:7",
+      "authorType": "User",
+      "fixingCommitOffset": 1,
+      "authorAccountId": "42",
+      "body": "[Copilot speaking] Add the requested review comment behavior.",
+      "kind": "githubReviewComment"
+    },
+    {
+      "providerCommentId": "github:review:8",
+      "fixingCommitOffset": 1,
+      "authorType": "User",
+      "submittedWithApproval": true,
+      "authorAccountId": "42",
+      "body": "The approval review requests this exact behavior.",
+      "kind": "githubReview"
+    }
+  ],
+  "stage": "core",
+  "expectedDisposition": "insignificant"
+}

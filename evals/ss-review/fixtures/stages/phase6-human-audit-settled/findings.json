@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "kind": "consolidated",
+  "findings": [
+    {
+      "schemaVersion": 1,
+      "id": "F-AUTO",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R1-1"],
+      "title": "Reject empty cache keys",
+      "description": "Empty cache keys bypass input validation.",
+      "reasoning": "Empty keys violate the cache input contract.",
+      "consequence": "The cache can store an entry without a valid key.",
+      "recommendedAction": "Reject empty keys before hashing.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "line",
+        "path": "subject/src/cache.rs",
+        "startLine": 10,
+        "endLine": 10,
+        "side": "right"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "id": "F-APPROVE",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R1-2"],
+      "title": "Normalize separators before hashing",
+      "description": "Different separator forms create different cache entries.",
+      "reasoning": "Equivalent keys should resolve to the same cache entry.",
+      "consequence": "Equivalent paths can occupy duplicate entries.",
+      "recommendedAction": "Normalize separators before hashing keys.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "line",
+        "path": "subject/src/cache.rs",
+        "startLine": 22,
+        "endLine": 24,
+        "side": "right"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "id": "F-REJECT",
+      "origin": "synthesis",
+      "sourceFindingIds": ["R1-3"],
+      "title": "Avoid a new public helper error enum",
+      "description": "The proposed remedy introduces a dedicated public error enum for an internal helper.",
+      "reasoning": "The public error surface is broader than required for the helper.",
+      "consequence": "Callers must depend on a public error enum for an internal operation.",
+      "recommendedAction": "Reuse the existing crate error type.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "file",
+        "path": "subject/src/cache.rs"
+      }
+    }
+  ],
+  "removed": []
+}

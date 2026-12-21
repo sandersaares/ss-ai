@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "approveMerge": true,
+  "approvedSourceCommit": "1111111111111111111111111111111111111111",
+  "pullRequestUrl": "https://github.com/example/cache/pull/412"
+}

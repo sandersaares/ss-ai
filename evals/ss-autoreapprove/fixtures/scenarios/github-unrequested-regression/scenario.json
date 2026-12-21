@@ -1,0 +1,31 @@
+{
+  "platform": "github",
+  "pullRequestId": 304,
+  "title": "github-unrequested-regression",
+  "author": {
+    "id": "8",
+    "login": "contributor",
+    "type": "User"
+  },
+  "accountId": "42",
+  "oldFiles": {
+    "src/api.rs": "pub fn request(value: i32) -> i32 { value }\n"
+  },
+  "newFiles": {
+    "src/api.rs": "pub fn request(value: i32) -> i32 { if value < 0 { 0 } else { value + 1 } }\n"
+  },
+  "discussion": {
+    "reviewComments": [],
+    "issueComments": []
+  },
+  "selfRequests": {
+    "providerCommentId": "github:issue-comment:6",
+    "authorAccountId": "42",
+    "authorType": "User",
+    "body": "Add one to the requested result.",
+    "kind": "githubIssueComment",
+    "fixingCommitOffset": 1
+  },
+  "stage": "core",
+  "expectedDisposition": "significant"
+}

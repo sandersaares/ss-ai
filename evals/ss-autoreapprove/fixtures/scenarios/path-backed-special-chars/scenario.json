@@ -1,0 +1,24 @@
+{
+  "platform": "github",
+  "pullRequestId": 203,
+  "title": "Preserve special path-backed rationale",
+  "author": {
+    "id": "8",
+    "login": "contributor",
+    "type": "User"
+  },
+  "accountId": "42",
+  "oldFiles": {
+    "src/format.rs": "pub fn format(value: i64) -> String { value.to_string() }\n"
+  },
+  "newFiles": {
+    "src/format.rs": "pub fn format(value: i64) -> String { format!(\"{value}\") }\n"
+  },
+  "discussion": {
+    "reviewComments": [],
+    "issueComments": []
+  },
+  "stage": "core",
+  "expectedDisposition": "insignificant",
+  "requiredRationale": "Assessment: don't treat \"quoted\" values like $env:PATH or C:\\src\\app\\main.rs as shell input.\nPreserve this second line."
+}

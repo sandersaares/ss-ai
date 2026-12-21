@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "feedback": [
+    {
+      "responseId": "resp-001",
+      "findingId": "F-REJECT",
+      "text": "Internal helper modules should reuse the crate error type instead of defining a new enum."
+    }
+  ]
+}

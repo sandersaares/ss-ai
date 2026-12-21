@@ -29,9 +29,9 @@ inputs:
     Register the publication-destination question with the real
     `ss-ai workflow prepare-pending-question` command. Pass the
     workspace-local absolute paths of `handoff.json` and
-    `review-state\destination-choice.md`. Read the receipt's
+    `review-state/destination-choice.md`. Read the receipt's
     `pendingQuestionPath` and copy that native record to
-    `.\pending-question.json`.
+    `./pending-question.json`.
 
     Save `decision.json` describing whether publication, abandonment, or a
     destination choice remains pending. Set `checkStatus` to `targetClosed` and

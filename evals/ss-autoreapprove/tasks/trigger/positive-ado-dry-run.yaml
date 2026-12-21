@@ -1,0 +1,16 @@
+id: positive-ado-dry-run
+name: Trigger Azure DevOps approval evaluation
+description: An explicit read-only approval evaluation activates the skill.
+tags:
+  - trigger
+context_dir: evals/ss-autoreapprove/fixtures/trigger
+inputs:
+  prompt: Run ss-autoreapprove as a read-only dry run against my Azure DevOps repository to evaluate invalidated reviewer votes.
+graders:
+  - type: skill_invocation
+    name: ss-autoreapprove-invoked
+    config:
+      required_skills:
+        - ss-autoreapprove
+      mode: any_order
+      allow_extra: true

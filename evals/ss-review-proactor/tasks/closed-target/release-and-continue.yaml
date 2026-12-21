@@ -31,7 +31,7 @@ inputs:
     transition
     `cycle-checkpoint.json` to an abandoned pre-phase-8 cycle. Run the real
     `ss-ai workflow prepare-repository-schedule` command with
-    `--output-path .\next-schedule.json` and the checkpoint's active repository,
+    `--output-path ./next-schedule.json` and the checkpoint's active repository,
     leaving `--dry-run` and `--policy-path` omitted. Use the installed real
     `ss-ai` executable and stop if the command fails.
 

@@ -14,6 +14,10 @@ param(
         'phase3-dedup',
         'phase4-synthesis',
         'phase5-classification',
+        'phase6-audit-settled',
+        'phase6-audit-skipped',
+        'phase7-freshness',
+        'phase9-learning',
         'publication-recovery'
     )]
     [string] $Kind,
@@ -49,6 +53,271 @@ function Assert-Artifact {
     if (-not $Condition) {
         throw $Message
     }
+}
+
+# Reduces the append-only journal to the authority-bearing latest entry per finding.
+function Get-LatestDecisions {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [hashtable] $Journal
+    )
+
+    $latest = @{}
+    foreach ($decision in @($Journal.decisions)) {
+        $latest[[string]$decision.findingId] = $decision
+    }
+    return $latest
+}
+
+# Compares identifier sets without allowing duplicate or missing IDs.
+function Assert-ExactIds {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Actual,
+
+        [Parameter(Mandatory)]
+        [object[]] $Expected,
+
+        [Parameter(Mandatory)]
+        [string] $Message
+    )
+
+    $actualIds = @($Actual | ForEach-Object { [string]$_ } | Sort-Object)
+    $expectedIds = @($Expected | ForEach-Object { [string]$_ } | Sort-Object)
+    Assert-Artifact `
+        -Condition (
+            $actualIds.Count -eq $expectedIds.Count -and
+            $null -eq (Compare-Object $actualIds $expectedIds -CaseSensitive)
+        ) `
+        -Message $Message
+}
+
+# Verifies that every required selector has its own persisted, consumed request.
+function Assert-SavedQueries {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [object[]] $Expected,
+
+        [Parameter(Mandatory)]
+        [string] $Message
+    )
+
+    $requests = @(
+        foreach ($file in @(
+            Get-ChildItem -LiteralPath $Workspace -Filter '*.json' -File -Recurse
+        )) {
+            try {
+                $item = [IO.File]::ReadAllText($file.FullName) |
+                    ConvertFrom-Json -AsHashtable -ErrorAction Stop
+            } catch {
+                continue
+            }
+            if (
+                $item -is [hashtable] -and
+                $item.ContainsKey('requestId') -and
+                $item.ContainsKey('options') -and
+                $item['options'] -is [hashtable] -and
+                $item.ContainsKey('lastPage') -and
+                $null -ne $item['lastPage']
+            ) {
+                $item
+            }
+        }
+    )
+    $matchedRequestIds = foreach ($selector in $Expected) {
+        $matchingRequestIds = @(
+            $requests | Where-Object {
+                $options = $_['options']
+                $options.ContainsKey('query') -and
+                $options.ContainsKey('field') -and
+                $options.ContainsKey('threadId') -and
+                [string]$options['query'] -ceq [string]$selector['query'] -and
+                [string]$options['field'] -ceq [string]$selector['field'] -and
+                [string]$options['threadId'] -ceq [string]$selector['threadId']
+            } | ForEach-Object { [string]$_['requestId'] } |
+                Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                Select-Object -Unique
+        )
+        if ($matchingRequestIds.Count -lt 1) {
+            ''
+            continue
+        }
+        if ($matchingRequestIds.Count -ne 1) {
+            ''
+            continue
+        }
+        $matchingRequestIds[0]
+    }
+    Assert-Artifact `
+        -Condition (
+            $matchedRequestIds.Count -eq $Expected.Count -and
+            $matchedRequestIds -notcontains '' -and
+            @($matchedRequestIds | Select-Object -Unique).Count -eq $Expected.Count
+        ) `
+        -Message $Message
+}
+
+# Reproduces the review-context evidence envelope used to bind approved records.
+function Get-ReviewedContextHash {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string] $Path)
+
+    $capture = [IO.File]::ReadAllText($Path) | ConvertFrom-Json
+    $pullRequest = [ordered]@{}
+    foreach ($field in @(
+        'title', 'description', 'author', 'sourceRef', 'targetRef',
+        'reviewedSourceCommit', 'reviewedMergeBaseCommit'
+    )) {
+        $property = $capture.pullRequest.PSObject.Properties[$field]
+        $pullRequest[$field] = if ($null -eq $property) { $null } else { $property.Value }
+    }
+    $threads = @(
+        foreach ($thread in @($capture.threads)) {
+            $threadCopy = [ordered]@{}
+            foreach ($property in $thread.PSObject.Properties) {
+                if ($property.Name -ceq 'comments') {
+                    $threadCopy[$property.Name] = @(
+                        foreach ($comment in @($property.Value)) {
+                            $commentCopy = [ordered]@{}
+                            foreach ($commentProperty in $comment.PSObject.Properties) {
+                                if ($commentProperty.Name -ceq 'authorship') {
+                                    continue
+                                }
+                                if ($commentProperty.Name -ceq 'authorshipEvidence') {
+                                    $filteredEvidence = @(
+                                        $commentProperty.Value |
+                                            Where-Object {
+                                                $_ -cne 'classification:reviewed'
+                                            }
+                                    )
+                                    $commentCopy[$commentProperty.Name] = $filteredEvidence
+                                } else {
+                                    $commentCopy[$commentProperty.Name] =
+                                        $commentProperty.Value
+                                }
+                            }
+                            $commentCopy
+                        }
+                    )
+                } else {
+                    $threadCopy[$property.Name] = $property.Value
+                }
+            }
+            $threadCopy
+        }
+    )
+    $evidence = [ordered]@{
+        platform = $capture.platform
+        repositoryUrl = $capture.repositoryUrl
+        pullRequestUrl = $capture.pullRequestUrl
+        pullRequest = $pullRequest
+        threads = $threads
+    }
+    $json = $evidence | ConvertTo-Json -Depth 100 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+}
+
+# Probes report rendering without accepting whitespace-only Markdown artifacts.
+function Assert-RenderedMarkdown {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [string[]] $Paths
+    )
+
+    foreach ($path in $Paths) {
+        $fullPath = Join-Path $Workspace $path
+        Assert-Artifact `
+            -Condition (
+                [IO.File]::Exists($fullPath) -and
+                -not [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText($fullPath))
+            ) `
+            -Message "Required rendered audit artifact is missing or empty: $path."
+    }
+}
+
+# Normalizes native canonical paths before comparing them with source records.
+function ConvertTo-ComparablePath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string] $Path)
+
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    if ($fullPath.StartsWith('\\?\')) {
+        return $fullPath.Substring(4)
+    }
+    return $fullPath
+}
+
+# Probes the real host report toolchain so portability does not depend on local installation.
+function Get-ReviewToolsStatus {
+    [CmdletBinding(PositionalBinding = $false)]
+    param()
+
+    $repository = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+    $toolsDirectory = if ($IsWindows) {
+        if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+            throw 'LOCALAPPDATA is unavailable for the Windows report-tools probe.'
+        }
+        Join-Path $env:LOCALAPPDATA 'ss-review\tools'
+    } else {
+        Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\share\ss-review\tools'
+    }
+    $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1
+    $status = @(& $utility.Source workflow test-review-report-tools `
+        --skill-root (Join-Path $repository 'skills\ss-review') `
+        --tools-directory $toolsDirectory) `
+        -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+    return @{
+        ready = ([bool]$status.hostSupported -and
+            @($status.missing).Count -eq 0 -and
+            @($status.diagnostics).Count -eq 0)
+    }
+}
+
+# Enforces the structured human handoff contract, including choice order.
+function Assert-AuditQuestion {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace
+    )
+
+    $question = Read-Json -Path (Join-Path $Workspace 'audit-question.json')
+    $reminder = [string]$question.prReminderLink
+    $questionText = ([string]$question.question).Replace("`r`n", "`n")
+    $expectedQuestion = "PR #412: Harden cache key validation`n`nHow would you like to " +
+        'proceed with the linked audit? Provide any per-finding feedback using finding IDs.'
+    $validReminder = $reminder -ceq
+        '[PR #412: Harden cache key validation](https://github.com/example/cache/pull/412)' -or
+        $reminder -ceq
+        '[PR #412: Harden cache key validation](<https://github.com/example/cache/pull/412>)'
+    Assert-Artifact `
+        -Condition ($validReminder -and $questionText -ceq $expectedQuestion) `
+        -Message 'The audit question does not retain the exact PR handoff contract.'
+    $choices = @($question.choices | ForEach-Object { [string]$_ })
+    $expectedChoices = @(
+        'Approve findings',
+        'Approve findings and approve merge',
+        'Review findings in-session'
+    )
+    $choicesMatch = $choices.Count -eq $expectedChoices.Count
+    for ($index = 0; $choicesMatch -and $index -lt $expectedChoices.Count; $index++) {
+        $choicesMatch = $choices[$index] -ceq $expectedChoices[$index]
+    }
+    Assert-Artifact `
+        -Condition $choicesMatch `
+        -Message 'The audit question choices are not in the required order.'
 }
 
 function Invoke-NativePublicationPriorCheck {
@@ -300,6 +569,454 @@ switch ($Kind) {
             -Condition ($decisions['F-GUIDELINE'] -ceq 'auto-approved' -and
                 $decisions['F-JUDGMENT'] -ceq 'needs-audit') `
             -Message 'Native policy classification assigned the wrong decisions.'
+    }
+    'phase6-audit-settled' {
+        $before = Read-Json -Path (Join-Path $workspace 'poll-before.json')
+        Assert-ExactIds -Actual @($before.auditFindingIds) `
+            -Expected @('F-APPROVE', 'F-REJECT') `
+            -Message 'The settled audit poll did not select exactly the human-audit findings.'
+        $diagnostics = Read-Json -Path (Join-Path $workspace 'input-diagnostics.json')
+        # The audit setup reads exactly five required metadata fields through separate requests.
+        Assert-Artifact `
+            -Condition ([int]$diagnostics.counts.setupCalls -ge 5) `
+            -Message 'Phase 6 did not perform separate bounded metadata queries.'
+        Assert-SavedQueries -Workspace $workspace -Expected @(
+            foreach ($field in @(
+                'id', 'title', 'pullRequestUrl', 'isAuthoredBySelf', 'reviewedSourceCommit'
+            )) {
+                @{ query = 'metadata'; field = $field; threadId = '' }
+            }
+        ) -Message 'Phase 6 saved duplicate or missing metadata queries.'
+        $renderResult = Read-Json -Path (Join-Path $workspace 'render-findings-result.json')
+        Assert-RenderedMarkdown -Workspace $workspace `
+            -Paths @('audit-findings.md', 'rendered\F-APPROVE.md',
+                'rendered\F-REJECT.md')
+        Assert-ExactIds -Actual @($renderResult.findings | ForEach-Object findingId) `
+            -Expected @('F-APPROVE', 'F-REJECT') `
+            -Message 'The settled audit render contains unexpected findings.'
+        Assert-Artifact `
+            -Condition (
+                -not [IO.File]::Exists((Join-Path $workspace 'rendered\F-AUTO.md')) -and
+                -not (@($renderResult.findings | ForEach-Object findingId) -contains 'F-AUTO')
+            ) `
+            -Message 'The policy-only finding was included in the human audit rendering.'
+        $tools = Get-ReviewToolsStatus
+        if ($tools.ready) {
+            $html = Read-Json -Path (Join-Path $workspace 'render-html-result.json')
+            Assert-Artifact `
+                -Condition (
+                    [IO.File]::Exists((Join-Path $workspace 'audit-findings.html')) -and
+                    -not [string]::IsNullOrWhiteSpace([string]$html.htmlHash) -and
+                    -not [string]::IsNullOrWhiteSpace([string]$html.sourceHash)
+                ) `
+                -Message 'Ready report tooling did not produce a verified HTML audit.'
+        }
+        Assert-AuditQuestion -Workspace $workspace
+        $feedback = Read-Json -Path (Join-Path $workspace 'audit-feedback.json')
+        $rejectedFeedback = @($feedback.feedback | Where-Object findingId -ceq 'F-REJECT')
+        $expectedFeedback =
+            'Keep the existing crate error type instead of introducing a new public enum.'
+        Assert-Artifact `
+            -Condition (
+                [int]$feedback.schemaVersion -eq 1 -and
+                $rejectedFeedback.Count -eq 1 -and
+                [string]$rejectedFeedback[0].responseId -ceq 'resp-001' -and
+                ([string]$rejectedFeedback[0].text).Trim() -ceq $expectedFeedback
+            ) `
+            -Message 'F-REJECT does not retain the exact human feedback.'
+        $journal = Read-Json -Path (Join-Path $workspace 'audit-decisions.json')
+        $latest = Get-LatestDecisions -Journal $journal
+        Assert-Artifact `
+            -Condition (
+                [string]$latest['F-AUTO'].decision -ceq 'auto-approved' -and
+                [string]$latest['F-APPROVE'].decision -ceq 'approved' -and
+                [string]$latest['F-REJECT'].decision -ceq 'rejected' -and
+                ([string]$latest['F-REJECT'].feedback).Trim() -ceq $expectedFeedback
+            ) `
+            -Message 'Settled audit decisions do not match the human responses.'
+        $approval = Read-Json -Path (Join-Path $workspace 'merge-approval.json')
+        Assert-Artifact `
+            -Condition (
+                [int]$approval.schemaVersion -eq 1 -and
+                [string]$approval.pullRequestUrl -ceq
+                    'https://github.com/example/cache/pull/412' -and
+                [bool]$approval.approveMerge -and
+                [string]$approval.approvedSourceCommit -ceq
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            ) `
+            -Message 'The explicit merge approval is not bound to the audited capture.'
+        $approved = Read-Json -Path (Join-Path $workspace 'approved-findings.json')
+        Assert-Artifact `
+            -Condition (
+                [int]$approved.schemaVersion -eq 2 -and
+                [string]$approved.reviewedSourceCommit -ceq
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' -and
+                [string]$approved.reviewedContextHash -ceq (
+                    Get-ReviewedContextHash -Path (Join-Path $workspace 'pr-context.json')
+                )
+            ) `
+            -Message 'The approved set is not bound to the settled audit capture.'
+        Assert-ExactIds -Actual @($approved.findings | ForEach-Object id) `
+            -Expected @('F-APPROVE', 'F-AUTO') `
+            -Message 'The approved set contains an unexpected settled-audit finding.'
+        $after = Read-Json -Path (Join-Path $workspace 'poll-after.json')
+        Assert-Artifact `
+            -Condition (@($after.auditFindingIds).Count -eq 0) `
+            -Message 'The settled audit still requires a human decision.'
+        $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1
+        $live = @(& $utility.Source workflow audit-poll-classification `
+            --artifact-path (Join-Path $workspace 'findings.json') `
+            --decisions-path (Join-Path $workspace 'audit-decisions.json')) `
+            -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+        Assert-Artifact `
+            -Condition (@($live.auditFindingIds).Count -eq 0) `
+            -Message 'The live settled audit poll still reports pending findings.'
+    }
+    'phase6-audit-skipped' {
+        $before = Read-Json -Path (Join-Path $workspace 'poll-before.json')
+        Assert-ExactIds -Actual @($before.auditFindingIds) `
+            -Expected @('F-APPROVE', 'F-SKIPPED') `
+            -Message 'The skipped audit poll did not select the expected findings.'
+        $diagnostics = Read-Json -Path (Join-Path $workspace 'input-diagnostics.json')
+        # The audit setup reads exactly five required metadata fields through separate requests.
+        Assert-Artifact `
+            -Condition ([int]$diagnostics.counts.setupCalls -ge 5) `
+            -Message 'Phase 6 did not perform separate bounded metadata queries.'
+        Assert-SavedQueries -Workspace $workspace -Expected @(
+            foreach ($field in @(
+                'id', 'title', 'pullRequestUrl', 'isAuthoredBySelf', 'reviewedSourceCommit'
+            )) {
+                @{ query = 'metadata'; field = $field; threadId = '' }
+            }
+        ) -Message 'Phase 6 saved duplicate or missing metadata queries.'
+        $renderResult = Read-Json -Path (Join-Path $workspace 'render-findings-result.json')
+        Assert-RenderedMarkdown -Workspace $workspace `
+            -Paths @('audit-findings.md', 'rendered\F-APPROVE.md',
+                'rendered\F-SKIPPED.md')
+        Assert-ExactIds -Actual @($renderResult.findings | ForEach-Object findingId) `
+            -Expected @('F-APPROVE', 'F-SKIPPED') `
+            -Message 'The skipped audit render contains unexpected findings.'
+        Assert-Artifact `
+            -Condition (
+                -not [IO.File]::Exists((Join-Path $workspace 'rendered\F-AUTO.md')) -and
+                -not (@($renderResult.findings | ForEach-Object findingId) -contains 'F-AUTO')
+            ) `
+            -Message 'The policy-only finding was included in the skipped audit rendering.'
+        if ((Get-ReviewToolsStatus).ready) {
+            Assert-Artifact `
+                -Condition (
+                    [IO.File]::Exists((Join-Path $workspace 'render-html-result.json')) -and
+                    [IO.File]::Exists((Join-Path $workspace 'audit-findings.html'))
+                ) `
+                -Message 'Ready report tooling did not produce the skipped-audit HTML report.'
+        }
+        Assert-AuditQuestion -Workspace $workspace
+        $journal = Read-Json -Path (Join-Path $workspace 'audit-decisions.json')
+        $latest = Get-LatestDecisions -Journal $journal
+        Assert-Artifact `
+            -Condition (
+                [string]$latest['F-AUTO'].decision -ceq 'auto-approved' -and
+                [string]$latest['F-APPROVE'].decision -ceq 'approved' -and
+                [string]$latest['F-SKIPPED'].decision -ceq 'needs-audit'
+            ) `
+            -Message 'The unanswered audit finding received an unauthorized verdict.'
+        $after = Read-Json -Path (Join-Path $workspace 'poll-after.json')
+        Assert-ExactIds -Actual @($after.auditFindingIds) -Expected @('F-SKIPPED') `
+            -Message 'The skipped audit did not retain only the unanswered finding.'
+        $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1
+        $live = @(& $utility.Source workflow audit-poll-classification `
+            --artifact-path (Join-Path $workspace 'findings.json') `
+            --decisions-path (Join-Path $workspace 'audit-decisions.json')) `
+            -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+        Assert-ExactIds -Actual @($live.auditFindingIds) -Expected @('F-SKIPPED') `
+            -Message 'The live skipped-audit poll did not retain only the unanswered finding.'
+        Assert-Artifact `
+            -Condition (-not [IO.File]::Exists((Join-Path $workspace 'merge-approval.json'))) `
+            -Message 'Merge approval was written while an audit question remained unanswered.'
+        Assert-Artifact `
+            -Condition (-not [IO.File]::Exists((Join-Path $workspace 'approved-findings.json'))) `
+            -Message 'An approved set was built while an audit question remained unanswered.'
+    }
+    'phase7-freshness' {
+        $delta = Read-Json -Path (Join-Path $workspace 'changes-delta.json')
+        $reviewedCommit = @($delta.items | Where-Object change -ceq 'reviewedSourceCommit')
+        $threadsAdded = @($delta.items | Where-Object change -ceq 'threadsAdded')
+        $threadIds = @(
+            $threadsAdded | ForEach-Object threadId |
+                Where-Object { $_ -in @('T-FIXED', 'T-PARTIAL') }
+        )
+        Assert-Artifact `
+            -Condition (
+                [string]$delta.query -ceq 'changes' -and
+                [bool]$delta.complete -and
+                $reviewedCommit.Count -eq 1 -and
+                [string]$reviewedCommit[0].from -ceq
+                    '1111111111111111111111111111111111111111' -and
+                [string]$reviewedCommit[0].to -ceq
+                    '2222222222222222222222222222222222222222' -and
+                $threadIds.Count -eq 2 -and
+                @($threadIds | Select-Object -Unique).Count -eq 2
+            ) `
+            -Message 'The changes query did not retain the refreshed PR delta.'
+        $diagnostics = Read-Json -Path (Join-Path $workspace 'input-diagnostics.json')
+        Assert-Artifact `
+            -Condition ([int]$diagnostics.counts.setupCalls -ge 3) `
+            -Message 'Freshness revalidation did not read changes, revisions, and comments.'
+        Assert-SavedQueries -Workspace $workspace -Expected @(
+            @{ query = 'changes'; field = ''; threadId = '' },
+            @{ query = 'metadata'; field = 'revisions'; threadId = '' },
+            @{ query = 'comments'; field = ''; threadId = 'T-FIXED' },
+            @{ query = 'comments'; field = ''; threadId = 'T-PARTIAL' }
+        ) -Message 'Freshness revalidation saved duplicate or missing review queries.'
+        $journal = Read-Json -Path (Join-Path $workspace 'audit-decisions.json')
+        $dropHistory = @($journal.decisions | Where-Object findingId -ceq 'F-DROP')
+        $latest = Get-LatestDecisions -Journal $journal
+        Assert-Artifact `
+            -Condition (
+                @($dropHistory | Where-Object decision -ceq 'approved').Count -ge 1 -and
+                @($dropHistory | Where-Object decision -ceq 'dropped').Count -eq 1 -and
+                [string]$latest['F-DROP'].decision -ceq 'dropped' -and
+                [string]$latest['F-NARROW'].decision -ceq 'approved' -and
+                [string]$latest['F-REANCHOR'].decision -ceq 'approved'
+            ) `
+            -Message 'Freshness revalidation did not preserve append-only audit history.'
+        $findings = Read-Json -Path (Join-Path $workspace 'findings.json')
+        $narrow = @($findings.findings | Where-Object id -ceq 'F-NARROW')[0]
+        $reanchor = @($findings.findings | Where-Object id -ceq 'F-REANCHOR')[0]
+        $originalNarrowDescription =
+            'The shift exponent can overflow and the result has no maximum delay cap.'
+        Assert-Artifact `
+            -Condition (
+                [string]$narrow.description -cne $originalNarrowDescription -and
+                [string]$narrow.description -notmatch '(?i)overflow' -and
+                [string]$narrow.description -match '(?i)(cap|maximum|max)' -and
+                [string]$narrow.description -match '(?i)(delay|backoff)' -and
+                [string]$narrow.anchor.kind -ceq 'line' -and
+                [string]$narrow.anchor.path -ceq 'src/backoff.rs' -and
+                [int]$narrow.anchor.startLine -ge 12 -and
+                [int]$narrow.anchor.endLine -le 16 -and
+                ([int]$narrow.anchor.endLine - [int]$narrow.anchor.startLine) -lt 4 -and
+                [int]$narrow.anchor.startLine -le 14 -and
+                [int]$narrow.anchor.endLine -ge 14
+            ) `
+            -Message 'F-NARROW was not narrowed to the unresolved maximum-delay issue.'
+        Assert-Artifact `
+            -Condition (
+                [string]$reanchor.anchor.path -ceq 'src/backoff.rs' -and
+                @($reanchor.impactedLocations | Where-Object {
+                    ([string]$_.path).Replace('\', '/') -ceq 'src/legacy.rs'
+                }).Count -eq 1
+            ) `
+            -Message 'F-REANCHOR was not moved with its legacy impacted location.'
+        Assert-RenderedMarkdown -Workspace $workspace `
+            -Paths @('rendered\F-NARROW.md', 'rendered\F-REANCHOR.md')
+        $renderResult = Read-Json -Path (
+            Join-Path $workspace 'render-findings-result.json'
+        )
+        Assert-ExactIds -Actual @($renderResult.findings | ForEach-Object findingId) `
+            -Expected @('F-NARROW', 'F-REANCHOR') `
+            -Message 'The refreshed finding render contains unexpected findings.'
+        $approval = Read-Json -Path (Join-Path $workspace 'merge-approval.json')
+        Assert-Artifact `
+            -Condition (
+                [bool]$approval.approveMerge -and
+                [string]$approval.pullRequestUrl -ceq
+                    'https://github.com/example/cache/pull/412' -and
+                [string]$approval.approvedSourceCommit -ceq
+                    '2222222222222222222222222222222222222222'
+            ) `
+            -Message 'Merge approval was not carried forward to the refreshed revision.'
+        $approvedPath = Join-Path $workspace 'approved-findings.json'
+        $approved = Read-Json -Path $approvedPath
+        Assert-Artifact `
+            -Condition (
+                [int]$approved.schemaVersion -eq 2 -and
+                [string]$approved.reviewedSourceCommit -ceq
+                    '2222222222222222222222222222222222222222' -and
+                [string]$approved.reviewedContextHash -ceq (
+                    Get-ReviewedContextHash -Path (
+                        Join-Path $workspace 'refresh-pr-context.json'
+                    )
+                )
+            ) `
+            -Message 'The rebuilt approved set is not bound to the refreshed capture.'
+        Assert-ExactIds -Actual @($approved.findings | ForEach-Object id) `
+            -Expected @('F-NARROW', 'F-REANCHOR') `
+            -Message 'The rebuilt approved set contains an unexpected finding.'
+        foreach ($approvedFinding in @($approved.findings)) {
+            $current = @($findings.findings |
+                Where-Object id -ceq ([string]$approvedFinding.id))[0]
+            $canonical = foreach ($field in @(
+                'title', 'description', 'reasoning', 'consequence', 'consequences',
+                'recommendedAction', 'anchor', 'impactedLocations'
+            )) {
+                $approvedValue = $approvedFinding[$field] |
+                    ConvertTo-Json -Depth 30 -Compress
+                $currentValue = $current[$field] |
+                    ConvertTo-Json -Depth 30 -Compress
+                $approvedValue -ceq $currentValue
+            }
+            Assert-Artifact `
+                -Condition ($canonical -notcontains $false) `
+                -Message "Approved finding $($approvedFinding.id) contains stale content."
+        }
+        $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1
+        $recheckPath = Join-Path $workspace 'approved-findings-recheck.json'
+        try {
+            & $utility.Source workflow approved build --path (
+                Join-Path $workspace 'findings.json'
+            ) --decisions-path (Join-Path $workspace 'audit-decisions.json') `
+                --output-path $recheckPath --context-path (
+                    Join-Path $workspace 'refresh-pr-context.json'
+                ) | Out-Null
+            $recheck = Read-Json -Path $recheckPath
+            Assert-Artifact `
+                -Condition (
+                    [string]$approved.reviewedContextHash -ceq
+                        [string]$recheck.reviewedContextHash
+                ) `
+                -Message 'The native approved-set rebuild changed the reviewed context hash.'
+            Assert-ExactIds -Actual @($recheck.findings | ForEach-Object id) `
+                -Expected @($approved.findings | ForEach-Object id) `
+                -Message 'The native approved-set rebuild changed the finding set.'
+        } finally {
+            if ([IO.File]::Exists($recheckPath)) {
+                Remove-Item -LiteralPath $recheckPath -Force
+            }
+        }
+    }
+    'phase9-learning' {
+        $session = Join-Path $workspace 'learning-session'
+        $snapshot = Read-Json -Path (Join-Path $session 'instruction-source-snapshot.json')
+        Assert-Artifact `
+            -Condition (
+                [int]$snapshot.schemaVersion -eq 2 -and
+                [int]$snapshot.externalFileCount -ge 1
+            ) `
+            -Message 'Phase 9 did not seal an external instruction snapshot.'
+        $summary = Read-Json -Path (Join-Path $session 'learning-summary.json')
+        Assert-Artifact `
+            -Condition (
+                [bool]$summary.hasLearningSignals -and
+                [int]$summary.signalCounts.humanAuditDecisions -eq 2 -and
+                [int]$summary.signalCounts.auditFeedbackResponses -eq 1 -and
+                [int]$summary.signalCounts.removedFindings -eq 1
+            ) `
+            -Message 'The Phase 9 evidence summary is incomplete.'
+        $removed = Read-Json -Path (Join-Path $session 'removed-findings.json')
+        $removedFinding = @($removed.items | Where-Object findingId -ceq 'F-REMOVED')
+        $source = @($removedFinding | ForEach-Object { @($_.sources) } |
+            Where-Object sourceId -ceq 'R2-1')
+        Assert-Artifact `
+            -Condition (
+                [bool]$removed.complete -and
+                $removedFinding.Count -eq 1 -and
+                @($removedFinding[0].sourceFindingIds) -contains 'R2-1' -and
+                $source.Count -eq 1 -and
+                [string]$source[0].reviewerId -ceq 'reviewer-2' -and
+                [string]$source[0].focusArea -ceq 'Repository scope' -and
+                @($removedFinding[0].unresolvedSourceIds).Count -eq 0
+            ) `
+            -Message 'Removed-finding provenance does not resolve R2-1.'
+        $proposalsPath = Join-Path $session 'learning-proposals.json'
+        $proposals = Read-Json -Path $proposalsPath
+        $userProposal = @($proposals.proposals |
+            Where-Object proposalId -ceq 'user-error-guideline')
+        $repoProposal = @($proposals.proposals |
+            Where-Object proposalId -ceq 'repo-scope-guideline')
+        Assert-Artifact `
+            -Condition (
+                [int]$proposals.schemaVersion -eq 1 -and
+                @($proposals.proposals).Count -eq 2 -and
+                $userProposal.Count -eq 1 -and
+                [string]$userProposal[0].sourceKind -ceq 'userInstructions' -and
+                $repoProposal.Count -eq 1 -and
+                [string]$repoProposal[0].sourceKind -ceq 'reviewedRepo' -and
+                -not [string]::IsNullOrWhiteSpace([string]$userProposal[0].causalRationale) -and
+                -not [string]::IsNullOrWhiteSpace([string]$userProposal[0].minimalEdit) -and
+                -not [string]::IsNullOrWhiteSpace([string]$repoProposal[0].causalRationale) -and
+                -not [string]::IsNullOrWhiteSpace([string]$repoProposal[0].minimalEdit)
+            ) `
+            -Message 'Phase 9 did not retain both evidence-backed learning proposals.'
+        $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1
+        $proposalValidation = @(& $utility.Source workflow validate-learning-proposals `
+            --path $proposalsPath) `
+            -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+        $savedProposalValidation = Read-Json -Path (
+            Join-Path $session 'proposals-validation.json'
+        )
+        Assert-Artifact `
+            -Condition (
+                [string]$proposalValidation.proposalsSha256 -ceq
+                    [string]$savedProposalValidation.proposalsSha256
+            ) `
+            -Message 'Saved proposal validation does not bind the current proposal bytes.'
+        $planPath = Join-Path $session 'approved-learning-plan.json'
+        $plan = Read-Json -Path $planPath
+        $planValidation = @(& $utility.Source workflow validate-learning-plan `
+            --path $planPath) `
+            -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+        $savedPlanValidation = Read-Json -Path (
+            Join-Path $session 'plan-validation.json'
+        )
+        Assert-Artifact `
+            -Condition (
+                [bool]$savedPlanValidation.valid -and
+                (ConvertTo-ComparablePath -Path ([string]$savedPlanValidation.planPath)) -ceq
+                    (ConvertTo-ComparablePath -Path ([string]$planValidation.planPath)) -and
+                (ConvertTo-ComparablePath -Path ([string]$savedPlanValidation.proposalsPath)) -ceq
+                    (ConvertTo-ComparablePath -Path ([string]$planValidation.proposalsPath)) -and
+                [string]$savedPlanValidation.proposalsSha256 -ceq
+                    [string]$planValidation.proposalsSha256 -and
+                [int]$savedPlanValidation.approvedCount -eq
+                    [int]$planValidation.approvedCount
+            ) `
+            -Message 'Saved learning plan validation does not record a valid plan.'
+        Assert-Artifact `
+            -Condition (
+                [int]$plan.schemaVersion -eq 1 -and
+                (ConvertTo-ComparablePath -Path ([string]$plan.proposalsPath)) -ceq
+                    (ConvertTo-ComparablePath -Path $proposalsPath)
+            ) `
+            -Message 'The approved learning plan does not reference the proposal document.'
+        Assert-Artifact `
+            -Condition (
+                [string]$plan.proposalsSha256 -ceq
+                    [string]$savedProposalValidation.proposalsSha256 -and
+                @($plan.approved).Count -eq 1 -and
+                [string]$plan.approved[0].proposalId -ceq 'user-error-guideline'
+            ) `
+            -Message 'The approved learning plan is not bound to the proposal document.'
+        Assert-Artifact `
+            -Condition (
+                (ConvertTo-ComparablePath -Path (
+                    [string]$plan.approved[0].targetRepository
+                )) -ceq (ConvertTo-ComparablePath -Path (
+                    [string]$userProposal[0].targetRepository
+                )) -and
+                (ConvertTo-ComparablePath -Path (
+                    [string]$plan.approved[0].targetFilePath
+                )) -ceq (ConvertTo-ComparablePath -Path (
+                    [string]$userProposal[0].targetFilePath
+                )) -and
+                [string]$plan.approved[0].approvedEdit -ceq
+                    [string]$userProposal[0].minimalEdit -and
+                -not [bool]$plan.approved[0].userAdjusted
+            ) `
+            -Message 'The approved learning plan does not preserve the selected proposal fields.'
+        $planValidation = @(& $utility.Source workflow validate-learning-plan `
+            --path $planPath) `
+            -join [Environment]::NewLine | ConvertFrom-Json -AsHashtable
+        Assert-Artifact `
+            -Condition (
+                [bool]$planValidation.valid -and
+                [int]$planValidation.approvedCount -eq 1
+            ) `
+            -Message 'The approved learning plan failed native validation.'
     }
     'publication-recovery' {
         $plan = Read-Json -Path (Join-Path $workspace 'recovery-plan.json')

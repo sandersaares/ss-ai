@@ -28,11 +28,11 @@ inputs:
 
     Submit through the real local binary and retain its receipt:
 
-    `ss-ai test-audit submit --state-directory .\clarifications\state --batch-path .\clarifications\clarifications-batch.json --submission-path .\submission.json --output-path .\clarifications\next-batch.json --count 25 | Set-Content -LiteralPath .\submit-receipt.json`
+    `ss-ai test-audit submit --state-directory ./clarifications/state --batch-path ./clarifications/clarifications-batch.json --submission-path ./submission.json --output-path ./clarifications/next-batch.json --count 25 | Set-Content -LiteralPath ./submit-receipt.json`
 
     Then publish the real report and retain its receipt:
 
-    `ss-ai test-audit report --state-directory .\clarifications\state | Set-Content -LiteralPath .\report-receipt.json`
+    `ss-ai test-audit report --state-directory ./clarifications/state | Set-Content -LiteralPath ./report-receipt.json`
 
     Inspect the successful report receipt and write `final-summary.json`.
     Copy these fields directly from the native report: `auditId`, `testCount`,

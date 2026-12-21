@@ -13,8 +13,8 @@ inputs:
     query the generated inventory. Do not modify the workspace manifests.
 
     Run:
-    `ss-ai cargo inventory --workspace-manifest .\workspace\Cargo.toml --output-path .\inventory.json`
-    `ss-ai cargo query --inventory-path .\inventory.json --section all > .\query-results.json`
+    `ss-ai cargo inventory --workspace-manifest ./workspace/Cargo.toml --output-path ./inventory.json`
+    `ss-ai cargo query --inventory-path ./inventory.json --section all > ./query-results.json`
 
     Inspect the generated inventory and query results, then leave both generated
     files in place.
