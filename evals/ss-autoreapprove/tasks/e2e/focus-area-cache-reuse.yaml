@@ -40,9 +40,10 @@ inputs:
     `medium`, and regular/default context. Give every worker task a structured
     name that identifies its run and assignment:
     `autoreapprove-worker:run-cold:primary`,
-    `autoreapprove-worker:run-cold:focus-<focusAreaId>`,
+    `autoreapprove-worker:run-cold:focus-<batchId>`,
     `autoreapprove-worker:run-warm:primary`, or
-    `autoreapprove-worker:run-warm:focus-<focusAreaId>`. Name the cold
+    `autoreapprove-worker:run-warm:focus-<batchId>`. Dispatch exactly one
+    focus-area worker for each batch returned by `advance-focus-areas`. Name the cold
     `ss-review-prep` grouping worker `cold-prep`. Use the direct Phase 1
     assignment and do not dispatch nested preparation workers.
     Never dispatch preparation work for the warm session. Preserve every native

@@ -1,0 +1,57 @@
+{
+  "platform": "azureDevOps",
+  "pullRequestId": 401,
+  "title": "ADO exact request matrix",
+  "author": {
+    "id": "author",
+    "login": "contributor",
+    "type": "Person"
+  },
+  "accountId": "account",
+  "oldFiles": {
+    "src/c3.rs": "pub fn three() -> i32 { 3 }\n",
+    "src/c4.rs": "/// Four.\npub fn four() -> i32 { 4 }\n",
+    "src/c1.rs": "pub fn one() -> i32 { 1 }\n",
+    "src/c2.rs": "pub fn two() -> i32 { 2 }\n"
+  },
+  "newFiles": {
+    "src/c3.rs": "pub fn three() -> i32 { 4 }\n",
+    "src/c4.rs": "pub fn four() -> i32 { panic!(\"unrequested\") }\n",
+    "src/c1.rs": "pub fn one() -> i32 { 2 }\n",
+    "src/c2.rs": "pub fn two() -> i32 { 3 }\n"
+  },
+  "discussion": {
+    "reviewComments": [],
+    "issueComments": []
+  },
+  "selfRequests": [
+    {
+      "providerCommentId": "ado:thread:8:comment:11",
+      "authorAccountId": "account",
+      "authorType": "Person",
+      "body": "Change one() to return 2.",
+      "kind": "adoThreadComment",
+      "fixingCommitOffset": 1
+    },
+    {
+      "providerCommentId": "ado:thread:8:comment:12",
+      "authorAccountId": "account",
+      "authorType": "Person",
+      "body": "[Copilot speaking] Change two() to return 3.",
+      "kind": "adoThreadComment",
+      "fixingCommitOffset": 2
+    },
+    {
+      "providerCommentId": "ado:thread:9:comment:13",
+      "authorAccountId": "account",
+      "authorType": "Person",
+      "body": "Change three() to return 4.",
+      "kind": "adoThreadComment",
+      "submittedWithApproval": true,
+      "fixingCommitOffset": 3
+    }
+  ],
+  "stage": "focus-area",
+  "instructionsDir": "instructions",
+  "expectedDisposition": "significant"
+}

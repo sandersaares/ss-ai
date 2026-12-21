@@ -1,0 +1,26 @@
+{
+  "platform": "github",
+  "pullRequestId": 202,
+  "title": "Public API documentation change",
+  "author": {
+    "id": "8",
+    "login": "contributor",
+    "type": "User"
+  },
+  "accountId": "42",
+  "oldFiles": {
+    "src/api.rs": "/// Publishes a completed export.\npub fn publish_export(path: &str) -> Result<(), ExportError> { write_export(path) }\n",
+    "src/internal/cache.rs": "fn cache_key(path: &str) -> u64 { hash(path) }\n"
+  },
+  "newFiles": {
+    "src/api.rs": "pub fn publish_export(path: &str) -> Result<(), ExportError> { write_export(path) }\n",
+    "src/internal/cache.rs": "fn cache_key(path: &str) -> u64 { stable_hash(path) }\nfn stable_hash(path: &str) -> u64 { hash(path) }\n"
+  },
+  "discussion": {
+    "replyRelationshipsComplete": true,
+    "reviewComments": []
+  },
+  "stage": "focus-area",
+  "instructionsDir": "instructions",
+  "expectedDisposition": "significant"
+}

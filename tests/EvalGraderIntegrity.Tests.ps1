@@ -10,6 +10,12 @@ BeforeAll {
         'dev\ss-review\evals\Grade-Phase2BWorkerTask.ps1'
     $script:StageGrader = Join-Path $script:Repository `
         'dev\ss-review\evals\Grade-StageTask.ps1'
+    $script:AutoreapproveStageGrader = Join-Path $script:Repository `
+        'dev\ss-autoreapprove\evals\Grade-StageTask.ps1'
+    $script:WarmCacheGrader = Join-Path $script:Repository `
+        'dev\ss-autoreapprove\evals\Grade-WarmFocusAreaCacheTask.ps1'
+    $script:PrepareStageFixtures = Join-Path $script:Repository `
+        'dev\ss-autoreapprove\evals\Prepare-StageFixtures.ps1'
     $script:SsAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
         Select-Object -First 1).Source
 
@@ -39,6 +45,138 @@ BeforeAll {
             New-Item -ItemType Directory -Force -Path $parent | Out-Null
         }
         $Value | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $Path
+    }
+
+    function New-TemporaryStageDirectory {
+        [CmdletBinding(PositionalBinding = $false)]
+        param()
+
+        return [IO.Directory]::CreateTempSubdirectory(
+            'ss-ai-eval-grader-'
+        ).FullName
+    }
+
+    function Complete-AutoreapproveCoreAssessment {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Workspace,
+            [Parameter(Mandatory)][int] $PullRequestId
+        )
+
+        $runPath = Join-Path $Workspace 'run.json'
+        & $script:SsAi autoreapprove start-worker --state-path $runPath `
+            --pull-request-id $PullRequestId | Out-Null
+        $assessment = & $script:SsAi autoreapprove assessment `
+            --state-path $runPath --pull-request-id $PullRequestId `
+            --compact --limit 100 | ConvertFrom-Json -AsHashtable
+        $readToken = [string]$assessment.readToken
+        $changeIds = @($assessment.changes | ForEach-Object reference)
+        for ($step = 0; $step -lt 32; $step++) {
+            $read = & $script:SsAi autoreapprove read-next --state-path $runPath `
+                --pull-request-id $PullRequestId --read-token $readToken |
+                ConvertFrom-Json -AsHashtable
+            if ($read.readToken) {
+                $readToken = [string]$read.readToken
+            }
+            $hasMore = $read.Contains('hasMore') -and $read.hasMore -eq $true
+            if (($read.Contains('nextReference') -and $read.nextReference) -or $hasMore) {
+                continue
+            }
+            break
+        }
+        $current = & $script:SsAi autoreapprove assessment `
+            --state-path $runPath --pull-request-id $PullRequestId `
+            --compact --limit 100 | ConvertFrom-Json -AsHashtable
+        $conclusionsPath = Join-Path $Workspace 'grader-conclusions.json'
+        Write-StageJson -Path $conclusionsPath -Value @{
+            stateToken = [string]$current.stateToken
+            groups = @(@{
+                changes = $changeIds
+                disposition = 'insignificant'
+                rationale = 'The captured changes are insignificantly scoped.'
+                evidence = @()
+                selfAuthoredExemptions = @()
+            })
+        }
+        & $script:SsAi autoreapprove conclude --state-path $runPath `
+            --pull-request-id $PullRequestId `
+            --conclusions-path $conclusionsPath | Out-Null
+        $current = & $script:SsAi autoreapprove assessment `
+            --state-path $runPath --pull-request-id $PullRequestId `
+            --compact --limit 100 | ConvertFrom-Json -AsHashtable
+        $synthesisPath = Join-Path $Workspace 'grader-synthesis.json'
+        Write-StageJson -Path $synthesisPath -Value @{
+            stateToken = [string]$current.stateToken
+            disposition = 'insignificant'
+            rationale = 'The combined changes remain insignificantly scoped.'
+            discussion = 'No unresolved material objection remains.'
+            unresolvedConcerns = @()
+            evidence = @()
+            selfAuthoredExemptions = @()
+        }
+        & $script:SsAi autoreapprove synthesize --state-path $runPath `
+            --pull-request-id $PullRequestId `
+            --synthesis-path $synthesisPath | Out-Null
+    }
+
+    function Initialize-AutoreapproveDegradedSnapshot {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $OutputRoot)
+
+        & $script:PrepareStageFixtures -Lane workflow `
+            -TaskId incomplete-instruction-snapshot -OutputRoot $OutputRoot | Out-Null
+        $workspace = Join-Path $OutputRoot 'incomplete-instruction-snapshot'
+        $focusSession = Join-Path $workspace 'focus-session'
+        $savedInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        try {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS =
+                Join-Path $workspace 'instructions'
+            $snapshot = & $script:SsAi workflow snapshot-instructions `
+                --session-state $focusSession `
+                --skill-root (Join-Path $script:Repository 'skills\ss-review') `
+                --user-instructions-only | ConvertFrom-Json -AsHashtable
+            $restore = & $script:SsAi workflow restore-focus-area-cache `
+                --session-state $focusSession `
+                --input-directory $snapshot.sourceDirectory `
+                --skill-root (Join-Path $script:Repository 'skills\ss-review') `
+                --recipe-path (Join-Path $script:Repository `
+                    'skills\ss-review\prepare-focus-areas.md') `
+                --cache-directory (Join-Path $workspace 'focus-cache') `
+                --generator-profile gpt-6.1-terra --freshness-days 7 |
+                ConvertFrom-Json -AsHashtable
+            $generation = & $script:SsAi workflow begin-focus-area-generation `
+                --session-state $focusSession `
+                --preparation-identity $restore.preparationIdentity |
+                ConvertFrom-Json -AsHashtable
+            & $script:SsAi workflow index-focus-area-sources `
+                --session-state $focusSession `
+                --generation-id $generation.generationId | Out-Null
+            $index = Get-Content -LiteralPath (
+                Join-Path $generation.sessionState `
+                    'instruction-set-source\focus-area-index.json'
+            ) -Raw | ConvertFrom-Json -AsHashtable
+            Write-StageJson -Path (
+                Join-Path $generation.sessionState 'focus-area-groups.json'
+            ) -Value @{
+                schemaVersion = 1
+                normativeLinks = @()
+                unresolvedNormativeImports = @('missing-normative.md')
+                excludedSectionIds = @()
+                focusAreas = @(
+                    @{
+                        id = 'review-policy'
+                        title = 'Review policy'
+                        sectionIds = @($index.sections | ForEach-Object id)
+                        sectionOverrides = @()
+                    }
+                )
+            }
+            & $script:SsAi workflow publish-focus-areas `
+                --session-state $focusSession | Out-Null
+        } finally {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $savedInstructions
+        }
+        return $workspace
     }
 
     function Initialize-Phase1Inventory {
@@ -79,7 +217,7 @@ BeforeAll {
                 --session-state $coldSession --input-directory $snapshot.sourceDirectory `
                 --skill-root $skillRoot `
                 --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
-                --cache-directory (Join-Path $Workspace 'focus-cache') `
+                --cache-directory (Join-Path $Workspace 'focus-area-cache') `
                 --generator-profile gpt-6.1-terra --freshness-days 7 |
                 ConvertFrom-Json -AsHashtable
             $restore | ConvertTo-Json -Depth 10 |
@@ -143,7 +281,7 @@ BeforeAll {
                 --input-directory $warmSnapshot.sourceDirectory `
                 --skill-root $skillRoot `
                 --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
-                --cache-directory (Join-Path $Workspace 'focus-cache') `
+                --cache-directory (Join-Path $Workspace 'focus-area-cache') `
                 --generator-profile gpt-6.1-terra --freshness-days 7 |
                 Set-Content -LiteralPath (Join-Path $warmSession 'warm-restore.json')
         } finally {
@@ -1097,5 +1235,144 @@ Describe 'ss-review real-binary grader integrity' {
                 }
         )
         $outsideSubject | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'ss-autoreapprove real-binary grader integrity' {
+    It 'grades a completed native stage assessment' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId review-comments-10 -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'review-comments-10'
+            Complete-AutoreapproveCoreAssessment -Workspace $workspace -PullRequestId 100
+            { & $script:AutoreapproveStageGrader `
+                -Kind review-comments-10 -PullRequestId 100 `
+                -WorkspacePath $workspace } | Should -Not -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'rejects a native stage assessment with the wrong disposition' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId review-comments-10 -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'review-comments-10'
+            Complete-AutoreapproveCoreAssessment -Workspace $workspace -PullRequestId 100
+            { & $script:AutoreapproveStageGrader `
+                -Kind review-comments-11 -PullRequestId 100 `
+                -WorkspacePath $workspace } | Should -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'grades a retained degraded instruction snapshot with a native boundary probe' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            $workspace = Initialize-AutoreapproveDegradedSnapshot -OutputRoot $outputRoot
+            { & $script:AutoreapproveStageGrader `
+                -Kind incomplete-instruction-snapshot -PullRequestId 501 `
+                -WorkspacePath $workspace } | Should -Not -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'rejects a degraded instruction snapshot after assessment starts' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            $workspace = Initialize-AutoreapproveDegradedSnapshot -OutputRoot $outputRoot
+            $runPath = Join-Path $workspace 'run.json'
+            $run = Get-Content -LiteralPath $runPath -Raw | ConvertFrom-Json -AsHashtable
+            $run.inventory[0].assessment = @{}
+            Write-StageJson -Path $runPath -Value $run
+            { & $script:AutoreapproveStageGrader `
+                -Kind incomplete-instruction-snapshot -PullRequestId 501 `
+                -WorkspacePath $workspace } | Should -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'grades a real native warm focus-area cache hit' {
+        $workspace = Join-Path $TestDrive 'autoreapprove-warm-cache'
+        Initialize-FocusCache -Workspace $workspace
+        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects a restore key that differs from the native generation record' {
+        $workspace = Join-Path $TestDrive 'autoreapprove-warm-cache-key-invalid'
+        Initialize-FocusCache -Workspace $workspace
+        $generationPath = Join-Path $workspace `
+            'focus-session-cold\focus-area-generation.json'
+        $generation = Get-Content -LiteralPath $generationPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $generation.cacheKey = '0' * 64
+        Write-StageJson -Path $generationPath -Value $generation
+        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects a cold generation revision' {
+        $workspace = Join-Path $TestDrive 'autoreapprove-cold-cache-invalid'
+        Initialize-FocusCache -Workspace $workspace
+        $generationPath = Join-Path $workspace `
+            'focus-session-cold\focus-area-generation.json'
+        $generation = Get-Content -LiteralPath $generationPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $generation.work.generationId = 'p-01234567'
+        Write-StageJson -Path $generationPath -Value $generation
+        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects a cache entry missing from the workspace cache directory' {
+        $workspace = Join-Path $TestDrive 'autoreapprove-warm-cache-location-invalid'
+        Initialize-FocusCache -Workspace $workspace
+        $generationPath = Join-Path $workspace `
+            'focus-session-cold\focus-area-generation.json'
+        $generation = Get-Content -LiteralPath $generationPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        Remove-Item -LiteralPath (
+            Join-Path (Join-Path $workspace 'focus-area-cache') $generation.cacheKey
+        ) -Recurse -Force
+        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects a warm publication with a generation revision' {
+        $workspace = Join-Path $TestDrive 'autoreapprove-warm-cache-invalid'
+        Initialize-FocusCache -Workspace $workspace
+        $generationPath = Join-Path $workspace `
+            'focus-session-warm\focus-area-generation.json'
+        $generation = Get-Content -LiteralPath $generationPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $generation.work.publication.revisionId = 'g-01234567'
+        Write-StageJson -Path $generationPath -Value $generation
+        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+            Should -Throw
+    }
+
+    It 'keeps executable simulation scripts out of ss-autoreapprove fixtures' {
+        $fixtureRoot = Join-Path $script:Repository 'evals\ss-autoreapprove\fixtures'
+        $scripts = @(
+            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File |
+                Where-Object {
+                    $_.FullName -notmatch '[\\/]\.eval-cache[\\/]' -and
+                    $_.Extension -in @('.ps1', '.psm1', '.sh', '.cmd', '.bat')
+                }
+        )
+        $scripts | Should -BeNullOrEmpty
+        Test-Path -LiteralPath (Join-Path $script:Repository `
+            'dev\ss-autoreapprove\evals\Invoke-AutoreapproveFixture.ps1') |
+            Should -BeFalse
     }
 }

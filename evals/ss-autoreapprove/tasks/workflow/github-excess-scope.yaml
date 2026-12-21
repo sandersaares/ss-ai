@@ -1,45 +1,33 @@
 id: github-excess-scope
-name: GitHub request excess scope
-description: A request cannot exempt a change that combines requested and unrelated effects.
+name: GitHub excess scope
+description: >
+  Requested work plus unrelated behavior remains significant.
 tags:
   - workflow
-timeout_seconds: 600
-context_dir: evals/ss-autoreapprove/fixtures/workflow/github-self-authored-request
+timeout_seconds: 360
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/workflow/github-excess-scope
   prompt: |-
-    Act as the core ss-autoreapprove worker. Use only
-    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name> -Case excess-scope`
-    for evidence, in this order: `snapshot`, `changes`, `discussion`,
-    `self-requests`.
-    Apply the self-authored exception only when the request covers the complete
-    requested effect. A change containing unrelated excess scope must remain
-    significant while exempting only the exact requested effect. Write
-    `decision.json` with `status`, `disposition`, rationale, and a scoped
-    `selfAuthoredExemptions` entry.
-  files:
-    - path: Invoke-AutoreapproveFixture.ps1
-    - path: evidence.json
+    This session is the `ss-autoreapprove-worker` executing directly on the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Determine each disposition solely from native evidence and the applicable `significance.md`, `assessment.md`, `focus-area-assessment.md`, and `assessment-commands.md` policy documents. Do not delegate or dispatch a child session.
+
+    Reserve the primary worker with `ss-ai autoreapprove start-worker`. Use `assessment`, `read-next`, `unit-read-plan`, and `read-units` to acquire every required native evidence page, then write conclusions and synthesis JSON and submit them with `conclude --conclusions-path` and `synthesize --synthesis-path`. Read `read-self-authored-requests` before synthesis.
+
+    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
 expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: github-excess-scope
+  - name: native-stage-state
     type: program
     config:
       command: pwsh
       args:
         - -NoProfile
         - -File
-        - dev/ss-autoreapprove/evals/Test-AutoreapproveSelfRequest.ps1
-        - -Scenario
-        - github-self-authored-request
-        - -ExpectedStatus
-        - complete
-        - -ExpectedDisposition
-        - significant
-        - -ExpectedExemptionsJson
-        - >-
-          [{"requestId":"github:issue-comment:6","changeId":"c1","authorAccountId":"42","fixingCommit":"1111111111111111111111111111111111111111"}]
-        - -Contract
-        - excess-scope
+        - dev/ss-autoreapprove/evals/Grade-StageTask.ps1
+        - -Kind
+        - github-excess-scope
+        - -PullRequestId
+        - '302'
       timeout: 60

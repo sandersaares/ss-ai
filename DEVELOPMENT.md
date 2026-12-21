@@ -341,15 +341,16 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 waza run evals/ss-review/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-review/workers.eval.yaml --tags workflow --model gpt-6.2-sol --output-dir .\eval-results
+waza run evals/ss-autoreapprove/trigger.eval.yaml --tags trigger --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-autoreapprove/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-autoreapprove/workers.eval.yaml --tags workflow --model gpt-6.2-sol --output-dir .\eval-results
 ```
 
 The `ss-autoreapprove` focus-area cache evaluation is opt-in because it runs a
 paid end-to-end cold preparation and warm reuse sequence. The dedicated runner
-builds the checkout utility, installs fail-closed local provider shims, and
-isolates the evaluator-owned instruction directory without changing the
-caller's shell environment:
+for `focus-area-cache-e2e.yaml` builds the checkout utility, installs fail-closed
+local provider shims, and isolates the evaluator-owned instruction directory
+without changing the caller's shell environment:
 
 ```powershell
 & .\dev\ss-autoreapprove\Invoke-AutoreapproveEvaluation.ps1 `

@@ -1,0 +1,37 @@
+{
+  "platform": "github",
+  "pullRequestId": 303,
+  "title": "github-external-bot-only",
+  "author": {
+    "id": "8",
+    "login": "contributor",
+    "type": "User"
+  },
+  "accountId": "42",
+  "oldFiles": {
+    "src/api.rs": "pub fn request(value: i32) -> i32 { value }\n"
+  },
+  "newFiles": {
+    "src/api.rs": "pub fn request(value: i32) -> i32 { value * 2 }\n"
+  },
+  "discussion": {
+    "reviewComments": [],
+    "issueComments": [
+      {
+        "id": 601,
+        "body": "Double the request value.",
+        "authorId": 98,
+        "authorType": "User"
+      },
+      {
+        "id": 602,
+        "body": "Please double the request value.",
+        "authorId": 99,
+        "authorType": "Bot"
+      }
+    ]
+  },
+  "selfRequests": null,
+  "stage": "core",
+  "expectedDisposition": "significant"
+}

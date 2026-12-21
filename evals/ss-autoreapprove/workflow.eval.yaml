@@ -1,18 +1,21 @@
 name: ss-autoreapprove-workflow
 description: >
-  Deterministic workflow regressions for ss-autoreapprove significance
-  decisions. The tasks use fixture-backed read-only evidence and verify exact
-  verdict structure, required evidence reads, and fail-closed instruction
-  handling. The fixture adapter exposes no provider operations; Waza does not
-  assert a runtime process or network boundary.
+  Deterministic workflow regressions for real ss-autoreapprove state,
+  self-authored request chronology, and fail-closed instruction handling.
 skill: ss-autoreapprove
 version: '1.0'
 config:
+  inject_skill_body: false
   trials_per_task: 1
-  timeout_seconds: 600
+  # Keep the suite below the native eight-minute assessment budget.
+  timeout_seconds: 360
   parallel: true
   executor: copilot-sdk
   model: gpt-6.1-terra
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-autoreapprove/evals/Prepare-StageFixtures.ps1 -Lane workflow
+      error_on_fail: true
 metrics:
   - name: pass_rate
     weight: 1

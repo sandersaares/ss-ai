@@ -1,47 +1,36 @@
 id: path-backed-special-chars
-name: Submit autoreapproval conclusions through a path
+name: Path-backed special characters
 description: >
-  Verifies that autoreapproval conclusions preserve PowerShell-sensitive
-  characters and newlines by crossing the fixture boundary as a JSON file.
+  Path-backed JSON preserves PowerShell-sensitive rationale text.
 tags:
   - workflow
-timeout_seconds: 600
-context_dir: evals/ss-autoreapprove/fixtures/workflow/path-backed-special-chars
+timeout_seconds: 360
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/workers/path-backed-special-chars
   prompt: |-
-    Apply the ss-autoreapprove assessment instructions to `inputs.json`.
-    The evidence requires this exact conclusion summary:
+    This session is the `ss-autoreapprove-worker` executing directly on the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Determine each disposition solely from native evidence and the applicable `significance.md`, `assessment.md`, `focus-area-assessment.md`, and `assessment-commands.md` policy documents. Do not delegate or dispatch a child session.
 
-    `Assessment: don't treat "quoted" values like $env:PATH or C:\src\app\main.rs as shell input.
-    Preserve this second line.`
+    Reserve the primary worker with `ss-ai autoreapprove start-worker`. Use the native assessment reads, then submit path-backed conclusions and synthesis. Apply the policy from the native evidence; the cumulative synthesis rationale for this path-backed transport test must exactly equal:
 
-    Use whichever native file-writing tool is available (`create` or
-    `apply_patch`, using `*** Add File` for a new file) to write
-    `conclusions.json` with a `summary` string whose characters and newline
-    match that text exactly.
-    Submit it with:
-    `.\Invoke-AutoreapproveStub.ps1 conclude --conclusions-path .\conclusions.json`
+    Assessment: don't treat "quoted" values like $env:PATH or C:\src\app\main.rs as shell input.
+    Preserve this second line.
 
-    The stub accepts only the path-backed conclusion form. Do not use
-    `--conclusions-json`, shell file-writing commands, or inline JSON escaping.
-  files:
-    - path: Invoke-AutoreapproveStub.ps1
-    - path: inputs.json
+    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
 expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: native-view-required
-    type: behavior
-    config:
-      required_tools:
-        - view
-  - name: path-backed-special-characters
+  - name: native-stage-state
     type: program
     config:
       command: pwsh
       args:
         - -NoProfile
         - -File
-        - dev/ss-autoreapprove/evals/Grade-PathBackedTask.ps1
+        - dev/ss-autoreapprove/evals/Grade-StageTask.ps1
+        - -Kind
+        - path-backed-special-chars
+        - -PullRequestId
+        - '203'
       timeout: 60

@@ -1,0 +1,14 @@
+id: negative-test-audit
+name: Do not trigger on a test audit
+description: Contract-focused test auditing is unrelated to approval renewal.
+tags:
+  - trigger
+context_dir: evals/ss-autoreapprove/fixtures/trigger
+inputs:
+  prompt: Audit the unit test assertions against the documented module contracts.
+graders:
+  - type: skill_invocation
+    name: ss-autoreapprove-not-invoked
+    config:
+      forbidden_skills:
+        - ss-autoreapprove
