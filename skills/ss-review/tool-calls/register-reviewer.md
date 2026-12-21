@@ -12,7 +12,7 @@ Placeholders to replace:
 For Azure DevOps, append `--tenant "{{TENANT}}"` when a tenant was supplied.
 Read the JSON `status` (`added`, `alreadyRegistered`, or `selfIsAuthor`) and
 `identity`; report the result using `pullRequestUrl`. Preserve the registration
-failure procedure in `SKILL.md`, including permission refusals.
+failure procedure in [`SKILL.md`](../SKILL.md), including permission refusals.
 
 Invoke `ss-ai` from `PATH` first. If it is not on `PATH` (for example, in a
 non-login or non-interactive shell), check Cargo's standard installation

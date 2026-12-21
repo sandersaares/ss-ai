@@ -19,7 +19,7 @@ not inside backticks or a fenced or indented code block, and do not quote the de
 URI or path inside the link. Retain `auditDocumentPath` separately as an inline-code fallback.
 Inline code preserves Windows backslashes that Markdown would otherwise interpret as escapes,
 including the separator before `.copilot`.
-Render that exact document with `render-report-html.md` and present HTML first, retaining this
+Render that exact document with [`render-report-html.md`](render-report-html.md) and present HTML first, retaining this
 Markdown path alongside it as the canonical fallback. Skip this selection command when there are
 no audit findings; an empty identifier list selects every finding.
 
@@ -31,4 +31,4 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
-| `AUDIT_FINDING_ID` | One of the `auditFindingIds` from `poll-classification.md`; repeat `--finding-id` for every identifier. |
+| `AUDIT_FINDING_ID` | One of the `auditFindingIds` from [`poll-classification.md`](poll-classification.md); repeat `--finding-id` for every identifier. |

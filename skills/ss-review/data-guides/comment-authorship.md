@@ -5,7 +5,7 @@ Paths in this guide are relative to the skill root.
 `schemas/comment-authorship.schema.json` defines each capture's semantic sidecar.
 `ss-ai context create` creates it, `ss-ai context set-authorship` records
 validated decision batches, and all capture readers validate and consume it.
-Use `pwsh-calls/classify-comment-authorship.md`; never manually edit the sidecar.
+Use [`pwsh-calls/classify-comment-authorship.md`](../pwsh-calls/classify-comment-authorship.md); never manually edit the sidecar.
 The required fields are `schemaVersion`, `policyVersion`, `captureHash`, and
 `decisions` (an explicit array, empty when nothing is classified). Decisions
 carry nonempty `threadId`, `commentId`, `inputHash`, `kind` (`agent` or `human`),

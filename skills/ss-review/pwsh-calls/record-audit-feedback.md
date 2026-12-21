@@ -1,5 +1,5 @@
-Use the common rules in `workflow-data.md` and the feedback contract in
-`data-guides/audit.md`.
+Use the common rules in [`workflow-data.md`](../workflow-data.md) and the feedback contract in
+[`data-guides/audit.md`](../data-guides/audit.md).
 
 ```text
 ss-ai workflow audit-add-feedback --path "{{SESSION_STATE}}/audit-feedback.json" --findings-path "{{SESSION_STATE}}/findings.json" --response-id "{{RESPONSE_ID}}" --finding-id "{{FINDING_ID}}" --text-path "{{TEXT_PATH}}"

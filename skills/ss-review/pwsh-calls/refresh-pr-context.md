@@ -14,7 +14,7 @@ Placeholders to replace:
 
 For Azure DevOps, append `--tenant "{{TENANT}}"` when a tenant was supplied.
 
-The command preserves existing captures and writes a new prefixed `pr-context.json` plus its `.authorship.json` sidecar. Stdout contains the scalar fields and counts described in `capture-pr-context.md`, including `indeterminateCommentCount` and `reusedClassificationCount`, plus a fixed-size `delta` summary:
+The command preserves existing captures and writes a new prefixed `pr-context.json` plus its `.authorship.json` sidecar. Stdout contains the scalar fields and counts described in [`capture-pr-context.md`](capture-pr-context.md), including `indeterminateCommentCount` and `reusedClassificationCount`, plus a fixed-size `delta` summary:
 
 | Properties | Meaning |
 | --- | --- |
@@ -26,6 +26,6 @@ The command preserves existing captures and writes a new prefixed `pr-context.js
 | `reviewedSourceCommitChanged`, `previousReviewedSourceCommit`, `reviewedSourceCommit` | Source movement flag and compared commits. |
 | `reviewedMergeBaseCommitChanged`, `previousReviewedMergeBaseCommit`, `reviewedMergeBaseCommit` | Merge-base movement flag and compared commits. |
 
-The summary has no changed-ID or indeterminate-comment lists. On error, apply [error recovery](../error-recovery.md) before continuing. Otherwise classify any indeterminate comments with `classify-comment-authorship.md`, using the refreshed path, before beginning a cursor-based freshness pass.
+The summary has no changed-ID or indeterminate-comment lists. On error, apply [error recovery](../error-recovery.md) before continuing. Otherwise classify any indeterminate comments with [`classify-comment-authorship.md`](classify-comment-authorship.md), using the refreshed path, before beginning a cursor-based freshness pass.
 
-Use `query-pr-context.md` for every agent read: `changes` with `BASELINE_PATH` as `--compare-path` and the returned `contextPath` as `--path` discovers the intervening delta in bounded pages. Targeted metadata or conversation queries provide evidence; the `reviewEvidence` entry also requires checking relevant metadata and thread context. Exhaust delta discovery in bounded batches, including removals and resolution changes; do not dump either capture or concatenate the pages into a replacement capture. Advance the checked capture only after revalidation, and preserve the audit capture across a human wait.
+Use [`query-pr-context.md`](query-pr-context.md) for every agent read: `changes` with `BASELINE_PATH` as `--compare-path` and the returned `contextPath` as `--path` discovers the intervening delta in bounded pages. Targeted metadata or conversation queries provide evidence; the `reviewEvidence` entry also requires checking relevant metadata and thread context. Exhaust delta discovery in bounded batches, including removals and resolution changes; do not dump either capture or concatenate the pages into a replacement capture. Advance the checked capture only after revalidation, and preserve the audit capture across a human wait.

@@ -6,7 +6,7 @@ ss-ai workflow render-review-html --path "{{MARKDOWN_PATH}}" --output-path "{{HT
 | --- | --- |
 | `MARKDOWN_PATH` | Absolute path of the canonical Markdown document. For audit, use the emitted `auditDocumentPath`. |
 | `HTML_PATH` | Absolute sibling HTML path, such as the session's `audit-findings.html`. |
-| `TOOLS_DIRECTORY` | Absolute shared user-local tools directory from `check-report-tools.md`. |
+| `TOOLS_DIRECTORY` | Absolute shared user-local tools directory from [`check-report-tools.md`](check-report-tools.md). |
 | `TITLE_PATH` | Absolute path to a UTF-8 file containing the reader-facing title, such as `Review audit`. |
 
 Write the title file in session state. The output directory must be writable. The native process
@@ -24,11 +24,11 @@ not inside backticks or a fenced or indented code block, and do not quote the de
 URI or path inside a link. Retain the absolute HTML path separately as inline code. Inline code
 preserves Windows backslashes that Markdown would otherwise interpret as escapes, including the
 separator before `.copilot`. Also present a named link to the canonical Markdown document's URI
-(for audit, the `auditDocumentUri` emitted by `render-findings.md`) and retain its absolute path
+(for audit, the `auditDocumentUri` emitted by [`render-findings.md`](render-findings.md)) and retain its absolute path
 as inline code. In clients with a browser canvas, open the file URI there
 when local-file viewing is supported. Do not start a server or upload the audit to preview it.
 
-If tools are missing or fail to launch, follow `check-report-tools.md` and its conditional platform
+If tools are missing or fail to launch, follow [`check-report-tools.md`](check-report-tools.md) and its conditional platform
 setup guide. Keep the full diagnostic, including missing shared-library or sandbox errors.
 Respect the installation decision already recorded for this run; request permission only for
 setup not already decided. Retry only after approved setup passes the HTML/Mermaid probe.

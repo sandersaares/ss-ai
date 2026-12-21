@@ -1,5 +1,5 @@
-Use the common rules in `workflow-data.md` and the merge-approval contract in
-`data-guides/audit.md`. After a direct human decision:
+Use the common rules in [`workflow-data.md`](../workflow-data.md) and the merge-approval contract in
+[`data-guides/audit.md`](../data-guides/audit.md). After a direct human decision:
 
 ```text
 ss-ai workflow audit-set-merge-approval --path "{{SESSION_STATE}}/merge-approval.json" --context-path "{{CONTEXT_PATH}}" {{APPROVE_FLAG}}

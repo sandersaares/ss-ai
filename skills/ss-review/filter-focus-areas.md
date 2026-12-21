@@ -29,6 +29,6 @@ reviewed contents or the pinned diff authorized by the scope. Set
 inspection read-only; do not build, test, execute, or modify reviewed code.
 
 Write one complete `filterDecision` draft with a concrete nonblank reason for
-every focus area. Persist it through `pwsh-calls/record-filter-decision.md`
-using the assignment path. Apply `error-recovery.md` to command failures and
+every focus area. Persist it through [`pwsh-calls/record-filter-decision.md`](pwsh-calls/record-filter-decision.md)
+using the assignment path. Apply [`error-recovery.md`](error-recovery.md) to command failures and
 stop with the durable draft path if persistence cannot complete.

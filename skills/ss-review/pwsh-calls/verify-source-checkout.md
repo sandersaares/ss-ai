@@ -28,4 +28,4 @@ Use the returned `sourceRoot` verbatim as `SOURCE_ROOT` in the worker prompt.
 Pass `PINNED_COMMIT` and `SOURCE_GENERATION` when present. Workers must inspect
 source files exclusively below `SOURCE_ROOT` and must not create or mutate Git
 checkout state. If verification fails, stop dependent dispatch and follow
-`error-recovery.md`.
+[`error-recovery.md`](../error-recovery.md).

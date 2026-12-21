@@ -25,7 +25,7 @@ PowerShell serialization or quote-escaping tutorials.
 | `REPOSITORY_SCHEDULE_PATH` | Absolute output path of the natively materialized multi-repository `repository-schedule-plan` file. Omit this input for a convenient single-repository scalar invocation. |
 | `FOCUS_ASSIGNMENT_OUTPUT` | Fresh absolute output directory for the Stage 2 worker assignment. |
 | `FOCUS_AREA_ID` | Next focus-area identifier returned by `focus-areas`. |
-| `POLICY` | Absolute path to this installed skill's `significance.md`. |
+| `POLICY` | Absolute path to this installed skill's [`significance.md`](significance.md). |
 | `TENANT` | User-selected Azure tenant for the active repository; supplied once to `discover` (omit when not supplied) and persisted in `RUN`. |
 | `PR` | Positive PR identifier returned by discovery. |
 | `AFTER_PR` | `nextAfter` from the previous results page. |

@@ -22,5 +22,5 @@ JSON receipt. Continue only when `status` is `Recorded`; retain its absolute
 `path` as `file-inventory.json` and report the count, total bytes, and source
 generation. A command error, including an empty selection, blocks dependent
 preparation. Do not use change mode with a `workingTreeSnapshot`; use
-`pwsh-calls/write-review-input.md` to retain the pre-computed inventory for the
+[`pwsh-calls/write-review-input.md`](write-review-input.md) to retain the pre-computed inventory for the
 captured dirty-tree diff instead.

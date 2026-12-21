@@ -11,7 +11,7 @@
     reason = "The integration test parses bounded repository-owned Markdown fixture text"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,6 +25,7 @@ use ss_ai_review_workflow::contracts::{
 };
 use ss_ai_review_workflow::focus_area_groups::FocusAreaGroups;
 use ss_ai_review_workflow::learning::{ApprovedLearningPlan, LearningProposals};
+use ss_ai_review_workflow::worker_input::phase_skill_documents;
 use ss_ai_review_workflow::workflow_input::MergeClusterOutcomeFile;
 use tempfile::tempdir;
 
@@ -48,6 +49,42 @@ struct Fence {
     previous_line: String,
 }
 
+/// Captures one parsed Markdown heading and its bounded section.
+struct MarkdownHeading {
+    level: usize,
+    line: usize,
+    slug: String,
+    body_non_empty: bool,
+}
+
+/// Captures one local Markdown link outside fenced code and inline code.
+struct MarkdownLink {
+    line: usize,
+    destination: String,
+}
+
+/// Captures one inline-code token that may name a checked-in Markdown document.
+struct MarkdownCodeSpan {
+    line: usize,
+    text: String,
+}
+
+/// Bounds one directly composed worker dispatch to its own delivered inputs.
+struct MarkdownDirectDispatch {
+    name: String,
+    start_line: usize,
+    end_line: usize,
+}
+
+/// Keeps the structural Markdown facts used by cross-document validation.
+struct MarkdownDocument {
+    path: PathBuf,
+    headings: Vec<MarkdownHeading>,
+    links: Vec<MarkdownLink>,
+    code_spans: Vec<MarkdownCodeSpan>,
+    direct_dispatches: Vec<MarkdownDirectDispatch>,
+}
+
 /// Validates every durable skill contract and reports deterministic coverage.
 #[test]
 fn skill_markdown_matches_generated_contracts_and_production_cli() {
@@ -55,7 +92,19 @@ fn skill_markdown_matches_generated_contracts_and_production_cli() {
     let skills_root = repository_root.join("skills");
     let mut markdown_paths = Vec::new();
     collect_markdown(&skills_root, &mut markdown_paths);
+    collect_markdown(&repository_root.join("agents"), &mut markdown_paths);
     markdown_paths.sort();
+    let documents = markdown_paths
+        .iter()
+        .map(|path| {
+            parse_markdown_document(
+                path.clone(),
+                &fs::read_to_string(path).expect("Markdown is valid UTF-8"),
+            )
+        })
+        .collect::<Vec<_>>();
+    validate_reference_contract(&repository_root, &documents)
+        .unwrap_or_else(|error| panic!("{error}"));
 
     let mut coverage = Coverage {
         markdown_files: markdown_paths.len(),
@@ -76,6 +125,278 @@ fn skill_markdown_matches_generated_contracts_and_production_cli() {
         coverage.text_fenced_cli_files,
         coverage.cli_argument_variants
     );
+}
+
+/// Rejects links to heading names that do not exist.
+#[test]
+fn rejects_missing_heading_fragment() {
+    assert_reference_failure(
+        "[policy](policy.md#missing)\n",
+        "## Present\n\nPolicy body.\n",
+        "occurs 0 times",
+    );
+}
+
+/// Rejects stale fragments after an authority heading is renamed.
+#[test]
+fn rejects_renamed_heading_fragment() {
+    assert_reference_failure(
+        "[policy](policy.md#old-policy)\n",
+        "## New policy\n\nPolicy body.\n",
+        "occurs 0 times",
+    );
+}
+
+/// Rejects repeated slugs that make an authority link ambiguous.
+#[test]
+fn rejects_duplicate_heading_slug() {
+    assert_reference_failure(
+        "[policy](policy.md#policy)\n",
+        "## Policy\n\nFirst body.\n\n## Policy\n\nSecond body.\n",
+        "occurs 2 times",
+    );
+}
+
+/// Rejects fragments whose section has no substantive body.
+#[test]
+fn rejects_empty_referenced_section() {
+    assert_reference_failure(
+        "[policy](policy.md#policy)\n",
+        "## Policy\n\n<!-- reserved -->\n\n## Next\n\nBody.\n",
+        "section body is empty",
+    );
+}
+
+/// Rejects bare inline-code names that resolve to checked-in Markdown.
+#[test]
+fn rejects_bare_checked_in_markdown_reference() {
+    let repository = Path::new("C:/contract-test");
+    let skill = repository.join("skills/sample");
+    let documents = vec![
+        parse_markdown_document(
+            skill.join("source.md"),
+            "Use `policy.md` when assessing the output.\n",
+        ),
+        parse_markdown_document(skill.join("policy.md"), "## Policy\n\nPolicy body.\n"),
+    ];
+    let error = validate_reference_contract(repository, &documents)
+        .expect_err("bare checked-in Markdown reference must fail");
+    assert!(error.contains("use a Markdown link"), "{error}");
+}
+
+/// Resolves nested relative bare references outside the skill root join.
+#[test]
+fn rejects_document_relative_bare_nested_guide_reference() {
+    let repository = Path::new("C:/contract-test");
+    let skill = repository.join("skills/sample");
+    let documents = vec![
+        parse_markdown_document(
+            skill.join("data-guides/source.md"),
+            "Apply `../policy.md` when assessing the output.\n",
+        ),
+        parse_markdown_document(skill.join("policy.md"), "## Policy\n\nPolicy body.\n"),
+    ];
+    let error = validate_reference_contract(repository, &documents)
+        .expect_err("nested bare reference must fail");
+    assert!(error.contains("use a Markdown link"), "{error}");
+}
+
+/// Resolves an unambiguous checked-in basename cited by an agent.
+#[test]
+fn rejects_agent_bare_checked_in_basename_reference() {
+    let repository = Path::new("C:/contract-test");
+    let documents = vec![
+        parse_markdown_document(
+            repository.join("agents/prep.agent.md"),
+            "Use `query-pr-context.md` for canonical capture access.\n",
+        ),
+        parse_markdown_document(
+            repository.join("skills/sample/pwsh-calls/query-pr-context.md"),
+            "## Query\n\nQuery body.\n",
+        ),
+    ];
+    let error = validate_reference_contract(repository, &documents)
+        .expect_err("agent basename reference must fail");
+    assert!(error.contains("use a Markdown link"), "{error}");
+}
+
+/// Parses authority links whose label and destination span physical lines.
+#[test]
+fn rejects_broken_multiline_authority_link() {
+    assert_reference_failure(
+        "[policy]\n(policy.md#missing)\n",
+        "## Policy\n\nPolicy body.\n",
+        "occurs 0 times",
+    );
+}
+
+/// Rejects a worker authority that its dispatch bundle cannot deliver.
+#[test]
+fn rejects_unreachable_worker_authority() {
+    let root = PathBuf::from("C:/contract-test/skills/sample");
+    let source = parse_markdown_document(
+        root.join("review.md"),
+        "[Apply this policy](policy.md#policy).\n",
+    );
+    let target = parse_markdown_document(root.join("policy.md"), "## Policy\n\nPolicy body.\n");
+    let documents = [
+        (normalize_path(&source.path), &source),
+        (normalize_path(&target.path), &target),
+    ]
+    .into_iter()
+    .collect();
+    let error = validate_primary_worker_reachability(&source, &root, &documents, &BTreeSet::new())
+        .expect_err("unreachable worker authority must fail");
+    assert!(
+        error.contains("unreachable from the worker dispatch"),
+        "{error}"
+    );
+}
+
+/// Fails when an otherwise valid worker delivery loses its cited authority.
+#[test]
+fn rejects_removed_worker_authority_delivery() {
+    let root = PathBuf::from("C:/contract-test/skills/sample");
+    let source = parse_markdown_document(
+        root.join("review.md"),
+        "[Apply this policy](policy.md#policy).\n",
+    );
+    let target = parse_markdown_document(root.join("policy.md"), "## Policy\n\nPolicy body.\n");
+    let documents = [
+        (normalize_path(&source.path), &source),
+        (normalize_path(&target.path), &target),
+    ]
+    .into_iter()
+    .collect::<BTreeMap<_, _>>();
+    let delivered = BTreeSet::from([normalize_path(&target.path)]);
+    validate_primary_worker_reachability(&source, &root, &documents, &delivered)
+        .expect("authority reaches the worker");
+    let error = validate_primary_worker_reachability(&source, &root, &documents, &BTreeSet::new())
+        .expect_err("removing the cited authority must fail");
+    assert!(error.contains("unreachable"), "{error}");
+}
+
+/// Guards the production adjudication delivery contract against citation loss.
+#[test]
+fn rejects_adjudication_delivery_without_authored_finding_content() {
+    let repository = repository_root();
+    let skill = normalize_path(&repository.join("skills/ss-review"));
+    let phase_documents = phase_skill_documents("adjudicate").expect("valid phase");
+    let documents = phase_documents
+        .iter()
+        .map(|path| {
+            let path = skill.join(path);
+            parse_markdown_document(
+                path.clone(),
+                &fs::read_to_string(&path).expect("phase authority is readable"),
+            )
+        })
+        .collect::<Vec<_>>();
+    let index = documents
+        .iter()
+        .map(|document| (normalize_path(&document.path), document))
+        .collect::<BTreeMap<_, _>>();
+    let source = index
+        .get(&normalize_path(&skill.join("data-guides/finding-plans.md")))
+        .expect("finding plans are delivered");
+    let reachable = phase_documents
+        .iter()
+        .filter(|path| **path != "finding-writeup.md")
+        .map(|path| normalize_path(&skill.join(path)))
+        .collect::<BTreeSet<_>>();
+    let error = validate_primary_worker_reachability(source, &skill, &index, &reachable)
+        .expect_err("adjudication must deliver the cited writeup contract");
+    assert!(error.contains("finding-writeup.md"), "{error}");
+}
+
+/// Rejects authority fragments proven only by another direct dispatch.
+#[test]
+fn rejects_direct_dispatch_authority_delivery_leakage() {
+    let repository = Path::new("C:/contract-test");
+    let skill = repository.join("skills/ss-review");
+    let skill_document = parse_markdown_document(
+        skill.join("SKILL.md"),
+        "<!-- direct-dispatch: first -->\n[policy](policy.md)\n<!-- /direct-dispatch -->\n<!-- direct-dispatch: second -->\n[apply policy](policy.md#policy)\n<!-- /direct-dispatch -->\n",
+    );
+    let policy = parse_markdown_document(skill.join("policy.md"), "## Policy\n\nPolicy body.\n");
+    let documents = [
+        (normalize_path(&skill_document.path), &skill_document),
+        (normalize_path(&policy.path), &policy),
+    ]
+    .into_iter()
+    .collect();
+    let error = validate_skill_phase_dispatch_authorities(&documents)
+        .expect_err("authority from another dispatch must not satisfy delivery");
+    assert!(error.contains("same dispatch inputs"), "{error}");
+}
+
+/// Keeps comment markers inside fenced code from changing later Markdown state.
+#[test]
+fn fenced_html_comment_does_not_hide_following_authority_link() {
+    let parsed = parse_markdown_document(
+        PathBuf::from("source.md"),
+        "````text\n<!-- unclosed\n````\n[policy](policy.md#policy)\n",
+    );
+    assert_eq!(parsed.links.len(), 1);
+    assert_eq!(parsed.links[0].destination, "policy.md#policy");
+}
+
+/// Ignores fence openers inside an active HTML comment until its terminator.
+#[test]
+fn html_comment_fence_opener_does_not_swallow_following_link() {
+    let parsed = parse_markdown_document(
+        PathBuf::from("source.md"),
+        "<!--\n```text\n[hidden](hidden.md)\n-->\n[visible](visible.md)\n",
+    );
+    assert_eq!(parsed.links.len(), 1);
+    assert_eq!(parsed.links[0].destination, "visible.md");
+}
+
+/// Requires a same-character, sufficiently long, whitespace-only fence close.
+#[test]
+fn invalid_fence_close_keeps_following_text_in_code_block() {
+    let parsed = parse_markdown_document(
+        PathBuf::from("source.md"),
+        "```text\n[hidden](hidden.md)\n``` trailing text\n[still hidden](still-hidden.md)\n```\n[visible](visible.md)\n",
+    );
+    assert_eq!(parsed.links.len(), 1);
+    assert_eq!(parsed.links[0].destination, "visible.md");
+}
+
+/// Preserves content bounded by equal-length multi-backtick runs.
+#[test]
+fn parses_equal_length_inline_code_runs() {
+    let parsed = parse_markdown_document(
+        PathBuf::from("source.md"),
+        "Use ``review.md`` when citing the template.\n",
+    );
+    assert_eq!(parsed.code_spans.len(), 1);
+    assert_eq!(parsed.code_spans[0].text, "review.md");
+}
+
+/// Ignores comment markers in inline code while retaining real comment boundaries.
+#[test]
+fn inline_code_comment_marker_does_not_open_html_comment() {
+    let parsed = parse_markdown_document(
+        PathBuf::from("source.md"),
+        "Use `<!--` and ``a <!-- b`` as literal code.\n<!-- [hidden](hidden.md) -->\n[visible](visible.md)\n",
+    );
+    assert_eq!(parsed.code_spans.len(), 2);
+    assert_eq!(parsed.links.len(), 1);
+    assert_eq!(parsed.links[0].destination, "visible.md");
+}
+
+/// Runs one synthetic authority-link case through the pure Markdown validator.
+fn assert_reference_failure(source: &str, target: &str, expected: &str) {
+    let repository = Path::new("C:/contract-test");
+    let skill = repository.join("skills/sample");
+    let documents = vec![
+        parse_markdown_document(skill.join("source.md"), source),
+        parse_markdown_document(skill.join("policy.md"), target),
+    ];
+    let error = validate_reference_contract(repository, &documents)
+        .expect_err("invalid authority link must fail");
+    assert!(error.contains(expected), "{error}");
 }
 
 /// Executes recipe commands far enough to validate stateful producer-consumer boundaries.
@@ -284,6 +605,661 @@ fn run_recipe_command(arguments: &[String], expected_success: bool) -> Vec<u8> {
     }
 }
 
+/// Parses Markdown structure without interpreting fenced examples as workflow text.
+fn parse_markdown_document(path: PathBuf, markdown: &str) -> MarkdownDocument {
+    let mut headings = Vec::new();
+    let mut substantive_lines = Vec::new();
+    let mut fence_marker: Option<(char, usize)> = None;
+    let mut inside_html_comment = false;
+    let mut visible_document = String::new();
+    let mut direct_dispatches = Vec::new();
+    let mut open_dispatch: Option<(String, usize)> = None;
+
+    for (index, raw_line) in markdown.lines().enumerate() {
+        let line_number = index + 1;
+        let trimmed = raw_line.trim_start();
+        if let Some((marker, length)) = fence_marker {
+            if fence_end(trimmed, marker, length) {
+                fence_marker = None;
+            }
+            // Fenced text is completely isolated from Markdown and comment state.
+            visible_document.push('\n');
+            substantive_lines.push(false);
+            continue;
+        }
+        if !inside_html_comment && let Some(marker) = fence_start(trimmed) {
+            fence_marker = Some(marker);
+            visible_document.push('\n');
+            substantive_lines.push(false);
+            continue;
+        }
+
+        if let Some(name) = direct_dispatch_start(raw_line) {
+            open_dispatch = Some((name, line_number));
+        } else if direct_dispatch_end(raw_line) {
+            if let Some((name, start_line)) = open_dispatch.take() {
+                direct_dispatches.push(MarkdownDirectDispatch {
+                    name,
+                    start_line,
+                    end_line: line_number,
+                });
+            }
+        }
+
+        let (visible, in_comment) = remove_html_comments(raw_line, inside_html_comment);
+        inside_html_comment = in_comment;
+        let visible_trimmed = visible.trim();
+        substantive_lines.push(!visible_trimmed.is_empty());
+        if let Some((level, heading)) = atx_heading(visible_trimmed) {
+            headings.push(MarkdownHeading {
+                level,
+                line: line_number,
+                slug: heading_slug(heading),
+                body_non_empty: false,
+            });
+            substantive_lines[line_number - 1] = false;
+        }
+        visible_document.push_str(&visible);
+        visible_document.push('\n');
+    }
+
+    if let Some((name, start_line)) = open_dispatch {
+        direct_dispatches.push(MarkdownDirectDispatch {
+            name,
+            start_line,
+            end_line: substantive_lines.len().saturating_add(1),
+        });
+    }
+
+    let (links, code_spans) = markdown_tokens(&visible_document);
+
+    for heading_index in 0..headings.len() {
+        let heading = &headings[heading_index];
+        let start = heading.line;
+        let end = headings[heading_index + 1..]
+            .iter()
+            .find(|candidate| candidate.level <= heading.level)
+            .map_or(substantive_lines.len(), |candidate| candidate.line - 1);
+        let body_non_empty = substantive_lines[start..end].contains(&true);
+        headings[heading_index].body_non_empty = body_non_empty;
+    }
+
+    MarkdownDocument {
+        path,
+        headings,
+        links,
+        code_spans,
+        direct_dispatches,
+    }
+}
+
+/// Identifies a GFM-style backtick or tilde fence.
+fn fence_start(line: &str) -> Option<(char, usize)> {
+    let marker = line.chars().next()?;
+    if !matches!(marker, '`' | '~') {
+        return None;
+    }
+    let length = line
+        .chars()
+        .take_while(|candidate| *candidate == marker)
+        .count();
+    (length >= 3).then_some((marker, length))
+}
+
+/// Recognizes a valid CommonMark closing fence.
+fn fence_end(line: &str, marker: char, opening_length: usize) -> bool {
+    let length = line
+        .chars()
+        .take_while(|candidate| *candidate == marker)
+        .count();
+    length >= opening_length && line.chars().skip(length).all(char::is_whitespace)
+}
+
+/// Extracts the stable name from a direct-dispatch boundary.
+fn direct_dispatch_start(line: &str) -> Option<String> {
+    line.trim()
+        .strip_prefix("<!-- direct-dispatch: ")
+        .and_then(|value| value.strip_suffix(" -->"))
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// Recognizes the end of a direct-dispatch block.
+fn direct_dispatch_end(line: &str) -> bool {
+    line.trim() == "<!-- /direct-dispatch -->"
+}
+
+/// Removes HTML comments while ignoring markers inside inline code.
+fn remove_html_comments(line: &str, mut inside_comment: bool) -> (String, bool) {
+    let mut visible = String::new();
+    let mut remainder = line;
+    let code_ranges = inline_code_ranges(line);
+    let mut offset = 0;
+    loop {
+        if inside_comment {
+            let Some(end) = remainder.find("-->") else {
+                return (visible, true);
+            };
+            offset += end + 3;
+            remainder = &remainder[end + 3..];
+            inside_comment = false;
+            continue;
+        }
+        let Some(start) = (loop {
+            let Some(relative) = remainder.find("<!--") else {
+                break None;
+            };
+            let start = offset + relative;
+            if !contains_offset(&code_ranges, start) {
+                break Some(relative);
+            }
+            let skipped = relative + 4;
+            visible.push_str(&remainder[..skipped]);
+            offset += skipped;
+            remainder = &remainder[skipped..];
+        }) else {
+            visible.push_str(remainder);
+            return (visible, false);
+        };
+        visible.push_str(&remainder[..start]);
+        offset += start + 4;
+        remainder = &remainder[start + 4..];
+        inside_comment = true;
+    }
+}
+
+/// Extracts an ATX heading and its level.
+fn atx_heading(line: &str) -> Option<(usize, &str)> {
+    let hashes = line.bytes().take_while(|byte| *byte == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return None;
+    }
+    let remainder = &line[hashes..];
+    if !remainder.is_empty() && !remainder.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some((hashes, remainder.trim().trim_end_matches([' ', '#']).trim()))
+}
+
+/// Produces the GitHub-compatible anchor slug used by authority links.
+fn heading_slug(heading: &str) -> String {
+    let mut plain = String::new();
+    let mut remainder = heading;
+    while !remainder.is_empty() {
+        if let Some(text) = remainder.strip_prefix('`') {
+            let close = text.find('`').unwrap_or(text.len());
+            plain.push_str(&text[..close]);
+            remainder = &text[close..];
+            if let Some(rest) = remainder.strip_prefix('`') {
+                remainder = rest;
+            }
+            continue;
+        }
+        if let Some(after_open) = remainder.strip_prefix('[') {
+            let Some(close) = after_open.find(']') else {
+                plain.push('[');
+                remainder = after_open;
+                continue;
+            };
+            plain.push_str(&after_open[..close]);
+            remainder = &after_open[close + 1..];
+            if let Some(after_destination) = remainder.strip_prefix('(') {
+                if let Some(close_destination) = after_destination.find(')') {
+                    remainder = &after_destination[close_destination + 1..];
+                }
+            }
+            continue;
+        }
+        let ch = remainder.chars().next().expect("nonempty remainder");
+        remainder = &remainder[ch.len_utf8()..];
+        if ch != '*' {
+            plain.push(ch);
+        }
+    }
+
+    plain
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter_map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '-' | '_') {
+                Some(ch)
+            } else if ch.is_whitespace() {
+                Some('-')
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Extracts links and code spans while ignoring link syntax inside inline code.
+fn markdown_tokens(markdown: &str) -> (Vec<MarkdownLink>, Vec<MarkdownCodeSpan>) {
+    let code_ranges = inline_code_ranges(markdown);
+    let spans = code_ranges
+        .iter()
+        .map(|range| MarkdownCodeSpan {
+            line: line_at(markdown, range.start),
+            text: markdown[range.clone()].to_owned(),
+        })
+        .collect::<Vec<_>>();
+    let mut links = Vec::new();
+    let mut cursor = 0;
+    let mut link_ranges = Vec::new();
+    while let Some(relative_open) = markdown[cursor..].find('[') {
+        let open = cursor + relative_open;
+        if contains_offset(&code_ranges, open) {
+            cursor = open + 1;
+            continue;
+        }
+        let Some(relative_close_label) = markdown[open + 1..].find(']') else {
+            cursor = open + 1;
+            continue;
+        };
+        let close_label = open + 1 + relative_close_label;
+        let mut destination_open = close_label + 1;
+        while destination_open < markdown.len()
+            && markdown[destination_open..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace)
+        {
+            destination_open += markdown[destination_open..]
+                .chars()
+                .next()
+                .expect("destination cursor is in bounds")
+                .len_utf8();
+        }
+        if markdown.as_bytes().get(destination_open) != Some(&b'(') {
+            cursor = close_label + 1;
+            continue;
+        }
+        let destination_start = destination_open + 1;
+        let Some(relative_end) = markdown[destination_start..].find(')') else {
+            cursor = destination_start;
+            continue;
+        };
+        let end = destination_start + relative_end;
+        let destination = markdown[destination_start..end]
+            .split_once(" \"")
+            .map_or(&markdown[destination_start..end], |(target, _)| target);
+        links.push(MarkdownLink {
+            line: line_at(markdown, open),
+            destination: destination.trim().trim_matches(['<', '>']).to_owned(),
+        });
+        link_ranges.push(open..=end);
+        cursor = end + 1;
+    }
+
+    let spans = spans
+        .into_iter()
+        .zip(code_ranges)
+        .filter_map(|(span, range)| {
+            (!link_ranges
+                .iter()
+                .any(|link| *link.start() <= range.start && range.end <= *link.end()))
+            .then_some(span)
+        })
+        .collect();
+    (links, spans)
+}
+
+/// Returns the one-based line containing one byte offset.
+fn line_at(text: &str, offset: usize) -> usize {
+    text[..offset].bytes().filter(|byte| *byte == b'\n').count() + 1
+}
+
+/// Finds equal-length backtick inline-code spans and their byte ranges.
+fn inline_code_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    while let Some(relative_start) = line[cursor..].find('`') {
+        let start = cursor + relative_start;
+        let length = line[start..]
+            .chars()
+            .take_while(|character| *character == '`')
+            .count();
+        let content_start = start + length;
+        let mut search = content_start;
+        let Some(end) = (loop {
+            let Some(relative_close) = line[search..].find('`') else {
+                break None;
+            };
+            let candidate = search + relative_close;
+            let close_length = line[candidate..]
+                .chars()
+                .take_while(|character| *character == '`')
+                .count();
+            if close_length == length {
+                break Some(candidate);
+            }
+            search = candidate + close_length;
+        }) else {
+            cursor = content_start;
+            continue;
+        };
+        if end > content_start {
+            ranges.push(content_start..end);
+        };
+        cursor = end + length;
+    }
+    ranges
+}
+
+/// Checks whether a byte offset belongs to one inline-code span.
+fn contains_offset(ranges: &[std::ops::Range<usize>], offset: usize) -> bool {
+    ranges.iter().any(|range| range.contains(&offset))
+}
+
+/// Validates anchor identity, section substance, bare references, and worker reachability.
+fn validate_reference_contract(
+    repository_root: &Path,
+    documents: &[MarkdownDocument],
+) -> Result<(), String> {
+    let documents = documents
+        .iter()
+        .map(|document| (normalize_path(&document.path), document))
+        .collect::<BTreeMap<_, _>>();
+
+    for document in documents.values() {
+        validate_document_anchors(document, &documents)?;
+        validate_bare_document_references(repository_root, document, &documents)?;
+    }
+    validate_skill_phase_dispatch_authorities(&documents)?;
+    validate_worker_authority_reachability(repository_root, &documents)
+}
+
+/// Validates all fragment links in one parsed document.
+fn validate_document_anchors(
+    source: &MarkdownDocument,
+    documents: &BTreeMap<PathBuf, &MarkdownDocument>,
+) -> Result<(), String> {
+    for link in &source.links {
+        let destination = link.destination.as_str();
+        let Some((target_text, fragment)) = destination.split_once('#') else {
+            continue;
+        };
+        let target = if target_text.is_empty() {
+            normalize_path(&source.path)
+        } else if destination.starts_with('/')
+            || destination.contains("://")
+            || destination.starts_with("mailto:")
+        {
+            continue;
+        } else {
+            normalize_path(
+                &source
+                    .path
+                    .parent()
+                    .expect("Markdown has a parent")
+                    .join(target_text),
+            )
+        };
+        let target_document = documents.get(&target).ok_or_else(|| {
+            format!(
+                "{}:{} references heading fragment in unscanned Markdown target {}",
+                source.path.display(),
+                link.line,
+                target.display()
+            )
+        })?;
+        let matches = target_document
+            .headings
+            .iter()
+            .filter(|heading| heading.slug == fragment)
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return Err(format!(
+                "{}:{} references #{} in {}, but that slug occurs {} times",
+                source.path.display(),
+                link.line,
+                fragment,
+                target.display(),
+                matches.len()
+            ));
+        }
+        if !matches[0].body_non_empty {
+            return Err(format!(
+                "{}:{} references #{} in {}, but its section body is empty",
+                source.path.display(),
+                link.line,
+                fragment,
+                target.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Rejects inline-code references when the named checked-in Markdown file exists.
+fn validate_bare_document_references(
+    repository_root: &Path,
+    source: &MarkdownDocument,
+    documents: &BTreeMap<PathBuf, &MarkdownDocument>,
+) -> Result<(), String> {
+    let Some(root) = authority_root(repository_root, &source.path) else {
+        return Ok(());
+    };
+    for span in &source.code_spans {
+        let token = span.text.trim();
+        if token.is_empty()
+            || token.chars().any(char::is_whitespace)
+            || token.contains(['{', '}', '$', '<', '>'])
+        {
+            continue;
+        }
+        let token = token.strip_prefix("./").unwrap_or(token);
+        let (path, _) = token.split_once('#').unwrap_or((token, ""));
+        if !path.ends_with(".md") {
+            continue;
+        }
+        let relative_target = normalize_path(
+            &source
+                .path
+                .parent()
+                .expect("Markdown document has a parent")
+                .join(path),
+        );
+        let root_target = normalize_path(&root.join(path));
+        let basename = Path::new(path).file_name();
+        let basename_matches = documents
+            .keys()
+            .filter(|candidate| {
+                candidate.file_name() == basename
+                    && bare_reference_scope(repository_root, &source.path, candidate)
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let resolves = documents.contains_key(&relative_target)
+            || documents.contains_key(&root_target)
+            || basename_matches.len() == 1;
+        if resolves {
+            return Err(format!(
+                "{}:{} uses bare inline-code Markdown reference `{token}`; use a Markdown link with an explicit heading fragment when citing a rule",
+                source.path.display(),
+                span.line
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Limits basename lookup to the authority scope that an agent or skill can cite.
+fn bare_reference_scope(repository_root: &Path, source: &Path, candidate: &Path) -> bool {
+    if source.starts_with(&repository_root.join("agents")) {
+        return true;
+    }
+    authority_root(repository_root, source).is_some_and(|root| candidate.starts_with(root))
+}
+
+/// Confirms worker guidance can reach every linked non-recipe authority.
+fn validate_worker_authority_reachability(
+    repository_root: &Path,
+    documents: &BTreeMap<PathBuf, &MarkdownDocument>,
+) -> Result<(), String> {
+    let skill_root = normalize_path(&repository_root.join("skills/ss-review"));
+    for phase in [
+        "references",
+        "focusAreas",
+        "overview",
+        "filter",
+        "review",
+        "writeup",
+        "adjudicate",
+        "autoApprove",
+    ] {
+        let delivered = phase_skill_documents(phase)
+            .map_err(|error| error.to_string())?
+            .iter()
+            .map(|path| normalize_path(&skill_root.join(path)))
+            .collect::<BTreeSet<_>>();
+        for path in &delivered {
+            let document = documents
+                .get(path)
+                .ok_or_else(|| format!("missing delivered worker authority {}", path.display()))?;
+            validate_primary_worker_reachability(document, &skill_root, documents, &delivered)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ensures `SKILL.md` rule citations are backed by phase dispatch inputs.
+fn validate_skill_phase_dispatch_authorities(
+    documents: &BTreeMap<PathBuf, &MarkdownDocument>,
+) -> Result<(), String> {
+    let Some(skill) = documents.values().find(|document| {
+        document
+            .path
+            .file_name()
+            .is_some_and(|name| name == "SKILL.md")
+            && document
+                .path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "ss-review")
+    }) else {
+        return Ok(());
+    };
+    for dispatch in &skill.direct_dispatches {
+        let supplied = skill
+            .links
+            .iter()
+            .filter(|link| {
+                link.line >= dispatch.start_line
+                    && link.line < dispatch.end_line
+                    && !link.destination.contains('#')
+            })
+            .map(|link| link.destination.as_str())
+            .collect::<BTreeSet<_>>();
+        for link in &skill.links {
+            let Some((target, _)) = link
+                .destination
+                .split_once('#')
+                .filter(|_| link.line >= dispatch.start_line && link.line < dispatch.end_line)
+            else {
+                continue;
+            };
+            if target.is_empty() || supplied.contains(target) {
+                continue;
+            }
+            let target_path = normalize_path(
+                &skill
+                    .path
+                    .parent()
+                    .expect("SKILL.md has a parent")
+                    .join(target),
+            );
+            if target_path
+                .extension()
+                .is_some_and(|extension| extension != "md")
+            {
+                continue;
+            }
+            if !documents.contains_key(&target_path) {
+                continue;
+            }
+            return Err(format!(
+                "{}:{} dispatch '{}' cites {target} as authority without listing that authority in the same dispatch inputs",
+                skill.path.display(),
+                link.line,
+                dispatch.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Applies the reachability invariant to one synthetic or checked-in worker prompt.
+fn validate_primary_worker_reachability(
+    source: &MarkdownDocument,
+    skill_root: &Path,
+    documents: &BTreeMap<PathBuf, &MarkdownDocument>,
+    reachable: &BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    for link in &source.links {
+        let destination = link.destination.split('#').next().unwrap_or_default();
+        if destination.is_empty()
+            || destination.contains("://")
+            || destination.starts_with("mailto:")
+        {
+            continue;
+        }
+        let target = normalize_path(
+            &source
+                .path
+                .parent()
+                .expect("worker guidance has a parent")
+                .join(destination),
+        );
+        if !documents.contains_key(&target)
+            || destination.starts_with("pwsh-calls/")
+            || destination.contains("/pwsh-calls/")
+            || destination.starts_with("tool-calls/")
+            || destination.contains("/tool-calls/")
+        {
+            continue;
+        }
+        if !target.starts_with(skill_root) || reachable.contains(&target) {
+            continue;
+        }
+        return Err(format!(
+            "{}:{} links checked-in authority {} that is unreachable from the worker dispatch",
+            source.path.display(),
+            link.line,
+            target.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves the skill-wide or agent-wide root used for checked-in references.
+fn authority_root(repository_root: &Path, markdown_path: &Path) -> Option<PathBuf> {
+    let skills = repository_root.join("skills");
+    if let Ok(relative) = markdown_path.strip_prefix(&skills) {
+        let skill = relative.components().next()?.as_os_str();
+        return Some(skills.join(skill));
+    }
+    let agents = repository_root.join("agents");
+    markdown_path.starts_with(&agents).then_some(agents)
+}
+
+/// Removes `.` and `..` components without requiring the target to exist.
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut output = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                _ = output.pop();
+            }
+            _ => output.push(component.as_os_str()),
+        }
+    }
+    output
+}
+
 /// Walks the checkout without creating mutable test data.
 fn collect_markdown(directory: &Path, output: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).expect("skill directory is readable") {
@@ -341,8 +1317,8 @@ fn validate_paths(
     coverage: &mut Coverage,
 ) {
     let mut references = BTreeSet::new();
-    for link in markdown_links(contents) {
-        if let Some(path) = local_link_target(link) {
+    for link in parse_markdown_document(markdown_path.to_path_buf(), contents).links {
+        if let Some(path) = local_link_target(&link.destination) {
             references.insert(
                 markdown_path
                     .parent()
@@ -369,24 +1345,6 @@ fn validate_paths(
             reference.display()
         );
     }
-}
-
-/// Extracts link destinations while leaving external links outside the gate.
-fn markdown_links(markdown: &str) -> Vec<&str> {
-    let mut links = Vec::new();
-    let mut remainder = markdown;
-    while let Some(open) = remainder.find("](") {
-        let after = open + 2;
-        let Some(close) = remainder[after..].find(')') else {
-            break;
-        };
-        let destination = remainder[after..after + close]
-            .split_once(" \"")
-            .map_or(&remainder[after..after + close], |(target, _)| target);
-        links.push(destination);
-        remainder = &remainder[after + close + 1..];
-    }
-    links
 }
 
 /// Converts a Markdown destination into an existing checkout-relative target.
@@ -453,9 +1411,12 @@ fn strip_fragment(path: PathBuf) -> PathBuf {
 
 /// Resolves the root owned by one installed skill.
 fn skill_root(repository_root: &Path, markdown_path: &Path) -> PathBuf {
+    if markdown_path.starts_with(repository_root.join("agents")) {
+        return repository_root.join("agents");
+    }
     let relative = markdown_path
         .strip_prefix(repository_root.join("skills"))
-        .expect("Markdown belongs below skills");
+        .expect("Markdown belongs below skills or agents");
     let skill = relative
         .components()
         .next()

@@ -5,14 +5,14 @@ merge-approval records use `schemaVersion: 1`; transient classification shard
 decisions omit it.
 
 Preserve each verbatim feedback fragment in a text file, then use
-`pwsh-calls/record-audit-feedback.md`. The tool appends an `auditFeedback` record
+[`pwsh-calls/record-audit-feedback.md`](../pwsh-calls/record-audit-feedback.md). The tool appends an `auditFeedback` record
 containing `responseId`, `findingId`, and `text`. Reuse a response ID only when
 retrying the same human response; a new response needs a new ID. The pair of
 response and finding IDs is unique. Unknown finding IDs are rejected.
 The decision command loads feedback with `--audit-feedback-path`, preserving arrival
 order without inline shell interpolation. Clarification feedback is not a verdict.
 
-Use `pwsh-calls/record-merge-approval.md` for a user's merge decision. The
+Use [`pwsh-calls/record-merge-approval.md`](../pwsh-calls/record-merge-approval.md) for a user's merge decision. The
 `mergeApproval` record contains `pullRequestUrl`, boolean `approveMerge`, and
 `approvedSourceCommit`, selected directly from the supplied capture. Publication
 takes `--merge-approval-path`, validates the record and its PR/commit binding, and
@@ -25,9 +25,9 @@ Carry-forward takes both old and refreshed captures. It preserves only an
 existing true decision bound to the old capture; it never creates an approval
 from missing or false state. The orchestrator must first establish that freshness
 revalidation leaves `auditFindingIds` empty, after recording any findings that
-need renewed audit as required by `SKILL.md`. Commit movement alone does not
-require another user decision. A nonempty audit list requires a fresh merge
-decision instead of carry-forward.
+need renewed audit under the workflow's freshness rules. Commit movement alone
+does not require another user decision. A nonempty audit list requires a fresh
+merge decision instead of carry-forward.
 
 ## Phase 5 classification records
 

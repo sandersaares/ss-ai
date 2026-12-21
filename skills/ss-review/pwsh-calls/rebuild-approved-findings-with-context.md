@@ -17,7 +17,7 @@ enables diff-anchor filtering for new comments while the native builder keeps
 captured-thread follow-ups without requiring a current changed-file anchor.
 Omit it for tracker and Markdown delivery so approved findings outside the
 current diff remain in the approved set. Any agent investigation of a reported
-target or metadata value uses `query-pr-context.md`, never a direct capture read
+target or metadata value uses [`query-pr-context.md`](query-pr-context.md), never a direct capture read
 or a query result substituted for this input. Handle the validation summary and
 PR-only excluded anchors as phase 7 describes; report errors before continuing
 to publication.

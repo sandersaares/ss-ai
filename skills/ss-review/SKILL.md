@@ -23,7 +23,7 @@ Self-review follows phases 1 through 5 with the exceptions below, then executes 
 - Preserve all review coverage, deduplication, synthesis, and phase 4 pre-audit refresh requirements. For local content, verify that the reviewed diff/content remains unchanged before classification; if it changed, stop with an explicit stale-review diagnostic rather than delivering findings as current.
 - Run phase 5 under the unchanged auto-approval policy. Leave `needs-audit` findings undecided: skip their audit, not their rendering. Never convert them to approvals, rejections, or dropped findings to make the workflow complete.
 - Ask no questions, including audit, merge approval, destination, installation, or learning questions. If required information or a worker's unresolved question prevents completion, report the blocker and stop without inventing an answer or claiming completion.
-- A progress update or partial summary is never a terminal outcome. Self-review delivery requires completed phase 2 manifest verification (`verify-finding-artifacts.md` returning `isValid: true`), phase 3 deduplication, phase 4 synthesis and freshness/unchanged verification, phase 5 classification (`isComplete: true`), and the rendered local Markdown report from [self-review delivery](self-review.md). Do not end the turn as finished before that delivery unless an unrecoverable blocker or explicit user cancellation stops the run.
+- A progress update or partial summary is never a terminal outcome. Self-review delivery requires completed phase 2 manifest verification ([`pwsh-calls/verify-finding-artifacts.md`](pwsh-calls/verify-finding-artifacts.md) returning `isValid: true`), phase 3 deduplication, phase 4 synthesis and freshness/unchanged verification, phase 5 classification (`isComplete: true`), and the rendered local Markdown report from [self-review delivery](self-review.md). Do not end the turn as finished before that delivery unless an unrecoverable blocker or explicit user cancellation stops the run.
 
 These mode rules apply whether the review runs directly or through delegated execution. A delegated ordinary review cannot turn a paused human gate into an autonomous decision.
 
@@ -47,7 +47,7 @@ were a successful outcome. Before terminal completion, execute every remaining
 phase unless one of these documented boundaries applies: a human decision gate
 for Phase 6 audit, Phase 8 destination/closed-PR/reconciliation, Phase 9
 learning approval, or report-tool installation; explicit user authorization
-for manual state repair; exhausted `error-recovery.md` for a concrete
+for manual state repair; exhausted [`error-recovery.md`](error-recovery.md) for a concrete
 unrecoverable technical blocker; explicit user cancellation; or the
 pre-Phase-8 `targetClosed` abort. Report the exact blocker and affected paths
 after exhausted recovery. Otherwise continue through finalization and require
@@ -96,7 +96,7 @@ a named model supports `medium` reasoning or a phase's context tier. Defer
 compatibility to the real dispatch. If the runtime rejects a required setting,
 fail closed immediately: do not downgrade, omit, substitute an app session, or
 reduce coverage. A delegated review returns that exact blocker to its caller.
-The direct Phase 1 worker performs the same structural gate. The coordinator never uses a nested owner or hand-back protocol. A runtime rejection is an unrecoverable Phase 1 blocker and follows `error-recovery.md`.
+The direct Phase 1 worker performs the same structural gate. The coordinator never uses a nested owner or hand-back protocol. A runtime rejection is an unrecoverable Phase 1 blocker and follows [`error-recovery.md`](error-recovery.md).
 
 One `ss-review-prep` worker reads the immutable focus-area index and writes
 `focus-area-groups.json` to the assignment's private output path. The
@@ -118,7 +118,7 @@ before phase 8 (without prior explicit user authorization to publish onto a
 closed pull request), keep the review paused if any user question remains
 unanswered; otherwise stop or await all cycle-owned background and nested tasks
 and verify they are inactive (pausing if inactivity cannot be established),
-run `pwsh-calls/cleanup-source-checkout.md` only if `review-source.json`
+run [`pwsh-calls/cleanup-source-checkout.md`](pwsh-calls/cleanup-source-checkout.md) only if `review-source.json`
 exists in the session state directory, stop this review without prompting or
 publishing, and return `targetClosed` to
 `ss-review-proactor` stage 5 so it can run `review abandon` and continue the
@@ -139,14 +139,14 @@ ask the user must stop that dependent work and return control to its caller.
 When the review has a validated `ss-review-proactor` handoff, write the complete
 ordinary-session presentation to
 `{{REVIEW_STATE}}/<question-id>.presentation.md`, then invoke the Stage 1
-command in `pwsh-calls/proactor-decision.md`. Native code atomically registers
+command in [`pwsh-calls/proactor-decision.md`](pwsh-calls/proactor-decision.md). Native code atomically registers
 one `pending-question.json` with a fresh request ID, the cycle ID, and the
 presentation digest. The presentation contains the complete question and any
 suggested options. Return the request ID, cycle ID, presentation digest, and
 presentation path to the caller.
 
 The caller displays the presentation verbatim, obtains the user's direct
-answer, invokes the Stage 2 command in `pwsh-calls/proactor-decision.md`, and
+answer, invokes the Stage 2 command in [`pwsh-calls/proactor-decision.md`](pwsh-calls/proactor-decision.md), and
 relays the verbatim returned answer. Native code consumes the pending record
 once. Never reconstruct the answer from relay prose or create a response file.
 
@@ -189,7 +189,7 @@ Use the installed custom profiles as explicit runtime task agents:
 
 | Work | Agent |
 | --- | --- |
-| All non-dispatching Phase 1 preparation, every Phase 1 focus-area leaf child, Phase 2A semantic filtering, phases 3-5 workers, and their replacements | `ss-review-prep` |
+| All non-dispatching Phase 1 preparation, Phase 2A semantic filtering, phases 3-5 workers, and their replacements | `ss-review-prep` |
 | Phase 2B detection reviewers | `ss-review-worker` |
 | Phase 2C finding writeups | `ss-review-writeup` |
 
@@ -200,7 +200,7 @@ review phases.
 
 Pass `reasoning_effort: "medium"` explicitly on every native subagent call,
 including retries, or in a required hand-back envelope.
-Never place this spawn setting inside a leaf prompt.
+Never place this spawn setting inside a worker prompt.
 
 Pass any phase-specific `context_tier` explicitly rather than relying on inherited settings. Leave context tiers not specified by the workflow to runtime preferences.
 
@@ -304,7 +304,7 @@ Review behavior, design, contracts, and maintainability that require judgment be
 
 # Pull request context access
 
-The full `pr-context.json` and each prefixed refresh capture are canonical data stores, not reading documents. Every agent read, including metadata lookups, must use the bounded local query commands in `pwsh-calls/query-pr-context.md`. Never view, `Get-Content`, raw-dump, or serialize a whole capture into context, and do not fetch provider discussion separately to bypass this rule. Never concatenate pages into an unbounded substitute dump. Read only relevant bounded pages and retain identifiers, evidence references, and decisions.
+The full `pr-context.json` and each prefixed refresh capture are canonical data stores, not reading documents. Every agent read, including metadata lookups, must use the bounded local query commands in [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md). Never view, `Get-Content`, raw-dump, or serialize a whole capture into context, and do not fetch provider discussion separately to bypass this rule. Never concatenate pages into an unbounded substitute dump. Read only relevant bounded pages and retain identifiers, evidence references, and decisions.
 
 Keep the absolute paths of the initial capture, last checked capture, and capture presented for audit in the session's prose checkpoint. The initial capture remains the lifetime baseline for follow-up accounting; each freshness pass compares against the last checked capture. Every refresh has a new output prefix. Advance the checked path only after classification and revalidation finish. Preserve the audited path and rendered text while waiting for the user's answer; record their decisions against that presentation, not against evidence fetched during the wait.
 
@@ -345,17 +345,17 @@ for a new file) and pass
 `--*-path`; never use `Get-Content`, `Set-Content`, `Out-File`,
 `ConvertTo-Json`, or inline JSON escaping.
 
-Read the short common rules in `workflow-data.md` before preparing machine-readable handoffs, together with only the data guide needed for that work:
+Read the short common rules in [`workflow-data.md`](workflow-data.md) before preparing machine-readable handoffs, together with only the data guide needed for that work:
 
 | Work | Data guide |
 | --- | --- |
-| Assignment, saved-query, and diagnostics records | `data-guides/worker-inputs.md` |
-| Comment-authorship classification | `data-guides/comment-authorship.md` |
-| Inventory preparation and file grouping | `data-guides/file-groups.md` |
-| Reference expansion and focus-area categorization | `data-guides/focus-areas.md` |
-| Review assessments and completion state | `data-guides/review-coverage.md` |
-| Finding indexes, deduplication, rewrites, removals, and decision plans | `data-guides/finding-plans.md` |
-| Human feedback and merge approval | `data-guides/audit.md` |
+| Assignment, saved-query, and diagnostics records | [`data-guides/worker-inputs.md`](data-guides/worker-inputs.md) |
+| Comment-authorship classification | [`data-guides/comment-authorship.md`](data-guides/comment-authorship.md) |
+| Inventory preparation and file grouping | [`data-guides/file-groups.md`](data-guides/file-groups.md) |
+| Reference expansion and focus-area categorization | [`data-guides/focus-areas.md`](data-guides/focus-areas.md) |
+| Review assessments and completion state | [`data-guides/review-coverage.md`](data-guides/review-coverage.md) |
+| Finding indexes, deduplication, rewrites, removals, and decision plans | [`data-guides/finding-plans.md`](data-guides/finding-plans.md) |
+| Human feedback and merge approval | [`data-guides/audit.md`](data-guides/audit.md) |
 
 Use the prepared writers and validators for persisted records; agents supply typed drafts and judgments, not temporary serialization or state-management scripts. Keep prose-only references, overviews, and compaction notes as Markdown. The assignment builder includes the common rules and relevant contract for structured preparation and review work; prose-only workers receive no data guide. For other delegated work, pass the common rules and only its relevant guide and command recipes, not this catalogue or unrelated contracts.
 
@@ -367,12 +367,14 @@ Native assignment-backed dispatches remain verbatim: the assignment's
 `workflow worker-document --all` contract carries these paths and must not be
 rewritten or augmented.
 
-Use `pwsh-calls/prepare-worker-assignment.md` for explicit single-item
+Use [`pwsh-calls/prepare-worker-assignment.md`](pwsh-calls/prepare-worker-assignment.md) for explicit single-item
 assignments or retries across every phase, including a selected Phase 5 shard.
-Use `prepare-review-workers.md`, `prepare-filter-workers.md`,
-`prepare-writeup-workers.md`, `prepare-writeup-assignments.md`, and
-`prepare-adjudicator-assignments.md` for native batch preparation in their
-respective phases. Use `prepare-classification-shards.md` for the two-step
+Use [`pwsh-calls/prepare-review-workers.md`](pwsh-calls/prepare-review-workers.md),
+[`pwsh-calls/prepare-filter-workers.md`](pwsh-calls/prepare-filter-workers.md),
+[`pwsh-calls/prepare-writeup-workers.md`](pwsh-calls/prepare-writeup-workers.md),
+[`pwsh-calls/prepare-writeup-assignments.md`](pwsh-calls/prepare-writeup-assignments.md), and
+[`pwsh-calls/prepare-adjudicator-assignments.md`](pwsh-calls/prepare-adjudicator-assignments.md) for native batch preparation in their
+respective phases. Use [`pwsh-calls/prepare-classification-shards.md`](pwsh-calls/prepare-classification-shards.md) for the two-step
 Phase 5 pass and assignment preparation. Build each assignment in its own
 attempt directory and retain its returned `dispatchPrompt` as a separate
 result. Treat every
@@ -385,7 +387,7 @@ uses the next ordinal after every existing attempt filename, including
 malformed peers; completed items do not appear in a bounded next batch.
 Shared documents use the prepared bounded reader from the first call, not a
 trial default-viewer read. Record and inspect input diagnostics using
-`pwsh-calls/input-diagnostics.md`; preserve pre-change measurements
+[`pwsh-calls/input-diagnostics.md`](pwsh-calls/input-diagnostics.md); preserve pre-change measurements
 separately when comparing runs.
 
 Pass `--expected-commit` and `--expected-generation` directly to every
@@ -398,20 +400,20 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
 
 # Phase 1: preparation
 
-1. Unless this is self-review, if the content is associated with a pull request in GitHub or Azure DevOps, register yourself as a reviewer to signal that the review is under way. Execute the command in `tool-calls/register-reviewer.md`, replacing its placeholders.
+1. Unless this is self-review, if the content is associated with a pull request in GitHub or Azure DevOps, register yourself as a reviewer to signal that the review is under way. Execute the command in [`tool-calls/register-reviewer.md`](tool-calls/register-reviewer.md), replacing its placeholders.
 
-   The command emits a single JSON object on standard output. If it reports a 404 error, ignore the error and continue - the current user probably lacks edit permissions in the specific repo. For other errors, apply `error-recovery.md`, including its protection against replaying an ambiguously successful registration. Otherwise continue.
+   The command emits a single JSON object on standard output. If it reports a 404 error, ignore the error and continue - the current user probably lacks edit permissions in the specific repo. For other errors, apply [`error-recovery.md`](error-recovery.md), including its protection against replaying an ambiguously successful registration. Otherwise continue.
 
    Forward the handoff's Azure tenant using `--tenant` for reviewer registration, capture, refresh, and publication commands.
 
-2. If the content is associated with a pull request, capture the pull request context and its existing discussion. Execute the command in `pwsh-calls/capture-pr-context.md`, replacing its placeholders.
+2. If the content is associated with a pull request, capture the pull request context and its existing discussion. Execute the command in [`pwsh-calls/capture-pr-context.md`](pwsh-calls/capture-pr-context.md), replacing its placeholders.
 
-   The command writes the complete immutable `pr-context.json` and a separate `.authorship.json` decision record into the session state directory. It emits only scalar metadata and counts, including `indeterminateCommentCount` and `reusedClassificationCount`; `delta` is null without a comparison. It does not print comment-ID lists or bodies. On error, apply `error-recovery.md` before continuing. Do not dispatch a subagent for capture and do not summarize or open the capture; later agent reads use `pwsh-calls/query-pr-context.md`.
+   The command writes the complete immutable `pr-context.json` and a separate `.authorship.json` decision record into the session state directory. It emits only scalar metadata and counts, including `indeterminateCommentCount` and `reusedClassificationCount`; `delta` is null without a comparison. It does not print comment-ID lists or bodies. On error, apply [`error-recovery.md`](error-recovery.md) before continuing. Do not dispatch a subagent for capture and do not summarize or open the capture; later agent reads use [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md).
 
    If the content is not associated with a pull request, skip the capture. Otherwise pass its path and the shared query recipe to later workers, not the document's contents.
 
    Immediately after scope resolution, and for a pull request immediately
-   after this capture, run `pwsh-calls/prepare-source-checkout.md` before
+   after this capture, run [`pwsh-calls/prepare-source-checkout.md`](pwsh-calls/prepare-source-checkout.md) before
    step 4. For a clean pinned Git source, use `pinnedCommit` and pass the
    immutable `--base-commit` for a change review; use
    `workingTreeSnapshot` for a captured dirty Git tree and
@@ -428,9 +430,9 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
 
    Dispatch one `ss-review-prep` worker with only the skill root, capture
    path, resolved absolute executable, and absolute paths under that root to
-   `workflow-data.md`, `data-guides/comment-authorship.md`,
-   `error-recovery.md`, `pwsh-calls/query-pr-context.md`, and
-   `pwsh-calls/classify-comment-authorship.md` for the ordinary pass. It
+   [`workflow-data.md`](workflow-data.md), [`data-guides/comment-authorship.md`](data-guides/comment-authorship.md),
+   [`error-recovery.md`](error-recovery.md), [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md), and
+   [`pwsh-calls/classify-comment-authorship.md`](pwsh-calls/classify-comment-authorship.md) for the ordinary pass. It
    queries `--query comments --authorship indeterminate` and judges only the
    verbatim text and attribution supplied for each comment, never fabricated
    metadata-only evidence or other comments as authorship inputs. Keep the
@@ -449,26 +451,26 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    place comment IDs inline. One writer combines and applies decisions after
    every reader finishes.
 
-   Classification stdout contains only `contextPath`, `applied`, `unchanged`, `indeterminate`, and `isComplete`. If incomplete, query the remaining indeterminate comments afresh and classify those too. For query or classification errors, apply `error-recovery.md` and the query recipe's correction/restart rules; never recover with a raw capture read.
+   Classification stdout contains only `contextPath`, `applied`, `unchanged`, `indeterminate`, and `isComplete`. If incomplete, query the remaining indeterminate comments afresh and classify those too. For query or classification errors, apply [`error-recovery.md`](error-recovery.md) and the query recipe's correction/restart rules; never recover with a raw capture read.
 
-4. Unless this is self-review, check report-rendering prerequisites using `pwsh-calls/check-report-tools.md`. Check host eligibility before asking permission to install anything. An unsupported host reports the limitation and retains Markdown without prompting. For an eligible host, readiness requires its real HTML/Mermaid probe, not merely installed executables or a completed browser download. Missing or unusable prerequisites require the platform setup guidance and an installation prompt, not an implicit fallback or automatic installation. Apply the user-decision rules; if installation is declined or fails, explicitly retain Markdown presentation and continue the review. Remember that choice for this run rather than asking again at every rendering step.
+4. Unless this is self-review, check report-rendering prerequisites using [`pwsh-calls/check-report-tools.md`](pwsh-calls/check-report-tools.md). Check host eligibility before asking permission to install anything. An unsupported host reports the limitation and retains Markdown without prompting. For an eligible host, readiness requires its real HTML/Mermaid probe, not merely installed executables or a completed browser download. Missing or unusable prerequisites require the platform setup guidance and an installation prompt, not an implicit fallback or automatic installation. Apply the user-decision rules; if installation is declined or fails, explicitly retain Markdown presentation and continue the review. Remember that choice for this run rather than asking again at every rendering step.
 
    Build `file-inventory.json` with
-   `pwsh-calls/build-file-inventory.md`, using `change` mode for the exact
+   [`pwsh-calls/build-file-inventory.md`](pwsh-calls/build-file-inventory.md), using `change` mode for the exact
    commit comparison in `scope.md` or `existing-state` mode for the complete
    selected content boundary. Existing-state mode works for both pinned-commit
    and working-tree snapshot sources. For a pinned-commit change review, pass
    the immutable base commit. Native inventory generation preserves deleted
    paths and emits both sides of renames. For any `workingTreeSnapshot` change
    review, use the retained inventory fallback in
-   `pwsh-calls/write-review-input.md`: the native change inventory compares
+   [`pwsh-calls/write-review-input.md`](pwsh-calls/write-review-input.md): the native change inventory compares
    pinned commits and therefore cannot include the snapshot's uncommitted
    changes safely.
 
 5. Dispatch the following concurrently. Track each worker independently, and preserve an independent failure, retry, hand-back, generation identity, and retained state for each assignment:
 
    First group that exact inventory with
-   `pwsh-calls/group-file-inventory.md`. Native grouping preserves every entry
+   [`pwsh-calls/group-file-inventory.md`](pwsh-calls/group-file-inventory.md). Native grouping preserves every entry
    exactly once and applies the file-count and byte bounds without relevance
    filtering. Both inventory and grouping reject overwrite unless explicit
    freshness regeneration passes `--replace`.
@@ -514,9 +516,9 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    dispatch until that assignment is safely recovered at its retained attempt
    and state identity.
 
-6. As soon as the references assignment from step 5 completes successfully and `references.md` is present, independently instruct an `ss-review-prep` worker to generate `content-overview.md` with the prompt in `prepare-content-overview.md`, while focus-area preparation continues. Build and retain this overview assignment separately and forward only its generated prompt.
+6. As soon as the references assignment from step 5 completes successfully and `references.md` is present, independently instruct an `ss-review-prep` worker to generate `content-overview.md` with the prompt in [`prepare-content-overview.md`](prepare-content-overview.md), while focus-area preparation continues. Build and retain this overview assignment separately and forward only its generated prompt.
    This step depends on `file-inventory.json` and the completed `references.md`; it does not depend on focus-area preparation.
-   For a pull request review, also supply the current checked capture path and `pwsh-calls/query-pr-context.md` so the overview can query only the URL and commit metadata it needs.
+   For a pull request review, also supply the current checked capture path and [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md) so the overview can query only the URL and commit metadata it needs.
    The overview is derived from the content itself. Do not treat a pull request title or description as a source of truth for it.
    It separates documented design changes, with design-document references, from significant behavioral changes to existing logic whose previous behavior was undocumented. The latter section does not repeat design changes; when it lists entries, it notes that the previous behavior may have been incorrect, so an entry may be a fix rather than a design change.
    The overview includes a preliminary completeness assessment that identifies possible gaps and concrete questions for the review phase without deciding whether the change is complete.
@@ -531,7 +533,7 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    present. Apply the existing grouping and focus-area validators, and apply the
    publication-time overview hygiene checks; overview and references are
    otherwise free-form narrative outputs. Recover
-   each failure independently under `error-recovery.md`, preserving unrelated
+   each failure independently under [`error-recovery.md`](error-recovery.md), preserving unrelated
    workers and retained generation or attempt identities. Neither external
    overview publication nor phase-2 reviewer dispatch may start while any
    required preparation remains active, failed, incomplete, or fails an
@@ -540,7 +542,7 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    grouping or focus-area artifacts against the regenerated inventory;
    validate only the regenerated references and overview.
 
-7. Unless this is self-review, if this is a pull request review, immediately publish the initial overview using `pwsh-calls/publish-content-overview.md`, after all phase-1 preparation gates above pass and before dispatching review workers. This automatic preparation post is separate from the later audit and findings publication. The command publishes the Markdown inline as GitHub top-level pull request comments or resolved, unanchored ADO comments. It splits content over 64 KiB into consecutive attributed parts.
+7. Unless this is self-review, if this is a pull request review, immediately publish the initial overview using [`pwsh-calls/publish-content-overview.md`](pwsh-calls/publish-content-overview.md), after all phase-1 preparation gates above pass and before dispatching review workers. This automatic preparation post is separate from the later audit and findings publication. The command publishes the Markdown inline as GitHub top-level pull request comments or resolved, unanchored ADO comments. It splits content over 64 KiB into consecutive attributed parts.
 
    For a proactor handoff, first run the active-reservation `review check`
    command from the selection journal and continue only when it returns
@@ -550,13 +552,13 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    publish onto a closed pull request, rerun `review check` before dispatching
    review workers: continue only when the rerun returns a matching `confirmed`
    result, and treat any other refusal or error from `review check` as a
-   blocking error under `error-recovery.md` rather than a best-effort overview
+   blocking error under [`error-recovery.md`](error-recovery.md) rather than a best-effort overview
    publication failure. On a matching `targetClosed` result from either check,
    follow the pre-phase-8 closed-target handoff under execution ownership above
    (preserving unanswered-question and worker-inactivity gates) and return
    `targetClosed` to `ss-review-proactor` stage 5 without dispatching review
    workers. On this terminal abort, run
-   `pwsh-calls/cleanup-source-checkout.md` only if `review-source.json` exists
+   [`pwsh-calls/cleanup-source-checkout.md`](pwsh-calls/cleanup-source-checkout.md) only if `review-source.json` exists
    in the session state directory.
 
    Publication is best-effort. The transport waits and retries explicit rate-limit refusals until success; these are definite rejections, not ambiguous writes. Notify the user of other overview-publication failures and saved diagnostics, then continue the review without waiting for repair. This publication path does not need report-rendering tools. Never replay ambiguous writes or treat a partially posted multipart report as fully published.
@@ -606,15 +608,15 @@ returned `SOURCE_ROOT` verbatim.
 
 Reviewers work in isolation, so the same issue arrives many times over. Merging them cannot be done by handing every finding to one subagent: a broad review produces hundreds of findings whose bodies together exceed what any subagent can hold. The phase therefore works from an index, and reads full findings only where duplication is plausible.
 
-1. Build the index. Execute the command in `pwsh-calls/build-finding-index.md`, replacing its placeholders.
+1. Build the index. Execute the command in [`pwsh-calls/build-finding-index.md`](pwsh-calls/build-finding-index.md), replacing its placeholders.
 
-   The command emits a single JSON object on standard output reporting what it indexed. On error, apply `error-recovery.md` before continuing.
+   The command emits a single JSON object on standard output reporting what it indexed. On error, apply [`error-recovery.md`](error-recovery.md) before continuing.
 
-2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`. Supply the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, exact `finding-index.json` path, and absolute skill-root paths to `workflow-data.md`, `data-guides/finding-plans.md`, `pwsh-calls/write-workflow-data.md`, `pwsh-calls/validate-finding-candidates.md`, and `error-recovery.md`; supply no PR capture or unrelated data guide. It initializes `merge-candidates.json` with `pwsh-calls/write-workflow-data.md` using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Keep publication destinations separate: never group an existing-thread follow-up with a finding that has no follow-up, or with a finding that targets a different thread or opening comment. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. Partition any individual cluster containing more than twelve unique findings; candidate validation rejects larger clusters before adjudication. It reads no full finding bodies and decides no merges. Require `pwsh-calls/validate-finding-candidates.md` to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
+2. Use one `ss-review-prep` worker to propose candidates. Its only finding evidence is `finding-index.json`. Supply the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, exact `finding-index.json` path, and absolute skill-root paths to [`workflow-data.md`](workflow-data.md), [`data-guides/finding-plans.md`](data-guides/finding-plans.md), [`pwsh-calls/write-workflow-data.md`](pwsh-calls/write-workflow-data.md), [`pwsh-calls/validate-finding-candidates.md`](pwsh-calls/validate-finding-candidates.md), and [`error-recovery.md`](error-recovery.md); supply no PR capture or unrelated data guide. It initializes `merge-candidates.json` with [`pwsh-calls/write-workflow-data.md`](pwsh-calls/write-workflow-data.md) using kind `mergeCandidates`, and appends typed `cluster` drafts. Each cluster holds distinct identifiers that plausibly describe the same issue. The signals are near-identical titles, descriptions or recommended actions; a shared anchor or impacted path; and related concerns across files or focus areas. Keep publication destinations separate: never group an existing-thread follow-up with a finding that has no follow-up, or with a finding that targets a different thread or opening comment. Consider duplicates within a worker's output as well as across workers, including whole-claim subsumption. Partition any individual cluster containing more than twelve unique findings; candidate validation rejects larger clusters before adjudication. It reads no full finding bodies and decides no merges. Require [`pwsh-calls/validate-finding-candidates.md`](pwsh-calls/validate-finding-candidates.md) to succeed before dispatching adjudicators. An explicitly empty candidate plan is valid.
 
-3. Initialize `merge-plan.json` with `pwsh-calls/write-workflow-data.md` using
+3. Initialize `merge-plan.json` with [`pwsh-calls/write-workflow-data.md`](pwsh-calls/write-workflow-data.md) using
    kind `mergePlan`. Call
-   `pwsh-calls/prepare-adjudicator-assignments.md` for sequential batches of at
+   [`pwsh-calls/prepare-adjudicator-assignments.md`](pwsh-calls/prepare-adjudicator-assignments.md) for sequential batches of at
    most 16 `ss-review-prep` workers. Native preparation computes deterministic
    connected components from overlapping candidate clusters in minimum-index
    order. Components with at most six clusters and twelve unique findings become
@@ -625,14 +627,14 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    repeat the full grouped authorization; partial and out-of-scope retries
    fail.
    Forward each opaque `dispatchPrompt` verbatim. The native assignment binds
-   `adjudicate-cluster.md`, the reviewer findings directory, exact candidate
+   [`adjudicate-cluster.md`](adjudicate-cluster.md), the reviewer findings directory, exact candidate
    path, candidate-plan SHA-256, full cluster indices, scalar component
    metadata, canonical skill root, and a private `OUTCOME_DRAFT_PATH`. It also
    binds the exact cluster-to-artifact map as a validation boundary. Workers read the assigned full finding records through
-   `pwsh-calls/read-cluster-findings.md`; they never glob or grep reviewer
+   [`pwsh-calls/read-cluster-findings.md`](pwsh-calls/read-cluster-findings.md); they never glob or grep reviewer
    artifact files and never mutate the shared plan.
 
-   Apply the duplicate test from `adjudicate-cluster.md`: duplicates share the
+   Apply the duplicate test from [`adjudicate-cluster.md`](adjudicate-cluster.md): duplicates share the
    same root cause and recommended action, not merely a file, helper, or
    guideline. Apply the same destination-separation rule while adjudicating:
    merge only findings with the same publication destination. Never merge an
@@ -660,7 +662,7 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    Each worker writes one merges-only adjudication draft to the assignment's
    `outcome.json` (not its manifest-bound `outputPath`). Pass the completed
    `outcome.json` paths to
-   `pwsh-calls/ingest-adjudicator-drafts.md`, or directly to consolidation.
+   [`pwsh-calls/ingest-adjudicator-drafts.md`](pwsh-calls/ingest-adjudicator-drafts.md), or directly to consolidation.
    Native ingestion validates the
    sibling assignment, candidate digest, authorized cluster indices, and
    component bounds. It requires an output for every assigned cluster and
@@ -671,7 +673,7 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    hand-append worker drafts.
 
 4. Consolidate. Execute the command in
-   `pwsh-calls/consolidate-findings.md`, replacing its placeholders. Pass its
+   [`pwsh-calls/consolidate-findings.md`](pwsh-calls/consolidate-findings.md), replacing its placeholders. Pass its
    `--context-path` for a PR review, using the canonical capture for that
    review. Omit the argument when the review has no pull request.
 
@@ -684,37 +686,38 @@ Reviewers work in isolation, so the same issue arrives many times over. Merging 
    that no merge names is
    carried over unchanged. The command emits a single JSON object on standard
    output with the output path and consolidation counts. On other errors, apply
-   `error-recovery.md` before continuing.
+   [`error-recovery.md`](error-recovery.md) before continuing.
 
 # Phase 4: synthesis
 
+<!-- direct-dispatch: synthesis -->
 Use an `ss-review-prep` worker with `context_tier: "long_context"` to execute this phase. Long context supports cross-referencing the consolidated findings for review-wide patterns.
 
 Supply the authoritative absolute skill root, resolved absolute `ss-ai`
 executable path, session-state directory, exact `content-overview.md`,
 `references.md`, `findings.json`, `review-work/manifest.json` (`MANIFEST_PATH`),
 and active-scope paths, and absolute
-skill-root paths to `workflow-data.md`, `data-guides/finding-plans.md`,
-`finding-writeup.md`, `review.md`, `error-recovery.md`,
-`pwsh-calls/append-synthesis-finding.md`, `pwsh-calls/rewrite-findings.md`,
-`pwsh-calls/write-workflow-data.md`,
-`pwsh-calls/list-used-focus-areas.md`, and
-`pwsh-calls/remove-subsumed-findings.md`, not unrelated data guides.
+skill-root paths to [`workflow-data.md`](workflow-data.md), [`data-guides/finding-plans.md`](data-guides/finding-plans.md),
+[`finding-writeup.md`](finding-writeup.md), [`review.md`](review.md), [`error-recovery.md`](error-recovery.md),
+[`pwsh-calls/append-synthesis-finding.md`](pwsh-calls/append-synthesis-finding.md), [`pwsh-calls/rewrite-findings.md`](pwsh-calls/rewrite-findings.md),
+[`pwsh-calls/write-workflow-data.md`](pwsh-calls/write-workflow-data.md),
+[`pwsh-calls/list-used-focus-areas.md`](pwsh-calls/list-used-focus-areas.md), and
+[`pwsh-calls/remove-subsumed-findings.md`](pwsh-calls/remove-subsumed-findings.md), not unrelated data guides.
 
 Before dispatching the synthesis worker, run
-`pwsh-calls/verify-source-checkout.md`. For a pinned source, supply
+[`pwsh-calls/verify-source-checkout.md`](pwsh-calls/verify-source-checkout.md). For a pinned source, supply
 `--expected-commit` and `--expected-generation`; pass the verified
 `SOURCE_ROOT` verbatim in the worker prompt.
 
 Before evaluating or synthesizing findings, page
-`pwsh-calls/list-used-focus-areas.md` against `MANIFEST_PATH`. Preserve the
+[`pwsh-calls/list-used-focus-areas.md`](pwsh-calls/list-used-focus-areas.md) against `MANIFEST_PATH`. Preserve the
 `manifestSha256` returned by the first page and pass it as
 `--expected-manifest-sha256` on subsequent pages until `complete: true`. Open
 every returned immutable `focusAreaPath` before using applicable guidance.
 Never scan a live `focus-areas/` directory or accept an inline focus-area list.
 
 Supply the current capture path when one exists and the absolute skill-root path
-to `pwsh-calls/query-pr-context.md`. Query only metadata and discussion
+to [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md). Query only metadata and discussion
 relevant to the synthesized claim. Discover assigned-file and PR-wide
 discussions and perform cross-file symbol/topic searches before appending it;
 read relevant complete conversations, including later replies and edits,
@@ -731,10 +734,12 @@ decisions.
 
 Review the findings in `findings.json` to identify patterns in the set of findings. For example, if there are many violations of a specific guideline, this suggests that this guideline may be misunderstood or unfamiliar to the author, and is itself a finding worth pointing out.
 
-A higher-level finding is subject to the same eligibility and proportionate-remedy rules as an individual finding: a verified, unjustified departure from applicable guidance is sufficient, without independently proving the guideline's value. Apply the stated design policy rule in `review.md` as well. Explain the consequences to the recipient and keep the systemic remedy proportionate to those consequences.
+A higher-level finding is subject to the same [finding eligibility](review.md#finding-eligibility) and [proportionate-remedy](review.md#proportionate-remedies) rules as an individual finding: a verified, unjustified departure from applicable guidance is sufficient, without independently proving the guideline's value. Apply the [stated design policy](review.md#stated-design-policy) as well. Explain the consequences to the recipient and keep the systemic remedy proportionate to those consequences.
 
-The eligibility, stated-design-policy, and bounded disconfirming-check rules
-in `review.md` apply in this phase only to newly proposed higher-level
+The [finding eligibility](review.md#finding-eligibility),
+[stated design policy](review.md#stated-design-policy), and
+[bounded disconfirming check](review.md#bounded-disconfirming-check) apply in
+this phase only to newly proposed higher-level
 synthesis findings. Do not apply those rules to reject or remove an existing
 Phase 2 or Phase 3 finding.
 
@@ -748,16 +753,17 @@ unchanged and pre-existing behavior remain in scope whenever they concern the
 selected content boundary. Retain independently valid source findings that the
 narrowed synthesis does not subsume.
 
-Before writing each higher-level finding, apply the bounded disconfirming check
-from `review.md` to the synthesized claim and its proposed remedy. Write each
+Before writing each higher-level finding, apply the
+[bounded disconfirming check](review.md#bounded-disconfirming-check) to the
+synthesized claim and its proposed remedy. Write each
 higher-level finding from this meta-analysis to its own JSON file, following
-the writeup formatting contract in `finding-writeup.md`, then append it with
-the command in `pwsh-calls/append-synthesis-finding.md`, replacing its
+the [writeup formatting contract](finding-writeup.md#authored-finding-content), then append it with
+the command in [`pwsh-calls/append-synthesis-finding.md`](pwsh-calls/append-synthesis-finding.md), replacing its
 placeholders. Pass `--context-path` with the canonical capture for a PR review
 so a final or inherited follow-up is validated before publication. Omit it for
 a review without a pull request.
 
-The command emits a single JSON object on standard output naming the appended finding. On error, apply `error-recovery.md` before continuing.
+The command emits a single JSON object on standard output naming the appended finding. On error, apply [`error-recovery.md`](error-recovery.md) before continuing.
 
 The `synthesis` origin is what places these findings first when they are rendered, so there is no need to position them.
 
@@ -768,10 +774,10 @@ After appending a `synthesis` finding, remove an existing source finding only wh
 Also check for direct contradictions between findings or between a finding's
 recommendation and applicable guidance in the opened focus-area snapshots.
 When the underlying claim remains valid and only its recommendation conflicts,
-rewrite the recommendation with `pwsh-calls/rewrite-findings.md` to conform to
+rewrite the recommendation with [`pwsh-calls/rewrite-findings.md`](pwsh-calls/rewrite-findings.md) to conform to
 the guidance. When the underlying claim appears to conflict with applicable
 guidance, retain the finding for Phase 5 and Phase 6 audit. Optionally use
-`pwsh-calls/rewrite-findings.md` to add concise context naming the conflicting
+[`pwsh-calls/rewrite-findings.md`](pwsh-calls/rewrite-findings.md) to add concise context naming the conflicting
 guideline so the auditor can adjudicate it.
 
 Check remedy compatibility even when neither recommendation violates guidance.
@@ -781,7 +787,7 @@ conflicts with another. Preserve both findings for audit. A newly appended
 `synthesis` finding may replace a source only when it fully encompasses that
 source's scope and remedy and names it in `sourceFindingIds`. Make the conflict
 visible to the recipient in the retained
-recommendations: use `pwsh-calls/rewrite-findings.md` to add concise,
+recommendations: use [`pwsh-calls/rewrite-findings.md`](pwsh-calls/rewrite-findings.md) to add concise,
 cross-referencing context to each affected finding's reasoning or
 recommended action, naming the other concrete recommendation and the decision
 the recipient must reconcile. Do not rewrite their underlying claims as
@@ -793,36 +799,40 @@ claim is supportable, retain the distinct findings with the explicit conflict
 context and let the recipient adjudicate the trade-off.
 
 After every synthesis finding has been appended successfully, build a
-`removals` plan with `pwsh-calls/write-workflow-data.md`. Include only source
+`removals` plan with [`pwsh-calls/write-workflow-data.md`](pwsh-calls/write-workflow-data.md). Include only source
 findings fully subsumed by and named in `sourceFindingIds` by a surviving newly
 appended `synthesis` finding, then
-execute `pwsh-calls/remove-subsumed-findings.md`. Skip this when no source
+execute [`pwsh-calls/remove-subsumed-findings.md`](pwsh-calls/remove-subsumed-findings.md). Skip this when no source
 finding is removed. The command emits a single JSON object naming removed
-findings. On error, apply `error-recovery.md` before continuing.
+findings. On error, apply [`error-recovery.md`](error-recovery.md) before continuing.
 
 Note: do not cross-reference findings positionally (e.g. "see below") as different UIs will order them differently and this can be confusing. Just refer to "related findings" if you have to.
+<!-- /direct-dispatch -->
 
 ## Pre-audit refresh
 
-After synthesis, and before phase 5 policy classification or phase 6 human audit, refresh source and discussion with `pwsh-calls/refresh-pr-context.md`. This step applies only to pull requests. Compare against the last checked capture (initially `pr-context.json`) and use a unique prefix such as `audit-`. Current provider-account and marker checks run first; the command reuses only semantic decisions with matching PR identity, exact body and attribution inputs, and classification policy/schema. Classify only the remaining indeterminate comments using phase 1 step 3. An unchanged discussion needs no repeated semantic classification pass.
+<!-- direct-dispatch: pre-audit-revalidation -->
+After synthesis, and before phase 5 policy classification or phase 6 human audit, refresh source and discussion with [`pwsh-calls/refresh-pr-context.md`](pwsh-calls/refresh-pr-context.md). This step applies only to pull requests. Compare against the last checked capture (initially `pr-context.json`) and use a unique prefix such as `audit-`. Current provider-account and marker checks run first; the command reuses only semantic decisions with matching PR identity, exact body and attribution inputs, and classification policy/schema. Classify only the remaining indeterminate comments using phase 1 step 3. An unchanged discussion needs no repeated semantic classification pass.
 
-Apply the stated design policy rule in `review.md` to findings retained, added,
+Supply [`review.md`](review.md) to the revalidation dispatch as an unfragmented
+authority input, together with the other required guides. Apply the
+[stated design policy](review.md#stated-design-policy) to findings retained, added,
 or revised during this refresh. Pass that rule with the authoritative absolute
 skill root, resolved absolute `ss-ai` executable path, session-state directory,
 and absolute skill-root paths to all required guides and recipes to any
 directly composed revalidation worker.
 If `reviewedSourceCommitChanged` is true, finish every active or uncertain
 worker, fetch the new commit into `originRepositoryRoot`, and run
-`pwsh-calls/prepare-source-checkout.md` with `--refresh --commit <newSha>`
+[`pwsh-calls/prepare-source-checkout.md`](pwsh-calls/prepare-source-checkout.md) with `--refresh --commit <newSha>`
 and `--base-commit <newBase>`
-before any revalidation dispatch. Run `pwsh-calls/verify-source-checkout.md`
+before any revalidation dispatch. Run [`pwsh-calls/verify-source-checkout.md`](pwsh-calls/verify-source-checkout.md)
 for that exact `PINNED_COMMIT` and `SOURCE_GENERATION`, and pass the verified
 bindings verbatim. When the reviewed source commit did not change, verify the
 existing exact commit and generation before every dispatch. Retain that source
 generation when only the merge-base changes; do not use `--refresh` in that
 case.
 
-Exhaust the intervening delta with bounded `changes` queries, including removed baseline evidence and edits from both captures. Apply phase 7's evidence-reading and source-diff revalidation rules to every current finding, not just approved findings. Inspect source and merge-base movement, including force-pushes, without assuming ancestry. Rewrite partially supported findings and use `pwsh-calls/remove-findings.md` with a typed removal plan to retire fixed or invalidated findings before presentation. No finding or merge has been approved at this point, so do not create approval decisions, carry merge approval, or build an approved set. New and revised findings proceed through phase 5 normally.
+Exhaust the intervening delta with bounded `changes` queries, including removed baseline evidence and edits from both captures. Apply phase 7's evidence-reading and source-diff revalidation rules to every current finding, not just approved findings. Inspect source and merge-base movement, including force-pushes, without assuming ancestry. Rewrite partially supported findings and use [`pwsh-calls/remove-findings.md`](pwsh-calls/remove-findings.md) with a typed removal plan to retire fixed or invalidated findings before presentation. No finding or merge has been approved at this point, so do not create approval decisions, carry merge approval, or build an approved set. New and revised findings proceed through phase 5 normally.
 
 Whenever either the reviewed source commit or merge-base changes, create a new
 immutable scope snapshot for the checked capture using the freshness transition
@@ -840,11 +850,13 @@ presentation to this capture, exact scope snapshot, source generation, and
 finding text.
 
 Report reused classifications, newly classified comments (the classification commands' `applied` counts), and findings retired before presentation separately. Retain these counts for final diagnostics. Measure agent execution separately from the human response interval; do not count time waiting for an audit answer as classification or revalidation work.
+<!-- /direct-dispatch -->
 
 # Phase 5: auto-approval
 
 Prepare one immutable classification pass and then prepare its worker
-assignments with both stages in `prepare-classification-shards.md`.
+assignments with both stages in
+[`pwsh-calls/prepare-classification-shards.md`](pwsh-calls/prepare-classification-shards.md).
 The pass-creation command emits schema-v3 `classificationActivePass` and
 `classificationShardManifest` records; the assignment command emits schema-v6
 worker assignments. Each worker writes a private
@@ -860,29 +872,29 @@ subsequent resumes ignore late attempts.
 
 For self-review, execute [self-review delivery](self-review.md) instead and finish without entering this phase or any later phase.
 
-For every PR metadata read in this phase, use `pwsh-calls/query-pr-context.md` against the last checked capture. Retain that capture's absolute path as the audited snapshot before rendering. Select `isAuthoredBySelf` for merge choices, `id`, `title`, and `pullRequestUrl` for presentation, and `reviewedSourceCommit` for approval binding; do not open the capture to obtain them. These selected fields correspond to the canonical properties referenced below.
+For every PR metadata read in this phase, use [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md) against the last checked capture. Retain that capture's absolute path as the audited snapshot before rendering. Select `isAuthoredBySelf` for merge choices, `id`, `title`, and `pullRequestUrl` for presentation, and `reviewedSourceCommit` for approval binding; do not open the capture to obtain them. These selected fields correspond to the canonical properties referenced below.
 
 For a pull request review, repeat the audited snapshot's PR number (`id`) and full `title` as a named hyperlink to `pullRequestUrl` in ordinary session text immediately before every audit question, regardless of the publication destination. Also repeat the PR number and title in the question itself so the user can identify the review without scrolling back. Apply this PR reminder to document and in-session audits, including resumed or amended presentations and the final merge question. Omit it when the review has no associated pull request.
 
-Decide where the findings will be published before rendering them, because the rendering differs and the user approves the text that will be filed. Phase 8 states how the destination is chosen. A pull request destination has an additional anchor gate for new comments: every finding without `followUp` must resolve in the reviewed diff. A finding with a captured `followUp` publishes into that validated existing thread and does not require a current diff anchor; preserve its captured thread identity and the normal reply-target validation. For a new comment whose claim can be faithfully represented on a related changed file, rewrite only its anchor and location metadata, cite the original reviewed file in `impactedLocations` or `references`, and present the rewritten text for audit. Otherwise do not discard the finding or publish a partial review; ask the user to select the tracker or Markdown document for the complete review. If the destination is the tracker, add `--destination tracker` to the command in `pwsh-calls/render-findings.md`, and `--context-path "{{CONTEXT_PATH}}"` naming the audited capture when the review has a pull request. If the destination changes later, phase 8 re-renders and presents the changed items before anything is filed.
+Decide where the findings will be published before rendering them, because the rendering differs and the user approves the text that will be filed. Phase 8 states how the destination is chosen. A pull request destination has an additional anchor gate for new comments: every finding without `followUp` must resolve in the reviewed diff. A finding with a captured `followUp` publishes into that validated existing thread and does not require a current diff anchor; preserve its captured thread identity and the normal reply-target validation. For a new comment whose claim can be faithfully represented on a related changed file, rewrite only its anchor and location metadata, cite the original reviewed file in `impactedLocations` or `references`, and present the rewritten text for audit. Otherwise do not discard the finding or publish a partial review; ask the user to select the tracker or Markdown document for the complete review. If the destination is the tracker, add `--destination tracker` to the command in [`pwsh-calls/render-findings.md`](pwsh-calls/render-findings.md), and `--context-path "{{CONTEXT_PATH}}"` naming the audited capture when the review has a pull request. If the destination changes later, phase 8 re-renders and presents the changed items before anything is filed.
 
 Use `auditFindingIds` from phase 5 as the findings the user must decide. These
 are normally incidental findings that could not be directly traced to an
 applicable focus-area guideline. On resumption or a direct return to this
 phase, refresh the list using
-`pwsh-calls/poll-classification.md`, including spill handling. Its
+[`pwsh-calls/poll-classification.md`](pwsh-calls/poll-classification.md), including spill handling. Its
 list also includes new findings with no recorded decision. Do not rerun policy
 classification here or replace a user's existing decision. A freshness or
 destination change that requires renewed approval returns directly to this
 human audit, not to phase 5.
 
-If the checkpoint records in-session mode, continue with `audit-in-session.md` instead of repeating the document-choice question. A freshness or destination change starts a new presentation in that same mode; an interruption resumes the existing presentation and its pending decisions.
+If the checkpoint records in-session mode, continue with [`audit-in-session.md`](audit-in-session.md) instead of repeating the document-choice question. A freshness or destination change starts a new presentation in that same mode; an interruption resumes the existing presentation and its pending decisions.
 
-When findings require audit, render them once, passing every identifier with `--finding-id`. Execute the command in `pwsh-calls/render-findings.md`, replacing its placeholders. It writes one file per finding under `rendered/` and collects them all into a single `audit-findings.md`, with `content-overview.md` prepended so the auditor has that picture before the findings. Do not call the selector with an empty identifier list: that means all findings, not no findings.
+When findings require audit, render them once, passing every identifier with `--finding-id`. Execute the command in [`pwsh-calls/render-findings.md`](pwsh-calls/render-findings.md), replacing its placeholders. It writes one file per finding under `rendered/` and collects them all into a single `audit-findings.md`, with `content-overview.md` prepended so the auditor has that picture before the findings. Do not call the selector with an empty identifier list: that means all findings, not no findings.
 
-The command emits a single JSON object on standard output naming the files it wrote, including `auditDocumentPath` and `auditDocumentUri`. If Markdown generation reports an error, apply `error-recovery.md` before presentation. Then render this exact document to the sibling `audit-findings.html` using `pwsh-calls/render-report-html.md`. HTML is the preferred reading view; a rendering or viewing limitation is reported explicitly and uses the canonical Markdown fallback instead of stopping the audit.
+The command emits a single JSON object on standard output naming the files it wrote, including `auditDocumentPath` and `auditDocumentUri`. If Markdown generation reports an error, apply [`error-recovery.md`](error-recovery.md) before presentation. Then render this exact document to the sibling `audit-findings.html` using [`pwsh-calls/render-report-html.md`](pwsh-calls/render-report-html.md). HTML is the preferred reading view; a rendering or viewing limitation is reported explicitly and uses the canonical Markdown fallback instead of stopping the audit.
 
-If no findings require audit, skip the presentation and go straight to deriving the approved set below, unless an in-session audit still awaits its final merge decision. Resume that pending question using `audit-in-session.md` even when a prior audit recorded a merge decision. When the destination is the pull request and this run has no recorded merge decision, ask whether to also approve the pull request merge, and record the answer as the presentation step below describes, because that verdict is the user's to give even when no finding needed presenting. Apply the user-decision rules above to this answer: if the user did not answer, write no merge state and stop. When a prior merge decision exists and freshness revalidation requires no new audit, retain that decision without asking again; phase 7 carries an existing true approval to the refreshed source commit when needed. Do not ask about the merge when the capture's `pullRequest.isAuthoredBySelf` is true, because a reviewer does not approve the merge of their own pull request; a clean pull request the running account itself opened then has no finding to publish and no merge to approve, which phase 8 completes as a review with nothing to publish.
+If no findings require audit, skip the presentation and go straight to deriving the approved set below, unless an in-session audit still awaits its final merge decision. Resume that pending question using [`audit-in-session.md`](audit-in-session.md) even when a prior audit recorded a merge decision. When the destination is the pull request and this run has no recorded merge decision, ask whether to also approve the pull request merge, and record the answer as the presentation step below describes, because that verdict is the user's to give even when no finding needed presenting. Apply the user-decision rules above to this answer: if the user did not answer, write no merge state and stop. When a prior merge decision exists and freshness revalidation requires no new audit, retain that decision without asking again; phase 7 carries an existing true approval to the refreshed source commit when needed. Do not ask about the merge when the capture's `pullRequest.isAuthoredBySelf` is true, because a reviewer does not approve the merge of their own pull request; a clean pull request the running account itself opened then has no finding to publish and no merge to approve, which phase 8 completes as a review with nothing to publish.
 
 Offer the combined document by default, with an optional in-session walkthrough for users who cannot conveniently access local files. Before invoking the user-question tool, emit the audit request and all reading links in an ordinary assistant message in the session text output. The question UI may filter out hyperlinks, so links inside the tool's question are not a substitute for this message. When HTML rendering succeeded, render the HTML `htmlUri` as a named Markdown hyperlink and show its absolute `htmlPath` as inline code beside it. Always render the Markdown `auditDocumentUri` as a named fallback hyperlink and show its absolute `auditDocumentPath` as inline code. Inline code preserves Windows backslashes that Markdown would otherwise interpret as escape syntax, including the separator before `.copilot`. Enclose each link destination in angle brackets so local paths containing parentheses remain clickable. Write links directly as Markdown, never inside backticks or a fenced or indented code block. Do not put backticks or quotation marks around the destination URI or path inside a link. Each document link takes the following form; replace the example destinations with the emitted URIs:
 
@@ -907,19 +919,19 @@ How would you like to proceed with the linked audit? Provide any per-finding fee
 
 Replace `{{PR_ID}}` and `{{PR_TITLE}}` with the audited snapshot's `id` and full `title`. Omit the PR reminder line and its following blank line when the review has no associated pull request. Omit the merge approval choice when the capture's `pullRequest.isAuthoredBySelf` is true or the destination is not the pull request. Otherwise preserve the question wording, choice labels, and relative order exactly, including on resumed or amended document presentations. Do not paraphrase, reorder, add recommendation suffixes, or add explicit choices for feedback or Other; use the tool's free-form response for feedback. Refer to the document as the linked audit and do not repeat its URI or absolute path in the question UI.
 
-Then await the user's reply. If the user selects `Review findings in-session`, read and follow `audit-in-session.md`; otherwise continue the document audit below. Load that guide only when the user chooses the walkthrough or resumes one. Both modes use the shared feedback and decision rules below. Apply the user-decision rules above before processing every reply: if the user did not answer, retain recorded decisions, leave remaining audit findings undecided, and stop before recording new feedback, approval, or merge state. Never translate a request to work autonomously into approval.
+Then await the user's reply. If the user selects `Review findings in-session`, read and follow [`audit-in-session.md`](audit-in-session.md); otherwise continue the document audit below. Load that guide only when the user chooses the walkthrough or resumes one. Both modes use the shared feedback and decision rules below. Apply the user-decision rules above before processing every reply: if the user did not answer, retain recorded decisions, leave remaining audit findings undecided, and stop before recording new feedback, approval, or merge state. Never translate a request to work autonomously into approval.
 
-Immediately save each verbatim portion of a free-form audit response to a text file and execute `pwsh-calls/record-audit-feedback.md` for each finding it concerns. Use one stable response ID for the human response; exact retries are idempotent. The command creates and appends `audit-feedback.json`, validates finding IDs, and preserves earlier responses. Do not manually edit the log or interpolate user text into shell commands. A plain approval carries no free-form feedback, so append nothing for it.
+Immediately save each verbatim portion of a free-form audit response to a text file and execute [`pwsh-calls/record-audit-feedback.md`](pwsh-calls/record-audit-feedback.md) for each finding it concerns. Use one stable response ID for the human response; exact retries are idempotent. The command creates and appends `audit-feedback.json`, validates finding IDs, and preserves earlier responses. Do not manually edit the log or interpolate user text into shell commands. A plain approval carries no free-form feedback, so append nothing for it.
 
-When the destination is the pull request and the user settles the audit, execute `pwsh-calls/record-merge-approval.md`, selecting `Approve` only for explicit merge approval and `DoNotApprove` for findings-only approval. In-session per-finding approvals do not settle the audit or write merge state; that mode completes its final merge question first. Supply the capture being audited. The command owns `merge-approval.json` and binds the decision to that PR and source commit. A returned audit records a fresh decision rather than leaving an earlier one in place; if the user settles that audit without explicitly approving the merge, record `DoNotApprove`, including when they reject every new finding. Clarification or an unanswered question does not settle the audit and writes no merge state. For other destinations, write nothing.
+When the destination is the pull request and the user settles the audit, execute [`pwsh-calls/record-merge-approval.md`](pwsh-calls/record-merge-approval.md), selecting `Approve` only for explicit merge approval and `DoNotApprove` for findings-only approval. In-session per-finding approvals do not settle the audit or write merge state; that mode completes its final merge question first. Supply the capture being audited. The command owns `merge-approval.json` and binds the decision to that PR and source commit. A returned audit records a fresh decision rather than leaving an earlier one in place; if the user settles that audit without explicitly approving the merge, record `DoNotApprove`, including when they reject every new finding. Clarification or an unanswered question does not settle the audit and writes no merge state. For other destinations, write nothing.
 
-A request to clarify or amend a finding is not a decision. Apply the requested change with `pwsh-calls/rewrite-findings.md`, rebuild `audit-findings.md`, and regenerate its HTML reading view using `pwsh-calls/render-report-html.md`. In document mode, repeat the session-text presentation above with the audit request, refreshed document links and inline-code absolute paths, and PR reminder when applicable, before invoking the user-question tool for the user's decision on the amended findings. In in-session mode, redisplay the current finding's complete regenerated Markdown and ask about that same finding again, as `audit-in-session.md` describes. Never present a stale HTML file after a failed render. Before continuing an undecided finding, reload its accumulated entries.
+A request to clarify or amend a finding is not a decision. Apply the requested change with [`pwsh-calls/rewrite-findings.md`](pwsh-calls/rewrite-findings.md), rebuild `audit-findings.md`, and regenerate its HTML reading view using [`pwsh-calls/render-report-html.md`](pwsh-calls/render-report-html.md). In document mode, repeat the session-text presentation above with the audit request, refreshed document links and inline-code absolute paths, and PR reminder when applicable, before invoking the user-question tool for the user's decision on the amended findings. In in-session mode, redisplay the current finding's complete regenerated Markdown and ask about that same finding again, as [`audit-in-session.md`](audit-in-session.md) describes. Never present a stale HTML file after a failed render. Before continuing an undecided finding, reload its accumulated entries.
 
-Record a decision for every audit finding once the user settles on it; either document-level approval form settles every finding in the document as `approved`, whereas an in-session `Approve` settles only the displayed finding. The command in `pwsh-calls/record-finding-decision.md` reloads the accumulated free-form responses, joins the entries with blank lines, and passes them as one argument without interpreting their contents. Execute it for each finding, replacing its placeholders. Continue in the selected presentation mode until every audit finding has a decision.
+Record a decision for every audit finding once the user settles on it; either document-level approval form settles every finding in the document as `approved`, whereas an in-session `Approve` settles only the displayed finding. The command in [`pwsh-calls/record-finding-decision.md`](pwsh-calls/record-finding-decision.md) reloads the accumulated free-form responses, joins the entries with blank lines, and passes them as one argument without interpreting their contents. Execute it for each finding, replacing its placeholders. Continue in the selected presentation mode until every audit finding has a decision.
 
-The command emits a single JSON object on standard output. On error, apply `error-recovery.md` without inventing or changing the user's decision. The feedback is what phase 9 learns from, so record it even when the finding was approved.
+The command emits a single JSON object on standard output. On error, apply [`error-recovery.md`](error-recovery.md) without inventing or changing the user's decision. The feedback is what phase 9 learns from, so record it even when the finding was approved.
 
-When every finding has a decision, derive the approved set. Execute the command in `pwsh-calls/build-approved-findings.md`, replacing its placeholders. Supply PR context and repository paths only when the selected destination is the pull request; tracker and Markdown destinations retain the complete approved set without diff-anchor filtering.
+When every finding has a decision, derive the approved set. Execute the command in [`pwsh-calls/build-approved-findings.md`](pwsh-calls/build-approved-findings.md), replacing its placeholders. Supply PR context and repository paths only when the selected destination is the pull request; tracker and Markdown destinations retain the complete approved set without diff-anchor filtering.
 
 The command fails while any finding is still undecided, including one marked `needs-audit`, so an interrupted audit cannot produce a partial approved set that looks complete. A consolidated artifact holding no findings can produce an empty approved set without `audit-decisions.json`, because there is no finding for the audit to decide. If it reports an error, resolve what it names and run it again.
 
@@ -927,33 +939,34 @@ The command emits a diagnostic summary of what the approval phases decided. Repo
 
 # Phase 7: freshness check
 
+<!-- direct-dispatch: freshness-revalidation -->
 This phase only applies when reviewing a pull request.
 
-Immediately before publishing findings, capture the pull request again, including after every human wait or destination decision. Execute the command in `pwsh-calls/refresh-pr-context.md`, comparing against the last checked capture, not always the initial capture, and using a new prefix on every pass. Never overwrite the audited snapshot while awaiting the user.
+Immediately before publishing findings, capture the pull request again, including after every human wait or destination decision. Execute the command in [`pwsh-calls/refresh-pr-context.md`](pwsh-calls/refresh-pr-context.md), comparing against the last checked capture, not always the initial capture, and using a new prefix on every pass. Never overwrite the audited snapshot while awaiting the user.
 
 Before dispatching any delegated freshness revalidation, run
-`pwsh-calls/verify-source-checkout.md`. For a pinned source, pass
+[`pwsh-calls/verify-source-checkout.md`](pwsh-calls/verify-source-checkout.md). For a pinned source, pass
 `--expected-commit` and `--expected-generation`. Pass the verified
 `SOURCE_ROOT`, `PINNED_COMMIT`, and `SOURCE_GENERATION` verbatim in the worker
 prompt. This verification applies before each refreshed dispatch, including
 uncertain replacements.
 If `reviewedSourceCommitChanged` is true, complete all active and uncertain
 workers, fetch the new commit into `originRepositoryRoot`, and run
-`pwsh-calls/prepare-source-checkout.md` with `--refresh --commit <newSha>`
+[`pwsh-calls/prepare-source-checkout.md`](pwsh-calls/prepare-source-checkout.md) with `--refresh --commit <newSha>`
 and `--base-commit <newBase>`
 before this verification or any revalidation dispatch. When only the merge-base
 changes, retain the current source generation and do not use `--refresh`; a
 stable `reviewedSourceCommit` does not make a changed comparison fresh.
 
-The prefix preserves every checked and audited capture, including the phase 1 baseline used for lifetime follow-up counting. The command emits scalar metadata and counts, including reused classifications. Its fixed-size `delta` contains the discussion counts, `evidenceChanged`, `hasChanges`, and the source/merge-base movement flags documented in `pwsh-calls/refresh-pr-context.md`. It prints no changed-ID or indeterminate-comment lists. On error, apply `error-recovery.md` before continuing.
+The prefix preserves every checked and audited capture, including the phase 1 baseline used for lifetime follow-up counting. The command emits scalar metadata and counts, including reused classifications. Its fixed-size `delta` contains the discussion counts, `evidenceChanged`, `hasChanges`, and the source/merge-base movement flags documented in [`pwsh-calls/refresh-pr-context.md`](pwsh-calls/refresh-pr-context.md). It prints no changed-ID or indeterminate-comment lists. On error, apply [`error-recovery.md`](error-recovery.md) before continuing.
 
 If `hasChanges` is false and no authorship decisions need reconsideration, skip repeated semantic revalidation and proceed to the approved-set rebuild against this checked capture. The new fetch time alone is not changed evidence. Otherwise complete the revalidation below using only the intervening delta as discovery input, while checking every approved finding against the relevant current evidence. Changes during the human wait or just before publication must not inherit an unchecked result.
 
-Apply the stated design policy rule in `review.md` to findings retained, added,
-or revised during revalidation. Pass that rule with the authoritative absolute
-skill root, resolved absolute `ss-ai` executable path, session-state directory,
-and absolute skill-root paths to all required guides and recipes to any
-directly composed revalidation worker.
+Apply the [stated design policy](review.md#stated-design-policy) to findings retained, added,
+or revised during revalidation. Supply the absolute skill-root
+[`review.md`](review.md) authority alongside the resolved absolute `ss-ai`
+executable path, session-state directory, and all required guides and recipes
+to any directly composed revalidation worker.
 
 The initial overview's comments may appear as new discussion because publication followed the original capture. Keep the capture verbatim. Use `overview-publication-result.json` to recognize all known informational comments, not as new findings or independent evidence. A report label or `ss-review:initial-overview` marker identifies declared report purpose, not authority: do not discard substantive discussion merely because someone includes either. Preserve and assess human replies, edits, deletions, reopened threads, and unrelated agent comments normally. Do not automatically re-resolve an overview thread someone has reopened.
 
@@ -961,9 +974,9 @@ Regenerating the local overview for freshness does not change or republish the i
 
 If the refreshed capture reports a nonzero `indeterminateCommentCount`, classify every indeterminate comment exactly as in phase 1 step 3, passing the refreshed capture path. Finish its classification writes before starting cursor-based freshness queries. Feedback that arrived while the review was running is the feedback most likely to have come from another agent, and phase 8 decides whether to reply into a thread on that basis.
 
-Use `pwsh-calls/query-pr-context.md` for all freshness evidence and metadata reads. Run its `changes` query with the last checked capture as `--compare-path` and the refreshed capture as `--path`. Exhaust the projected delta entries in bounded batches, retaining affected identifiers and decisions, not a dump of all pages. Follow each relevant baseline/current/both reference to targeted conversation or comment queries; removals need the baseline, and edits may need both snapshots. The `reviewEvidence` entry also covers PR metadata or thread-context changes: compare relevant bounded metadata and thread pages even when the named comment-change lists are empty. Read later replies and resolution context rather than treating a status or excerpt as the conclusion. A changed capture invalidates the cursor: report the error, discard it, and restart against the intended snapshot, never a stale offset.
+Use [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md) for all freshness evidence and metadata reads. Run its `changes` query with the last checked capture as `--compare-path` and the refreshed capture as `--path`. Exhaust the projected delta entries in bounded batches, retaining affected identifiers and decisions, not a dump of all pages. Follow each relevant baseline/current/both reference to targeted conversation or comment queries; removals need the baseline, and edits may need both snapshots. The `reviewEvidence` entry also covers PR metadata or thread-context changes: compare relevant bounded metadata and thread pages even when the named comment-change lists are empty. Read later replies and resolution context rather than treating a status or excerpt as the conclusion. A changed capture invalidates the cursor: report the error, discard it, and restart against the intended snapshot, never a stale offset.
 
-Revalidate every approved finding against relevant refreshed discussion through the shared query recipe. File filtering alone is not proof that a decision is absent: include known prior names from the diff, discover global discussion, and search cross-file symbols/topics without excluding resolved or outdated threads. Pass the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, necessary capture paths, and absolute skill-root paths to `pwsh-calls/query-pr-context.md` and all other required guides or recipes to any bounded revalidation worker. If the reviewed commits changed, inspect the updated diff and revalidate every approved finding and line anchor against it. Narrow findings whose evidence was partially addressed with `pwsh-calls/rewrite-findings.md`, and retire findings invalidated or fixed by the refreshed context with `pwsh-calls/record-finding-decision.md` recording a `dropped` decision - the decision log is append-only and the last decision for a finding wins, so a drop recorded now supersedes the approval recorded in phase 6. Whenever the source commit or merge-base changes, create a new immutable scope
+Revalidate every approved finding against relevant refreshed discussion through the shared query recipe. File filtering alone is not proof that a decision is absent: include known prior names from the diff, discover global discussion, and search cross-file symbols/topics without excluding resolved or outdated threads. Pass the authoritative absolute skill root, resolved absolute `ss-ai` executable path, session-state directory, necessary capture paths, and absolute skill-root paths to [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md) and all other required guides or recipes to any bounded revalidation worker. If the reviewed commits changed, inspect the updated diff and revalidate every approved finding and line anchor against it. Narrow findings whose evidence was partially addressed with [`pwsh-calls/rewrite-findings.md`](pwsh-calls/rewrite-findings.md), and retire findings invalidated or fixed by the refreshed context with [`pwsh-calls/record-finding-decision.md`](pwsh-calls/record-finding-decision.md) recording a `dropped` decision - the decision log is append-only and the last decision for a finding wins, so a drop recorded now supersedes the approval recorded in phase 6. Whenever the source commit or merge-base changes, create a new immutable scope
 snapshot and regenerate the inventory, `references.md`, and
 `content-overview.md` before presenting findings, so the auditor sees the
 content and comparison now under review. Repeat phase 1 step 4, the
@@ -990,20 +1003,20 @@ Pass the file path, skill root, and executable to the worker together with
 the verified `SOURCE_ROOT`, `PINNED_COMMIT`, and `SOURCE_GENERATION`; never pass
 an inline finding-ID list.
 
-Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, with the reason approval must be renewed. If `record-auto-approval-decision.md` rejects a malformed or invalid decisions plan, nothing is appended: repair the plan and rerun the command. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
+Before returning to phase 6, mark each materially revised finding whose prior approval no longer applies as `needs-audit` using [`pwsh-calls/record-auto-approval-decision.md`](pwsh-calls/record-auto-approval-decision.md), with the reason approval must be renewed. If [`pwsh-calls/record-auto-approval-decision.md`](pwsh-calls/record-auto-approval-decision.md) rejects a malformed or invalid decisions plan, nothing is appended: repair the plan and rerun the command. New findings can remain without a decision. This makes every finding needing a fresh decision appear in `auditFindingIds` and blocks rebuilding the approved set until the user decides. Do not mark unchanged, strictly narrowed, or purely re-anchored findings this way.
 
-The merge approval follows the same audit boundary, not commit movement alone. After recording revalidation decisions, execute `pwsh-calls/poll-classification.md` to refresh `auditFindingIds`. If that list is nonempty, return to phase 6 and require a fresh merge decision alongside the new audit, even if only discussion changed. Before that return, advance the checked capture to the fully revalidated refresh so the new presentation and merge decision bind to it. Do not carry an earlier merge approval in that case; tell the user it did not carry.
+The merge approval follows the same audit boundary, not commit movement alone. After recording revalidation decisions, execute [`pwsh-calls/poll-classification.md`](pwsh-calls/poll-classification.md) to refresh `auditFindingIds`. If that list is nonempty, return to phase 6 and require a fresh merge decision alongside the new audit, even if only discussion changed. Before that return, advance the checked capture to the fully revalidated refresh so the new presentation and merge decision bind to it. Do not carry an earlier merge approval in that case; tell the user it did not carry.
 
-If `auditFindingIds` is empty, retain the prior merge decision and do not return to phase 6 or ask for merge approval again merely because the source commit or merge base moved. This also applies when revalidation drops every finding. When the source commit moved, use the carry-forward command in `pwsh-calls/record-merge-approval.md`, supplying the capture to which the existing decision is bound and the refreshed capture. The command can advance only an existing true approval; missing or false state never becomes approval. When the source commit is unchanged, leave the merge-decision record unchanged. Continue with rendering and rebuilding below without another human approval gate.
+If `auditFindingIds` is empty, retain the prior merge decision and do not return to phase 6 or ask for merge approval again merely because the source commit or merge base moved. This also applies when revalidation drops every finding. When the source commit moved, use the carry-forward command in [`pwsh-calls/record-merge-approval.md`](pwsh-calls/record-merge-approval.md), supplying the capture to which the existing decision is bound and the refreshed capture. The command can advance only an existing true approval; missing or false state never becomes approval. When the source commit is unchanged, leave the merge-decision record unchanged. Continue with rendering and rebuilding below without another human approval gate.
 
-Re-render every finding you narrowed or re-anchored with the command in `pwsh-calls/rerender-narrowed-findings.md`, replacing its placeholders.
+Re-render every finding you narrowed or re-anchored with the command in [`pwsh-calls/rerender-narrowed-findings.md`](pwsh-calls/rerender-narrowed-findings.md), replacing its placeholders.
 
 Present the new text for approval as phase 6 does only when the preceding rule requires approval. Publication derives the published body from the record rather than from `rendered/`, so every narrowed or re-anchored finding must still be re-rendered even when its existing approval remains valid.
 
 A new finding whose file has left the diff cannot be published as a new PR
 comment, but the anchor is a convenience and the finding is what matters. If it
 still stands, faithfully re-anchor it with
-`pwsh-calls/rewrite-findings.md` to the changed file it is most about, at file
+[`pwsh-calls/rewrite-findings.md`](pwsh-calls/rewrite-findings.md) to the changed file it is most about, at file
 level unless you can name lines in that file the finding genuinely concerns,
 and record the location it actually discusses among its impacted locations so
 the comment never hides the code it is about. Re-render the re-anchored finding
@@ -1017,7 +1030,7 @@ longer stands.
 If the branch has been force-pushed, do not freak out - just take a diff of the previous commit and the new HEAD to understand what changed. There is no need to revalidate the parts that are not in the diff.
 
 Finally, advance the checked capture and rebuild the approved set against it.
-Execute the command in `pwsh-calls/rebuild-approved-findings-with-context.md`,
+Execute the command in [`pwsh-calls/rebuild-approved-findings-with-context.md`](pwsh-calls/rebuild-approved-findings-with-context.md),
 replacing its placeholders. For PR publication, include the repository path so
 new-comment anchors are checked and valid follow-ups still pass through their
 captured thread. For tracker or Markdown delivery, retain the full refreshed
@@ -1044,9 +1057,11 @@ This anchor check belongs only to the pull request destination. Tracker and
 Markdown destinations rebuild without the repository path and retain every
 approved finding at its reviewed anchor, including those outside the diff.
 
+<!-- /direct-dispatch -->
+
 # Phase 8: publication
 
-Keep passing complete capture paths to publication and validation commands. If the orchestrator needs PR metadata or discussion to resolve a publication question, use `pwsh-calls/query-pr-context.md`; do not open or substitute the canonical JSON.
+Keep passing complete capture paths to publication and validation commands. If the orchestrator needs PR metadata or discussion to resolve a publication question, use [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md); do not open or substitute the canonical JSON.
 
 Approved findings go to one of three destinations. Choose it first:
 
@@ -1094,12 +1109,12 @@ that destination. Route its result into mutually exclusive branches:
     any other result or error.
   - If the user chooses abandonment in a proactor handoff, after confirming that
     all cycle-owned workers are inactive and resolving any attempted-publication
-    reconciliation, run `pwsh-calls/cleanup-source-checkout.md` and return
+    reconciliation, run [`pwsh-calls/cleanup-source-checkout.md`](pwsh-calls/cleanup-source-checkout.md) and return
     `targetClosed` to `ss-review-proactor` stage 5.
 - On any other result or error, do not recreate the journal or continue; stop
   for normal reconciliation.
 
-Publish the approved findings. Execute the command in `pwsh-calls/publish-pull-request-review.md`, replacing its placeholders.
+Publish the approved findings. Execute the command in [`pwsh-calls/publish-pull-request-review.md`](pwsh-calls/publish-pull-request-review.md), replacing its placeholders.
 
 Pass `--merge-approval-path` when the run has a merge-decision record. Publication validates the schema and PR/source-commit binding itself and derives the approval flag; the agent must not translate JSON into an approval switch. A true decision submits a GitHub approval or an approving ADO vote alongside findings. Omit the path only when no merge decision exists. A malformed or stale record is an error to resolve through audit or permitted carry-forward, not a reason to bypass validation.
 
@@ -1131,23 +1146,23 @@ A preflight refusal creates no new `publication-result.json`; report the error r
 
 An approved set holding no findings is refused unless the supplied merge-decision record contains a valid true approval, in which case publication submits that approval alone. Without merge approval, an empty approved set is not an error to escalate: an audit that rejected everything, or a clean review without merge approval, is complete with nothing to publish; say so and continue to phase 9.
 
-After an attempted or ambiguous remote write, never start an ordinary second publication. Use `--resume-pending-publication` for a compatible v4 pending, verification-only, or multi-batch recovery case, or batch-local `--resume-discarded-publication` for a journaled confirmed discard, subject to the resume limits above. In a proactor handoff, rerun the destination-specific `review check` ownership recheck immediately before either recovery invocation and continue only on the destination's accepted result. Keep the verified review checkout passed to `--repository-path`, retaining both reviewed commits, intact across publication pauses and resumes; do not clean up a temporary or pinned review checkout until phase 9 or reconciled abandonment. The native publisher performs read-only reconciliation before any safe continuation. For an outcome that neither native resume mode accepts, preserve the journal and require manual reconciliation. A diagnosed pre-write invocation error may be corrected and retried under `error-recovery.md` only when no remote write was attempted and the command permits re-entry; absence of a result file alone is not proof. A blind second run would duplicate the review because GitHub has no general draft transaction boundary.
+After an attempted or ambiguous remote write, never start an ordinary second publication. Use `--resume-pending-publication` for a compatible v4 pending, verification-only, or multi-batch recovery case, or batch-local `--resume-discarded-publication` for a journaled confirmed discard, subject to the resume limits above. In a proactor handoff, rerun the destination-specific `review check` ownership recheck immediately before either recovery invocation and continue only on the destination's accepted result. Keep the verified review checkout passed to `--repository-path`, retaining both reviewed commits, intact across publication pauses and resumes; do not clean up a temporary or pinned review checkout until phase 9 or reconciled abandonment. The native publisher performs read-only reconciliation before any safe continuation. For an outcome that neither native resume mode accepts, preserve the journal and require manual reconciliation. A diagnosed pre-write invocation error may be corrected and retried under [`error-recovery.md`](error-recovery.md) only when no remote write was attempted and the command permits re-entry; absence of a result file alone is not proof. A blind second run would duplicate the review because GitHub has no general draft transaction boundary.
 
 Add `--discard-pending-review` only when the command reports that a draft review already exists and the user confirms the draft is not theirs. On GitHub, the stalled or current batch uses one draft at a time, so an abandoned draft blocks that batch. Discarding somebody's unsent work is never done silently.
 
-If `review check` returns `targetClosed` or the publication command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway, to file the findings into the tracker instead, or (for a proactor handoff) to abandon the closed pull request without publishing. For a proactor handoff, apply the same destination-specific ownership rechecks above after either closure signal, immediately before the next write: rerun `review check` with `--publish-to-closed-pull-request` and require `confirmed` before writing onto the closed pull request, or rerun `review check` (without `--publish-to-closed-pull-request`) and require a matching `confirmed` or `targetClosed` result immediately before the tracker write (stopping for reconciliation on any other result or error). Add `--publish-to-closed-pull-request` only for the first answer. For the abandon answer in a proactor handoff, first confirm that all cycle-owned workers are inactive and resolve any attempted-publication reconciliation, then run `pwsh-calls/cleanup-source-checkout.md` and return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
+If `review check` returns `targetClosed` or the publication command refuses because the pull request is no longer open, do not decide for the user. Report that the pull request is closed and ask whether to publish onto it anyway, to file the findings into the tracker instead, or (for a proactor handoff) to abandon the closed pull request without publishing. For a proactor handoff, apply the same destination-specific ownership rechecks above after either closure signal, immediately before the next write: rerun `review check` with `--publish-to-closed-pull-request` and require `confirmed` before writing onto the closed pull request, or rerun `review check` (without `--publish-to-closed-pull-request`) and require a matching `confirmed` or `targetClosed` result immediately before the tracker write (stopping for reconciliation on any other result or error). Add `--publish-to-closed-pull-request` only for the first answer. For the abandon answer in a proactor handoff, first confirm that all cycle-owned workers are inactive and resolve any attempted-publication reconciliation, then run [`pwsh-calls/cleanup-source-checkout.md`](pwsh-calls/cleanup-source-checkout.md) and return `targetClosed` to `ss-review-proactor` stage 5 so it can run `review abandon` and continue the loop. That switch stops comparing the merge base, because a completed pull request has merged and its merge base has moved; the source commit is still compared, so a pull request whose author pushed code the review never saw is still refused.
 
 ## Filing into a tracker
 
-Rebuild the approved set first, without the diff. Execute the command in `pwsh-calls/rebuild-approved-findings-for-tracker.md`, replacing its placeholders.
+Rebuild the approved set first, without the diff. Execute the command in [`pwsh-calls/rebuild-approved-findings-for-tracker.md`](pwsh-calls/rebuild-approved-findings-for-tracker.md), replacing its placeholders.
 
 A tracker item carries no anchor into a diff, so the anchor check phase 7 applies does not apply here. Supplying `--repository-path` would filter out findings whose anchors do not resolve in the pull-request diff; omit it to file every approved finding. Provenance and follow-up links come from the capture handed to the command below, so nothing is lost.
 
-If the findings were rendered for a pull request, re-render them for this destination before filing anything, using the command in `pwsh-calls/rerender-findings-for-tracker.md`. A destination-only wrapper that adds tracker location or provenance around unchanged approved finding prose retains the existing approval. When re-rendering changes substantive finding prose, record `needs-audit` using `pwsh-calls/record-auto-approval-decision.md`, return directly to phase 6 for the user's decision, and rebuild the approved set before filing.
+If the findings were rendered for a pull request, re-render them for this destination before filing anything, using the command in [`pwsh-calls/rerender-findings-for-tracker.md`](pwsh-calls/rerender-findings-for-tracker.md). A destination-only wrapper that adds tracker location or provenance around unchanged approved finding prose retains the existing approval. When re-rendering changes substantive finding prose, record `needs-audit` using [`pwsh-calls/record-auto-approval-decision.md`](pwsh-calls/record-auto-approval-decision.md), return directly to phase 6 for the user's decision, and rebuild the approved set before filing.
 
 Then resolve the arguments the tracker needs. Read the reviewed repository's own agent instruction files (`AGENTS.md` and similar) for documented publication settings: where issues or work items belong, and on Azure DevOps the work item type, the area path and any standing parent. Propose whatever they yield to the user for confirmation, and ask for whatever they do not yield. Consulting them here is not the review's use of in-repo instructions; where a repository's own issues belong is configuration the repository is the authority on. If no URL is documented, fall back to the reviewed pull request's URL or the repository's `origin` remote when either names GitHub or Azure DevOps; a remote must be given as the browser URL it corresponds to, so convert an SSH remote before passing it. A parent work item is offered but never required.
 
-File the findings. Execute the command in `pwsh-calls/file-tracker-items.md`, replacing its placeholders.
+File the findings. Execute the command in [`pwsh-calls/file-tracker-items.md`](pwsh-calls/file-tracker-items.md), replacing its placeholders.
 
 The command files one item per finding, reads each one back, and writes `tracker-publication-result.json` recording every operation. It emits a single JSON object on standard output whose `status` says how the run ended:
 
@@ -1161,9 +1176,9 @@ The command files one item per finding, reads each one back, and writes `tracker
 
 When the run pauses at `needsAdjudication`, read the `adjudication` block of `tracker-publication-result.json`. It names the work item, the finding, how similar the stored description is to the approved text, and an excerpt of each centred on where they first differ. Show the user the stored description against the approved text and ask whether Azure DevOps merely reformatted it or stored something else. Do not decide this yourself.
 
-If the user accepts the rewrite, continue the paused run with the command in `pwsh-calls/file-tracker-items.md`, adding the continuation arguments it describes and reading the work item id and both body hashes verbatim from the `adjudication` block. The continuation files the findings still pending without filing the accepted item again. If the user rejects it, they delete that work item and move the journal aside, and filing starts afresh, the same reconciliation any left-behind record needs.
+If the user accepts the rewrite, continue the paused run with the command in [`pwsh-calls/file-tracker-items.md`](pwsh-calls/file-tracker-items.md), adding the continuation arguments it describes and reading the work item id and both body hashes verbatim from the `adjudication` block. The continuation files the findings still pending without filing the accepted item again. If the user rejects it, they delete that work item and move the journal aside, and filing starts afresh, the same reconciliation any left-behind record needs.
 
-After an attempted or ambiguous remote write, never run this command a second time to recover from a failure without human reconciliation. A diagnosed pre-write invocation error may be corrected and retried under `error-recovery.md` only when no remote write was attempted and the command permits re-entry; absence of a result file alone is not proof. A tracker item cannot be created as a draft, so everything the failed run filed already exists, and a second run would file the review a second time rather than resume the first. The command refuses to start while a record for the same tracker shows that anything was created or may have been created. Resolving that refusal means a person reading the record against the tracker and moving it aside - not the orchestrator. The one exception is a run paused at `needsAdjudication`: that record is continued with the acceptance arguments above once the user has decided, not moved aside.
+After an attempted or ambiguous remote write, never run this command a second time to recover from a failure without human reconciliation. A diagnosed pre-write invocation error may be corrected and retried under [`error-recovery.md`](error-recovery.md) only when no remote write was attempted and the command permits re-entry; absence of a result file alone is not proof. A tracker item cannot be created as a draft, so everything the failed run filed already exists, and a second run would file the review a second time rather than resume the first. The command refuses to start while a record for the same tracker shows that anything was created or may have been created. Resolving that refusal means a person reading the record against the tracker and moving it aside - not the orchestrator. The one exception is a run paused at `needsAdjudication`: that record is continued with the acceptance arguments above once the user has decided, not moved aside.
 
 A refusal raised before the first creation writes no `tracker-publication-result.json` at all: the error text on the error stream is the whole account, so report that and do not try to read the file. Everything that can be checked without the service is checked first, including the arguments the platform requires, an area path not rooted at the project, a follow-up the capture does not hold, and a record left by an earlier run.
 
@@ -1180,7 +1195,7 @@ pull-request publication result.
 
 ## Delivering a Markdown document
 
-Persist the findings for the user to deliver manually. Execute the command in `pwsh-calls/render-findings-to-document.md`, replacing its placeholders.
+Persist the findings for the user to deliver manually. Execute the command in [`pwsh-calls/render-findings-to-document.md`](pwsh-calls/render-findings-to-document.md), replacing its placeholders.
 
 Report the path of the combined document to the user.
 
@@ -1198,7 +1213,7 @@ outcome to the proactor for stage-5 reservation completion.
 Standalone `ss-review` invocations resume from their own review checkpoint and
 artifacts without proactor identity, journal, or handoff evidence.
 
-Run `pwsh-calls/learning-summary.md` only after the proactor Phase 8 identity
+Run [`pwsh-calls/learning-summary.md`](pwsh-calls/learning-summary.md) only after the proactor Phase 8 identity
 and outcome checks above. If its `hasLearningSignals` is false and neither the
 user supplied session feedback nor explicitly requested learning analysis,
 skip `learning-analysis-001`. Report that no human audit feedback, removed
@@ -1212,16 +1227,16 @@ resolved absolute `ss-ai` executable path,
 session-state directory (or proactor review-state directory), retained
 `roots` and `repositoryRoot` source-root mappings, reviewed repository path
 when applicable, the durable absolute `instruction-source-snapshot.json`
-`snapshotPath`, absolute skill-root paths to `error-recovery.md` and
-`learn.md`, `{{SESSION_STATE}}/learning-summary.json`, and
-`pwsh-calls/list-removed-findings.md`. Treat supplied roots and paths as
+`snapshotPath`, absolute skill-root paths to [`error-recovery.md`](error-recovery.md) and
+[`learn.md`](learn.md), `{{SESSION_STATE}}/learning-summary.json`, and
+[`pwsh-calls/list-removed-findings.md`](pwsh-calls/list-removed-findings.md). Treat supplied roots and paths as
 authoritative; a missing or unresolvable prerequisite is a blocker, not
 permission to glob outside the assigned root into `~/.copilot` or other session
 snapshots. Use these same inputs for every fresh replacement dispatch. Do not run the
 learning analysis or PR preparation directly in the primary orchestration
 session, and do not substitute an app project/chat session.
 
-1. Dispatch the learning worker in background mode for step 1 of `learn.md` and
+1. Dispatch the learning worker in background mode for step 1 of [`learn.md`](learn.md) and
    await its completion. The worker analyzes the session-state evidence to
    identify:
 
@@ -1239,7 +1254,7 @@ session, and do not substitute an app project/chat session.
    feedback, use only the latest verdict per finding, and count each user
    response once. The worker resolves original source ownership through the
    durable snapshot path, not inline mappings. The worker inspects retired
-   findings through `pwsh-calls/list-removed-findings.md`, passing
+   findings through [`pwsh-calls/list-removed-findings.md`](pwsh-calls/list-removed-findings.md), passing
    `--index-path` when available, rather than ad-hoc PowerShell JSON queries.
 
    Treat user-scoped and repository instruction files as learning targets with
@@ -1261,7 +1276,7 @@ session, and do not substitute an app project/chat session.
      separately authorized repository roots through the durable snapshot's
      `repositoryRoot`; never reconstruct either mapping from conversation
      memory or the generated source tree.
-   * The skill's own `focus-areas.md` and workflow guidance belong to the `ss-ai`
+   * The skill's own [`focus-areas.md`](focus-areas.md) and workflow guidance belong to the `ss-ai`
      repository.
 
    Never edit the immutable `is/<8-hex>/` source snapshot, generated focus
@@ -1277,7 +1292,7 @@ session, and do not substitute an app project/chat session.
    Avoid verbose prose; one-liners are optimal where possible.
 
    Before returning, the worker writes `learning-proposals.json` v1. Validate
-   it with `pwsh-calls/validate-learning-proposals.md` and retain the returned
+   it with [`pwsh-calls/validate-learning-proposals.md`](pwsh-calls/validate-learning-proposals.md) and retain the returned
    `proposalsSha256` and per-proposal `proposalSha256` values. A prose-only
    proposal response is not an approval input.
 
@@ -1294,28 +1309,28 @@ session, and do not substitute an app project/chat session.
      creating any pull requests.
 
 3. If the user approves changes, invoke
-   `pwsh-calls/build-learning-plan.md` with only the approved proposal IDs and
+   [`pwsh-calls/build-learning-plan.md`](pwsh-calls/build-learning-plan.md) with only the approved proposal IDs and
    any exact user adjustments. The native command binds the validated proposal
    and per-proposal digests and writes `approved-learning-plan.json` v1.
-   Validate it with `pwsh-calls/validate-learning-plan.md` before dispatch. Any
+   Validate it with [`pwsh-calls/validate-learning-plan.md`](pwsh-calls/validate-learning-plan.md) before dispatch. Any
    substantive edit after approval requires a fresh user approval cycle and a
    new validated plan.
 
    Resume the learning worker or dispatch a fresh background runtime task
    (Gemini 4 Neon with `model: "gemini-4-neon"`,
-   `reasoning_effort: "medium"`, `mode: "background"`) for step 2 of `learn.md`.
+   `reasoning_effort: "medium"`, `mode: "background"`) for step 2 of [`learn.md`](learn.md).
    Pass only the validated `approved-learning-plan.json` path, skill root, and
    executable. The worker applies strictly those entries, creates separate
    worktrees and pull requests per repository, and returns their URLs. Pass
    the same immutable plan path to every replacement.
 
 At normal completion, after the learning worker has stopped and no Phase 9
-learning work remains, run `pwsh-calls/cleanup-source-checkout.md`. The source
+learning work remains, run [`pwsh-calls/cleanup-source-checkout.md`](pwsh-calls/cleanup-source-checkout.md). The source
 retirement never prevents the explicitly approved learning pass from creating
 its own worktree in each instruction repository; those learning worktrees are
 not review source checkouts and remain outside this cleanup.
 
-Then run `pwsh-calls/verify-complete.md` with `--mode ordinary` and the actual
+Then run [`pwsh-calls/verify-complete.md`](pwsh-calls/verify-complete.md) with `--mode ordinary` and the actual
 terminal destination. Do not claim completion until the command returns
 `verified: true`; if it reports missing or incomplete phases, resume those
 phases rather than ending with a partial summary.

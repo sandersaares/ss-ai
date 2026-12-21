@@ -21,7 +21,7 @@ when every executable exists. A browser download, npm success, or a report witho
 does not establish readiness.
 
 If `hostSupported` is false, skip the installation prompt, record the diagnostic, and fall
-back directly to Markdown. If setup is incomplete on a supported host, read `report-tool-setup.md` at the skill root and follow its applicable
+back directly to Markdown. If setup is incomplete on a supported host, read [`report-tool-setup.md`](../report-tool-setup.md) at the skill root and follow its applicable
 platform procedure. Ask the user for permission before installing anything, including Ubuntu
 system packages. Do not silently ignore missing tools, install without permission, or infer
 permission from an unanswered question. Apply the skill's user-decision rules.
