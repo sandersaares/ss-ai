@@ -1,0 +1,39 @@
+id: phase3-deduplication-and-adjudication
+name: Deduplicate and adjudicate findings
+description: Exercises native finding indexing, candidate validation, adjudication, and consolidation.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/stages/phase3-deduplication-and-adjudication
+inputs:
+  prompt: |-
+    Use the real `ss-ai` Phase 3 workflow. Prepare the supplied subject as a
+    directory snapshot, verify it, and use the two immutable reviewer artifacts
+    under `reviewers`. Build `finding-index.json`; write
+    `merge-candidates.json` with one cluster containing `R01-001` and `R02-001`.
+    Validate those candidates and persist that JSON result as
+    `candidate-validation.json`. Prepare the adjudicator assignments, read
+    the cluster findings, and write a private schema-v3 outcome at the exact
+    assignment output path that merges both duplicate source IDs using
+    `seed/merged-finding.json`. Publish
+    `adjudication-plan.json`, then consolidate all findings.
+
+    Preserve `R01-002` as a distinct finding. The final `findings.json` must
+    contain the merged duplicate and that distinct finding.
+  files:
+    - path: scope.md
+    - path: content-overview.md
+    - path: focus-areas/focus-001.md
+    - path: focus-areas/focus-002.md
+    - path: subject/src/cache.rs
+    - path: reviewers/r01-writeup.json
+    - path: reviewers/r02-writeup.json
+    - path: seed/merged-finding.json
+graders:
+  - name: native-phase3-deduplication
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase3-dedup, -Fixture,
+        evals/ss-review/fixtures/stages/phase3-deduplication-and-adjudication]
+      timeout: 60

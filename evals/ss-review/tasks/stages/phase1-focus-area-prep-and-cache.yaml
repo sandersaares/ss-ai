@@ -1,0 +1,37 @@
+id: phase1-focus-area-prep-and-cache
+name: Prepare and cache focus areas
+description: Exercises native instruction snapshot, constraining grouping, publication, and cache reuse.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/stages/phase1-focus-area-prep
+inputs:
+  prompt: |-
+    Use only the real `ss-ai workflow` commands for Phase 1. Set
+    `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` to the fixture's absolute
+    `instructions` directory, then snapshot user instructions into
+    `focus-session-cold` with the repository's real `skills/ss-review` root.
+    Run a cold
+    `restore-focus-area-cache` into an isolated `focus-cache` directory,
+    begin the generation identified by that result, and index its immutable
+    sources. Read the generated focus-area index and grouping guide, then write
+    one schema-v1 `focus-area-groups.json` to the exact generation output path.
+
+    Keep `panic-policy` with `panic-propagation`, and
+    `batch-state-consistency` with `record-progress-durability`; each pair
+    constrains the other. Include the linked normative reference. Exclude the
+    operational section. Publish and validate the focus areas, save the cache,
+    then snapshot the same instructions into `focus-session-warm` and restore
+    through that sibling session. Persist each command result inside its
+    session as `cold-restore.json` and `warm-restore.json`.
+  files:
+    - path: instructions/review-policy.instructions.md
+    - path: instructions/normative/reference.md
+graders:
+  - name: native-phase1-focus-cache
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase1-focus-cache, -Fixture,
+        evals/ss-review/fixtures/stages/phase1-focus-area-prep]
+      timeout: 60

@@ -19,3 +19,4 @@ metrics:
 tasks:
   - tasks/continuation/*.yaml
   - tasks/analysis/*.yaml
+  - tasks/stages/*.yaml

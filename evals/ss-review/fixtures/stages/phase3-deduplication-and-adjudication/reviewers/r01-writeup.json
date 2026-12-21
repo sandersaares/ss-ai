@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 4,
+  "kind": "reviewer",
+  "reviewerId": "reviewer-1",
+  "focusArea": "Cache boundaries",
+  "findings": [
+    {
+      "schemaVersion": 1,
+      "id": "R01-001",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R01-001"],
+      "title": "Record the replaced cache entry",
+      "description": "The replacement is not recorded.",
+      "reasoning": "Two reviewers observed the same missing journal transition.",
+      "consequence": "The previous entry cannot be audited.",
+      "recommendedAction": "Record the previous value before replacement.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {"kind": "line", "path": "subject/src/cache.rs", "startLine": 2}
+    },
+    {
+      "schemaVersion": 1,
+      "id": "R01-002",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R01-002"],
+      "title": "Distinguish a cache miss",
+      "description": "Missing entries collapse into the value domain.",
+      "reasoning": "No explicit miss state is returned.",
+      "consequence": "Callers cannot distinguish absence from absence-sensitive values.",
+      "recommendedAction": "Return a typed miss result.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {"kind": "line", "path": "subject/src/cache.rs", "startLine": 5}
+    }
+  ]
+}

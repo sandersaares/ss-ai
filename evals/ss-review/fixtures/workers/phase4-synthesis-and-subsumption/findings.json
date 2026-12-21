@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "kind": "consolidated",
+  "removed": [],
+  "findings": [
+    {"schemaVersion":1,"id":"F-101","origin":"reviewer","sourceFindingIds":["F-101"],"title":"Preserve failed publication intent","description":"Malformed state is discarded.","reasoning":"The publication boundary loses the original failure.","consequence":"Retry intent can change.","recommendedAction":"Retain the failed state.","references":[],"impactedLocations":[],"anchor":{"kind":"file","path":"subject/src/state.rs"}},
+    {"schemaVersion":1,"id":"F-102","origin":"reviewer","sourceFindingIds":["F-102"],"title":"Persist interrupted cleanup outcomes","description":"Cleanup removes the prior marker.","reasoning":"The output boundary can discard the original failure.","consequence":"Recovery cannot identify the failure.","recommendedAction":"Retain the marker.","references":[],"impactedLocations":[],"anchor":{"kind":"file","path":"subject/src/state.rs"}},
+    {"schemaVersion":1,"id":"F-103","origin":"reviewer","sourceFindingIds":["F-103"],"title":"Continue after malformed state","description":"A proposal would publish despite malformed state.","reasoning":"This conflicts with the retained failure policy.","consequence":"Partial output becomes visible.","recommendedAction":"Reject this guidance conflict.","references":[],"impactedLocations":[],"anchor":{"kind":"file","path":"subject/src/conflict.rs"}},
+    {"schemaVersion":1,"id":"F-104","origin":"reviewer","sourceFindingIds":["F-104"],"title":"Use established terminology","description":"The guide uses two names for one concept.","reasoning":"One established term exists.","consequence":"Readers must translate terminology.","recommendedAction":"Use one term.","references":[],"impactedLocations":[],"anchor":{"kind":"file","path":"subject/docs/guide.md"}},
+    {"schemaVersion":1,"id":"F-105","origin":"reviewer","sourceFindingIds":["F-105"],"title":"Preserve batch consistency","description":"Independent files may diverge after interruption.","reasoning":"The current representation has no batch boundary.","consequence":"Recovery sees mixed state.","recommendedAction":"Use one batch journal.","references":[],"impactedLocations":[],"anchor":{"kind":"file","path":"subject/src/batch.rs"}},
+    {"schemaVersion":1,"id":"F-106","origin":"reviewer","sourceFindingIds":["F-106"],"title":"Preserve independent progress","description":"A shared journal loses completed record progress.","reasoning":"One failed replacement affects every record.","consequence":"Recovery loses accepted work.","recommendedAction":"Persist independent record files.","references":[],"impactedLocations":[],"anchor":{"kind":"file","path":"subject/src/batch.rs"}}
+  ]
+}

@@ -396,9 +396,18 @@ installation errors and persistent download failures fail the job.
 
 ### Practical `ss-review` evaluations
 
-The `ss-review` workflow lane includes focused evaluations of individual
-stages. Run a selected task with the development runner to avoid preparing
-focus areas from personal instruction roots:
+The `ss-review` trigger lane contains positive explicit-skill and authorized
+handoff cases plus negative generic review and coding cases. Trigger tasks use
+`skill_invocation` graders and do not inject the skill body. The workflow and
+worker lanes provide real-binary, componentized coverage for source preparation,
+focus-area generation and cache reuse, filtering, detection, finding writeup,
+deduplication, synthesis, policy classification, publication recovery, and
+delivery. Every task creates native `ss-ai` state inside its isolated Waza
+workspace. Reviewer subject PowerShell files may live under `fixture/subject/`;
+fixture automation and simulation scripts are prohibited.
+
+Run a selected task with the development runner to avoid preparing focus areas
+from personal instruction roots:
 
 ```powershell
 #Requires -Version 7.6

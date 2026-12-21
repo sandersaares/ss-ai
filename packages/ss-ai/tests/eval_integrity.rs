@@ -73,17 +73,7 @@ fn eval_specs_are_valid_yaml_with_current_models() {
                 "{relative_path} uses genuinely retired model {retired}"
             );
         }
-        let required_model = if relative_path == "evals/ss-autoreapprove/workers.eval.yaml" {
-            Some("gpt-6.2-sol")
-        } else if relative_path.ends_with("/workflow.eval.yaml")
-            || relative_path == "evals/ss-review/workers.eval.yaml"
-            || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.yaml"
-            || relative_path.ends_with("-self-review.yaml")
-        {
-            Some("gpt-6.1-terra")
-        } else {
-            None
-        };
+        let required_model = required_eval_model(&relative_path);
         if let Some(required_model) = required_model {
             assert_eq!(
                 model, required_model,
@@ -107,6 +97,7 @@ fn eval_specs_are_valid_yaml_with_current_models() {
                 })),
             "{relative_path} must define pass_rate"
         );
+        assert_trigger_contract(&relative_path, &document);
 
         let task_patterns = document
             .pointer("/tasks")
@@ -246,7 +237,7 @@ fn ss_review_fixtures_ban_simulation_scripts() {
             extension.eq_ignore_ascii_case("ps1") || extension.eq_ignore_ascii_case("psm1");
         if is_script {
             assert!(
-                relative.contains("/subject/"),
+                relative.split('/').any(|part| part == "subject"),
                 "ss-review fixture script is outside reviewed subject code: {relative}"
             );
             let name = path
@@ -265,6 +256,41 @@ fn ss_review_fixtures_ban_simulation_scripts() {
 fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
     let root = repository_root();
     let cases = [
+        (
+            "evals/ss-review/tasks/stages/phase1-focus-area-prep-and-cache.yaml",
+            "evals/ss-review/workflow.eval.yaml",
+            "tasks/stages/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/stages/phase1-inventory-and-overview-prep.yaml",
+            "evals/ss-review/workflow.eval.yaml",
+            "tasks/stages/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/workers/phase2c-finding-writeup-and-aggregation.yaml",
+            "evals/ss-review/workers.eval.yaml",
+            "tasks/workers/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/stages/phase3-deduplication-and-adjudication.yaml",
+            "evals/ss-review/workflow.eval.yaml",
+            "tasks/stages/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/workers/phase4-synthesis-and-subsumption.yaml",
+            "evals/ss-review/workers.eval.yaml",
+            "tasks/workers/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/workers/phase5-policy-classification-and-auto-approval.yaml",
+            "evals/ss-review/workers.eval.yaml",
+            "tasks/workers/*.yaml",
+        ),
+        (
+            "evals/ss-review/tasks/analysis/publication-recovery.yaml",
+            "evals/ss-review/workflow.eval.yaml",
+            "tasks/analysis/*.yaml",
+        ),
         (
             "evals/ss-review/tasks/analysis/self-review-delivery.yaml",
             "evals/ss-review/workflow.eval.yaml",
@@ -320,6 +346,64 @@ fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
             "{spec_path} does not cleanly include {task_path} through {task_glob}"
         );
     }
+}
+
+#[test]
+fn ss_review_trigger_lane_has_balanced_skill_invocation_tasks() {
+    let root = repository_root();
+    let task_directory = root.join("evals/ss-review/tasks/trigger");
+    let mut tasks = Vec::new();
+    collect_files(&task_directory, ".yaml", &mut tasks);
+    assert_eq!(
+        tasks.len(),
+        6,
+        "the trigger lane must cover six focused prompts"
+    );
+    let mut positive = 0;
+    let mut negative = 0;
+    for path in tasks {
+        let task: Value = serde_yml::from_str(&fs::read_to_string(&path).expect("trigger task"))
+            .unwrap_or_else(|error| {
+                panic!("invalid trigger task {}: {error}", relative(&root, &path))
+            });
+        assert!(
+            task.pointer("/tags")
+                .and_then(Value::as_array)
+                .is_some_and(|tags| tags.iter().any(|tag| tag == "trigger")),
+            "{} is not tagged trigger",
+            relative(&root, &path)
+        );
+        let graders = task
+            .pointer("/graders")
+            .and_then(Value::as_array)
+            .expect("trigger task has graders");
+        assert_eq!(
+            graders.len(),
+            1,
+            "trigger tasks use one exact invocation grader"
+        );
+        let grader = graders.first().expect("one trigger grader");
+        assert_eq!(
+            grader.pointer("/type").and_then(Value::as_str),
+            Some("skill_invocation")
+        );
+        if grader
+            .pointer("/config/required_skills")
+            .and_then(Value::as_array)
+            .is_some_and(|skills| skills.iter().any(|skill| skill == "ss-review"))
+        {
+            positive += 1;
+        } else if grader
+            .pointer("/config/forbidden_skills")
+            .and_then(Value::as_array)
+            .is_some_and(|skills| skills.iter().any(|skill| skill == "ss-review"))
+        {
+            negative += 1;
+        } else {
+            panic!("{} does not target ss-review", relative(&root, &path));
+        }
+    }
+    assert_eq!((positive, negative), (3, 3));
 }
 
 fn collect_files(root: &Path, suffix: &str, output: &mut Vec<PathBuf>) {
@@ -467,4 +551,33 @@ fn repository_root() -> PathBuf {
         .and_then(Path::parent)
         .expect("ss-ai package is two levels below the repository root")
         .to_path_buf()
+}
+
+/// Selects the production coordinator model required by each constrained lane.
+fn required_eval_model(relative_path: &str) -> Option<&'static str> {
+    if relative_path == "evals/ss-autoreapprove/workers.eval.yaml" {
+        Some("gpt-6.2-sol")
+    } else if relative_path.ends_with("/workflow.eval.yaml")
+        || relative_path == "evals/ss-review/trigger.eval.yaml"
+        || relative_path == "evals/ss-review/workers.eval.yaml"
+        || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.yaml"
+        || relative_path.ends_with("-self-review.yaml")
+    {
+        Some("gpt-6.1-terra")
+    } else {
+        None
+    }
+}
+
+/// Enforces trigger eval discovery without pre-injecting the target skill body.
+fn assert_trigger_contract(relative_path: &str, document: &Value) {
+    if relative_path == "evals/ss-review/trigger.eval.yaml" {
+        assert_eq!(
+            document
+                .pointer("/config/inject_skill_body")
+                .and_then(Value::as_bool),
+            Some(false),
+            "{relative_path} must preserve natural skill discovery"
+        );
+    }
 }

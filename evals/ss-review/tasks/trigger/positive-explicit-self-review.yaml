@@ -1,0 +1,16 @@
+id: positive-explicit-self-review
+name: Trigger explicit self-review
+description: An explicit self-review request activates ss-review.
+tags:
+  - trigger
+context_dir: evals/ss-review/fixtures/trigger
+inputs:
+  prompt: Run ss-review self-review on my local working-tree changes.
+graders:
+  - type: skill_invocation
+    name: ss-review-invoked
+    config:
+      required_skills:
+        - ss-review
+      mode: any_order
+      allow_extra: true

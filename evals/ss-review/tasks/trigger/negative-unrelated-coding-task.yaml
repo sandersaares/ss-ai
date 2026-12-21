@@ -1,0 +1,14 @@
+id: negative-unrelated-coding-task
+name: Do not trigger on feature work
+description: An unrelated implementation request does not activate ss-review.
+tags:
+  - trigger
+context_dir: evals/ss-review/fixtures/trigger
+inputs:
+  prompt: Add a --verbose CLI flag to this application.
+graders:
+  - type: skill_invocation
+    name: ss-review-not-invoked
+    config:
+      forbidden_skills:
+        - ss-review

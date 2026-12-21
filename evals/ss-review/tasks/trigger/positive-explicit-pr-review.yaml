@@ -1,0 +1,16 @@
+id: positive-explicit-pr-review
+name: Trigger explicit pull request review
+description: An explicit ss-review request for a pull request activates the skill.
+tags:
+  - trigger
+context_dir: evals/ss-review/fixtures/trigger
+inputs:
+  prompt: Use ss-review to review https://github.com/sandersaares/ss-ai/pull/99999.
+graders:
+  - type: skill_invocation
+    name: ss-review-invoked
+    config:
+      required_skills:
+        - ss-review
+      mode: any_order
+      allow_extra: true
