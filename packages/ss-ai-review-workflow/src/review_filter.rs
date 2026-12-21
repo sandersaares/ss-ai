@@ -924,7 +924,7 @@ fn validate_file_path_within_source(path: &str, source_root: &Path) -> Result<()
 }
 
 /// Resolves a missing leaf through the deepest existing ancestor.
-fn resolve_missing_path(path: &Path) -> Result<PathBuf, AppError> {
+pub(crate) fn resolve_missing_path(path: &Path) -> Result<PathBuf, AppError> {
     let mut ancestor = path.to_path_buf();
     let mut missing = Vec::new();
     // Use symlink_metadata rather than try_exists so a dangling symlink is treated as

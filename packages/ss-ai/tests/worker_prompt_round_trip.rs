@@ -725,8 +725,8 @@ fn prepare_focus(workspace: &Workspace, label: &str, repository_backed: bool) ->
             reviewer_directory: None,
             context_path: None,
             resume: false,
-            repository_instructions: repository_backed,
-            include_pre_existing: false,
+            repository_instructions: Some(repository_backed),
+            include_pre_existing: Some(false),
         },
         None,
         source.as_ref().map(|record| record.generation),
@@ -1194,45 +1194,6 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
     .expect("review work from sealed filter");
     let review_manifest_path =
         PathBuf::from(work["manifestPath"].as_str().expect("review manifest path"));
-    let mut review_manifest = read_json(&review_manifest_path);
-    let relative_inventory = json!([
-        {"path":"src/first.rs","sizeBytes":19,"change":"modified"},
-        {"path":"src/second file.rs","sizeBytes":20,"change":"modified"},
-        {"path":"src/excluded's.rs","sizeBytes":21,"change":"modified"}
-    ]);
-    let relative_groups = json!([
-        {"groupId":"group-1","files":[relative_inventory[0].clone()]},
-        {"groupId":"group-2","files":[relative_inventory[1].clone()]},
-        {"groupId":"group-3","files":[relative_inventory[2].clone()]}
-    ]);
-    write_json(
-        Path::new(
-            review_manifest["inventoryPath"]
-                .as_str()
-                .expect("review inventory"),
-        ),
-        &relative_inventory,
-    );
-    write_json(
-        Path::new(
-            review_manifest["fileGroupsPath"]
-                .as_str()
-                .expect("review groups"),
-        ),
-        &relative_groups,
-    );
-    for reviewer in review_manifest["reviewers"]
-        .as_array_mut()
-        .expect("reviewers")
-    {
-        let json_input = PathBuf::from(reviewer["inputPath"].as_str().expect("review input path"));
-        let markdown_input = json_input.with_extension("md");
-        let mut input = read_json(&json_input);
-        input["items"] = json!([relative_inventory[0], relative_inventory[1]]);
-        write_json(&markdown_input, &input);
-        reviewer["inputPath"] = json!(markdown_input);
-    }
-    write_json(&review_manifest_path, &review_manifest);
     let prepared_reviewers = prepare_review_workers(
         &PrepareReviewWorkersOptions {
             manifest_path: &review_manifest_path,
@@ -1260,6 +1221,22 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         &workflow_validator("workerAssignment"),
         &reviewer_assignment,
         "reviewer assignment",
+    );
+    assert!(
+        reviewer_assignment["documents"]
+            .as_array()
+            .expect("review documents")
+            .iter()
+            .all(|document| document["id"] != "reviewInput")
+    );
+    assert_eq!(
+        Path::new(
+            reviewer_assignment["inputPath"]
+                .as_str()
+                .expect("review input path")
+        )
+        .extension(),
+        Some(OsStr::new("json"))
     );
     let reviewer_id = reviewer_item["reviewerId"].as_str().expect("reviewer id");
     let first_path = "src/first.rs".to_owned();
@@ -1383,8 +1360,8 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
                 manifest_path: Some(&review_manifest_path),
                 context_path: None,
                 cluster_indices: &[],
-                repository_instructions: true,
-                include_pre_existing: false,
+                repository_instructions: Some(true),
+                include_pre_existing: Some(false),
                 max_bytes: 65536,
                 expected_commit: None,
                 expected_generation: Some(filter.source.generation),
@@ -1786,8 +1763,8 @@ fn split_adjudication_assignments_reconcile_conflicting_worker_drafts() {
             manifest_path: None,
             context_path: None,
             cluster_indices: &[],
-            repository_instructions: false,
-            include_pre_existing: false,
+            repository_instructions: Some(false),
+            include_pre_existing: Some(false),
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(

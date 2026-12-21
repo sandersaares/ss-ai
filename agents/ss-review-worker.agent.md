@@ -14,8 +14,9 @@ report the blocker to the orchestrator.
 
 Execute only the assigned bounded `review` phase. Do not invoke `ss-review`,
 advance the overall workflow, create an app project or chat session, or spawn
-subagents. Record free-form finding assessments as `pendingFindings` in
-`complete-review-batch`; do not pause for nested writeup dispatch.
+subagents. Read the structured reviewer input directly from `INPUT_PATH` and
+write the private reviewer attempt to the assigned `OUTPUT_PATH`. Do not pause
+for nested writeup dispatch.
 
 When the review assignment supplies a file-backed manifest or queue contract,
 reject inline file, focus-area, group, reference, or finding collections as an

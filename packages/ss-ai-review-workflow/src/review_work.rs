@@ -17,6 +17,7 @@ use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 
 use ohno::AppError;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
@@ -28,6 +29,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use crate::contracts::{ReviewerAttempt, WriteupAttempt};
+use crate::file_inventory::{self, FileGroup};
 use crate::findings;
 use crate::focus_area_generation;
 use crate::review_filter;
@@ -36,6 +38,8 @@ use crate::workflow_plan::parse_json;
 /// Caps pending groups per reviewer shard when no override is supplied.
 pub const DEFAULT_MAX_GROUPS_PER_REVIEWER: NonZeroUsize =
     NonZeroUsize::new(2).expect("The reviewer group cap is nonzero");
+/// Current contract version emitted into immutable reviewer JSON inputs.
+const REVIEWER_INPUT_SCHEMA_VERSION: u32 = 1;
 
 /// Smallest serialized focus-area page accepted by the paging command.
 const MIN_FOCUS_AREA_PAGE_BYTES: usize = 4 * 1024;
@@ -56,6 +60,147 @@ pub enum ValidationPhase {
 pub(crate) struct ValidatedManifest {
     /// Validated review assignments and workflow paths.
     value: Value,
+}
+
+/// Typed immutable input consumed by one Phase 2B reviewer shard.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReviewerInput {
+    /// Input contract version; only the active version is accepted.
+    schema_version: u32,
+    /// File-group identities assigned to this reviewer shard.
+    assigned_group_ids: Vec<String>,
+    /// Inventory groups assigned to this reviewer shard.
+    items: Vec<FileGroup>,
+    /// Findings excluded by the sealed Phase 2A precursor.
+    precursor_exclusions: Vec<Value>,
+}
+
+/// Reads one reviewer input as its versioned production contract.
+pub(crate) fn read_reviewer_input(
+    path: &Path,
+    clock: &dyn Clock,
+) -> Result<ReviewerInput, AppError> {
+    let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("Reviewer input is missing"))?;
+    let input: ReviewerInput = serde_json::from_slice(&bytes).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Invalid reviewer input",
+            error,
+        )
+    })?;
+    if input.schema_version != REVIEWER_INPUT_SCHEMA_VERSION {
+        return Err(invalid("Invalid reviewer input schema version"));
+    }
+    Ok(input)
+}
+
+/// Normalized repository-relative identities from an absolute review inventory.
+pub(crate) struct NormalizedInventoryPaths {
+    /// Exact repository-relative spellings preferred for all comparisons.
+    exact: HashSet<String>,
+    /// Case-folded candidates used only after an exact miss on a probed filesystem.
+    folded: HashMap<String, Vec<String>>,
+    /// Whether the source-root directory accepts case aliases.
+    case_insensitive: bool,
+}
+
+impl NormalizedInventoryPaths {
+    /// Reads and normalizes one immutable inventory without repeating filesystem work per attempt.
+    pub(crate) fn read(manifest: &Value, clock: &dyn Clock) -> Result<Self, AppError> {
+        let source_root = Path::new(nonblank(manifest.get("sourceRoot"), "sourceRoot")?);
+        let inventory_path = Path::new(nonblank(manifest.get("inventoryPath"), "inventoryPath")?);
+        let inventory = file_inventory::read_inventory(inventory_path, clock)?;
+        let source_root = review_filter::resolve_missing_path(&portable_path(source_root)?)?;
+        let mut exact = HashSet::new();
+        let mut folded: HashMap<String, Vec<String>> = HashMap::new();
+        for entry in inventory {
+            let relative = normalize_inventory_relative_path(&entry.path, &source_root)?;
+            if !exact.insert(relative.clone()) {
+                return Err(invalid(
+                    "Review inventory contains duplicate relative paths",
+                ));
+            }
+            folded
+                .entry(relative.to_lowercase())
+                .or_default()
+                .push(relative);
+        }
+        Ok(Self {
+            exact,
+            folded,
+            case_insensitive: probe_directory_case_insensitive(&source_root) == Some(true),
+        })
+    }
+
+    /// Reports whether one validated finding path is represented by the inventory.
+    fn contains(&self, path: &str) -> Result<bool, AppError> {
+        if self.exact.contains(path) {
+            return Ok(true);
+        }
+        if !self.case_insensitive {
+            return Ok(false);
+        }
+        match self.folded.get(&path.to_lowercase()).map(Vec::as_slice) {
+            None => Ok(false),
+            Some([_]) => Ok(true),
+            Some(_) => Err(invalid(&format!(
+                "Finding path '{path}' has ambiguous inventory casing"
+            ))),
+        }
+    }
+}
+
+/// Converts an absolute inventory spelling into a stable repository-relative identity.
+fn normalize_inventory_relative_path(path: &str, source_root: &Path) -> Result<String, AppError> {
+    let absolute = inventory_absolute_path(path)?;
+    let resolved = review_filter::resolve_missing_path(&absolute)?;
+    let relative = resolved.strip_prefix(source_root).map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Review inventory path is outside the source root",
+            error,
+        )
+    })?;
+    let relative = relative
+        .components()
+        .map(|component| match component {
+            Component::Normal(value) => Ok(value.to_string_lossy()),
+            Component::CurDir => unreachable!("path components omit current-directory markers"),
+            Component::ParentDir => {
+                Err(invalid("Review inventory path contains a parent traversal"))
+            }
+            Component::Prefix(_) | Component::RootDir => Err(invalid(
+                "Review inventory path contains an absolute component",
+            )),
+        })
+        .collect::<Result<Vec<_>, AppError>>()?
+        .join("/");
+    findings::canonical_path(&relative)
+}
+
+/// Parses an inventory spelling without retaining platform namespace syntax.
+fn inventory_absolute_path(path: &str) -> Result<PathBuf, AppError> {
+    if path.trim().is_empty() {
+        return Err(invalid("Review inventory contains an empty path"));
+    }
+    let path = strip_windows_verbatim_prefix(path);
+    if path
+        .replace('\\', "/")
+        .split('/')
+        .any(|component| component == "..")
+    {
+        return Err(invalid("Review inventory path contains a parent traversal"));
+    }
+    portable_absolute_path(&path).ok_or_else(|| invalid("Review inventory path must be absolute"))
+}
+
+/// Adapts a platform path to the separator-independent inventory parser.
+fn portable_path(path: &Path) -> Result<PathBuf, AppError> {
+    let text = path.to_string_lossy();
+    let text = strip_windows_verbatim_prefix(&text);
+    portable_absolute_path(&text)
+        .ok_or_else(|| invalid(&format!("Path must be absolute: {}", path.display())))
 }
 
 impl ValidatedManifest {
@@ -158,7 +303,7 @@ pub fn set_input_inventory(
 fn read_external_inventory(
     path: &Path,
     clock: &dyn Clock,
-) -> Result<Vec<crate::file_inventory::InventoryEntry>, AppError> {
+) -> Result<Vec<file_inventory::InventoryEntry>, AppError> {
     let bytes = read_bytes(path, clock)?.ok_or_else(|| invalid("File inventory is missing"))?;
     serde_json::from_slice(&bytes).map_err(|error| {
         caused_by(
@@ -367,11 +512,11 @@ fn create_internal(
             "Focus-area directory does not match the active managed publication",
         ));
     }
-    let files = crate::file_inventory::validate_inventory_entries(
-        crate::file_inventory::read_inventory(inventory, clock)?,
-    )?;
-    let groups = crate::file_inventory::read_groups(groups, clock)?;
-    let files = crate::file_inventory::validate_external_inventory(files, &groups)?;
+    let files = file_inventory::validate_inventory_entries(file_inventory::read_inventory(
+        inventory, clock,
+    )?)?;
+    let groups = file_inventory::read_groups(groups, clock)?;
+    let files = file_inventory::validate_external_inventory(files, &groups)?;
     let files = serde_json::to_value(files)?;
     let groups = serde_json::to_value(groups)?;
     let mut areas = Vec::new();
@@ -912,6 +1057,7 @@ fn private_status(
     let manifest = read_manifest(&manifest_path, clock)?;
     let value = manifest.as_value();
     if writeups {
+        let valid_paths = NormalizedInventoryPaths::read(value, clock)?;
         let path = Path::new(nonblank(
             value.get("writeupManifestPath"),
             "writeupManifestPath",
@@ -930,10 +1076,21 @@ fn private_status(
                 clock,
             )?;
             invalid.extend(diagnostics);
-            if attempts
-                .into_iter()
-                .any(|attempt| validate_writeup_attempt(&attempt.value).is_ok())
-            {
+            let mut complete_attempt = false;
+            for attempt in attempts {
+                match validate_writeup_attempt_for_item_with_paths(
+                    item,
+                    &attempt.value,
+                    &valid_paths,
+                ) {
+                    Ok(_) => {
+                        complete_attempt = true;
+                        break;
+                    }
+                    Err(error) => invalid.push(format!("{}: {error}", attempt.path.display())),
+                }
+            }
+            if complete_attempt {
                 complete.push(json!(item_id));
             } else {
                 missing.push(json!(item_id));
@@ -993,23 +1150,31 @@ pub fn aggregate_detection(manifest_path: &Path, clock: &dyn Clock) -> Result<Va
         let mut reviewers = Vec::new();
         for reviewer in array(value.get("reviewers"), "reviewers")? {
             let id = nonblank(reviewer.get("reviewerId"), "reviewerId")?;
-            let input = parse_json(
-                &read_bytes(
-                    Path::new(nonblank(reviewer.get("inputPath"), "inputPath")?),
-                    clock,
-                )?
-                .ok_or_else(|| invalid("Reviewer input is missing"))?,
+            let input = read_reviewer_input(
+                Path::new(nonblank(reviewer.get("inputPath"), "inputPath")?),
+                clock,
             )?;
             let output = if reviewer.get("dispatch") == Some(&json!("excluded")) {
                 json!({"schemaVersion":1,"reviewerId":id,"excludedFiles":[],"assessments":[]})
             } else {
                 accepted_reviewer_attempt(reviewer, id, clock)?
             };
+            if input
+                .assigned_group_ids
+                .iter()
+                .any(|id| id.trim().is_empty())
+                || input
+                    .items
+                    .iter()
+                    .any(|group| group.group_id.trim().is_empty())
+            {
+                return Err(invalid("Reviewer input contains an empty group identity"));
+            }
             reviewers.push(json!({
                 "reviewerId": id,
                 "excludedFiles": output["excludedFiles"],
                 "assessments": output["assessments"],
-                "precursorExclusions": input["precursorExclusions"]
+                "precursorExclusions": input.precursor_exclusions
             }));
         }
         let manifest_bytes = read_bytes(&manifest_path, clock)?
@@ -1272,25 +1437,24 @@ pub(crate) fn validate_writeup_attempt(value: &Value) -> Result<Value, AppError>
 }
 
 /// Validates one Phase 2C attempt against immutable reviewed inventory.
+#[cfg(feature = "private-test-util")]
 pub(crate) fn validate_writeup_attempt_for_item(
     manifest: &Value,
     item: &Value,
     value: &Value,
     clock: &dyn Clock,
 ) -> Result<Value, AppError> {
+    let valid_paths = NormalizedInventoryPaths::read(manifest, clock)?;
+    validate_writeup_attempt_for_item_with_paths(item, value, &valid_paths)
+}
+
+pub(crate) fn validate_writeup_attempt_for_item_with_paths(
+    item: &Value,
+    value: &Value,
+    valid_paths: &NormalizedInventoryPaths,
+) -> Result<Value, AppError> {
     let finding = validate_writeup_attempt(value)?;
-    let inventory: Vec<Value> = serde_json::from_slice(
-        &read_bytes(
-            Path::new(nonblank(manifest.get("inventoryPath"), "inventoryPath")?),
-            clock,
-        )?
-        .ok_or_else(|| invalid("Review inventory is missing"))?,
-    )?;
-    let valid_paths = inventory
-        .into_iter()
-        .filter_map(|entry| entry.get("path").and_then(Value::as_str).map(str::to_owned))
-        .collect::<HashSet<_>>();
-    validate_finding_inventory_paths(&finding, &valid_paths)?;
+    validate_finding_inventory_paths(&finding, valid_paths)?;
     if value.get("reviewerId").is_some() && value.get("reviewerId") != item.get("reviewerId") {
         return Err(invalid("Writeup attempt belongs to another reviewer"));
     }
@@ -1343,17 +1507,7 @@ pub fn aggregate_writeups(manifest_path: &Path, clock: &dyn Clock) -> Result<Val
     let writeup_manifest = parse_json(
         &read_bytes(writeup_path, clock)?.ok_or_else(|| invalid("Writeup manifest is missing"))?,
     )?;
-    let inventory: Vec<Value> = serde_json::from_slice(
-        &read_bytes(
-            Path::new(nonblank(value.get("inventoryPath"), "inventoryPath")?),
-            clock,
-        )?
-        .ok_or_else(|| invalid("Review inventory is missing"))?,
-    )?;
-    let valid_paths: HashSet<String> = inventory
-        .into_iter()
-        .filter_map(|entry| entry.get("path").and_then(Value::as_str).map(str::to_owned))
-        .collect();
+    let valid_paths = NormalizedInventoryPaths::read(value, clock)?;
     let mut indexed = Vec::new();
     let mut by_reviewer: HashMap<String, Vec<(String, Value)>> = HashMap::new();
     for item in array(writeup_manifest.get("items"), "items")? {
@@ -1363,7 +1517,8 @@ pub fn aggregate_writeups(manifest_path: &Path, clock: &dyn Clock) -> Result<Val
         let finding = attempts
             .into_iter()
             .find_map(|attempt| {
-                validate_writeup_attempt_for_item(value, item, &attempt.value, clock).ok()
+                validate_writeup_attempt_for_item_with_paths(item, &attempt.value, &valid_paths)
+                    .ok()
             })
             .ok_or_else(|| invalid(&format!("Writeup '{writeup_id}' has no valid attempt")))?;
         validate_finding_inventory_paths(&finding, &valid_paths)?;
@@ -1422,11 +1577,11 @@ pub fn aggregate_writeups(manifest_path: &Path, clock: &dyn Clock) -> Result<Val
 
 fn validate_finding_inventory_paths(
     finding: &Value,
-    valid_paths: &HashSet<String>,
+    valid_paths: &NormalizedInventoryPaths,
 ) -> Result<(), AppError> {
     let validate = |location: &Value| {
         let path = nonblank(location.get("path"), "path")?;
-        if !valid_paths.contains(path) {
+        if !valid_paths.contains(path)? {
             return Err(invalid(&format!(
                 "Finding path '{path}' is absent from the reviewed inventory"
             )));
@@ -1738,19 +1893,22 @@ fn existing_manifest_path_identity(
 
 /// Probes a directory only through entries inside it.
 pub(crate) fn directory_case_insensitive(path: &Path) -> bool {
+    probe_directory_case_insensitive(path).unwrap_or(true)
+}
+
+/// Probes case identity through an entry inside the selected directory.
+fn probe_directory_case_insensitive(path: &Path) -> Option<bool> {
     if !path.is_dir() {
-        return true;
+        return None;
     }
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
             if let Some(result) = probe_case_path(path, &entry.file_name()) {
-                return result;
+                return Some(result);
             }
         }
     }
-    // Without a positive case-sensitivity probe, folding unpublished names prevents
-    // aliases from bypassing path uniqueness checks.
-    true
+    None
 }
 
 /// Returns `None` when a path cannot prove its directory's case behavior.
@@ -1947,4 +2105,54 @@ fn decode_utf32(bytes: &[u8], little_endian: bool) -> Result<String, AppError> {
 /// Classifies invalid workflow data at the application boundary.
 fn invalid(message: &str) -> AppError {
     fail(ss_ai_runtime::ErrorKind::InvalidInput, message.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+
+    use super::{NormalizedInventoryPaths, inventory_absolute_path};
+
+    #[test]
+    fn inventory_path_normalizes_windows_verbatim_unc_and_mixed_separators() {
+        let path = inventory_absolute_path(r"\\?\UNC\server\share\repository\src\mixed/path.rs")
+            .expect("verbatim UNC path");
+        assert_eq!(
+            path.to_string_lossy().replace('\\', "/"),
+            "//server/share/repository/src/mixed/path.rs"
+        );
+    }
+
+    #[test]
+    fn inventory_path_rejects_parent_traversal() {
+        let error = inventory_absolute_path(r"C:\repository\src\..\outside.rs")
+            .expect_err("parent traversal");
+        assert!(error.to_string().contains("parent traversal"));
+    }
+
+    #[test]
+    fn inventory_path_rejects_sibling_prefixes_and_preserves_case() {
+        let source = inventory_absolute_path(r"C:\repository\src").expect("source");
+        let sibling = inventory_absolute_path(r"C:\repository\src-extra\file.rs").expect("sibling");
+        _ = sibling.strip_prefix(&source).expect_err("sibling prefix");
+
+        let different_case =
+            inventory_absolute_path(r"C:\repository\SRC\file.rs").expect("different case");
+        assert!(different_case.to_string_lossy().contains("SRC"));
+    }
+
+    #[test]
+    fn inventory_path_rejects_ambiguous_case_fallback() {
+        let paths = NormalizedInventoryPaths {
+            exact: HashSet::from(["src/file.rs".to_owned(), "Src/file.rs".to_owned()]),
+            folded: HashMap::from([(
+                "src/file.rs".to_owned(),
+                vec!["src/file.rs".to_owned(), "Src/file.rs".to_owned()],
+            )]),
+            case_insensitive: true,
+        };
+        _ = paths
+            .contains("SRC/file.rs")
+            .expect_err("ambiguous case fallback");
+    }
 }

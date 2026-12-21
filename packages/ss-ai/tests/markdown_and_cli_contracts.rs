@@ -513,7 +513,7 @@ fn worker_assignment_argument_variants(command: &str, groups: &[String]) -> Vec<
     ];
     let mut commands = vec![render_optional_groups(command, &BTreeSet::new())];
     for (phase, flags) in phase_groups {
-        let selected = groups
+        let mut selected = groups
             .iter()
             .enumerate()
             .filter_map(|(index, group)| {
@@ -522,7 +522,22 @@ fn worker_assignment_argument_variants(command: &str, groups: &[String]) -> Vec<
                     .any(|flag| group.contains(flag))
                     .then_some(index)
             })
-            .collect();
+            .collect::<BTreeSet<_>>();
+        let candidate = render_optional_groups(command, &selected).replace("{{PHASE}}", phase);
+        if !commands.contains(&candidate) {
+            commands.push(candidate.clone());
+        }
+        for flag in [
+            "--context-path",
+            "--include-pre-existing",
+            "--repository-instructions",
+        ] {
+            for (index, group) in groups.iter().enumerate() {
+                if group.contains(flag) {
+                    selected.insert(index);
+                }
+            }
+        }
         let candidate = render_optional_groups(command, &selected).replace("{{PHASE}}", phase);
         if !commands.contains(&candidate) {
             commands.push(candidate);

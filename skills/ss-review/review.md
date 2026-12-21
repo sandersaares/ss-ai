@@ -4,6 +4,12 @@ Read the immutable assignment and all documents it names. Review only the
 assigned files and explicit scope. Follow the assignment's source, capture, and
 focus-area authority without requesting mutable queue state.
 
+Read shared Markdown documents through the assignment's `worker-document`
+recipe and finish every page. Read the structured reviewer JSON directly from
+`INPUT_PATH` with native file tools, using `view_range` or the bounded
+`read-spill` recipe when the file is oversized. Do not register or page the
+reviewer JSON as a shared-reading document.
+
 Return one private attempt document:
 
 <!-- contract: schemas/workflow-data.schema.json#/$defs/reviewerAttempt -->

@@ -394,8 +394,8 @@ fn direct_filter_assignment_reserves_a_recordable_draft_path() {
             reviewer_directory: None,
             context_path: None,
             resume: false,
-            repository_instructions: false,
-            include_pre_existing: false,
+            repository_instructions: Some(false),
+            include_pre_existing: Some(false),
         },
         None,
         Some(source.generation),
@@ -685,7 +685,7 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
     std::fs::write(
         &inventory,
         serde_json::to_vec(&json!([{
-            "path":"src/lib.rs",
+            "path":session.join("src/lib.rs"),
             "sizeBytes":15,
             "change":"modified"
         }]))
@@ -895,10 +895,18 @@ fn writeup_selection_ignores_semantically_invalid_attempt() {
         &FixedClock,
     )
     .expect("valid attempt");
-    let manifest = json!({"inventoryPath":temporary.path().join("inventory.json")});
+    let manifest = json!({
+        "sourceRoot":temporary.path(),
+        "inventoryPath":temporary.path().join("inventory.json")
+    });
     std::fs::write(
         temporary.path().join("inventory.json"),
-        serde_json::to_vec(&json!([{"path":"src/lib.rs"}])).expect("inventory"),
+        serde_json::to_vec(&json!([{
+            "path":temporary.path().join("src/lib.rs"),
+            "sizeBytes":1,
+            "change":"modified"
+        }]))
+        .expect("inventory"),
     )
     .expect("inventory");
     let item = json!({"reviewerId":"reviewer-1","writeupId":"reviewer-1-W001"});
@@ -916,6 +924,141 @@ fn writeup_selection_ignores_semantically_invalid_attempt() {
         })
         .expect("later valid retry");
     assert_eq!(selected["title"], "Valid path");
+}
+
+/// Writeup status keeps an out-of-inventory path pending with a diagnostic.
+#[test]
+fn writeup_status_rejects_attempt_path_outside_inventory() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let review = temporary.path().join("review-work");
+    let output = review.join("outputs/writeup-1");
+    std::fs::create_dir_all(&output).expect("output directory");
+    private_outputs::publish_attempt(
+        &review.join("outputs"),
+        "writeup-1",
+        1,
+        &json!({
+            "schemaVersion":1,
+            "finding":{
+                "title":"Outside",
+                "description":"A",
+                "reasoning":"B",
+                "consequence":"C",
+                "recommendedAction":"D",
+                "anchor":{"path":"outside.rs"}
+            }
+        }),
+        &FixedClock,
+    )
+    .expect("attempt");
+    let inventory = temporary.path().join("inventory.json");
+    std::fs::write(
+        &inventory,
+        serde_json::to_vec(&json!([{
+            "path":temporary.path().join("src/lib.rs"),
+            "sizeBytes":1,
+            "change":"modified"
+        }]))
+        .expect("inventory"),
+    )
+    .expect("inventory");
+    let filter = review.join("filter-decisions.json");
+    std::fs::write(
+        &filter,
+        serde_json::to_vec(&json!({"schemaVersion":3,"focusAreas":[],"groups":[]}))
+            .expect("filter"),
+    )
+    .expect("filter");
+    let writeups = review.join("writeup-manifest.json");
+    std::fs::write(
+        &writeups,
+        serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "detectionManifestSha256":"B".repeat(64),
+            "items":[{
+                "writeupId":"writeup-1",
+                "reviewerId":"reviewer-1",
+                "outputDirectory":output
+            }]
+        }))
+        .expect("writeups"),
+    )
+    .expect("writeups");
+    let manifest = review.join("manifest.json");
+    std::fs::write(
+        &manifest,
+        serde_json::to_vec(&json!({
+            "schemaVersion":5,
+            "sourceRoot":temporary.path(),
+            "inventoryPath":inventory,
+            "filterDecisionsPath":filter,
+            "scopePath":temporary.path().join("scope.md"),
+            "writeupManifestPath":writeups,
+            "findingsIndexPath":review.join("findings-index.json"),
+            "reviewers":[]
+        }))
+        .expect("manifest"),
+    )
+    .expect("manifest");
+
+    let status = review_work::writeup_status(&manifest, &FixedClock).expect("status");
+    assert_eq!(status["completedItemIds"], json!([]));
+    assert_eq!(status["missingItemIds"], json!(["writeup-1"]));
+    assert_eq!(
+        status["invalidAttempts"]
+            .as_array()
+            .expect("diagnostics")
+            .len(),
+        1
+    );
+}
+
+#[cfg(unix)]
+/// A symlinked inventory ancestor resolves to its canonical source-relative identity.
+#[test]
+fn writeup_path_accepts_inventory_aliases_beneath_source_root() {
+    use std::os::unix::fs::symlink;
+
+    let temporary = TempDir::new().expect("temporary directory");
+    let source = temporary.path().join("source");
+    let real = source.join("real");
+    std::fs::create_dir_all(&real).expect("real directory");
+    let file = real.join("file.rs");
+    std::fs::write(&file, "pub fn run() {}\n").expect("source file");
+    let alias = source.join("alias");
+    symlink(&real, &alias).expect("directory alias");
+    let inventory = temporary.path().join("inventory.json");
+    std::fs::write(
+        &inventory,
+        serde_json::to_vec(&json!([{
+            "path":alias.join("file.rs"),
+            "sizeBytes":1,
+            "change":"modified"
+        }]))
+        .expect("inventory"),
+    )
+    .expect("inventory");
+    let manifest = json!({"sourceRoot":source, "inventoryPath":inventory});
+    let item = json!({"reviewerId":"reviewer-1", "writeupId":"writeup-1"});
+    let attempt = json!({
+        "schemaVersion":1,
+        "finding":{
+            "title":"Alias",
+            "description":"A",
+            "reasoning":"B",
+            "consequence":"C",
+            "recommendedAction":"D",
+            "anchor":{"path":"real/file.rs"}
+        }
+    });
+
+    review_work::validate_writeup_attempt_for_item_for_test(
+        &manifest,
+        &item,
+        &attempt,
+        &FixedClock,
+    )
+    .expect("canonical alias");
 }
 
 /// Duplicate writeup identities cannot be collapsed by set projection.
@@ -1021,6 +1164,7 @@ fn all_excluded_writeup_aggregation_materializes_empty_artifacts() {
         &manifest,
         serde_json::to_vec(&json!({
             "schemaVersion":5,
+            "sourceRoot":temporary.path(),
             "inventoryPath":inventory,
             "filterDecisionsPath":filter_path,
             "scopePath":scope_path,
