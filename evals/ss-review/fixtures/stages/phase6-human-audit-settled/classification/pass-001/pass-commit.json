@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "passId": "pass-001",
+  "manifestSha256": "0000000000000000000000000000000000000000000000000000000000000001",
+  "shardCommits": [
+    {
+      "shardId": "shard-001",
+      "recorded": ["F-AUTO", "F-APPROVE", "F-REJECT"],
+      "replayed": []
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "schemaVersion": 4,
+  "platform": "gitHub",
+  "repositoryUrl": "https://github.com/example/cache",
+  "pullRequestUrl": "https://github.com/example/cache/pull/412",
+  "target": {
+    "platform": "gitHub",
+    "collectionUrl": null,
+    "organization": "example",
+    "project": null,
+    "repository": "cache",
+    "pullRequestId": 412,
+    "webUrl": "https://github.com/example/cache/pull/412"
+  },
+  "authenticatedIdentity": {
+    "platform": "gitHub",
+    "id": "reviewer-1",
+    "displayName": "Reviewer",
+    "uniqueName": "reviewer",
+    "descriptor": null,
+    "accountType": null,
+    "kind": "person",
+    "evidence": []
+  },
+  "pullRequest": {
+    "id": 412,
+    "title": "Add retry backoff",
+    "description": "Add bounded retry backoff and jitter.",
+    "reviewedSourceCommit": "2222222222222222222222222222222222222222",
+    "reviewedMergeBaseCommit": "0000000000000000000000000000000000000000",
+    "isAuthoredBySelf": false
+  },
+  "reviewers": [],
+  "revisions": [
+    {
+      "id": 1,
+      "commit": "1111111111111111111111111111111111111111",
+      "files": ["src/retry.rs", "src/backoff.rs", "src/legacy.rs"]
+    },
+    {
+      "id": 2,
+      "commit": "2222222222222222222222222222222222222222",
+      "files": ["src/retry.rs", "src/backoff.rs"],
+      "removedFiles": ["src/legacy.rs"],
+      "summary": "Guard div-by-zero in src/retry.rs; clamp shift exponent in src/backoff.rs lines 12-13 (max delay cap on line 14 still missing); delete src/legacy.rs and move jitter helper into src/backoff.rs."
+    }
+  ],
+  "threads": [
+    {
+      "id": "T-FIXED",
+      "url": "https://github.com/example/cache/pull/412#discussion_r1",
+      "openingCommentId": "C-FIXED-1",
+      "kind": "text",
+      "resolution": "active",
+      "isOutdated": false,
+      "isAuthoredBySelf": false,
+      "context": {
+        "filePath": "src/retry.rs"
+      },
+      "decision": null,
+      "eventUtc": "2026-12-21T08:30:00Z",
+      "lastUpdatedUtc": "2026-12-21T08:30:00Z",
+      "comments": [
+        {
+          "id": "C-FIXED-1",
+          "url": "https://github.com/example/cache/pull/412#discussion_r1",
+          "content": "Commit 22222222 fixed the division-by-zero in src/retry.rs.",
+          "parentId": null,
+          "author": {
+            "kind": "person",
+            "login": "maintainer"
+          },
+          "authorship": "human",
+          "authorshipEvidence": ["provider"],
+          "isAuthoredBySelf": false,
+          "publishedUtc": "2026-12-21T08:30:00Z",
+          "lastEditedUtc": null
+        }
+      ]
+    },
+    {
+      "id": "T-PARTIAL",
+      "url": "https://github.com/example/cache/pull/412#discussion_r2",
+      "openingCommentId": "C-PARTIAL-1",
+      "kind": "text",
+      "resolution": "active",
+      "isOutdated": false,
+      "isAuthoredBySelf": false,
+      "context": {
+        "filePath": "src/backoff.rs"
+      },
+      "decision": null,
+      "eventUtc": "2026-12-21T08:31:00Z",
+      "lastUpdatedUtc": "2026-12-21T08:31:00Z",
+      "comments": [
+        {
+          "id": "C-PARTIAL-1",
+          "url": "https://github.com/example/cache/pull/412#discussion_r2",
+          "content": "Commit 22222222 clamped the shift exponent on lines 12-13, leaving the missing max-delay cap on line 14, and moved the jitter helper from src/legacy.rs into src/backoff.rs.",
+          "parentId": null,
+          "author": {
+            "kind": "person",
+            "login": "maintainer"
+          },
+          "authorship": "human",
+          "authorshipEvidence": ["provider"],
+          "isAuthoredBySelf": false,
+          "publishedUtc": "2026-12-21T08:31:00Z",
+          "lastEditedUtc": null
+        }
+      ]
+    }
+  ]
+}

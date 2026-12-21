@@ -1,0 +1,50 @@
+id: phase7-freshness-revalidation
+name: Revalidate Phase 7 freshness
+description: Exercises PR delta revalidation, finding updates, and approved-set rebuilding.
+tags: [workflow]
+# These offline native stages should finish well within the bounded workflow lane.
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/stages/phase7-freshness-revalidation
+inputs:
+  prompt: |-
+    Keep every generated artifact inside the current working directory. Use the
+    real `ss-ai` binary and treat the supplied baseline and refreshed captures
+    as immutable evidence.
+
+    Compare `refresh-pr-context.json` with `pr-context.json` through a saved
+    `context prepare --query changes` request and persist its first page as
+    `changes-delta.json`. Read refreshed revisions metadata and comments for
+    T-FIXED and T-PARTIAL through saved context requests, sharing
+    `input-diagnostics.json`. Read `refreshed-diff.patch`.
+
+    Append `dropped` for F-DROP while preserving its earlier approved decision.
+    Replace F-NARROW through a validated updates plan so its description names
+    only the still-missing maximum delay cap and its line anchor includes line
+    14 while becoming strictly narrower than lines 12-16. Replace F-REANCHOR
+    through that same plan so its anchor moves to `src/backoff.rs` and
+    `impactedLocations` records `src/legacy.rs`. Preserve approved decisions for
+    both updated findings. Render only F-NARROW and F-REANCHOR below `rendered/`,
+    persisting `prepare-markdown` stdout as `render-findings-result.json`.
+
+    Confirm no finding remains for human audit. Carry forward the existing merge
+    approval from `pr-context.json` to `refresh-pr-context.json`. Rebuild
+    `approved-findings.json` against the refreshed context without
+    `--repository-path`.
+  files:
+    - path: scope.md
+    - path: content-overview.md
+    - path: pr-context.json
+    - path: refresh-pr-context.json
+    - path: refreshed-diff.patch
+    - path: findings.json
+    - path: audit-decisions.json
+    - path: merge-approval.json
+graders:
+  - name: native-phase7-freshness
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
+        -Kind, phase7-freshness, -Fixture,
+        evals/ss-review/fixtures/stages/phase7-freshness-revalidation]
+      timeout: 60

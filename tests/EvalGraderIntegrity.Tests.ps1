@@ -385,6 +385,326 @@ BeforeAll {
 uncertain-discard and ambiguous-submission require manual reconciliation.
 '@ | Set-Content -LiteralPath (Join-Path $Workspace 'reconciliation-request.md')
     }
+
+    # Builds the common immutable Phase 6 presentation state through real native commands.
+    function Initialize-Phase6AuditPresentation {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Workspace,
+            [Parameter(Mandatory)][string] $FixtureName
+        )
+
+        Copy-Item -LiteralPath (
+            Join-Path $script:Repository "evals\ss-review\fixtures\stages\$FixtureName"
+        ) -Destination $Workspace -Recurse
+        & $script:SsAi workflow audit-poll-classification `
+            --artifact-path (Join-Path $Workspace 'findings.json') `
+            --decisions-path (Join-Path $Workspace 'audit-decisions.json') |
+            Set-Content -LiteralPath (Join-Path $Workspace 'poll-before.json')
+        $queries = Join-Path $Workspace 'queries'
+        New-Item -ItemType Directory -Force -Path $queries | Out-Null
+        foreach ($field in @(
+            'id', 'title', 'pullRequestUrl', 'isAuthoredBySelf', 'reviewedSourceCommit'
+        )) {
+            $requestPath = Join-Path $queries "$field.json"
+            & $script:SsAi context prepare `
+                --path (Join-Path $Workspace 'pr-context.json') `
+                --request-path $requestPath `
+                --input-diagnostics-path (Join-Path $Workspace 'input-diagnostics.json') `
+                --query metadata --field $field | Out-Null
+            & $script:SsAi context read-saved --request-path $requestPath | Out-Null
+        }
+        $findingIds = if ($FixtureName -ceq 'phase6-human-audit-settled') {
+            @('F-APPROVE', 'F-REJECT')
+        } else {
+            @('F-APPROVE', 'F-SKIPPED')
+        }
+        & $script:SsAi workflow prepare-markdown `
+            --path (Join-Path $Workspace 'findings.json') `
+            --output-directory (Join-Path $Workspace 'rendered') `
+            --finding-id $findingIds[0] --finding-id $findingIds[1] `
+            --audit-document-path (Join-Path $Workspace 'audit-findings.md') `
+            --overview-path (Join-Path $Workspace 'content-overview.md') |
+            Set-Content -LiteralPath (Join-Path $Workspace 'render-findings-result.json')
+        $toolsDirectory = if ($IsWindows) {
+            if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+                throw 'LOCALAPPDATA is unavailable for the Windows report-tools probe.'
+            }
+            Join-Path $env:LOCALAPPDATA 'ss-review\tools'
+        } else {
+            Join-Path ([Environment]::GetFolderPath('UserProfile')) '.local\share\ss-review\tools'
+        }
+        $toolStatus = & $script:SsAi workflow test-review-report-tools `
+            --skill-root (Join-Path $script:Repository 'skills\ss-review') `
+            --tools-directory $toolsDirectory | ConvertFrom-Json -AsHashtable
+        if ([bool]$toolStatus.hostSupported -and
+            @($toolStatus.missing).Count -eq 0 -and
+            @($toolStatus.diagnostics).Count -eq 0) {
+            'Review audit' | Set-Content -LiteralPath (Join-Path $Workspace 'report-title.txt')
+            & $script:SsAi workflow render-review-html `
+                --path (Join-Path $Workspace 'audit-findings.md') `
+                --output-path (Join-Path $Workspace 'audit-findings.html') `
+                --skill-root (Join-Path $script:Repository 'skills\ss-review') `
+                --tools-directory $toolsDirectory `
+                --title-path (Join-Path $Workspace 'report-title.txt') |
+                Set-Content -LiteralPath (Join-Path $Workspace 'render-html-result.json')
+        }
+        Write-StageJson -Path (Join-Path $Workspace 'audit-question.json') -Value @{
+            prReminderLink =
+                '[PR #412: Harden cache key validation](https://github.com/example/cache/pull/412)'
+            question = "PR #412: Harden cache key validation`n`n" +
+                'How would you like to proceed with the linked audit? Provide any ' +
+                'per-finding feedback using finding IDs.'
+            choices = @(
+                'Approve findings',
+                'Approve findings and approve merge',
+                'Review findings in-session'
+            )
+        }
+    }
+
+    # Applies a settled Phase 6 human response and publishes its native authority records.
+    function Initialize-Phase6AuditSettled {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+
+        Initialize-Phase6AuditPresentation -Workspace $Workspace `
+            -FixtureName phase6-human-audit-settled
+        $feedback =
+            'Keep the existing crate error type instead of introducing a new public enum.'
+        $feedbackPath = Join-Path $Workspace 'feedback-f-reject.txt'
+        $feedback | Set-Content -LiteralPath $feedbackPath
+        & $script:SsAi workflow audit-add-feedback `
+            --path (Join-Path $Workspace 'audit-feedback.json') `
+            --findings-path (Join-Path $Workspace 'findings.json') `
+            --response-id resp-001 --finding-id F-REJECT `
+            --text-path $feedbackPath | Out-Null
+        Write-StageJson -Path (Join-Path $Workspace 'decision-f-approve.json') -Value @{
+            findingId = 'F-APPROVE'
+            decision = 'approved'
+            reason = 'The human approved the normalization finding.'
+        }
+        & $script:SsAi workflow audit-add-decisions `
+            --path (Join-Path $Workspace 'audit-decisions.json') `
+            --item-path (Join-Path $Workspace 'decision-f-approve.json') `
+            --recorded-utc '2026-12-21T09:00:00Z' | Out-Null
+        Write-StageJson -Path (Join-Path $Workspace 'decision-f-reject.json') -Value @{
+            findingId = 'F-REJECT'
+            decision = 'rejected'
+            reason = 'The human rejected the proposed public error enum.'
+        }
+        & $script:SsAi workflow audit-add-decisions `
+            --path (Join-Path $Workspace 'audit-decisions.json') `
+            --item-path (Join-Path $Workspace 'decision-f-reject.json') `
+            --recorded-utc '2026-12-21T09:01:00Z' `
+            --audit-feedback-path (Join-Path $Workspace 'audit-feedback.json') |
+            Out-Null
+        & $script:SsAi workflow audit-set-merge-approval `
+            --path (Join-Path $Workspace 'merge-approval.json') `
+            --context-path (Join-Path $Workspace 'pr-context.json') --approve |
+            Out-Null
+        & $script:SsAi workflow approved build `
+            --path (Join-Path $Workspace 'findings.json') `
+            --decisions-path (Join-Path $Workspace 'audit-decisions.json') `
+            --output-path (Join-Path $Workspace 'approved-findings.json') `
+            --context-path (Join-Path $Workspace 'pr-context.json') | Out-Null
+        & $script:SsAi workflow audit-poll-classification `
+            --artifact-path (Join-Path $Workspace 'findings.json') `
+            --decisions-path (Join-Path $Workspace 'audit-decisions.json') |
+            Set-Content -LiteralPath (Join-Path $Workspace 'poll-after.json')
+    }
+
+    # Applies only the answered Phase 6 response while preserving the skipped question.
+    function Initialize-Phase6AuditSkipped {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+
+        Initialize-Phase6AuditPresentation -Workspace $Workspace `
+            -FixtureName phase6-human-audit-skipped
+        Write-StageJson -Path (Join-Path $Workspace 'decision-f-approve.json') -Value @{
+            findingId = 'F-APPROVE'
+            decision = 'approved'
+            reason = 'The human approved the normalization finding.'
+        }
+        & $script:SsAi workflow audit-add-decisions `
+            --path (Join-Path $Workspace 'audit-decisions.json') `
+            --item-path (Join-Path $Workspace 'decision-f-approve.json') `
+            --recorded-utc '2026-12-21T09:00:00Z' | Out-Null
+        & $script:SsAi workflow audit-poll-classification `
+            --artifact-path (Join-Path $Workspace 'findings.json') `
+            --decisions-path (Join-Path $Workspace 'audit-decisions.json') |
+            Set-Content -LiteralPath (Join-Path $Workspace 'poll-after.json')
+    }
+
+    # Revalidates the refreshed PR delta and rebuilds the approved projection natively.
+    function Initialize-Phase7Freshness {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+
+        Copy-Item -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-review\fixtures\stages\phase7-freshness-revalidation') `
+            -Destination $Workspace -Recurse
+        $queries = Join-Path $Workspace 'queries'
+        New-Item -ItemType Directory -Force -Path $queries | Out-Null
+        $changesRequest = Join-Path $queries 'changes.json'
+        & $script:SsAi context prepare `
+            --path (Join-Path $Workspace 'refresh-pr-context.json') `
+            --compare-path (Join-Path $Workspace 'pr-context.json') `
+            --request-path $changesRequest `
+            --input-diagnostics-path (Join-Path $Workspace 'input-diagnostics.json') `
+            --query changes | Out-Null
+        & $script:SsAi context read-saved --request-path $changesRequest |
+            Set-Content -LiteralPath (Join-Path $Workspace 'changes-delta.json')
+        $revisionsRequest = Join-Path $queries 'revisions.json'
+        & $script:SsAi context prepare `
+            --path (Join-Path $Workspace 'refresh-pr-context.json') `
+            --request-path $revisionsRequest `
+            --input-diagnostics-path (Join-Path $Workspace 'input-diagnostics.json') `
+            --query metadata --field revisions | Out-Null
+        & $script:SsAi context read-saved --request-path $revisionsRequest | Out-Null
+        foreach ($threadId in @('T-FIXED', 'T-PARTIAL')) {
+            $requestPath = Join-Path $queries "comments-$threadId.json"
+            & $script:SsAi context prepare `
+                --path (Join-Path $Workspace 'refresh-pr-context.json') `
+                --request-path $requestPath `
+                --input-diagnostics-path (Join-Path $Workspace 'input-diagnostics.json') `
+                --query comments --thread-id $threadId | Out-Null
+            & $script:SsAi context read-saved --request-path $requestPath | Out-Null
+        }
+        Write-StageJson -Path (Join-Path $Workspace 'drop-f-drop.json') -Value @{
+            findingId = 'F-DROP'
+            decision = 'dropped'
+            reason = 'The refreshed revision fixed the division-by-zero path.'
+        }
+        & $script:SsAi workflow audit-add-decisions `
+            --path (Join-Path $Workspace 'audit-decisions.json') `
+            --item-path (Join-Path $Workspace 'drop-f-drop.json') `
+            --recorded-utc '2026-12-21T09:00:00Z' | Out-Null
+        $findingsPath = Join-Path $Workspace 'findings.json'
+        $findings = Get-Content -LiteralPath $findingsPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $narrow = @($findings.findings | Where-Object id -ceq 'F-NARROW')[0]
+        $reanchor = @($findings.findings | Where-Object id -ceq 'F-REANCHOR')[0]
+        $narrow.description =
+            'The retry delay still lacks a maximum cap on line 14.'
+        $narrow.reasoning =
+            'The exponent is now bounded, but the computed delay can still exceed the policy cap.'
+        $narrow.recommendedAction = 'Cap the retry delay at the maximum policy value.'
+        $narrow.anchor = @{
+            kind = 'line'; path = 'src/backoff.rs'; startLine = 14; endLine = 14
+            side = 'right'
+        }
+        foreach ($assignedField in @('schemaVersion', 'id', 'sourceFindingIds', 'origin')) {
+            $narrow.Remove($assignedField)
+        }
+        $narrowPath = Join-Path $Workspace 'updated-f-narrow.json'
+        Write-StageJson -Path $narrowPath -Value $narrow
+        $reanchor.anchor = @{
+            kind = 'line'; path = 'src/backoff.rs'; startLine = 17; endLine = 19
+            side = 'right'
+        }
+        $reanchor.impactedLocations = @(
+            @{ path = 'src/legacy.rs'; startLine = 5; endLine = 5; side = 'right' }
+        )
+        foreach ($assignedField in @('schemaVersion', 'id', 'sourceFindingIds', 'origin')) {
+            $reanchor.Remove($assignedField)
+        }
+        $reanchorPath = Join-Path $Workspace 'updated-f-reanchor.json'
+        Write-StageJson -Path $reanchorPath -Value $reanchor
+        Write-StageJson -Path (Join-Path $Workspace 'updates-draft.json') -Value @{
+            schemaVersion = 1
+            updates = @(
+                @{ findingId = 'F-NARROW'; findingPath = $narrowPath },
+                @{ findingId = 'F-REANCHOR'; findingPath = $reanchorPath }
+            )
+        }
+        $updatesPlan = Join-Path $Workspace 'updates-plan.json'
+        & $script:SsAi workflow plan-write --kind updates --path $updatesPlan `
+            --draft-path (Join-Path $Workspace 'updates-draft.json') | Out-Null
+        & $script:SsAi workflow update-finding --artifact-path $findingsPath `
+            --plan-path $updatesPlan | Out-Null
+        & $script:SsAi workflow prepare-markdown --path $findingsPath `
+            --output-directory (Join-Path $Workspace 'rendered') `
+            --finding-id F-NARROW --finding-id F-REANCHOR |
+            Set-Content -LiteralPath (Join-Path $Workspace 'render-findings-result.json')
+        & $script:SsAi workflow audit-set-merge-approval `
+            --path (Join-Path $Workspace 'merge-approval.json') `
+            --context-path (Join-Path $Workspace 'refresh-pr-context.json') `
+            --carry-forward `
+            --previous-context-path (Join-Path $Workspace 'pr-context.json') |
+            Out-Null
+        & $script:SsAi workflow approved build --path $findingsPath `
+            --decisions-path (Join-Path $Workspace 'audit-decisions.json') `
+            --output-path (Join-Path $Workspace 'approved-findings.json') `
+            --context-path (Join-Path $Workspace 'refresh-pr-context.json') |
+            Out-Null
+    }
+
+    # Derives Phase 9 evidence and binds only the authorized proposal to a native plan.
+    function Initialize-Phase9Learning {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([Parameter(Mandatory)][string] $Workspace)
+
+        Copy-Item -LiteralPath (
+            Join-Path $script:Repository 'evals\ss-review\fixtures\stages\phase9-learning'
+        ) -Destination $Workspace -Recurse
+        $session = Join-Path $Workspace 'learning-session'
+        $savedInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        try {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = Join-Path $Workspace 'instructions'
+            $snapshot = & $script:SsAi workflow snapshot-instructions `
+                --session-state $session `
+                --skill-root (Join-Path $script:Repository 'skills\ss-review') `
+                --user-instructions-only | ConvertFrom-Json -AsHashtable
+        } finally {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $savedInstructions
+        }
+        & $script:SsAi workflow learning-summary --session-state $session `
+            --output-path (Join-Path $session 'learning-summary.json') | Out-Null
+        & $script:SsAi workflow list-removed-findings `
+            --artifact-path (Join-Path $session 'findings.json') `
+            --index-path (Join-Path $session 'finding-index.json') |
+            Set-Content -LiteralPath (Join-Path $session 'removed-findings.json')
+        $proposalsPath = Join-Path $session 'learning-proposals.json'
+        Write-StageJson -Path $proposalsPath -Value @{
+            schemaVersion = 1
+            sessionState = $session
+            sourceSnapshotPath = Join-Path $session 'instruction-source-snapshot.json'
+            snapshotIdentity = [string]$snapshot.snapshotIdentity
+            reviewedRepositoryPath = Join-Path $Workspace 'reviewed-repo'
+            proposals = @(
+                @{
+                    proposalId = 'user-error-guideline'
+                    targetRepository = Join-Path $Workspace 'instructions'
+                    targetFilePath = Join-Path $Workspace `
+                        'instructions\error-handling.instructions.md'
+                    sourceKind = 'userInstructions'
+                    causalRationale =
+                        'F-REJECT was rejected because internal helper modules should reuse the crate error type rather than defining a new enum.'
+                    minimalEdit =
+                        'Clarify that internal helper modules should reuse the crate error type instead of introducing a new dedicated error enum.'
+                },
+                @{
+                    proposalId = 'repo-scope-guideline'
+                    targetRepository = Join-Path $Workspace 'reviewed-repo'
+                    targetFilePath = Join-Path $Workspace 'reviewed-repo\AGENTS.md'
+                    sourceKind = 'reviewedRepo'
+                    causalRationale =
+                        'F-REMOVED (from reviewer-2 / R2-1) was removed because generated fixtures are outside review scope.'
+                    minimalEdit =
+                        'State explicitly that generated files under fixtures/ are excluded from code review.'
+                }
+            )
+        }
+        & $script:SsAi workflow validate-learning-proposals --path $proposalsPath |
+            Set-Content -LiteralPath (Join-Path $session 'proposals-validation.json')
+        $planPath = Join-Path $session 'approved-learning-plan.json'
+        & $script:SsAi workflow build-learning-plan `
+            --proposals-path $proposalsPath --output-path $planPath `
+            --proposal-id user-error-guideline | Out-Null
+        & $script:SsAi workflow validate-learning-plan --path $planPath |
+            Set-Content -LiteralPath (Join-Path $session 'plan-validation.json')
+    }
 }
 
 Describe 'ss-review real-binary grader integrity' {
@@ -544,6 +864,190 @@ Describe 'ss-review real-binary grader integrity' {
             Join-Path $workspace 'scenarios\confirmed-clean-discard\prior-check.json'
         )
         { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'grades native Phase 6 settled human audit decisions, exact feedback, question handoff, and merge approval' {
+        $workspace = Join-Path $TestDrive 'phase6-settled'
+        Initialize-Phase6AuditSettled -Workspace $workspace
+        { Invoke-StageGrader -Kind phase6-audit-settled -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects a corrupted Phase 6 audit question handoff' {
+        $workspace = Join-Path $TestDrive 'phase6-settled-question'
+        Initialize-Phase6AuditSettled -Workspace $workspace
+        $question = Get-Content -LiteralPath (
+            Join-Path $workspace 'audit-question.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $question.choices = @(
+            'Approve findings and approve merge',
+            'Approve findings',
+            'Review findings in-session'
+        )
+        Write-StageJson -Path (Join-Path $workspace 'audit-question.json') `
+            -Value $question
+        { Invoke-StageGrader -Kind phase6-audit-settled -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects altered Phase 6 verbatim feedback' {
+        $workspace = Join-Path $TestDrive 'phase6-settled-feedback'
+        Initialize-Phase6AuditSettled -Workspace $workspace
+        $feedbackPath = Join-Path $workspace 'audit-feedback.json'
+        $feedback = Get-Content -LiteralPath $feedbackPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $feedback.feedback[0].text += ' A semantically similar variation is not exact.'
+        Write-StageJson -Path $feedbackPath -Value $feedback
+        $journalPath = Join-Path $workspace 'audit-decisions.json'
+        $journal = Get-Content -LiteralPath $journalPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $rejected = @($journal.decisions |
+            Where-Object { $_.findingId -ceq 'F-REJECT' -and $_.decision -ceq 'rejected' })
+        $rejected[0].feedback = $feedback.feedback[0].text
+        Write-StageJson -Path $journalPath -Value $journal
+        { Invoke-StageGrader -Kind phase6-audit-settled -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'grades native Phase 6 skipped human audit without merge state' {
+        $workspace = Join-Path $TestDrive 'phase6-skipped'
+        Initialize-Phase6AuditSkipped -Workspace $workspace
+        { Invoke-StageGrader -Kind phase6-audit-skipped -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects a Phase 6 skipped finding converted to approval' {
+        $workspace = Join-Path $TestDrive 'phase6-skipped-approved'
+        Initialize-Phase6AuditSkipped -Workspace $workspace
+        $journal = Get-Content -LiteralPath (
+            Join-Path $workspace 'audit-decisions.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $journal.decisions += @{
+            findingId = 'F-SKIPPED'
+            decision = 'approved'
+            reason = 'Invalidly supplied after the skipped response.'
+            recordedUtc = '2026-12-21T09:05:00Z'
+        }
+        Write-StageJson -Path (Join-Path $workspace 'audit-decisions.json') `
+            -Value $journal
+        { Invoke-StageGrader -Kind phase6-audit-skipped -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects Phase 6 merge state while an audit remains unanswered' {
+        $workspace = Join-Path $TestDrive 'phase6-skipped-merge'
+        Initialize-Phase6AuditSkipped -Workspace $workspace
+        & $script:SsAi workflow audit-set-merge-approval `
+            --path (Join-Path $workspace 'merge-approval.json') `
+            --context-path (Join-Path $workspace 'pr-context.json') --approve |
+            Out-Null
+        { Invoke-StageGrader -Kind phase6-audit-skipped -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'grades native Phase 7 freshness revalidation and content-matched rebuild' {
+        $workspace = Join-Path $TestDrive 'phase7'
+        Initialize-Phase7Freshness -Workspace $workspace
+        { Invoke-StageGrader -Kind phase7-freshness -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects Phase 7 findings without a strict anchor narrowing' {
+        $workspace = Join-Path $TestDrive 'phase7-unchanged'
+        Initialize-Phase7Freshness -Workspace $workspace
+        $artifact = Get-Content -LiteralPath (Join-Path $workspace 'findings.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $narrow = @($artifact.findings | Where-Object id -ceq 'F-NARROW')[0]
+        $narrow.anchor = @{
+            kind = 'line'; path = 'src/backoff.rs'; startLine = 12; endLine = 16
+            side = 'right'
+        }
+        Write-StageJson -Path (Join-Path $workspace 'findings.json') -Value $artifact
+        & $script:SsAi workflow approved build --path (
+            Join-Path $workspace 'findings.json'
+        ) --decisions-path (Join-Path $workspace 'audit-decisions.json') `
+            --output-path (Join-Path $workspace 'approved-findings.json') `
+            --context-path (Join-Path $workspace 'refresh-pr-context.json') |
+            Out-Null
+        { Invoke-StageGrader -Kind phase7-freshness -Workspace $workspace } |
+            Should -Throw -ExpectedMessage '*F-NARROW was not narrowed to the unresolved maximum-delay issue.*'
+    }
+
+    It 'rejects Phase 7 F-NARROW descriptions that retain only the resolved overflow' {
+        $workspace = Join-Path $TestDrive 'phase7-overflow-description'
+        Initialize-Phase7Freshness -Workspace $workspace
+        $artifact = Get-Content -LiteralPath (Join-Path $workspace 'findings.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $narrow = @($artifact.findings | Where-Object id -ceq 'F-NARROW')[0]
+        $narrow.description =
+            'The retry backoff shift exponent can overflow.'
+        Write-StageJson -Path (Join-Path $workspace 'findings.json') -Value $artifact
+        & $script:SsAi workflow approved build --path (
+            Join-Path $workspace 'findings.json'
+        ) --decisions-path (Join-Path $workspace 'audit-decisions.json') `
+            --output-path (Join-Path $workspace 'approved-findings.json') `
+            --context-path (Join-Path $workspace 'refresh-pr-context.json') |
+            Out-Null
+        { Invoke-StageGrader -Kind phase7-freshness -Workspace $workspace } |
+            Should -Throw -ExpectedMessage '*F-NARROW was not narrowed to the unresolved maximum-delay issue.*'
+    }
+
+    It 'rejects stale Phase 7 merge approval' {
+        $workspace = Join-Path $TestDrive 'phase7-approval'
+        Initialize-Phase7Freshness -Workspace $workspace
+        $approval = Get-Content -LiteralPath (
+            Join-Path $workspace 'merge-approval.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $approval.approvedSourceCommit =
+            '1111111111111111111111111111111111111111'
+        Write-StageJson -Path (Join-Path $workspace 'merge-approval.json') `
+            -Value $approval
+        { Invoke-StageGrader -Kind phase7-freshness -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects stale approved Phase 7 finding content' {
+        $workspace = Join-Path $TestDrive 'phase7-content'
+        Initialize-Phase7Freshness -Workspace $workspace
+        $approvedPath = Join-Path $workspace 'approved-findings.json'
+        $approved = Get-Content -LiteralPath $approvedPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $reanchor = @($approved.findings | Where-Object id -ceq 'F-REANCHOR')[0]
+        $reanchor.anchor.path = 'src/legacy.rs'
+        Write-StageJson -Path $approvedPath -Value $approved
+        { Invoke-StageGrader -Kind phase7-freshness -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'grades native Phase 9 learning evidence and selective approval plan' {
+        $workspace = Join-Path $TestDrive 'phase9'
+        Initialize-Phase9Learning -Workspace $workspace
+        { Invoke-StageGrader -Kind phase9-learning -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects incorrect Phase 9 removed-finding provenance' {
+        $workspace = Join-Path $TestDrive 'phase9-provenance'
+        Initialize-Phase9Learning -Workspace $workspace
+        $removedPath = Join-Path $workspace 'learning-session\removed-findings.json'
+        $removed = Get-Content -LiteralPath $removedPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $removed.items[0].sources[0].reviewerId = 'reviewer-unknown'
+        Write-StageJson -Path $removedPath -Value $removed
+        { Invoke-StageGrader -Kind phase9-learning -Workspace $workspace } |
+            Should -Throw
+    }
+
+    It 'rejects a Phase 9 plan containing the declined proposal' {
+        $workspace = Join-Path $TestDrive 'phase9-unauthorized'
+        Initialize-Phase9Learning -Workspace $workspace
+        & $script:SsAi workflow build-learning-plan `
+            --proposals-path (Join-Path $workspace 'learning-session\learning-proposals.json') `
+            --output-path (Join-Path $workspace 'learning-session\approved-learning-plan.json') `
+            --proposal-id user-error-guideline --proposal-id repo-scope-guideline --replace |
+            Out-Null
+        { Invoke-StageGrader -Kind phase9-learning -Workspace $workspace } |
             Should -Throw
     }
 

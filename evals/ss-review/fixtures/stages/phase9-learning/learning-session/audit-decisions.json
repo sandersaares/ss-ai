@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "decisions": [
+    {
+      "findingId": "F-AUTO",
+      "decision": "auto-approved",
+      "reason": "Direct violation of the validation guideline.",
+      "recordedUtc": "2026-12-21T08:00:00Z"
+    },
+    {
+      "findingId": "F-APPROVE",
+      "decision": "approved",
+      "reason": "The human approved the normalization remedy.",
+      "recordedUtc": "2026-12-21T08:05:00Z"
+    },
+    {
+      "findingId": "F-REJECT",
+      "decision": "rejected",
+      "reason": "The human rejected the dedicated helper error enum.",
+      "feedback": "Internal helper modules should reuse the crate error type instead of defining a new enum.",
+      "recordedUtc": "2026-12-21T08:10:00Z"
+    }
+  ]
+}
