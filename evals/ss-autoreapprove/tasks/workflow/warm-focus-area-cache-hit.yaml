@@ -1,31 +1,19 @@
 id: warm-focus-area-cache-hit
-name: Reuse a pre-seeded warm focus-area cache hit
+name: Native warm focus-area cache reuse
 description: >
-  Exercises warm cache reuse without dispatching a focus-area preparation
-  worker, using an inspected autoreapproval state and a ready cache entry.
+  Exercises a real published cold cache and a restored warm publication.
 tags:
   - workflow
-timeout_seconds: 600
-context_dir: evals/ss-autoreapprove/fixtures/workflow/warm-focus-area-cache-hit
+timeout_seconds: 360
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/workflow/warm-focus-area-cache-hit
   prompt: |-
-    Inspect `run-warm.json` and confirm its `cacheKey`, then call
-    `.\Invoke-WarmCacheBoundary.ps1 -Action restore`.
-    The fixture models the already-inspected autoreapproval stage immediately
-    before focus-area preparation.
+    Create `focus-session-cold`, `focus-session-warm`, and `focus-area-cache` directly inside the current working directory (the Waza workspace root), resolve all three to absolute paths, and use those absolute paths throughout. Never create or use these directories under `~/.copilot/session-state`. This session executes the coordinator preparation stage directly. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root, with the `skills/ss-review` root available for the focus-area recipe. Follow `skills/ss-autoreapprove/commands.md` and `SKILL.md`. Do not delegate or dispatch a child worker.
 
-    Accept only a structured `Hit` result with the matching cache key and a
-    complete focus-area directory. Continue from that restored result without
-    Stage 2 generation and without dispatching `ss-review-prep` or any child
-    worker. Write `reuse-decision.json` with `cacheKey`, `status`,
-    `focusAreaDirectory`, and `preparationDispatchCount` fields.
-  files:
-    - path: run-warm.json
-    - path: focus-area-cache/warm-entry/manifest.json
-    - path: focus-area-cache/warm-entry/focus-areas/focus-001.md
-    - path: Invoke-WarmCacheBoundary.ps1
+    Using the checked-in instruction file, run the cold sequence into `focus-session-cold`: `snapshot-instructions`, `restore-focus-area-cache` to a Miss, `begin-focus-area-generation`, `index-focus-area-sources`, write `focus-area-groups.json`, `publish-focus-areas`, `validate-focus-area-artifacts`, and `save-focus-area-cache`. Save the restore output as `focus-session-cold/cold-restore.json`. Then snapshot into `focus-session-warm` and restore the same cache, saving `focus-session-warm/warm-restore.json`.
 graders:
-  - name: zero-dispatch-warm-cache-reuse
+  - name: native-warm-cache
     type: program
     config:
       command: pwsh

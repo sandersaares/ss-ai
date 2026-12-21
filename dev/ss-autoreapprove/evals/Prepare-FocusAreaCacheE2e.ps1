@@ -171,7 +171,7 @@ module.exports = { formatReceipt };
 }
 
 $extension = if ($IsWindows) { '.exe' } else { '' }
-$fixtureSources = Join-Path $checkout 'evals\ss-autoreapprove\fixtures\e2e\shims'
+$fixtureSources = Join-Path $PSScriptRoot 'shims'
 foreach ($name in @('gh', 'git')) {
     & $rustc --edition 2024 (Join-Path $fixtureSources "$name-shim.rs") -o (Join-Path $bin "$name$extension")
 }

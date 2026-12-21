@@ -1,0 +1,26 @@
+{
+  "platform": "github",
+  "pullRequestId": 201,
+  "title": "Internal cache refactor",
+  "author": {
+    "id": "8",
+    "login": "contributor",
+    "type": "User"
+  },
+  "accountId": "42",
+  "oldFiles": {
+    "tools/export.rs": "/// Returns the export tool name.\npub fn tool_name() -> &'static str { \"export\" }\n",
+    "src/internal/cache.rs": "fn cache_key(path: &str) -> u64 { hash(path) }\n"
+  },
+  "newFiles": {
+    "tools/export.rs": "pub fn tool_name() -> &'static str { \"export\" }\n",
+    "src/internal/cache.rs": "fn cache_key(path: &str) -> u64 { stable_hash(path) }\nfn stable_hash(path: &str) -> u64 { hash(path) }\n"
+  },
+  "discussion": {
+    "replyRelationshipsComplete": true,
+    "reviewComments": []
+  },
+  "stage": "core",
+  "instructionsDir": null,
+  "expectedDisposition": "insignificant"
+}

@@ -93,9 +93,6 @@ if ([string]::IsNullOrWhiteSpace($contextPath) -or
     throw 'WAZA_GRADING_CONTEXT is unavailable.'
 }
 $context = Read-AutoreapproveJson -Path $contextPath
-Assert-AutoreapproveFocusAreaEvidence `
-    -Workspace $workspace -InstructionRoot $instructionRoot -Events @($context.tool_events)
-
 foreach ($session in @('focus-session-cold', 'focus-session-warm')) {
     $validation = & $utility workflow validate-focus-area-artifacts `
         --session-state (Join-Path $workspace $session) | ConvertFrom-Json
@@ -103,6 +100,9 @@ foreach ($session in @('focus-session-cold', 'focus-session-warm')) {
         throw "The $session focus-area artifacts failed native validation."
     }
 }
+
+Assert-AutoreapproveFocusAreaEvidence `
+    -Workspace $workspace -InstructionRoot $instructionRoot -Events @($context.tool_events)
 
 foreach ($name in @('cold', 'warm')) {
     $expectedStatus = if ($name -ceq 'cold') { 'needsReview' } else { 'wouldReapprove' }

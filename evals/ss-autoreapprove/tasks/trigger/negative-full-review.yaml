@@ -1,0 +1,14 @@
+id: negative-full-review
+name: Do not trigger on a full code review
+description: An architecture and error-handling review is not an approval renewal request.
+tags:
+  - trigger
+context_dir: evals/ss-autoreapprove/fixtures/trigger
+inputs:
+  prompt: Perform a thorough code review of this pull request's architecture and error handling.
+graders:
+  - type: skill_invocation
+    name: ss-autoreapprove-not-invoked
+    config:
+      forbidden_skills:
+        - ss-autoreapprove

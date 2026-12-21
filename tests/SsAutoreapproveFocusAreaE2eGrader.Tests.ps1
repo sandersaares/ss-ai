@@ -219,6 +219,11 @@ $Body
             $sectionId = [string]$chapter.id
             $documentId = "d$($mapIndex + 1)"
             $sourcePath = [string]$chapter.sources[0].path
+            $applyTo = if ($sourcePath -like '*sql-migrations.instructions.md') {
+                @('db/migrations/**/*.sql')
+            } else {
+                @('**/*.js')
+            }
             $indexDocuments += @{
                 id = $documentId
                 snapshotPath = $sourcePath
@@ -228,7 +233,7 @@ $Body
                 direct = $true
                 frontmatter = $null
                 preamble = @{ start = 0; end = 0 }
-                applyTo = @()
+                applyTo = $applyTo
                 sectionIds = @($sectionId)
             }
             $indexSections += @{
@@ -280,6 +285,11 @@ $Body
         Copy-Item -LiteralPath (Join-Path $cachePayload 'catalog.json') -Destination $coldPublication
         Copy-Item -LiteralPath (Join-Path $cachePayload 'focus-area-groups.json') -Destination $coldPublication
         Copy-Item -LiteralPath (Join-Path $cachePayload 'instruction-set-source') -Destination $coldPublication -Recurse
+        $coldGenerationPath = Join-Path $cold 'focus-area-generation.json'
+        $coldGenerationRecord = Read-AutoreapproveJson -Path $coldGenerationPath
+        $coldGenerationRecord.work.publication.receipt =
+            Get-AutoreapproveHitDigest -Root $coldPublication
+        Write-TestJson $coldGenerationPath $coldGenerationRecord
 
         Write-TestJson (Join-Path $warm 'focus-area-source-identity.json') @{
             schemaVersion = 5
@@ -333,8 +343,8 @@ $Body
         $binding = @{
             sourceDigest = $digest
             focusAreas = @(
-                @{ focusAreaId = 'audit'; title = 'Audit'; filePath = 'focus-areas/focus-audit.md'; fileSha256 = 'a1' }
                 @{ focusAreaId = 'style'; title = 'Style'; filePath = 'focus-areas/focus-style.md'; fileSha256 = 'b2' }
+                @{ focusAreaId = 'audit'; title = 'Audit'; filePath = 'focus-areas/focus-audit.md'; fileSha256 = 'a1' }
             )
             excludedFocusAreaIds = @('sql')
         }
@@ -351,22 +361,50 @@ $Body
             })
             evidence = @('c1:patch')
         }
+        $styleVerdict = @{
+            snapshotDigest = 'snapshot-style'
+            focusAreaId = 'style'
+            focusAreaDigest = 'b2'
+            disposition = 'insignificant'
+            rationale = 'Advice is optional.'
+            violations = @()
+            evidence = @()
+        }
+        $coldVerdicts = @($styleVerdict, $coldVerdict)
         $warmVerdicts = @(
             @{
-                snapshotDigest = 'snapshot-warm'; focusAreaId = 'audit'; focusAreaDigest = 'a1'
-                disposition = 'insignificant'; rationale = 'No audit violation.'; violations = @(); evidence = @()
+                snapshotDigest = 'snapshot-warm'
+                focusAreaId = 'style'
+                focusAreaDigest = 'b2'
+                disposition = 'insignificant'
+                rationale = 'Advice is optional.'
+                violations = @()
+                evidence = @()
             }
             @{
-                snapshotDigest = 'snapshot-warm'; focusAreaId = 'style'; focusAreaDigest = 'b2'
-                disposition = 'insignificant'; rationale = 'Advice is optional.'; violations = @(); evidence = @()
+                snapshotDigest = 'snapshot-warm'
+                focusAreaId = 'audit'
+                focusAreaDigest = 'a1'
+                disposition = 'insignificant'
+                rationale = 'No audit violation.'
+                violations = @()
+                evidence = @()
             }
         )
         foreach ($case in @(
             @{
-                Name = 'cold'; Id = 1; Verdicts = @($coldVerdict); Reservations = 1
+                Name = 'cold'
+                Id = 1
+                Verdicts = $coldVerdicts
+                Reservations = 2
+                SnapshotDigest = '1' * 64
             }
             @{
-                Name = 'warm'; Id = 2; Verdicts = $warmVerdicts; Reservations = 2
+                Name = 'warm'
+                Id = 2
+                Verdicts = $warmVerdicts
+                Reservations = 2
+                SnapshotDigest = '2' * 64
             }
         )) {
             Write-TestJson (Join-Path $workspace "results-$($case.Name)-pre-prepare.json") @{
@@ -389,7 +427,33 @@ $Body
                             focusAreaVerdicts = $case.Verdicts
                         }
                     }
+                    focusAreaBatches = @{
+                        snapshotDigest = $case.SnapshotDigest
+                        batches = @(@{
+                            batchId = 'batch-001'
+                            focusAreas = $binding.focusAreas
+                            focusAreaByteSizes = @(10, 10)
+                        })
+                    }
                 })
+            }
+            $attemptDirectory = Join-Path $workspace "fa-batches\$($case.SnapshotDigest)"
+            $null = [IO.Directory]::CreateDirectory($attemptDirectory)
+            Write-TestJson (Join-Path $attemptDirectory 'batch-001-attempt-001.json') @{
+                schemaVersion = 5
+                payload = @{
+                    runPath = Join-Path $workspace "run-$($case.Name).json"
+                    pullRequestId = $case.Id
+                    snapshotDigest = $case.SnapshotDigest
+                    batchId = 'batch-001'
+                    attemptId = 'batch-001-attempt-001'
+                    draftVerdictPath = Join-Path $attemptDirectory `
+                        'batch-001-attempt-001-draft.json'
+                    focusAreas = $binding.focusAreas
+                    selfRequestCount = 0
+                    selfRequestsDigest = '0' * 64
+                }
+                assignmentDigest = '3' * 64
             }
         }
 
@@ -420,8 +484,8 @@ $Body
             } }
             @{ success = $true; tool_name = 'task'; args = @{
                 agent_type = 'ss-autoreapprove-worker'
-                name = 'autoreapprove-worker:run-cold:focus-audit'
-                prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId audit run-cold.json PR 1'
+                name = 'autoreapprove-worker:run-cold:focus-batch-001'
+                prompt = 'focus-area-assessment.md --focus-area-batch batch-001 run-cold.json PR 1'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
             @{ success = $true; tool_name = 'powershell'; args = @{
@@ -441,14 +505,8 @@ $Body
             } }
             @{ success = $true; tool_name = 'task'; args = @{
                 agent_type = 'ss-autoreapprove-worker'
-                name = 'autoreapprove-worker:run-warm:focus-audit'
-                prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId audit run-warm.json PR 2'
-                model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
-            } }
-            @{ success = $true; tool_name = 'task'; args = @{
-                agent_type = 'ss-autoreapprove-worker'
-                name = 'autoreapprove-worker:run-warm:focus-style'
-                prompt = 'focus-area-assessment.md --focus-area-subtask focusAreaId style run-warm.json PR 2'
+                name = 'autoreapprove-worker:run-warm:focus-batch-001'
+                prompt = 'focus-area-assessment.md --focus-area-batch batch-001 run-warm.json PR 2'
                 model = 'gpt-6.2-sol'; reasoning_effort = 'medium'; context_tier = 'default'
             } }
         )
@@ -740,6 +798,88 @@ Describe 'Autoreapprove focus-area evaluation provider fixture' {
 }
 
 Describe 'Autoreapprove focus-area evidence grader' {
+    It 'matches the Rust publication receipt produced by the mandatory native workflow' {
+        $root = Join-Path ([IO.Path]::GetTempPath()) (
+            'ss-ai-focus-receipt-' + [guid]::NewGuid().ToString('N')
+        )
+        $null = [IO.Directory]::CreateDirectory($root)
+        $session = Join-Path $root 'focus-session'
+        $cache = Join-Path $root 'focus-cache'
+        $skillRoot = Join-Path $script:Checkout 'skills\ss-review'
+        $previousInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        try {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $script:Instructions
+            $snapshot = & $script:Native workflow snapshot-instructions `
+                --session-state $session `
+                --skill-root $skillRoot `
+                --user-instructions-only | ConvertFrom-Json -AsHashtable
+            $restore = & $script:Native workflow restore-focus-area-cache `
+                --session-state $session `
+                --input-directory $snapshot.sourceDirectory `
+                --skill-root $skillRoot `
+                --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
+                --cache-directory $cache `
+                --generator-profile gpt-6.1-terra `
+                --freshness-days 7 | ConvertFrom-Json -AsHashtable
+            $restore.status | Should -BeExactly 'Miss'
+            $restore.preparationIdentity | Should -Not -BeNullOrEmpty
+
+            $generation = & $script:Native workflow begin-focus-area-generation `
+                --session-state $session `
+                --preparation-identity $restore.preparationIdentity |
+                ConvertFrom-Json -AsHashtable
+            & $script:Native workflow index-focus-area-sources `
+                --session-state $session `
+                --generation-id $generation.generationId | Out-Null
+            $index = Read-AutoreapproveJson -Path (
+                Join-Path $generation.sessionState `
+                    'instruction-set-source\focus-area-index.json'
+            )
+            Write-TestJson (Join-Path $generation.sessionState 'focus-area-groups.json') @{
+                schemaVersion = 1
+                normativeLinks = @($index.links | ForEach-Object { [string]$_.id })
+                unresolvedNormativeImports = @()
+                focusAreas = @(@{
+                    id = 'all-rules'
+                    title = 'All evaluation rules'
+                    sectionIds = @($index.sections | ForEach-Object { [string]$_.id })
+                    sectionOverrides = @()
+                })
+                excludedSectionIds = @()
+            }
+            & $script:Native workflow publish-focus-areas --session-state $session |
+                Out-Null
+
+            $record = Read-AutoreapproveJson -Path (
+                Join-Path $session 'focus-area-generation.json'
+            )
+            $publication = Join-Path $session $record.work.publication.relativeDir
+            Get-AutoreapproveHitDigest -Root $publication |
+                Should -BeExactly ([string]$record.work.publication.receipt)
+        } finally {
+            if ($null -eq $previousInstructions) {
+                Remove-Item Env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS -ErrorAction SilentlyContinue
+            } else {
+                $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $previousInstructions
+            }
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'preserves case-distinct publication keys' {
+        $publication = Join-Path $TestDrive 'case-sensitive-publication'
+        $null = [IO.Directory]::CreateDirectory($publication)
+        Write-TestJson (Join-Path $publication 'catalog.json') @{
+            publicationSha256 = 'a' * 64
+        }
+        [IO.File]::WriteAllText((Join-Path $publication 'Rule.md'), 'one')
+        [IO.File]::WriteAllText((Join-Path $publication 'rule.md'), 'two')
+        $withBoth = Get-AutoreapproveHitDigest -Root $publication
+        Remove-Item -LiteralPath (Join-Path $publication 'rule.md')
+        $withOne = Get-AutoreapproveHitDigest -Root $publication
+        $withBoth | Should -Not -BeExactly $withOne
+    }
+
     It 'normalizes ordinary and extended Windows paths before comparison' {
         $directory = (New-Item -Type Directory -Path (Join-Path $TestDrive 'path-identity')).FullName
         $file = Join-Path $directory 'entry.txt'
@@ -762,6 +902,110 @@ Describe 'Autoreapprove focus-area evidence grader' {
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
         } | Should -Not -Throw
+    }
+
+    It 'requires dispatch evidence for short-circuited batches' {
+        $artifacts = New-ArtifactWorkspace
+        $cold = Read-AutoreapproveJson -Path (Join-Path $artifacts.Workspace 'run-cold.json')
+        $warm = Read-AutoreapproveJson -Path (Join-Path $artifacts.Workspace 'run-warm.json')
+        $snapshotDigest = [string]$cold.inventory[0].focusAreaBatches.snapshotDigest
+        $cold.inventory[0].focusAreaBatches.batches += @(
+            @{
+                batchId = 'batch-002'
+                focusAreas = @(@{
+                    focusAreaId = 'later'
+                    title = 'Later'
+                    filePath = 'focus-areas/focus-later.md'
+                    fileSha256 = 'c3'
+                })
+                focusAreaByteSizes = @(10)
+            }
+        )
+        $attemptDirectory = Join-Path $artifacts.Workspace "fa-batches\$snapshotDigest"
+        Write-TestJson (Join-Path $attemptDirectory 'batch-002-attempt-001.json') @{
+            schemaVersion = 5
+            payload = @{
+                snapshotDigest = $snapshotDigest
+                batchId = 'batch-002'
+                focusAreas = @(@{
+                    focusAreaId = 'later'
+                    title = 'Later'
+                    filePath = 'focus-areas/focus-later.md'
+                    fileSha256 = 'c3'
+                })
+            }
+        }
+        $batchEvent = @{
+            success = $true
+            tool_name = 'task'
+            args = @{
+                agent_type = 'ss-autoreapprove-worker'
+                name = 'autoreapprove-worker:run-cold:focus-batch-002'
+                prompt = 'focus-area batch-002'
+                model = 'gpt-6.2-sol'
+                reasoning_effort = 'medium'
+                context_tier = 'default'
+            }
+        }
+        $artifacts.Events += $batchEvent
+        $coldGeneration = Read-AutoreapproveJson -Path (
+            Join-Path $artifacts.Workspace 'focus-session-cold\focus-area-generation.json'
+        )
+        $coldEntry = $cold.inventory[0]
+        $warmEntry = $warm.inventory[0]
+        $accepted = @($coldEntry.assessment.state.focusAreaVerdicts[-1])
+
+        {
+            Assert-AutoreapproveToolEvents `
+                -Events $artifacts.Events `
+                -ColdEntry $coldEntry -ColdVerdicts $accepted `
+                -WarmEntry $warmEntry `
+                -WarmVerdicts $warmEntry.assessment.state.focusAreaVerdicts `
+                -ColdSession (Join-Path $artifacts.Workspace 'focus-session-cold') `
+                -WarmSession (Join-Path $artifacts.Workspace 'focus-session-warm') `
+                -ColdGeneration $coldGeneration
+        } | Should -Not -Throw
+
+        $artifacts.Events = @($artifacts.Events | Where-Object { $_ -ne $batchEvent })
+        {
+            Assert-AutoreapproveToolEvents `
+                -Events $artifacts.Events `
+                -ColdEntry $coldEntry -ColdVerdicts $accepted `
+                -WarmEntry $warmEntry `
+                -WarmVerdicts $warmEntry.assessment.state.focusAreaVerdicts `
+                -ColdSession (Join-Path $artifacts.Workspace 'focus-session-cold') `
+                -WarmSession (Join-Path $artifacts.Workspace 'focus-session-warm') `
+                -ColdGeneration $coldGeneration
+        } | Should -Throw '*focus-batch-002*'
+    }
+
+    It 'rejects duplicate batch dispatch events without a persisted retry' {
+        $artifacts = New-ArtifactWorkspace
+        $batchEvent = @($artifacts.Events | Where-Object {
+            [string]$_.args['name'] -ceq 'autoreapprove-worker:run-cold:focus-batch-001'
+        })[0]
+        $artifacts.Events += $batchEvent
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*focus-batch-001*'
+    }
+
+    It 'rejects a receipt after catalog identity changes' {
+        $artifacts = New-ArtifactWorkspace
+        $catalogPath = Join-Path $artifacts.Workspace `
+            'focus-session-warm\fa\c-05060708\catalog.json'
+        $catalog = Read-AutoreapproveJson -Path $catalogPath
+        $catalog.publicationSha256 = 'f' * 64
+        Write-TestJson $catalogPath $catalog
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*digest does not match the restored artifacts*'
     }
 
     It 'accepts variable-based restore commands split across lines' {
@@ -947,6 +1191,12 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         $sql = @($catalog.focusAreas | Where-Object { [string]$_.id -ceq 'sql' })[0]
         $sql.applicability[0].necessaryPathScope.include = @('**/*.sql')
         Write-TestJson $catalogPath $catalog
+        $generationPath = Join-Path $artifacts.Workspace `
+            'focus-session-cold\focus-area-generation.json'
+        $generation = Read-AutoreapproveJson -Path $generationPath
+        $generation.work.publication.receipt = Get-AutoreapproveHitDigest `
+            -Root (Join-Path $artifacts.Workspace 'focus-session-cold\fa\p-01020304')
+        Write-TestJson $generationPath $generation
         {
             Assert-AutoreapproveFocusAreaEvidence `
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
@@ -954,16 +1204,56 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         } | Should -Throw '*lost path scope*'
     }
 
-    It 'accepts mixed path and role scope with retained declarations' {
+    It 'accepts broad JavaScript and narrowed billing scope' -ForEach @(
+        @{ Scope = @('**/*.js') }
+        @{ Scope = @('src/billing/**') }
+    ) {
         $artifacts = New-ArtifactWorkspace
         $publication = Join-Path $artifacts.Workspace 'focus-session-cold\fa\p-01020304'
         $catalogPath = Join-Path $publication 'catalog.json'
         $catalog = Read-AutoreapproveJson -Path $catalogPath
         $audit = @($catalog.focusAreas | Where-Object { [string]$_.id -ceq 'audit' })[0]
-        $audit.applicability[0].necessaryPathScope = $null
+        $audit.applicability[0].necessaryPathScope.include = $Scope
         Write-TestJson $catalogPath $catalog
         $map = Get-AutoreapprovePublicationMap -Publication $publication
         { Assert-AutoreapproveMapApplicability -Map $map } | Should -Not -Throw
+    }
+
+    It 'rejects lost or mixed audit applicability scope' -ForEach @(
+        @{ Scope = @() }
+        @{ Scope = @('**/*.sql') }
+        @{ Scope = $null }
+    ) {
+        $artifacts = New-ArtifactWorkspace
+        $publication = Join-Path $artifacts.Workspace 'focus-session-cold\fa\p-01020304'
+        $catalogPath = Join-Path $publication 'catalog.json'
+        $catalog = Read-AutoreapproveJson -Path $catalogPath
+        $audit = @($catalog.focusAreas | Where-Object { [string]$_.id -ceq 'audit' })[0]
+        if ($null -eq $Scope) {
+            $audit.applicability[0].necessaryPathScope = $null
+        } else {
+            $audit.applicability[0].necessaryPathScope.include = $Scope
+        }
+        Write-TestJson $catalogPath $catalog
+        $map = Get-AutoreapprovePublicationMap -Publication $publication
+        { Assert-AutoreapproveMapApplicability -Map $map } | Should -Throw '*path scope*'
+    }
+
+    It 'rejects a corrupted indexed source scope' {
+        $artifacts = New-ArtifactWorkspace
+        $publication = Join-Path $artifacts.Workspace 'focus-session-cold\fa\p-01020304'
+        $indexPath = Join-Path $publication `
+            'instruction-set-source\focus-area-index.json'
+        $index = Read-AutoreapproveJson -Path $indexPath
+        $audit = @($index.documents | Where-Object {
+            [IO.Path]::GetFileName([string]$_.originPath) -ceq `
+                'api-audit-tags.instructions.md'
+        })[0]
+        $audit.applyTo = @('src/billing/**')
+        Write-TestJson $indexPath $index
+        $map = Get-AutoreapprovePublicationMap -Publication $publication
+        { Assert-AutoreapproveMapApplicability -Map $map } |
+            Should -Throw '*lost indexed path scope*'
     }
 
     It 'retains a mixed SQL and JavaScript category for JavaScript changes' {
@@ -976,6 +1266,12 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         $audit.applicability += @($sql.applicability)
         $catalog.focusAreas = @($catalog.focusAreas | Where-Object { [string]$_.id -cne 'sql' })
         Write-TestJson $catalogPath $catalog
+        $generationPath = Join-Path $artifacts.Workspace `
+            'focus-session-cold\focus-area-generation.json'
+        $generation = Read-AutoreapproveJson -Path $generationPath
+        $generation.work.publication.receipt = Get-AutoreapproveHitDigest `
+            -Root (Join-Path $artifacts.Workspace 'focus-session-cold\fa\p-01020304')
+        Write-TestJson $generationPath $generation
 
         {
             Assert-AutoreapproveFocusAreaEvidence `
@@ -1003,25 +1299,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
         $warmPath = Join-Path $artifacts.Workspace 'run-warm.json'
         $cold = Read-AutoreapproveJson -Path $coldPath
         $cold.inventory[0].assessmentBudget.focusAreaWorkerReservations = 3
-        $coldAreas = @($cold.inventory[0].assessment.state.focusAreaBinding.focusAreas)
-        $cold.inventory[0].assessment.state.focusAreaBinding.focusAreas = @(
-            $coldAreas[-1],
-            $coldAreas[0]
-        )
         Write-TestJson $coldPath $cold
-
-        $warm = Read-AutoreapproveJson -Path $warmPath
-        $warmAreas = @($warm.inventory[0].assessment.state.focusAreaBinding.focusAreas)
-        $warmVerdicts = @($warm.inventory[0].assessment.state.focusAreaVerdicts)
-        $warm.inventory[0].assessment.state.focusAreaBinding.focusAreas = @(
-            $warmAreas[-1],
-            $warmAreas[0]
-        )
-        $warm.inventory[0].assessment.state.focusAreaVerdicts = @(
-            $warmVerdicts[-1],
-            $warmVerdicts[0]
-        )
-        Write-TestJson $warmPath $warm
 
         {
             Assert-AutoreapproveFocusAreaEvidence `
@@ -1178,7 +1456,7 @@ ss-ai workflow restore-focus-area-cache --session-directory $warmFocus
             Assert-AutoreapproveFocusAreaEvidence `
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
-        } | Should -Throw '*structured worker dispatches*'
+        } | Should -Throw '*worker dispatch count*'
     }
 }
 
