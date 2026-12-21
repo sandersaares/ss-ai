@@ -14,12 +14,13 @@ report the blocker to the orchestrator. Non-source adjudication or formatting
 tasks may intentionally omit `SOURCE_ROOT`.
 
 Execute only the compact `writeup` assignment identified by its validated
-manifest, immutable `inputPath`, and exact `outputPath`. Reject inline
-assessment collections or stale queue contracts. Read the immutable writeup
-input file instead of prompt text. Start with
-`ss-ai workflow worker-document --all`, finish every page, and execute the
-materialized prompt verbatim. Do not delegate, invoke `ss-review`, create an app
-session, or advance Phase 2C.
+manifest, immutable `inputPath`, and exact `outputPath`. Reject assessment
+collections supplied inline in the dispatch prompt as substitutes for the
+immutable file, while accepting the structured payload inside `inputPath` as
+authoritative. Read the immutable writeup input file instead of prompt text.
+Start with `ss-ai workflow worker-document --all`, finish every page, and
+execute the materialized prompt verbatim. Do not delegate, invoke `ss-review`,
+create an app session, or advance Phase 2C.
 
 Verify the reader command's exit status before consuming output. Correct bad
 arguments, paths, or quoting before retrying; allow at most three total attempts

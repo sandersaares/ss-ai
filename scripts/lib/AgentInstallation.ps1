@@ -29,6 +29,54 @@ function Set-AgentDirectoryLink {
     Write-Host "Linked $(Split-Path -Leaf $Path) -> $Source" -ForegroundColor Yellow
 }
 
+# Probes filesystem behavior through existing directory entries so read-only
+# source checkouts remain untouched.
+function Get-AgentPathComparison {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string] $Root)
+
+    $entryPaths = [IO.Directory]::GetFileSystemEntries($Root)
+    $entryNames = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($entryPath in $entryPaths) {
+        [void]$entryNames.Add([IO.Path]::GetFileName($entryPath))
+    }
+
+    foreach ($entryPath in $entryPaths) {
+        $entryName = [IO.Path]::GetFileName($entryPath)
+        if ($entryName -notmatch '[a-zA-Z]') {
+            continue
+        }
+        $flippedName = -join @(
+            [char[]]$entryName | ForEach-Object {
+                if ($_ -ge [char]'a' -and $_ -le [char]'z') {
+                    [char]([int]$_ - [int][char]'a' + [int][char]'A')
+                } elseif ($_ -ge [char]'A' -and $_ -le [char]'Z') {
+                    [char]([int]$_ - [int][char]'A' + [int][char]'a')
+                } else {
+                    $_
+                }
+            }
+        )
+        if ($entryNames.Contains($flippedName)) {
+            continue
+        }
+        $flippedPath = Join-Path $Root $flippedName
+        if ([IO.File]::Exists($flippedPath) -or
+            [IO.Directory]::Exists($flippedPath)) {
+            return [StringComparison]::OrdinalIgnoreCase
+        }
+        # One conclusive probe is enough; another name cannot change the
+        # filesystem behavior and would only add filesystem lookups.
+        return [StringComparison]::Ordinal
+    }
+
+    # With no usable entry, preserve conservative exact-case identity without
+    # manufacturing a probe file in the directory.
+    return [StringComparison]::Ordinal
+}
+
 <#
 .SYNOPSIS
     Determines whether an installed agent profile is owned by this checkout.
@@ -38,7 +86,9 @@ function Test-AgentInstallationOwned {
     param(
         [Parameter(Mandatory)][IO.FileSystemInfo] $Existing,
         [Parameter(Mandatory)][string] $AgentsSource,
-        [Parameter(Mandatory)][string] $OwnershipMarker
+        [Parameter(Mandatory)][string] $OwnershipMarker,
+        [Parameter(Mandatory)][StringComparison] $PathComparison,
+        [Parameter(Mandatory)][StringComparison] $SourcePathComparison
     )
 
     if (-not $Existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
@@ -48,29 +98,21 @@ function Test-AgentInstallationOwned {
     $sourceRoot = (Resolve-Path -LiteralPath $AgentsSource -ErrorAction Stop).Path
     $sourcePrefix = [IO.Path]::TrimEndingDirectorySeparator($sourceRoot) +
         [IO.Path]::DirectorySeparatorChar
-    $comparison = if ($IsWindows) {
-        [StringComparison]::OrdinalIgnoreCase
-    } else {
-        [StringComparison]::Ordinal
-    }
-    foreach ($target in @($Existing.Target)) {
-        $targetPath = [string]$target
-        if (-not [IO.Path]::IsPathFullyQualified($targetPath)) {
-            $targetPath = Join-Path (Split-Path -Parent $Existing.FullName) $targetPath
-        }
-        $resolved = Resolve-Path -LiteralPath $targetPath -ErrorAction SilentlyContinue
-        if ($null -ne $resolved -and (
-                $resolved.Path.StartsWith($sourcePrefix, $comparison) -or
-                [string]::Equals($resolved.Path, $sourceRoot, $comparison))) {
-            return $true
-        }
-    }
-
-    try {
-        return [IO.File]::ReadAllText($Existing.FullName).Contains($OwnershipMarker)
-    } catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+    $targets = @($Existing.Target)
+    if ($targets.Count -ne 1 -or [string]::IsNullOrEmpty([string]$targets[0])) {
         return $false
     }
+
+    $targetPath = [string]$targets[0]
+    if (-not [IO.Path]::IsPathFullyQualified($targetPath)) {
+        $targetPath = Join-Path (Split-Path -Parent $Existing.FullName) $targetPath
+    }
+    $targetPath = [IO.Path]::GetFullPath($targetPath)
+    $resolved = Resolve-Path -LiteralPath $targetPath -ErrorAction SilentlyContinue
+    $identityPath = if ($null -eq $resolved) { $targetPath } else { $resolved.Path }
+
+    return $identityPath.StartsWith($sourcePrefix, $SourcePathComparison) -or
+        [string]::Equals($identityPath, $sourceRoot, $SourcePathComparison)
 }
 
 # User-scoped skill links avoid exposing maintainer scripts on PATH.
@@ -96,6 +138,9 @@ function Install-CopilotAgents {
 
     $ownershipMarker = '<!-- ss-ai-managed-agent -->'
     $profiles = @(Get-ChildItem -LiteralPath $AgentsSource -File -Filter '*.agent.md')
+    [void][IO.Directory]::CreateDirectory($TargetRoot)
+    $pathComparison = Get-AgentPathComparison -Root $TargetRoot
+    $sourcePathComparison = Get-AgentPathComparison -Root $AgentsSource
 
     # Check every destination before publishing any file so one collision cannot leave a
     # partially updated set of managed profiles.
@@ -108,12 +153,13 @@ function Install-CopilotAgents {
         if (-not (Test-AgentInstallationOwned `
                     -Existing $existing `
                     -AgentsSource $AgentsSource `
-                    -OwnershipMarker $ownershipMarker)) {
+                    -OwnershipMarker $ownershipMarker `
+                    -PathComparison $pathComparison `
+                    -SourcePathComparison $sourcePathComparison)) {
             throw "Agent profile installation collision: '$targetPath' is not managed by ss-ai; preserve or relocate it before installation."
         }
     }
 
-    [void][IO.Directory]::CreateDirectory($TargetRoot)
     foreach ($profile in $profiles) {
         $targetPath = Join-Path $TargetRoot $profile.Name
         $temporaryPath = Join-Path $TargetRoot (".{0}.{1:D}.tmp" -f $profile.Name, [guid]::NewGuid())
@@ -124,7 +170,9 @@ function Install-CopilotAgents {
             if ($null -ne $existing -and -not (Test-AgentInstallationOwned `
                         -Existing $existing `
                         -AgentsSource $AgentsSource `
-                        -OwnershipMarker $ownershipMarker)) {
+                        -OwnershipMarker $ownershipMarker `
+                        -PathComparison $pathComparison `
+                        -SourcePathComparison $sourcePathComparison)) {
                 throw "Agent profile installation collision: '$targetPath' is not managed by ss-ai; preserve or relocate it before installation."
             }
             # Move with replacement atomically swaps a managed symlink for a regular
@@ -135,6 +183,34 @@ function Install-CopilotAgents {
                 Remove-Item -LiteralPath $temporaryPath -Force
             }
         }
+    }
+
+    $profileNameComparer = if (
+        $pathComparison -eq [StringComparison]::OrdinalIgnoreCase
+    ) {
+        [StringComparer]::OrdinalIgnoreCase
+    } else {
+        [StringComparer]::Ordinal
+    }
+    $profileNames = [Collections.Generic.HashSet[string]]::new($profileNameComparer)
+    foreach ($profile in $profiles) {
+        [void]$profileNames.Add($profile.Name)
+    }
+
+    # Prune only after every current profile is installed, so an installation
+    # failure cannot remove a retired profile while leaving the active set stale.
+    foreach ($candidate in Get-ChildItem -LiteralPath $TargetRoot -File -Force -Filter '*.agent.md') {
+        if ($profileNames.Contains($candidate.Name) -or -not (Test-AgentInstallationOwned `
+                    -Existing $candidate `
+                    -AgentsSource $AgentsSource `
+                    -OwnershipMarker $ownershipMarker `
+                    -PathComparison $pathComparison `
+                    -SourcePathComparison $sourcePathComparison)) {
+            continue
+        }
+        # Remove the directory entry itself; Remove-Item must not follow a link
+        # into the source tree and delete its target.
+        Remove-Item -LiteralPath $candidate.FullName -Force
     }
 }
 

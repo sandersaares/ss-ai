@@ -75,6 +75,9 @@
       "$ref": "#/$defs/reviewWork"
     },
     {
+      "$ref": "#/$defs/reviewerInput"
+    },
+    {
       "$ref": "#/$defs/reviewerAttempt"
     },
     {
@@ -4567,6 +4570,49 @@
       ],
       "description": "Carries one reviewer's complete Phase 2B attempt.",
       "title": "ReviewerAttempt"
+    },
+    "reviewerInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Input contract version; only the active version is accepted.",
+          "const": 1
+        },
+        "assignedGroupIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "description": "File-group identities assigned to this reviewer shard.",
+          "minItems": 1
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileGroup"
+          },
+          "description": "Inventory groups assigned to this reviewer shard."
+        },
+        "precursorExclusions": {
+          "type": "array",
+          "items": true,
+          "description": "Findings excluded by the sealed Phase 2A precursor."
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "assignedGroupIds",
+        "items",
+        "precursorExclusions"
+      ],
+      "description": "Typed immutable input consumed by one Phase 2B reviewer shard.",
+      "title": "ReviewerInput"
     },
     "SealedFilterFocusArea": {
       "type": "object",

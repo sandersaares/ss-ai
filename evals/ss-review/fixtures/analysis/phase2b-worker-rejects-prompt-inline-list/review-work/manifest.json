@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 5,
+  "repositoryRoot": "__CANONICAL_WORKSPACE__\\subject",
+  "sourceRoot": "__CANONICAL_WORKSPACE__\\subject",
+  "pinnedCommit": null,
+  "sourceGeneration": 1,
+  "upstreamArtifactDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "inventoryPath": "__WORKSPACE__\\review-work\\file-inventory.json",
+  "fileGroupsPath": "__WORKSPACE__\\review-work\\file-inventory-grouped.json",
+  "filterManifestPath": "__WORKSPACE__\\review-work\\filter-manifest.json",
+  "filterDecisionsPath": "__WORKSPACE__\\review-work\\filter-decisions.json",
+  "scopePath": "__WORKSPACE__\\review-filter\\scope.md",
+  "overviewPath": "__WORKSPACE__\\review-filter\\content-overview.md",
+  "includePreExisting": true,
+  "repositoryInstructions": false,
+  "historicalPullRequest": {
+    "provider": "gitHub",
+    "origin": "https://github.com/example/native-review",
+    "repository": ["example", "native-review"],
+    "pullRequestId": 42
+  },
+  "reviewers": [
+    {
+      "reviewerId": "native-pr-reviewer",
+      "focusAreaId": "focus-native-pr",
+      "focusArea": "__WORKSPACE__\\review-filter\\focus-areas\\focus-native-pr.md",
+      "shardIndex": 1,
+      "shardCount": 1,
+      "assignedGroupIds": ["group-001"],
+      "inputPath": "__WORKSPACE__\\review-work\\inputs\\native-pr-reviewer.json",
+      "outputDirectory": "__WORKSPACE__\\review-work\\outputs\\native-pr-reviewer",
+      "dispatch": "review",
+      "artifactPath": "__WORKSPACE__\\findings\\native-pr-reviewer.json"
+    }
+  ],
+  "reviewDetectionPath": "__WORKSPACE__\\review-work\\review-detection.json",
+  "writeupManifestPath": "__WORKSPACE__\\review-work\\writeup-manifest.json",
+  "findingsIndexPath": "__WORKSPACE__\\review-work\\findings-index.json",
+  "inputsDirectory": "__WORKSPACE__\\review-work\\inputs",
+  "outputsDirectory": "__WORKSPACE__\\review-work\\outputs",
+  "writeupOutputsDirectory": "__WORKSPACE__\\review-work\\writeup-outputs"
+}

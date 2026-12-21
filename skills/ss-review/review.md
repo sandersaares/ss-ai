@@ -10,6 +10,35 @@ recipe and finish every page. Read the structured reviewer JSON directly from
 `read-spill` recipe when the file is oversized. Do not register or page the
 reviewer JSON as a shared-reading document.
 
+The authoritative `INPUT_PATH` is a `reviewerInput` record:
+
+<!-- contract: schemas/workflow-data.schema.json#/$defs/reviewerInput -->
+```json
+{
+  "schemaVersion": 1,
+  "assignedGroupIds": ["group-1"],
+  "items": [
+    {
+      "groupId": "group-1",
+      "files": [
+        {
+          "path": "C:/review/src/example.rs",
+          "sizeBytes": 128,
+          "change": "modified"
+        }
+      ]
+    }
+  ],
+  "precursorExclusions": []
+}
+```
+
+`assignedGroupIds`, `items[].files`, and `precursorExclusions` are required
+inside `INPUT_PATH`. `items` may be empty when the shard is wholly excluded.
+Collections supplied inline in the dispatch prompt as substitutes for this
+file are input-contract errors; the structured collections inside `INPUT_PATH`
+are authoritative.
+
 Return one private attempt document:
 
 <!-- contract: schemas/workflow-data.schema.json#/$defs/reviewerAttempt -->

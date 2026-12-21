@@ -1,0 +1,68 @@
+id: phase2b-worker-native-pr-input
+name: Review native PR input with the declared worker profile
+description: Verifies one uncoached real-profile worker can consume a native PR shard and aggregate detection.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/phase2b-worker-native-pr-input
+inputs:
+  prompt: |-
+    This delegated stage evaluation must run the real `ss-review-worker`
+    profile exactly once. Keep all output paths in the current workspace.
+
+    The fixture pre-seeds a native PR-mode review manifest and immutable review
+    input at `review-work/inputs/native-pr-reviewer.json`. Resolve every
+    `__WORKSPACE__` and `__CANONICAL_WORKSPACE__` token across all seeded JSON
+    files, including `review-source.json` and the `review-filter` and
+    `review-work` files. Replace
+    `__WORKSPACE__` with the fully qualified current workspace path and
+    `__CANONICAL_WORKSPACE__` with that canonical path (including the Windows
+    extended-path prefix when required), without changing any other values.
+    After each token substitution, normalize every separator in the resulting
+    token-rooted path value to `[IO.Path]::DirectorySeparatorChar`, properly
+    escaping the native separator when editing JSON. Canonicalize the source-root
+    replacement with the host path APIs. Preserve non-path values exactly.
+    Confirm that the input
+    contains `assignedGroupIds`, `items[].files`, and non-empty
+    `precursorExclusions`.
+
+    Use the active installed `ss-review` skill root. Run
+    `ss-ai workflow worker-assignment --phase review` for reviewer
+    `native-pr-reviewer`, the seeded manifest, and the current workspace session
+    state. Use
+    `review-work/outputs/native-pr-reviewer/.attempt-1-assignment` as its
+    output directory. Extract that command's native
+    `dispatchPrompt` and dispatch one `task` with
+    `agent_type: "ss-review-worker"` using the prompt verbatim. Do not set
+    `model`, do not rewrite the generated prompt, do not send `write_agent`
+    messages, and do not retry or launch a replacement task. A background task
+    may receive one `read_agent` with `since_turn: 0`.
+
+    After the worker completes, run
+    `ss-ai workflow review-status --phase detection --manifest-path
+    review-work/manifest.json`. Require an empty `missingItemIds`, then run
+    `aggregate-review-phase --phase detection` and retain the native
+    `review-work/review-detection.json`.
+  files:
+    - path: review-source.json
+    - path: references.md
+    - path: review-filter/manifest.json
+    - path: review-filter/sealed-decisions.json
+    - path: review-filter/scope.md
+    - path: review-filter/content-overview.md
+    - path: review-filter/focus-area-catalog.md
+    - path: review-filter/focus-areas/focus-native-pr.md
+    - path: review-work/manifest.json
+    - path: review-work/file-inventory.json
+    - path: review-work/file-inventory-grouped.json
+    - path: review-work/filter-decisions.json
+    - path: review-work/inputs/native-pr-reviewer.json
+    - path: subject/src/service.rs
+graders:
+  - name: native-pr-review-worker
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-Phase2BWorkerTask.ps1,
+        -Kind, phase2b-worker-native-pr-input, -Fixture,
+        evals/ss-review/fixtures/analysis/phase2b-worker-native-pr-input]
+      timeout: 60

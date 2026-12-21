@@ -19,6 +19,7 @@ use serde_json::{Map, Value};
 
 use crate::file_inventory::InventoryEntry;
 use crate::focus_area_render::ApplicabilityAlternative;
+pub use crate::review_work::ReviewerInput;
 
 /// Identifies the current filter-manifest and sealed-decision contract.
 pub const REVIEW_FILTER_SCHEMA_VERSION: u32 = 3;
@@ -577,6 +578,7 @@ pub fn generated_contract_schemas() -> BTreeMap<&'static str, Value> {
             "sealedFilterDecisions",
             schema_for!(SealedFilterDecisions).to_value(),
         ),
+        ("reviewerInput", schema_for!(ReviewerInput).to_value()),
         ("reviewerAttempt", schema_for!(ReviewerAttempt).to_value()),
         ("writeupAttempt", schema_for!(WriteupAttempt).to_value()),
         (

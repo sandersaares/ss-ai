@@ -577,9 +577,12 @@ ignores late worker files.
 
 Run `create-review-work` from the sealed filter. Prepare direct reviewer
 assignments with `prepare-review-workers`. Each reviewer reads its immutable
-input and writes one `reviewerAttempt`: `schemaVersion: 1`, the assigned
-`reviewerId`, `excludedFiles`, and `assessments`. An empty assessment list is a
-completed review, not a missing response.
+`reviewerInput` JSON from `INPUT_PATH`, including the authoritative
+`assignedGroupIds`, `items[].files`, and `precursorExclusions`, and writes one
+`reviewerAttempt`: `schemaVersion: 1`, the assigned `reviewerId`,
+`excludedFiles`, and `assessments`. Reject prompt-inline collection substitutes;
+this does not reject structured collections inside `INPUT_PATH`. An empty
+assessment list is a completed review, not a missing response.
 
 Run `review-status --phase detection`. Aggregate with `aggregate-review-phase
 --phase detection` only when every reviewer has a valid private attempt. This

@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 
 use jsonschema::draft202012;
 use serde_json::{Value, json};
-use ss_ai::{generated_schema_artifacts, render_schema};
+use ss_ai::{SystemClock, generated_schema_artifacts, render_schema};
 use ss_ai_assessment::FocusAreaBatchVerdictInput;
 use ss_ai_review_context::WorkerAssignment;
 use ss_ai_review_workflow::contracts::ReviewerAttempt;
+use ss_ai_review_workflow::review_work::read_reviewer_input;
 
 #[test]
 fn generated_schemas_match_every_checked_in_artifact() {
@@ -269,6 +270,70 @@ fn reviewer_attempt_preserves_free_form_candidate_issue_evidence() {
     });
     assert!(!validator.is_valid(&reviewed_payload));
     drop(serde_json::from_value::<ReviewerAttempt>(reviewed_payload).unwrap_err());
+}
+
+#[test]
+fn reviewer_input_schema_and_parser_reject_the_same_invalid_payloads() {
+    let schema = workflow_definition_schema("reviewerInput");
+    let validator = draft202012::new(&schema).expect("reviewer-input schema is valid");
+    let complete = json!({
+        "schemaVersion": 1,
+        "assignedGroupIds": ["group-1"],
+        "items": [{
+            "groupId": "group-1",
+            "files": [{
+                "path": "C:/review/src/lib.rs",
+                "sizeBytes": 10,
+                "change": "modified"
+            }]
+        }],
+        "precursorExclusions": []
+    });
+    let excluded = json!({
+        "schemaVersion": 1,
+        "assignedGroupIds": ["group-1"],
+        "items": [],
+        "precursorExclusions": [{
+            "findingId": "existing-1"
+        }]
+    });
+    let directory = tempfile::tempdir().expect("reviewer input directory");
+    let path = directory.path().join("input.json");
+
+    for payload in [&complete, &excluded] {
+        assert!(validator.is_valid(payload), "JSON Schema accepts {payload}");
+        fs::write(
+            &path,
+            serde_json::to_vec(payload).expect("reviewer input serializes"),
+        )
+        .expect("reviewer input fixture");
+        read_reviewer_input(&path, &SystemClock::default())
+            .expect("production parser accepts valid reviewer input");
+    }
+
+    let invalid = [
+        mutate(&complete, "/schemaVersion", json!(2)),
+        add_property(&complete, "unexpected", json!(true)),
+        mutate(&complete, "/assignedGroupIds", json!([])),
+        mutate(&complete, "/assignedGroupIds/0", json!("  \t")),
+        remove_property(&complete, "precursorExclusions"),
+    ];
+
+    for payload in invalid {
+        assert!(
+            !validator.is_valid(&payload),
+            "JSON Schema unexpectedly accepted {payload}"
+        );
+        fs::write(
+            &path,
+            serde_json::to_vec(&payload).expect("invalid reviewer input serializes"),
+        )
+        .expect("invalid reviewer input fixture");
+        assert!(
+            read_reviewer_input(&path, &SystemClock::default()).is_err(),
+            "production parser unexpectedly accepted {payload}"
+        );
+    }
 }
 
 #[test]

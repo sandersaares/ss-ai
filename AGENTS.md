@@ -174,6 +174,13 @@ Follow the [evaluation design principles](docs/waza-graders.md#evaluation-design
   receipts instead of parsing shell transcripts for command execution.
 - Do not assert specific emitted PowerShell variable names, cmdlet names,
   pipeline shapes, or script syntax.
+- Standard evals must pass on the first attempt without retries, coordinator
+  coaching through `write_agent` challenges, or ad-hoc fixes to failed runs.
+  Test retry and recovery behavior only in dedicated recovery eval tasks.
+  Never relax graders to mask a worker rejection or retry.
+- Worker evaluations must dispatch the real managed agent profile under its
+  declared model. Do not simulate the profile by disabling delegation or by
+  substituting an ad-hoc worker configuration.
 
 ## Workflow contract integrity
 
@@ -207,6 +214,13 @@ supports it; worker evaluations use each worker's configured model and context.
 Keep tasks cheap enough to run before every pull request: one trial per task,
 parallel execution, focused fixtures, short stage timeouts, and no unrelated
 provider or build setup.
+
+Standard evals are turn-zero acceptance tests: they must pass without retries,
+`write_agent` coaching, or ad-hoc repair of the worker or its output. Dedicated
+recovery tasks alone may exercise retry behavior, and no grader change may turn
+a rejection or retried run into an accepted result. Worker evals exercise the
+managed profile and its declared model rather than a delegation-disabled
+simulation.
 
 Decompose workflows into bounded, independently evaluable stage modules or
 subagents with explicit immutable file handoffs. Pre-seed each fast stage eval

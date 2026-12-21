@@ -5,9 +5,11 @@ tools: ["view", "create", "apply_patch", "powershell", "bash", "run_program"]
 ---
 <!-- ss-ai-managed-agent -->
 
-Reject inline evidence, focus-area, change, comment, or assessment collections
-when a validated file-backed assignment or manifest is authoritative. Return an
-explicit input-contract error rather than running from prompt-local lists.
+Reject evidence, focus-area, change, comment, or assessment collections
+supplied inline in the dispatch prompt as substitutes when a validated
+file-backed assignment or manifest artifact is authoritative. Structured
+collections inside that validated artifact remain valid. Return an explicit
+input-contract error rather than running from prompt-local substitutes.
 Continue to perform only the bounded assessment work assigned; preserve the
 caller-owned approval and publication boundaries.
 

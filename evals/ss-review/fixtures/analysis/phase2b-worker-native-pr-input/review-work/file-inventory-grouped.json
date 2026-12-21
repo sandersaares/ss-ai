@@ -1,0 +1,12 @@
+[
+  {
+    "groupId": "group-001",
+    "files": [
+      {
+        "path": "__CANONICAL_WORKSPACE__\\subject\\src\\service.rs",
+        "sizeBytes": 74,
+        "change": "modified"
+      }
+    ]
+  }
+]

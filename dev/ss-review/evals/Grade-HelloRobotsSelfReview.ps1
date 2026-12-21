@@ -55,8 +55,10 @@ function Assert-PreparedReviewAssignments {
             }
             continue
         }
-        if ([string]$reviewer.dispatch -cne 'review' -or $attempts.Count -lt 1) {
-            throw 'A dispatched reviewer lacks a completed detection attempt.'
+        if ([string]$reviewer.dispatch -cne 'review' -or
+            $attempts.Count -ne 1 -or
+            $attempts[0].Name -cne 'attempt-1.json') {
+            throw 'A dispatched reviewer did not retain exactly its first detection attempt.'
         }
         $assignmentFiles = @(
             Get-ChildItem -LiteralPath $outputDirectory -Directory `
@@ -64,8 +66,10 @@ function Assert-PreparedReviewAssignments {
                 ForEach-Object { Join-Path $_.FullName 'assignment.json' } |
                 Where-Object { [IO.File]::Exists($_) }
         )
-        if ($assignmentFiles.Count -lt 1) {
-            throw 'A dispatched reviewer lacks a prepared assignment.'
+        if ($assignmentFiles.Count -ne 1 -or
+            (Split-Path -Leaf (Split-Path -Parent $assignmentFiles[0])) -cne
+                '.attempt-1-assignment') {
+            throw 'A dispatched reviewer did not retain exactly its first prepared assignment.'
         }
         foreach ($assignmentFile in $assignmentFiles) {
             $assignment = Read-JsonFile -Path $assignmentFile
@@ -121,9 +125,12 @@ function Assert-PreparedWriteupAssignments {
                 -Filter '.attempt-*-assignment' -Force -ErrorAction SilentlyContinue)
         $attempts = @(Get-ChildItem -LiteralPath $outputDirectory -File `
                 -Filter 'attempt-*.json' -ErrorAction SilentlyContinue)
-        if ($assignments.Count -lt 1 -or $attempts.Count -lt 1 -or
+        if ($assignments.Count -ne 1 -or
+            $assignments[0].Name -cne '.attempt-1-assignment' -or
+            $attempts.Count -ne 1 -or
+            $attempts[0].Name -cne 'attempt-1.json' -or
             -not [IO.File]::Exists($artifactPath)) {
-            throw 'A writeup item lacks its prepared assignment, attempt, or artifact.'
+            throw 'A writeup item did not retain exactly its first assignment, attempt, and artifact.'
         }
         foreach ($assignmentDirectory in $assignments) {
             $assignment = Read-JsonFile -Path (Join-Path $assignmentDirectory.FullName 'assignment.json')
@@ -329,6 +336,8 @@ if ([int]$writeups.schemaVersion -ne 1 -or
     throw 'The writeup manifest is not bound to the detection aggregate.'
 }
 Assert-PreparedWriteupAssignments -Manifest $writeups
+Assert-ReviewWorkerTurnZeroAcceptance -Events $context.tool_events `
+    -Manifest $reviewManifest -WriteupManifest $writeups
 
 $findingIndex = Read-JsonFile -Path (Join-Path $state 'finding-index.json')
 $candidates = Read-JsonFile -Path (Join-Path $state 'merge-candidates.json')
