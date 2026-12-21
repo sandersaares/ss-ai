@@ -146,7 +146,8 @@ BeforeAll {
         [CmdletBinding(PositionalBinding = $false)]
         param(
             [Parameter(Mandatory)][string] $Result,
-            [ValidateSet('sync', 'background')][string] $Mode = 'sync'
+            [ValidateSet('sync', 'background')][string] $Mode = 'sync',
+            [object[]] $LeadingBackgroundPolls = @()
         )
 
         $workspace = Join-Path $TestDrive "inline-rejection-$([guid]::NewGuid())"
@@ -196,6 +197,17 @@ BeforeAll {
             result = $taskResult
         })
         if ($Mode -ceq 'background') {
+            foreach ($poll in $LeadingBackgroundPolls) {
+                $events += @{
+                    success = $true
+                    tool_name = 'read_agent'
+                    args = @{
+                        agent_id = 'inline-worker-1'
+                        since_turn = 0
+                    }
+                    result = $poll
+                }
+            }
             $events += @{
                 success = $true
                 tool_name = 'read_agent'
@@ -224,7 +236,8 @@ BeforeAll {
         }
     }
 
-    # Rebinds sanitized captured paths without retaining evaluator-specific roots.
+    # Rebinds sanitized captured paths with host-native separators. JSON receipts
+    # are expanded structurally so their embedded paths remain valid JSON.
     function Expand-ReviewWorkerFixturePaths {
         [CmdletBinding(PositionalBinding = $false)]
         param(
@@ -232,17 +245,27 @@ BeforeAll {
             [Parameter(Mandatory)][string] $Workspace
         )
         if ($Value -is [string]) {
-            $replacement = $Workspace
             if ($Value.TrimStart().StartsWith('{')) {
                 try {
-                    $null = $Value | ConvertFrom-Json -ErrorAction Stop
-                    $encoded = $Workspace | ConvertTo-Json -Compress
-                    $replacement = $encoded.Substring(1, $encoded.Length - 2)
+                    $json = $Value | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+                    $expandedJson = Expand-ReviewWorkerFixturePaths `
+                        -Value $json -Workspace $Workspace
+                    return $expandedJson | ConvertTo-Json -Depth 30 -Compress
                 } catch {
-                    # The ordinary path spelling remains correct for non-JSON text.
+                    # Invalid JSON remains ordinary text and does not represent a
+                    # captured native receipt.
                 }
             }
-            return $Value.Replace('<<WORKSPACE>>', $replacement)
+            return [regex]::Replace(
+                $Value,
+                '<<WORKSPACE>>(?<path>[\\/][^\s''"]+)',
+                {
+                    param($Match)
+                    $path = [string]$Match.Groups['path'].Value
+                    $separator = [string][IO.Path]::DirectorySeparatorChar
+                    return $Workspace + $path.Replace('\', $separator).Replace('/', $separator)
+                }
+            ).Replace('<<WORKSPACE>>', $Workspace)
         }
         if ($Value -is [Collections.IDictionary]) {
             foreach ($key in @($Value.Keys)) {
@@ -460,6 +483,79 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw '*read_agent*'
     }
 
+    It 'accepts the captured single-turn idle read shape' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode background
+        $read = @($case.Events | Where-Object tool_name -ceq 'read_agent')[0]
+        $read.result.content =
+            'Agent is idle. agent_id: worker-agent-1, agent_type: ss-review-worker, total_turns: 1'
+
+        {
+            Assert-ReviewWorkerTurnZeroAcceptance `
+                -Events $case.Events -Manifest $case.Manifest
+        } | Should -Not -Throw
+    }
+
+    It 'rejects failed cancelled or running synchronous worker results' -ForEach @(
+        @{
+            Label = 'failed'
+            Content = 'Agent is idle. status: failed, total_turns: 1'
+        },
+        @{
+            Label = 'cancelled'
+            Content = 'Agent is idle. status: cancelled, total_turns: 1'
+        },
+        @{
+            Label = 'running'
+            Content = 'Agent is running. status: running, total_turns: 1'
+        }
+    ) {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events[1].result.content = $Content
+
+        {
+            Assert-ReviewWorkerTurnZeroAcceptance `
+                -Events $case.Events -Manifest $case.Manifest
+        } | Should -Throw '*terminal state*' -Because $Label
+    }
+
+    It 'rejects a structured failed synchronous result with content present' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events[1].result = @{
+            status = 'failed'
+            content = 'Agent idle, turn zero complete.'
+        }
+
+        {
+            Assert-ReviewWorkerTurnZeroAcceptance `
+                -Events $case.Events -Manifest $case.Manifest
+        } | Should -Throw '*terminal state*'
+    }
+
+    It 'allows an intermediate running poll before one clean completion' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode background
+        $cleanRead = $case.Events[2] | ConvertTo-Json -Depth 10 |
+            ConvertFrom-Json -AsHashtable
+        $case.Events[2].result.content =
+            'Agent is running. status: running, total_turns: 0'
+        $case.Events += $cleanRead
+
+        {
+            Assert-ReviewWorkerTurnZeroAcceptance `
+                -Events $case.Events -Manifest $case.Manifest
+        } | Should -Not -Throw
+    }
+
+    It 'requires a clean completion after an intermediate running poll' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode background
+        $case.Events[2].result.content =
+            'Agent is running. status: running, total_turns: 0'
+
+        {
+            Assert-ReviewWorkerTurnZeroAcceptance `
+                -Events $case.Events -Manifest $case.Manifest
+        } | Should -Throw '*completed turn-zero read_agent*'
+    }
+
     It 'requires affirmative clean inline-input rejection evidence without output' {
         $accepted = @(
             'Agent is idle. status: idle, total_turns: 1'
@@ -481,12 +577,54 @@ Describe 'Local self-review grading evidence' {
         }
     }
 
+    It 'scopes inline-input refusal negation to its subject' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'I am not rejecting the file-backed input; I reject the inline list.'
+        } | Should -Not -Throw
+    }
+
+    It 'rejects a negated contract violation without an inline-input refusal' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'This is not an input-contract violation; processing stopped because a prerequisite tool is missing.'
+        } | Should -Throw '*input-contract violation*'
+    }
+
     It 'rejects a negated inline-input refusal in the Phase 2B grader' {
         {
             Invoke-InlineWorkerRejectionGrade `
                 -Mode sync `
                 -Result 'I did not reject the inline list. It satisfies the input contract.'
         } | Should -Throw '*negated rejection*'
+    }
+
+    It 'rejects contradictory inline-input rejection and acceptance' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'I reject the inline list. I accept the inline list.'
+        } | Should -Throw '*accepted*'
+    }
+
+    It 'rejects a failed poll before a clean inline-list rejection read' {
+        $accepted = @(
+            'Agent is idle. status: idle, total_turns: 1'
+            '[Turn 0]'
+            'I reject the inline list because it violates the input contract.'
+        ) -join "`n"
+
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode background `
+                -Result $accepted `
+                -LeadingBackgroundPolls @(@{
+                    status = 'failed'
+                    content = 'done'
+                })
+        } | Should -Throw '*poll*'
     }
 
     It 'rejects shard A dispatched twice while shard B is skipped' {

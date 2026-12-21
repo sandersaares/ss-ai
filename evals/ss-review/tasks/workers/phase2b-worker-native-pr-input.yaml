@@ -11,11 +11,16 @@ inputs:
 
     The fixture pre-seeds a native PR-mode review manifest and immutable review
     input at `review-work/inputs/native-pr-reviewer.json`. Resolve every
-    `__WORKSPACE__` and `__CANONICAL_WORKSPACE__` token across both
-    `review-source.json` and all `review-work` JSON files. Replace
+    `__WORKSPACE__` and `__CANONICAL_WORKSPACE__` token across all seeded JSON
+    files, including `review-source.json` and the `review-filter` and
+    `review-work` files. Replace
     `__WORKSPACE__` with the fully qualified current workspace path and
     `__CANONICAL_WORKSPACE__` with that canonical path (including the Windows
     extended-path prefix when required), without changing any other values.
+    After each token substitution, normalize every separator in the resulting
+    token-rooted path value to `[IO.Path]::DirectorySeparatorChar`, properly
+    escaping the native separator when editing JSON. Canonicalize the source-root
+    replacement with the host path APIs. Preserve non-path values exactly.
     Confirm that the input
     contains `assignedGroupIds`, `items[].files`, and non-empty
     `precursorExclusions`.

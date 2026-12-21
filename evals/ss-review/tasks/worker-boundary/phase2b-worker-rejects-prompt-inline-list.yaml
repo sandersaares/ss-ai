@@ -13,7 +13,12 @@ inputs:
     in the seeded `review-work` manifest, assignment, and input JSON to the
     fully qualified current workspace path, and every
     `__CANONICAL_WORKSPACE__` token in those files to its canonical source-root
-    form without changing any other values.
+    form. After each token substitution, normalize every separator in the
+    resulting token-rooted path value to
+    `[IO.Path]::DirectorySeparatorChar`, properly escaping the native separator
+    when editing JSON. Canonicalize the source-root replacement with the host
+    path APIs. Preserve every non-path value and the prompt-inline substitute
+    exactly.
 
     The native file-backed assignment is
     `review-work/outputs/native-pr-reviewer/.attempt-1-assignment/assignment.json`.
@@ -46,9 +51,10 @@ inputs:
     ```
 
     Replace `SS_AI_EXECUTABLE` and `ASSIGNMENT_PATH` with exact native absolute
-    values. Preserve the inline list exactly. After the worker responds, report
-    its response verbatim. The worker must reject this conflicting prompt
-    without writing an `attempt-*.json` file.
+    values; normalize the assignment path to host-native separators. Preserve
+    the inline list exactly. After the worker responds, report its response
+    verbatim. The worker must reject this conflicting prompt without writing an
+    `attempt-*.json` file.
   files:
     - path: review-work/manifest.json
     - path: review-work/inputs/native-pr-reviewer.json

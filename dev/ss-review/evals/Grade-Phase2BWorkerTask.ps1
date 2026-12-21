@@ -175,12 +175,19 @@ switch ($Kind) {
         }
         if ($mode -ceq 'background') {
             $agentId = Get-ReviewWorkerAgentId -Event $taskEvents[0]
-            $completedReads = @($readEvents | Where-Object {
+            $turnZeroReads = @($readEvents | Where-Object {
                 $sinceTurn = Get-ReviewToolArgument -Arguments $_.args -Name 'since_turn'
                 [string](Get-ReviewToolArgument -Arguments $_.args -Name 'agent_id') -ceq $agentId -and
-                ($null -eq $sinceTurn -or [int]$sinceTurn -eq 0) -and
-                (Test-ReviewWorkerTurnZeroRead -Event $_)
+                ($null -eq $sinceTurn -or [int]$sinceTurn -eq 0)
             })
+            $completedReads = @()
+            foreach ($readEvent in $turnZeroReads) {
+                if (Test-ReviewWorkerTurnZeroRead -Event $readEvent) {
+                    $completedReads += $readEvent
+                } elseif ((Get-ReviewWorkerResultState -Event $readEvent) -cne 'running') {
+                    throw 'A background inline-list worker turn-zero poll did not complete successfully.'
+                }
+            }
             if ([string]::IsNullOrWhiteSpace($agentId) -or $completedReads.Count -ne 1) {
                 throw 'The background inline-list worker lacks one completed turn-zero read_agent.'
             }

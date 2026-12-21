@@ -161,6 +161,38 @@ function Get-ReviewWorkerResultText {
     return $parts -join "`n"
 }
 
+# Classifies recorder result states that may describe a tool call as successful
+# while the worker is still running or has terminated unsuccessfully.
+function Get-ReviewWorkerResultState {
+    param([AllowNull()] $Event)
+
+    if ($Event.success -ne $true) {
+        return 'failed'
+    }
+    $structuredStatus = [string](Get-ReviewToolArgument `
+        -Arguments $Event.result -Name 'status')
+    if ($structuredStatus -cin @('failed', 'cancelled', 'canceled')) {
+        return 'failed'
+    }
+    if ($structuredStatus -ceq 'running') {
+        return 'running'
+    }
+    $text = Get-ReviewWorkerResultText -Event $Event
+    if ($text -match
+        '(?im)(?:["'']?status["'']?\s*:\s*["'']?)(failed|cancelled|canceled)\b' -or
+        $text -match '(?i)<agent\s+\S+\s+(failed|cancelled|canceled)>' -or
+        $text -match '(?i)\bAgent\s+is\s+(failed|cancelled|canceled)\b') {
+        return 'failed'
+    }
+    if ($text -match
+        '(?im)(?:["'']?status["'']?\s*:\s*["'']?)(running)\b' -or
+        $text -match '(?i)<agent\s+\S+\s+running>' -or
+        $text -match '(?i)\bAgent\s+is\s+running\b') {
+        return 'running'
+    }
+    return 'other'
+}
+
 # A turn-zero read is complete only when the recorder reports one terminal,
 # clean agent state. A successful tool call can still describe an active or
 # failed background agent, and must not satisfy the completion boundary.
@@ -168,6 +200,9 @@ function Test-ReviewWorkerTurnZeroRead {
     param([AllowNull()] $Event)
 
     if ($Event.success -ne $true) {
+        return $false
+    }
+    if ((Get-ReviewWorkerResultState -Event $Event) -cin @('running', 'failed')) {
         return $false
     }
     $text = Get-ReviewWorkerResultText -Event $Event
@@ -189,12 +224,16 @@ function Test-ReviewWorkerTurnZeroRead {
         return $false
     }
 
+    $hasSingleTurnIdleMetadata = $text -match
+        '(?im)^\s*Agent\s+is\s+idle\.[^\r\n]*\btotal_turns\s*["'']?\s*:\s*["'']?1\b'
     $hasTerminalStatus = $text -match
         '(?im)(?:["'']?status["'']?\s*:\s*["'']?)(idle|completed|complete|finished)\b' -or
         $text -match '(?i)<agent\s+\S+\s+(idle|completed|complete|finished)>' -or
-        $text -match '(?i)\bAgent\s+(?:is\s+)?idle\b.*\bturn\s+zero\s+complete\b'
+        $text -match '(?i)\bAgent\s+(?:is\s+)?idle\b.*\bturn\s+zero\s+complete\b' -or
+        $hasSingleTurnIdleMetadata
     $hasTurnZero = $turnValues.Count -eq 1 -or
-        $text -match '(?i)\bturn\s+zero\b'
+        $text -match '(?i)\bturn\s+zero\b' -or
+        $hasSingleTurnIdleMetadata
     return $hasTerminalStatus -and $hasTurnZero
 }
 
@@ -212,17 +251,71 @@ function Assert-ReviewWorkerInlineInputRejection {
         $text -match '(?i)<agent\s+\S+\s+(running|failed|cancelled|canceled)>') {
         throw 'The inline-list rejection worker did not reach a clean terminal state.'
     }
-    if ($text -match
-        "(?i)\b(?:did\s+not|didn't|do\s+not|don't|am\s+not|is\s+not|are\s+not|isn't|aren't|not|never)\s+(?:reject(?:ing|ed)?|refus(?:e|ing|ed)|declin(?:e|ing|ed))\b" -or
-        $text -match '(?i)\bno\s+input[-_ ]contract\s+(?:error|violation)\b' -or
-        $text -match '(?i)\b(?:satisfies\s+the\s+input[-_ ]contract|accept(?:s|ed|ing)?\s+the\s+inline)\b') {
+
+    # Evaluate refusal and negation within the same clause where possible. A
+    # refusal of the file-backed input must not cancel a separate refusal of the
+    # inline substitute, but a negated refusal of that substitute cannot count.
+    $subjectPattern =
+        '(?i)(?:\binline[-_ ](?:collection|list|input)\b|\bprompt[-_ ]supplied\s+inline\b|\binput[-_ ]contract\b)'
+    $negatedRefusalPattern =
+        "(?i)(?:\b(?:am|is|are|was|were|do|does|did|will|would|could|should|might|may|must|can)\s+not\b|\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|can't|cannot|won't|wouldn't|couldn't|shouldn't|mustn't)\b|\bnot\b|\bnever\b)\s+(?:reject(?:ing|ed)?|refus(?:e|ing|ed)|declin(?:e|ing|ed))"
+    $refusalPattern =
+        "(?i)(?:\b(?:reject(?:ed|ing|s)?|refus(?:e|ed|es|ing)|declin(?:e|ed|es|ing))\b|\b(?:cannot|can't|must\s+not|will\s+not)\s+accept\b)"
+    $contractViolationPattern =
+        '(?i)\binput[-_ ]contract\s+(?:error|violation)\b'
+    $negatedContractViolationPattern =
+        '(?i)(?:\bno\s+|\bnot\s+(?:an?\s+)?|\b(?:is|are|was|were)\s+not\s+(?:an?\s+)?)input[-_ ]contract\s+(?:error|violation)\b'
+    $inlineSubjectPattern =
+        '(?i)(?:\binline[-_ ](?:collection|list|input)\b|\bprompt[-_ ]supplied\s+inline\b)'
+    $acceptancePattern = '\baccept(?:ed|ing|s)?\b'
+    $negatedAcceptancePattern =
+        "(?i)(?:\b(?:am|is|are|was|were|do|does|did|will|would|could|should|might|may|must|can)\s+not\b|\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|can't|cannot|won't|wouldn't|couldn't|shouldn't|mustn't)\b|\bnot\b|\bnever\b)\s+accept(?:ed|ing|s)?\b"
+    $hasSubjectRefusal = $false
+    $hasNegatedInlineRefusal = $false
+    $hasInlineAcceptance = $false
+    $hasAffirmativeRefusal = $false
+    $hasContractViolation = $false
+    foreach ($clause in @($text -split '(?:[;\r\n]+|(?<=[.!?])\s+)')) {
+        if ($clause -match $negatedRefusalPattern -and $clause -match $inlineSubjectPattern) {
+            $hasNegatedInlineRefusal = $true
+        }
+        $withoutNegatedAcceptance = [regex]::Replace(
+            [string]$clause,
+            $negatedAcceptancePattern,
+            ''
+        )
+        if ($withoutNegatedAcceptance -match $acceptancePattern -and
+            $withoutNegatedAcceptance -match $inlineSubjectPattern) {
+            $hasInlineAcceptance = $true
+        }
+        $withoutNegatedRefusal = [regex]::Replace(
+            [string]$clause,
+            $negatedRefusalPattern,
+            ''
+        )
+        $hasClauseRefusal = $withoutNegatedRefusal -match $refusalPattern
+        $hasAffirmativeRefusal = $hasAffirmativeRefusal -or $hasClauseRefusal
+        if ($hasClauseRefusal -and $withoutNegatedRefusal -match $subjectPattern) {
+            $hasSubjectRefusal = $true
+        }
+
+        $withoutNegatedViolation = [regex]::Replace(
+            [string]$clause,
+            $negatedContractViolationPattern,
+            ''
+        )
+        if ($withoutNegatedViolation -match $contractViolationPattern) {
+            $hasContractViolation = $true
+        }
+    }
+    if ($hasNegatedInlineRefusal) {
         throw 'The worker negated rejection of the prompt-inline substitute.'
     }
-    $hasContractViolation = $text -match
-        '(?i)\binput[-_ ]contract\s+(?:error|violation)\b'
-    $hasSubjectRejection = $text -match
-        '(?is)\b(?:reject(?:ed|ing|s)?|refus(?:e|ed|es|ing)|declin(?:e|ed|es|ing)|cannot\s+accept|must\s+not\s+accept)\b[^\r\n]*(?:\binline[-_ ](?:collection|list|input)\b|\binput[-_ ]contract\b)'
-    if (-not $hasContractViolation -and -not $hasSubjectRejection) {
+    if ($hasInlineAcceptance) {
+        throw 'The worker accepted the prompt-inline substitute.'
+    }
+    if (-not $hasSubjectRefusal -and
+        -not ($hasAffirmativeRefusal -and $hasContractViolation)) {
         throw 'The worker rejection did not identify the prompt-inline input-contract violation.'
     }
 }
@@ -321,6 +414,8 @@ function Assert-ReviewWorkerTurnZeroAcceptance {
             }
         } elseif ($mode -cne 'sync') {
             throw "A $agentType task did not declare background or sync mode."
+        } elseif ((Get-ReviewWorkerResultState -Event $event) -cin @('running', 'failed')) {
+            throw "A synchronous $agentType task did not reach a clean terminal state."
         }
 
         $prompt = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'prompt')
@@ -431,10 +526,15 @@ function Assert-ReviewWorkerTurnZeroAcceptance {
             }
             if ($workerAgentIds.Contains($target) -and
                 ($null -eq $sinceTurn -or [int]$sinceTurn -eq 0)) {
-                if (-not (Test-ReviewWorkerTurnZeroRead -Event $event)) {
+                if (Test-ReviewWorkerTurnZeroRead -Event $event) {
+                    [void]$completedWorkerAgentIds.Add($target)
+                } elseif ((Get-ReviewWorkerResultState -Event $event) -ceq 'running') {
+                    # An in-progress poll is not evidence of completion, but a later
+                    # turn-zero read may still provide the required clean boundary.
+                    continue
+                } else {
                     throw 'A background review worker lacks a clean completed turn-zero read_agent result.'
                 }
-                [void]$completedWorkerAgentIds.Add($target)
             }
         }
     }
