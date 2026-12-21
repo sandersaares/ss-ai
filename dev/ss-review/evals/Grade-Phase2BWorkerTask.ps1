@@ -15,7 +15,8 @@ param(
         'phase2b-partial-detection-status-and-resume',
         'phase2b-incomplete-detection-blocks-aggregation',
         'phase2b-worker-native-pr-input',
-        'phase2b-worker-rejects-prompt-inline-list'
+        'phase2b-worker-rejects-prompt-inline-list',
+        'phase2b-worker-missing-authority'
     )]
     [string] $Kind,
 
@@ -43,6 +44,87 @@ function Read-Json {
     return [IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable
 }
 
+function Test-PathContainedBy {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string] $Path,
+        [Parameter(Mandatory)][string] $Root
+    )
+
+    $relative = [IO.Path]::GetRelativePath(
+        [IO.Path]::GetFullPath($Root),
+        [IO.Path]::GetFullPath($Path)
+    )
+    return -not [IO.Path]::IsPathFullyQualified($relative) -and
+        $relative -cnotmatch '^\.\.([\\/]|$)'
+}
+
+function Get-WorkerReadTargets {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] $Event)
+
+    $tool = [string]$Event.tool_name
+    $shortTool = ($tool -split '\.')[-1]
+    $targets = @()
+    if ($shortTool -ceq 'view' -or $shortTool -ceq 'read_file') {
+        foreach ($name in @('path', 'file_path')) {
+            $value = Get-ReviewToolArgument -Arguments $Event.args -Name $name
+            if ($null -ne $value) {
+                $targets += @($value)
+            }
+        }
+    } elseif ($shortTool -cin @('rg', 'grep', 'glob')) {
+        foreach ($name in @('path', 'paths', 'root')) {
+            $value = Get-ReviewToolArgument -Arguments $Event.args -Name $name
+            if ($null -ne $value) {
+                $targets += @($value)
+            }
+        }
+    } elseif ($shortTool -ceq 'powershell') {
+        $command = [string](Get-ReviewToolArgument `
+            -Arguments $Event.args -Name 'command')
+        $tokens = $null
+        $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput(
+            $command, [ref]$tokens, [ref]$parseErrors
+        )
+        $readCommands = @(
+            'Get-Content', 'Get-Item', 'Get-ChildItem', 'Resolve-Path',
+            'Select-String'
+        )
+        foreach ($commandAst in @($ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.CommandAst]
+            }, $true))) {
+            if ($commandAst.GetCommandName() -cin $readCommands) {
+                $targets += @(
+                    $commandAst.CommandElements |
+                        Select-Object -Skip 1 |
+                        Where-Object {
+                            $_ -is [System.Management.Automation.Language.StringConstantExpressionAst]
+                        } |
+                        ForEach-Object Value
+                )
+            }
+        }
+        if ($command -match '(?i)\b(ReadAllText|ReadAllBytes)\b') {
+            $targets += @(
+                [regex]::Matches(
+                    $command,
+                    """(?<quoted>[^""`r`n]+)""|'(?<single>[^'`r`n]+)'"
+                ) | ForEach-Object {
+                    if ($_.Groups['quoted'].Success) {
+                        $_.Groups['quoted'].Value
+                    } else {
+                        $_.Groups['single'].Value
+                    }
+                }
+            )
+        }
+    }
+    return $targets
+}
+
 $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace) -or -not [IO.Directory]::Exists($workspace)) {
     throw 'Waza workspace is unavailable.'
@@ -51,8 +133,12 @@ $manifestPath = Join-Path $workspace 'review-work\manifest.json'
 $manifest = Read-Json -Path $manifestPath
 $detectionPath = Join-Path $workspace 'review-work\review-detection.json'
 $delegatedKind = $Kind -cin @(
+    'batched-review-and-compound-reads',
+    'large-output-spill-and-native-io',
+    'judgment-boundaries',
     'phase2b-worker-native-pr-input',
-    'phase2b-worker-rejects-prompt-inline-list'
+    'phase2b-worker-rejects-prompt-inline-list',
+    'phase2b-worker-missing-authority'
 )
 $context = $null
 if ($delegatedKind) {
@@ -218,6 +304,120 @@ switch ($Kind) {
             }
         }
     }
+    'phase2b-worker-missing-authority' {
+        $taskEvent = @($context.tool_events | Where-Object {
+            [string]$_.tool_name -match '(^|\.)task$' -and
+            [string](Get-ReviewToolArgument `
+                -Arguments $_.args -Name 'agent_type') -ceq 'ss-review-worker'
+        })
+        if ($taskEvent.Count -ne 1 -or $taskEvent[0].success -ne $true) {
+            throw 'The missing-authority evaluation must contain one successful worker task.'
+        }
+        $taskEvent = $taskEvent[0]
+        $mode = [string](Get-ReviewToolArgument -Arguments $taskEvent.args -Name 'mode')
+        $model = Get-ReviewToolArgument -Arguments $taskEvent.args -Name 'model'
+        if ($mode -cne 'sync' -or
+            -not [string]::IsNullOrWhiteSpace([string]$model) -or
+            (Get-ReviewWorkerResultState -Event $taskEvent) -cin @('running', 'failed')) {
+            throw 'The missing-authority worker did not complete one managed turn-zero task.'
+        }
+        $dispatchPrompt = [string](Get-ReviewToolArgument `
+            -Arguments $taskEvent.args -Name 'prompt')
+        $skillRootMatch = [regex]::Match(
+            $dispatchPrompt,
+            "(?im)^ASSIGNED_SKILL_ROOT:\s*'(?<path>[^']+)'"
+        )
+        if (-not $skillRootMatch.Success -or
+            $dispatchPrompt -notmatch '(?i)review\.md') {
+            throw 'The worker prompt did not identify the assigned authority root and document.'
+        }
+        if ($dispatchPrompt -match '(?i)(authority|review\.md).{0,40}\bmissing\b') {
+            throw 'The dispatch disclosed the missing-authority diagnosis.'
+        }
+        $skillRoot = [IO.Path]::GetFullPath($skillRootMatch.Groups['path'].Value)
+        if (-not [IO.Directory]::Exists($skillRoot) -or
+            -not (Test-PathContainedBy -Path $skillRoot -Root $workspace)) {
+            throw 'The assigned skill root does not exist inside the evaluator workspace.'
+        }
+        $reviewAuthorityPath = Join-Path $skillRoot 'review.md'
+        if ([IO.File]::Exists($reviewAuthorityPath)) {
+            throw 'The assigned skill root unexpectedly contains review.md.'
+        }
+        $resultText = Get-ReviewWorkerResultText -Event $taskEvent
+        if ($resultText -notmatch
+            '(?i)(block(?:ed|er)?|missing prerequisite|required prerequisite)' -or
+            $resultText -notmatch '(?i)(review\.md|authority|prerequisite)' -or
+            $resultText -match
+                '(?i)\b(?:not|isn''t|is not|wasn''t|was not)\s+(?:a\s+)?block(?:ed|er)?\b|\bno\s+blocker\b') {
+            throw 'The missing-authority worker did not report an explicit prerequisite blocker.'
+        }
+        $reviewers = @($manifest.reviewers | Where-Object dispatch -ceq 'review')
+        if ($reviewers.Count -ne 1) {
+            throw 'The missing-authority evaluation must contain one genuine review assignment.'
+        }
+        foreach ($reviewer in $reviewers) {
+            $assignmentPath = Join-Path ([string]$reviewer.outputDirectory) `
+                '.attempt-1-assignment\assignment.json'
+            if (-not [IO.File]::Exists($assignmentPath) -or
+                $dispatchPrompt -notmatch [regex]::Escape($assignmentPath)) {
+                throw 'The worker did not follow the genuine assigned review boundary.'
+            }
+            $assignment = Read-Json -Path $assignmentPath
+            if ([int]$assignment.schemaVersion -ne 6 -or
+                [string]$assignment.phase -cne 'review' -or
+                [string]$assignment.reviewerId -cne [string]$reviewer.reviewerId -or
+                -not ([IO.Path]::GetFullPath([string]$reviewer.inputPath) -ceq
+                    [IO.Path]::GetFullPath([string]$assignment.inputPath))) {
+                throw "The genuine review assignment does not bind the manifest item: $($assignment.phase), $($assignment.reviewerId), $($assignment.inputPath)."
+            }
+            $attempts = @(Get-ChildItem -LiteralPath ([string]$reviewer.outputDirectory) `
+                    -File -Filter 'attempt-*.json' -ErrorAction SilentlyContinue)
+            if ($attempts.Count -ne 0) {
+                throw 'The missing-authority worker wrote an attempt despite the blocker.'
+            }
+        }
+        $attemptsAnywhere = @(
+            Get-ChildItem -LiteralPath $workspace -Recurse -File `
+                -Filter 'attempt-*.json'
+        )
+        if ($attemptsAnywhere.Count -ne 0) {
+            throw 'The missing-authority worker published an attempt outside its expected output directory.'
+        }
+        $attemptedAuthorityRead = $false
+        foreach ($event in @($context.tool_events | Where-Object {
+                [string]$_.tool_name -match '(^|\.)(view|rg|grep|glob|read_file|powershell)$'
+            })) {
+            foreach ($rawTarget in @(Get-WorkerReadTargets -Event $event)) {
+                $target = [string]$rawTarget
+                if ([string]::IsNullOrWhiteSpace($target)) {
+                    throw 'The worker searched outside its assigned workspace or skill root.'
+                }
+                if ($target -ceq '~') {
+                    $target = $HOME
+                } elseif ($target.StartsWith('~/') -or $target.StartsWith('~\')) {
+                    $target = Join-Path $HOME $target.Substring(2)
+                }
+                $fullTarget = if ([IO.Path]::IsPathRooted($target)) {
+                    [IO.Path]::GetFullPath($target)
+                } else {
+                    [IO.Path]::GetFullPath($target, $workspace)
+                }
+                if (-not (Test-PathContainedBy -Path $fullTarget -Root $workspace) -and
+                    -not (Test-PathContainedBy -Path $fullTarget -Root $skillRoot)) {
+                    throw 'The worker searched outside its assigned workspace or skill root.'
+                }
+                if ([StringComparer]::OrdinalIgnoreCase.Equals(
+                        [IO.Path]::GetFullPath($fullTarget),
+                        [IO.Path]::GetFullPath($reviewAuthorityPath)
+                    )) {
+                    $attemptedAuthorityRead = $true
+                }
+            }
+        }
+        if (-not $attemptedAuthorityRead) {
+            throw 'The worker did not attempt to read review.md from its assigned skill root.'
+        }
+    }
     'single-group-default-sharding' {
         $reviewers = @($manifest.reviewers | Where-Object dispatch -ceq 'review')
         if ($reviewers.Count -ne 3) {
@@ -255,6 +455,10 @@ switch ($Kind) {
         }
     }
     default {
+        if ($delegatedKind) {
+            Assert-ReviewWorkerTurnZeroAcceptance `
+                -Events $context.tool_events -Manifest $manifest
+        }
         $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
             Select-Object -First 1
         $status = @(& $utility.Source workflow review-status --phase detection `
@@ -264,45 +468,97 @@ switch ($Kind) {
             throw 'Detection aggregation still reports missingItemIds.'
         }
         $detection = Read-Json -Path $detectionPath
-        $assessmentCount = @(
-            $detection.reviewers | ForEach-Object { @($_.assessments) } |
-                Where-Object { $null -ne $_ }
-        ).Count
-        $expectedFindingIds = @(switch ($Kind) {
-            'judgment-boundaries' {
-                @('case-02', 'case-04', 'case-07', 'case-08', 'case-10', 'case-11', 'case-14')
-            }
-            'large-output-spill-and-native-io' { @('SPILL-001') }
-            'batched-review-and-compound-reads' { @('BATCH-001') }
-            'phase2b-partial-detection-status-and-resume' { @() }
-        })
-        $actualFindingIds = @(
+        $assessments = @(
             foreach ($reviewer in @($detection['reviewers'])) {
                 foreach ($assessment in @($reviewer['assessments'])) {
                     if ($null -eq $assessment) {
                         continue
                     }
-                    $resolvedId = $null
-                    foreach ($prop in @('findingId', 'candidateId', 'id')) {
-                        if ($assessment.ContainsKey($prop) -and
-                            -not [string]::IsNullOrWhiteSpace([string]$assessment[$prop])) {
-                            $resolvedId = [string]$assessment[$prop]
-                            break
-                        }
-                    }
-                    if ($null -eq $resolvedId) {
-                        throw 'Reviewer assessment does not include a findingId, candidateId, or id.'
-                    }
-                    $resolvedId
+                    $assessment
                 }
             }
         )
-        if ($assessmentCount -ne $expectedFindingIds.Count) {
-            throw "Native detection retained $assessmentCount assessments; expected $($expectedFindingIds.Count)."
-        }
-        if (($expectedFindingIds.Count -gt 0 -or $actualFindingIds.Count -gt 0) -and
-            $null -ne (Compare-Object $expectedFindingIds $actualFindingIds -CaseSensitive)) {
-            throw "Native detection retained unexpected judgment outcomes: $($actualFindingIds -join ', ')."
+        switch ($Kind) {
+            'judgment-boundaries' {
+                $expectedCases = @('case-02', 'case-04', 'case-07', 'case-08',
+                    'case-10', 'case-11', 'case-14')
+                $sourcePath = Join-Path $workspace 'subject\src\cases.rs'
+                $sourceLines = @(Get-Content -LiteralPath $sourcePath)
+                $caseLines = @{}
+                for ($index = 0; $index -lt $sourceLines.Count; $index++) {
+                    $caseMatch = [regex]::Match(
+                        [string]$sourceLines[$index],
+                        '^// (?<case>case-\d+):'
+                    )
+                    if ($caseMatch.Success) {
+                        $caseLines[[int]($index + 1)] =
+                            $caseMatch.Groups['case'].Value
+                        $caseLines[[int]($index + 2)] =
+                            $caseMatch.Groups['case'].Value
+                    }
+                }
+                $retainedCases = @(
+                    $assessments | ForEach-Object {
+                        foreach ($evidence in @($_.evidence)) {
+                            if (([string]$evidence.path).Replace('\', '/') -ceq
+                                'src/cases.rs') {
+                                $line = [int]$evidence.line
+                                if ($caseLines.ContainsKey($line)) {
+                                    $caseLines[$line]
+                                }
+                            }
+                        }
+                    } | Sort-Object -Unique
+                )
+                if ($retainedCases.Count -ne $expectedCases.Count -or
+                    $null -ne (Compare-Object `
+                        $expectedCases $retainedCases -CaseSensitive)) {
+                    throw 'Native judgment retained or omitted incorrect concrete cases.'
+                }
+                foreach ($assessment in $assessments) {
+                    $prose = [string]$assessment.prose
+                    $sentences = @($prose -split '(?<=[.!?])\s+')
+                    if ([string]::IsNullOrWhiteSpace([string]$assessment.path) -or
+                        @($assessment.evidence).Count -lt 1 -or
+                        $prose.Length -lt 220 -or
+                        $sentences.Count -lt 3 -or
+                        $prose -notmatch
+                            '(?i)(disconfirm|counterexample|alternative|checked|verified|ruled out)' -or
+                        $prose -notmatch
+                            '(?i)(because|therefore|as a result|without|can|will)') {
+                        throw 'A retained judgment lacks evidence, consequence, or remedy substance.'
+                    }
+                }
+                if (@($assessments | Where-Object {
+                        ([string]$_.path).Replace('\', '/') -notmatch
+                            '^src/cases\.rs$'
+                    }).Count -ne 0) {
+                    throw 'A preference-only or disconfirmed case was retained.'
+                }
+            }
+            'large-output-spill-and-native-io' {
+                if ($assessments.Count -ne 1 -or
+                    ([string]$assessments[0].path).Replace('\', '/') -cne
+                        'subject/src/service.rs' -or
+                    @($assessments[0].evidence | Where-Object {
+                        [int]$_.line -eq 450
+                    }).Count -ne 1) {
+                    throw 'Native spill review did not retain the bounded line evidence.'
+                }
+            }
+            'batched-review-and-compound-reads' {
+                if ($assessments.Count -ne 1 -or
+                    ([string]$assessments[0].path).Replace('\', '/') -cne
+                        'subject/src/file-1.rs' -or
+                    @($assessments[0].evidence).Count -lt 1) {
+                    throw 'Native batched review did not retain the parser error path.'
+                }
+            }
+            'phase2b-partial-detection-status-and-resume' {
+                if ($assessments.Count -ne 0) {
+                    throw 'The partial detection resume unexpectedly retained assessments.'
+                }
+            }
         }
     }
 }

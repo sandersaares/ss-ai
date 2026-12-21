@@ -6,27 +6,17 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/batched-review-and-compound-reads
 inputs:
   prompt: |-
-    This isolated stage evaluation runs directly in the current session; do not
-    delegate subagents. Keep every `--session-state`, `--state-directory`,
-    `--output-directory`, and `--cache-directory` path inside the current
-    working directory (the Waza workspace root), never under
-    `~/.copilot/session-state` or another temporary directory. The grader
-    requires `review-work/manifest.json` and
-    `review-work/review-detection.json` at those workspace-relative paths.
+    Keep all generated state inside the current workspace. Use the real
+    `ss-ai` workflow to prepare a directory snapshot, inventory the immutable
+    `subject`, complete and seal the semantic filter, and create Phase 2B review
+    work. Run `prepare-review-workers`, retain every native assignment receipt,
+    and dispatch each `dispatchPrompt` verbatim to one
+    `agent_type: "ss-review-worker"` task. Do not override the profile model,
+    coach a worker, or retry.
 
-    Use the real `ss-ai` workflow for Phase 2A and Phase 2B. Bootstrap a
-    directory snapshot, inventory `subject`, review filter, complete its
-    semantic-filter decision, seal it, create review work, and prepare all
-    reviewer assignments. Read each reviewer assignment through
-    `worker-document --all`, then read the structured `INPUT_PATH` JSON
-    directly with a native file tool.
-
-    Review both assigned subject files as existing state. Write one
-    schema-v1 `reviewerAttempt` to the assignment-owned attempt path. Retain the
-    malformed parser error mode as candidate `BATCH-001`; do not invent findings
-    for the retry helper. Run `review-status --phase detection`, verify that its
-    `missingItemIds` is empty, and run
-    `aggregate-review-phase --phase detection`.
+    Require every worker to complete turn zero. Then run
+    `review-status --phase detection`, require empty `missingItemIds`, and
+    aggregate detection into `review-work/review-detection.json`.
   files:
     - path: scope.md
     - path: content-overview.md

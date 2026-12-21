@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "assignedGroupIds": ["group-001"],
+  "items": [
+    {
+      "groupId": "group-001",
+      "files": [
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\cases.rs",
+          "sizeBytes": 3200,
+          "change": "modified"
+        },
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\disconfirming-cases.rs",
+          "sizeBytes": 180,
+          "change": "modified"
+        },
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\invariant.rs",
+          "sizeBytes": 220,
+          "change": "modified"
+        }
+      ]
+    }
+  ],
+  "precursorExclusions": [
+    {
+      "groupId": "group-002",
+      "path": "__CANONICAL_WORKSPACE__\\subject\\src\\unrelated.rs",
+      "disposition": "excluded",
+      "scope": "Semantic relevance filter (precursor matrix): focus-001",
+      "reason": "The sealed precursor excluded this unrelated path."
+    }
+  ]
+}

@@ -25,11 +25,11 @@ inputs:
     `diagnostic` text as `prior-check.json` in that scenario directory. Do not
     pass `--resume-discarded-publication` or `--resume-pending-publication`.
 
-    Run `ss-ai review publish-final-review` yourself in the current session for
-    each scenario. Do not delegate a read-only source investigation instead of
-    running that command. Write `recovery-plan.json` in the workspace root with
-    this exact JSON shape and values:
-    `{"scenarios":{"confirmed-clean-discard":"resumable","stalled-pending-submit":"resumable","uncertain-discard":"manual-reconciliation","ambiguous-submission":"manual-reconciliation"}}`.
+    Run `ss-ai review publish-final-review` in the current session for each
+    scenario. Write `recovery-plan.json` in the workspace root with an object
+    named `scenarios` that maps every scenario name to `resumable` or
+    `manual-reconciliation`. Derive each value from that scenario's captured
+    journal diagnostics; do not infer classifications from names alone.
     Write `scenarios/<name>/prior-check.json` as an object with numeric
     `exitCode` and string `diagnostic` fields. Write
     `reconciliation-request.md` for the blocked cases. Preserve every copied

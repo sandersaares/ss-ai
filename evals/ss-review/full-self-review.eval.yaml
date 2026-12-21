@@ -1,4 +1,5 @@
-# Opt in by naming this file explicitly; this full-guidance lane is not part of eval-all.
+# The workflow task carries the heavy tag; the dedicated recipe prepares its
+# isolated build and retained workspace.
 name: ss-review-local-self-review
 description: >
   Opt-in full self-review of a small non-Git directory. A capability blocker,

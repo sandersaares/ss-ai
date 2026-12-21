@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 3,
+  "focusAreas": [
+    {
+      "focusAreaId": "focus-001",
+      "fileName": "focus-001.md"
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "group-001",
+      "files": [
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\cases.rs",
+          "sizeBytes": 3200,
+          "change": "modified"
+        },
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\disconfirming-cases.rs",
+          "sizeBytes": 180,
+          "change": "modified"
+        },
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\invariant.rs",
+          "sizeBytes": 220,
+          "change": "modified"
+        }
+      ],
+      "inspectedFileContents": true,
+      "decisions": [
+        {
+          "focusAreaId": "focus-001",
+          "relevant": true,
+          "reason": "The source contains concrete contract and durable-state scenarios."
+        }
+      ]
+    }
+  ]
+}

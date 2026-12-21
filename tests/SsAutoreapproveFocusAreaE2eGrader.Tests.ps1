@@ -636,7 +636,7 @@ $ErrorActionPreference = 'Stop'
             $cargoCapture.workingDirectory | Should -BeExactly ([IO.Path]::GetFullPath($script:Checkout))
             @($capture.arguments) | Should -BeExactly @(
                 'run',
-                (Join-Path $script:Checkout 'evals\ss-autoreapprove\focus-area-cache-e2e.yaml'),
+                (Join-Path $script:Checkout 'evals\ss-autoreapprove\focus-area-cache-e2e.eval.yaml'),
                 '--task', 'focus-area-cache-reuse',
                 '--model', 'explicit-model',
                 '--output-dir', (Join-Path $TestDrive 'evaluation-output')

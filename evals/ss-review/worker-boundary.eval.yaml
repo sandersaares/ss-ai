@@ -6,7 +6,7 @@ config:
   timeout_seconds: 600
   parallel: true
   executor: copilot-sdk
-  model: gpt-6.2-sol
+  model: gpt-6.1-terra
   agent_directories: [../../agents]
   inject_skill_body: false
   disabled_skills: ['*']

@@ -22,10 +22,10 @@ fn eval_specs_are_valid_yaml_with_current_models() {
     collect_top_level_eval_specs(&root.join("evals"), &mut specs);
     assert!(!specs.is_empty(), "the checkout contains evaluation specs");
     for required in [
-        "evals/ss-autoreapprove/focus-area-cache-e2e.yaml",
-        "evals/ss-review/full-self-review.yaml",
-        "evals/ss-review/hello-robots-self-review.yaml",
-        "evals/ss-review/one-focus-self-review.yaml",
+        "evals/ss-autoreapprove/focus-area-cache-e2e.eval.yaml",
+        "evals/ss-review/full-self-review.eval.yaml",
+        "evals/ss-review/hello-robots-self-review.eval.yaml",
+        "evals/ss-review/one-focus-self-review.eval.yaml",
     ] {
         assert!(
             specs.iter().any(|path| relative(&root, path) == required),
@@ -731,16 +731,15 @@ fn repository_root() -> PathBuf {
 
 /// Selects the production coordinator model required by each constrained lane.
 fn required_eval_model(relative_path: &str) -> Option<&'static str> {
-    if relative_path == "evals/ss-autoreapprove/workers.eval.yaml"
-        || relative_path == "evals/ss-review/workers.eval.yaml"
-        || relative_path == "evals/ss-review/worker-boundary.eval.yaml"
-    {
+    if relative_path == "evals/ss-autoreapprove/workers.eval.yaml" {
         Some("gpt-6.2-sol")
     } else if relative_path.ends_with("/workflow.eval.yaml")
         || is_trigger_eval_spec(relative_path)
+        || relative_path == "evals/ss-review/workers.eval.yaml"
+        || relative_path == "evals/ss-review/worker-boundary.eval.yaml"
         || relative_path == "evals/ss-autoreapprove/trigger.eval.yaml"
-        || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.yaml"
-        || relative_path.ends_with("-self-review.yaml")
+        || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.eval.yaml"
+        || relative_path.ends_with("-self-review.eval.yaml")
     {
         Some("gpt-6.1-terra")
     } else {

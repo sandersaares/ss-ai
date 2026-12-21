@@ -757,8 +757,17 @@ $PSNativeCommandUseErrorActionPreference = $true
             [IO.File]::ReadAllText($reviewPath),
             '(?ms)^```json\r?\n(?<json>.*?)^```'
         )
-        $examples.Count | Should -Be 1
-        $json = $examples[0].Groups['json'].Value
+        $json = @(
+            $examples | ForEach-Object {
+                $candidate = $_.Groups['json'].Value |
+                    ConvertFrom-Json -AsHashtable
+                if ($candidate.ContainsKey('finding')) {
+                    $_.Groups['json'].Value
+                }
+            }
+        )
+        $json.Count | Should -Be 1
+        $json = $json[0]
         $finding = ($json | ConvertFrom-Json -AsHashtable).finding
         $findingPath = Join-Path $state 'finding input.json'
         [IO.File]::WriteAllText(

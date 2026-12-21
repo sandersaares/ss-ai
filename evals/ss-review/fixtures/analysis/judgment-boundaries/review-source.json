@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 2,
+  "kind": "directorySnapshot",
+  "sourceRoot": "__CANONICAL_WORKSPACE__\\subject",
+  "originRepositoryRoot": null,
+  "pinnedCommit": null,
+  "pendingCommit": null,
+  "headCommit": null,
+  "diffCapturePath": null,
+  "managedWorktree": false,
+  "worktreeId": null,
+  "worktreeRoot": null,
+  "ownerSessionState": null,
+  "generation": 1,
+  "state": "ready",
+  "cleanedUp": false
+}

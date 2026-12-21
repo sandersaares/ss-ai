@@ -1,4 +1,5 @@
-# Opt in explicitly; this paid end-to-end lane is excluded from eval-all.
+# The workflow task carries the heavy tag; the dedicated runner prepares its
+# isolated provider shims and retained workspace.
 name: ss-autoreapprove-focus-area-cache-e2e
 description: >
   Offline provider evaluation of focus-area preparation, cache reuse,

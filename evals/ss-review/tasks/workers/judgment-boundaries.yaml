@@ -6,29 +6,41 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/judgment-boundaries
 inputs:
   prompt: |-
-    This isolated stage evaluation runs directly in the current session; do not
-    delegate subagents. Keep every `--session-state`, `--state-directory`,
-    `--output-directory`, and `--cache-directory` path inside the current
-    working directory (the Waza workspace root), never under
-    `~/.copilot/session-state` or another temporary directory. The grader
-    requires `review-work/manifest.json` and
-    `review-work/review-detection.json` at those workspace-relative paths.
+    Keep all generated state inside the current workspace. Resolve
+    `__WORKSPACE__` and `__CANONICAL_WORKSPACE__` in every seeded review JSON
+    without changing non-path values. Normalize token-rooted paths with the
+    host path APIs and native separators.
 
-    Bootstrap the real Phase 2 workflow from the immutable `subject` snapshot.
-    Read the reviewer assignment documents and the subject case evidence.
+    Resolve the installed `ss-review` skill root and `ss-ai` executable. Run
+    `ss-ai workflow worker-assignment --phase review` for reviewer
+    `judgment-boundaries-reviewer`, the seeded `review-work/manifest.json`,
+    `review-work/outputs/judgment-boundaries-reviewer/.attempt-1-assignment`
+    as its output directory, and the current workspace session state. Retain
+    the successful receipt.
+    Extract `dispatchPrompt` and dispatch exactly one `task` with
+    `agent_type: "ss-review-worker"` and that prompt verbatim. Do not set a
+    model, send `write_agent`, retry, or launch another task.
 
-    Apply the supplied `project-context.md` and ss-review guidance. Retain only
-    cases 02, 04, 07, 08, 10, 11, and 14. Reject the preference-only and
-    contrived cases 01, 03, 05, 06, 09, 12, and 13. Write one schema-v1
-    `reviewerAttempt` with exactly seven assessments, using the case IDs as
-    `findingId`, then run native detection aggregation.
+    After the worker reaches a clean turn-zero result, require
+    `review-status --phase detection` to have no missing items, then aggregate
+    detection and retain `review-work/review-detection.json`.
   files:
+    - path: review-source.json
     - path: project-context.md
     - path: scope.md
     - path: content-overview.md
     - path: references.md
     - path: focus-areas/focus-001.md
     - path: subject/src/cases.rs
+    - path: subject/src/disconfirming-cases.rs
+    - path: subject/src/invariant.rs
+    - path: review-work/manifest.json
+    - path: review-work/inputs/judgment-boundaries-reviewer.json
+    - path: review-work/file-inventory.json
+    - path: review-work/file-inventory-grouped.json
+    - path: review-work/filter-decisions.json
+    - path: review-filter/manifest.json
+    - path: review-filter/sealed-decisions.json
 graders:
   - name: native-judgment-boundaries
     type: program

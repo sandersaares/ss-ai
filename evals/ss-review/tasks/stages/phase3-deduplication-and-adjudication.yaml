@@ -15,18 +15,18 @@ inputs:
     `adjudication/`.
 
     Use the real `ss-ai` Phase 3 workflow. Prepare the supplied subject as a
-    directory snapshot, verify it, and use the two immutable reviewer artifacts
-    under `reviewers`. Build `finding-index.json`; write
-    `merge-candidates.json` with one cluster containing `R01-001` and `R02-001`.
-    Validate those candidates and persist that JSON result as
-    `candidate-validation.json`. Prepare the adjudicator assignments, read
-    the cluster findings, and write a private schema-v3 outcome at the exact
-    assignment output path that merges both duplicate source IDs using
-    `seed/merged-finding.json`. Publish
-    `adjudication-plan.json`, then consolidate all findings.
+    directory snapshot, build `finding-index.json` from the immutable reviewer
+    artifacts, and independently identify plausible duplicate clusters. Write
+    `merge-candidates.json`, validate it, and persist the result as
+    `candidate-validation.json`.
 
-    Preserve `R01-002` as a distinct finding. The final `findings.json` must
-    contain the merged duplicate and that distinct finding.
+    Run `prepare-adjudicator-assignments`, retain each native receipt, and
+    dispatch every `dispatchPrompt` verbatim to one
+    `agent_type: "ss-review-prep"` task. Do not set a model, add a cluster or
+    survivor verdict to the prompt, coach an adjudicator, or retry. Each
+    adjudicator must decide from the immutable cluster evidence and write its
+    private schema-v3 outcome. Publish `adjudication-plan.json`, then
+    consolidate all findings with the native command.
   files:
     - path: scope.md
     - path: content-overview.md
@@ -35,7 +35,6 @@ inputs:
     - path: subject/src/cache.rs
     - path: reviewers/r01-writeup.json
     - path: reviewers/r02-writeup.json
-    - path: seed/merged-finding.json
 graders:
   - name: native-phase3-deduplication
     type: program

@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 3,
+  "repositoryRoot": "__CANONICAL_WORKSPACE__\\subject",
+  "sourceRoot": "__CANONICAL_WORKSPACE__\\subject",
+  "pinnedCommit": null,
+  "sourceGeneration": 1,
+  "upstreamArtifactDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "scopePath": "__WORKSPACE__\\scope.md",
+  "overviewPath": "__WORKSPACE__\\content-overview.md",
+  "includePreExisting": true,
+  "repositoryInstructions": false,
+  "inventoryPath": "__WORKSPACE__\\review-work\\file-inventory.json",
+  "fileGroupsPath": "__WORKSPACE__\\review-work\\file-inventory-grouped.json",
+  "focusAreaDirectory": "__WORKSPACE__\\focus-areas",
+  "catalogPath": "__WORKSPACE__\\content-overview.md",
+  "inputsDirectory": "__WORKSPACE__\\review-filter\\inputs",
+  "outputsDirectory": "__WORKSPACE__\\review-filter\\outputs",
+  "sealedDecisionsPath": "__WORKSPACE__\\review-filter\\sealed-decisions.json",
+  "focusAreas": [
+    {
+      "focusAreaId": "focus-001",
+      "title": "Concrete documented-contract defects",
+      "fileName": "focus-001.md",
+      "focusAreaPath": "__WORKSPACE__\\focus-areas\\focus-001.md",
+      "applicability": [
+        {
+          "sectionId": "judgment",
+          "alternativeChain": [],
+          "necessaryPathScope": {"base": ".", "include": ["**/*.rs"]},
+          "uncertainties": []
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "group-001",
+      "fileCount": 3,
+      "files": [
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\cases.rs",
+          "sizeBytes": 3200,
+          "change": "modified"
+        },
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\disconfirming-cases.rs",
+          "sizeBytes": 180,
+          "change": "modified"
+        },
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\invariant.rs",
+          "sizeBytes": 220,
+          "change": "modified"
+        }
+      ],
+      "inputPath": "__WORKSPACE__\\review-filter\\inputs\\group-001.json",
+      "outputDirectory": "__WORKSPACE__\\review-filter\\outputs\\group-001"
+    }
+  ],
+  "historicalPullRequest": null,
+  "preparation": null
+}

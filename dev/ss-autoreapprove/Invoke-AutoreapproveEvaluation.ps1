@@ -33,7 +33,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
-$workflow = Join-Path $checkout 'evals\ss-autoreapprove\focus-area-cache-e2e.yaml'
+$workflow = Join-Path $checkout 'evals\ss-autoreapprove\focus-area-cache-e2e.eval.yaml'
 if (-not (Test-Path -LiteralPath $workflow -PathType Leaf)) {
     throw "Evaluation spec not found: $workflow"
 }

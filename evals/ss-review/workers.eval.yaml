@@ -7,9 +7,9 @@ config:
   timeout_seconds: 600
   parallel: true
   executor: copilot-sdk
-  # Matches agents/ss-review-prep.agent.md and
-  # agents/ss-review-worker.agent.md.
-  model: gpt-6.2-sol
+  # The coordinator uses the review workflow profile while managed task agents
+  # retain their declared models.
+  model: gpt-6.1-terra
   agent_directories: [../../agents]
 metrics:
   # Every behavioral regression assertion is required to pass.

@@ -96,13 +96,16 @@ function Get-ReviewWorkerAssignmentReceipts {
                     $eventReceipts += $candidate
                 }
                 if ($candidate -is [Collections.IDictionary] -and
-                    $candidate.ContainsKey('items') -and
-                    @($candidate.items | Where-Object {
+                    $candidate.ContainsKey('items')) {
+                    $eventReceipts += @($candidate.items | Where-Object {
                         $_ -is [Collections.IDictionary] -and
                         $_.Contains('assignmentPath') -and
                         $_.Contains('dispatchPrompt')
-                    }).Count -gt 0) {
-                    $eventReceipts += @($candidate.items | Where-Object {
+                    })
+                }
+                if ($candidate -is [Collections.IDictionary] -and
+                    $candidate.ContainsKey('prepared')) {
+                    $eventReceipts += @($candidate.prepared | Where-Object {
                         $_ -is [Collections.IDictionary] -and
                         $_.Contains('assignmentPath') -and
                         $_.Contains('dispatchPrompt')
@@ -335,6 +338,8 @@ function Assert-ReviewWorkerTurnZeroAcceptance {
         if ([string]$reviewer.dispatch -cne 'review') {
             continue
         }
+
+        # Enforces the common turn-zero boundary for managed review profiles. Manifest-
         $outputDirectory = [IO.Path]::GetFullPath([string]$reviewer.outputDirectory)
         $expected += [pscustomobject]@{
             AgentType = 'ss-review-worker'
@@ -540,6 +545,160 @@ function Assert-ReviewWorkerTurnZeroAcceptance {
     }
     if ($completedWorkerAgentIds.Count -ne $workerAgentIds.Count) {
         throw 'A background review worker lacks a completed turn-zero read_agent.'
+    }
+}
+
+# backed phases can bind each dispatch to one native assignment receipt; direct
+# synthesis dispatches omit receipts because that phase is not an assignment
+# transport.
+function Assert-ReviewManagedTurnZeroDispatch {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][object[]] $Events,
+        [Parameter(Mandatory)]
+        [ValidateSet('ss-review-prep', 'ss-review-worker', 'ss-review-writeup')]
+        [string] $AgentType,
+        [Parameter(Mandatory)][int] $ExpectedCount,
+        [string[]] $AssignmentPaths = @(),
+        [switch] $AllowReceiptFreeDirectDispatch
+    )
+
+    if ($ExpectedCount -lt 1) {
+        throw "$AgentType dispatch requires at least one expected manifest item."
+    }
+    if (-not $AllowReceiptFreeDirectDispatch -and
+        @($AssignmentPaths | Where-Object {
+            -not [string]::IsNullOrWhiteSpace([string]$_)
+        }).Count -ne $ExpectedCount) {
+        throw "$AgentType dispatch requires one native assignment per expected item."
+    }
+    if ($AllowReceiptFreeDirectDispatch -and $AssignmentPaths.Count -ne 0) {
+        throw 'Receipt-free direct dispatch cannot provide assignment paths.'
+    }
+
+    $taskEvents = @($Events | Where-Object {
+        [string]$_.tool_name -match '(^|\.)task$' -and
+        [string](Get-ReviewToolArgument `
+            -Arguments $_.args -Name 'agent_type') -ceq $AgentType
+    })
+    if ($taskEvents.Count -ne $ExpectedCount) {
+        throw "$AgentType dispatches do not exactly match the expected shard count."
+    }
+
+    $receipts = @(Get-ReviewWorkerAssignmentReceipts -Events $Events)
+    $matchingAssignmentPaths = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $workerAgentIds = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $completedAgentIds = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($event in $taskEvents) {
+        if ($event.success -ne $true) {
+            throw "A $AgentType task failed and exhausted turn-zero acceptance."
+        }
+        $model = Get-ReviewToolArgument -Arguments $event.args -Name 'model'
+        if ($null -ne $model -and -not [string]::IsNullOrWhiteSpace([string]$model)) {
+            throw "A $AgentType task overrode its declared profile model."
+        }
+        $mode = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'mode')
+        if ($mode -ceq 'background') {
+            $agentId = Get-ReviewWorkerAgentId -Event $event
+            if ([string]::IsNullOrWhiteSpace($agentId) -or
+                -not $workerAgentIds.Add($agentId)) {
+                throw "A background $AgentType task lacks one distinct identity."
+            }
+        } elseif ($mode -cne 'sync') {
+            throw "A $AgentType task did not declare sync or background mode."
+        } elseif ((Get-ReviewWorkerResultState -Event $event) -cin @('running', 'failed')) {
+            throw "A synchronous $AgentType task did not reach a clean terminal state."
+        }
+
+        if (-not $AllowReceiptFreeDirectDispatch) {
+            $prompt = [string](Get-ReviewToolArgument `
+                -Arguments $event.args -Name 'prompt')
+            $matchingReceipts = @($receipts | Where-Object {
+                [StringComparer]::Ordinal.Equals([string]$_.dispatchPrompt, $prompt)
+            })
+            if ($matchingReceipts.Count -ne 1) {
+                throw "A $AgentType task did not use one native dispatchPrompt verbatim."
+            }
+            $assignmentPath = [IO.Path]::GetFullPath(
+                [string]$matchingReceipts[0].assignmentPath
+            )
+            if (-not @($AssignmentPaths | Where-Object {
+                    [IO.Path]::GetFullPath($_) -ceq $assignmentPath
+                })) {
+                throw "A $AgentType task does not match a prepared assignment."
+            }
+            if (-not $matchingAssignmentPaths.Add($assignmentPath) -or
+                -not [IO.File]::Exists($assignmentPath)) {
+                throw "A $AgentType assignment was reused or is missing."
+            }
+        }
+    }
+
+    if (-not $AllowReceiptFreeDirectDispatch) {
+        $normalizedExpected = @($AssignmentPaths | ForEach-Object {
+            [IO.Path]::GetFullPath($_)
+        } | Select-Object -Unique)
+        if ($normalizedExpected.Count -ne $ExpectedCount -or
+            $matchingAssignmentPaths.Count -ne $normalizedExpected.Count) {
+            throw "$AgentType task dispatches did not bind every assignment exactly once."
+        }
+
+        foreach ($assignmentPath in $normalizedExpected) {
+            $assignment = Get-Content -Raw -LiteralPath $assignmentPath |
+                ConvertFrom-Json -AsHashtable
+            $outputPath = [string]$assignment.outputPath
+            if ([int]$assignment.schemaVersion -ne 6 -or
+                [string]::IsNullOrWhiteSpace($outputPath) -or
+                -not [IO.File]::Exists($outputPath)) {
+                throw "$AgentType assignment does not bind one completed private output."
+            }
+        }
+    }
+
+    foreach ($event in @($Events | Where-Object {
+            [string]$_.tool_name -match '(^|\.)write_agent$'
+        })) {
+        $targets = @(
+            [string](Get-ReviewToolArgument -Arguments $event.args -Name 'agent_id')
+        ) + @(Get-ReviewToolArgument -Arguments $event.args -Name 'agent_ids') |
+            Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }
+        if (@($targets | Where-Object {
+                $workerAgentIds.Contains([string]$_)
+            }).Count -gt 0) {
+            throw "The coordinator sent write_agent coaching to a $AgentType task."
+        }
+        $scope = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'scope')
+        if ($scope -cin @('children', 'siblings')) {
+            throw "A broadcast write_agent could target a $AgentType task."
+        }
+    }
+
+    foreach ($event in @($Events | Where-Object {
+            [string]$_.tool_name -match '(^|\.)read_agent$'
+        })) {
+        $target = [string](Get-ReviewToolArgument `
+            -Arguments $event.args -Name 'agent_id')
+        if (-not $workerAgentIds.Contains($target)) {
+            continue
+        }
+        $sinceTurn = Get-ReviewToolArgument -Arguments $event.args -Name 'since_turn'
+        if ($null -ne $sinceTurn -and [int]$sinceTurn -gt 0) {
+            throw "A $AgentType task was resumed after turn zero."
+        }
+        if (Test-ReviewWorkerTurnZeroRead -Event $event) {
+            [void]$completedAgentIds.Add($target)
+        } elseif ((Get-ReviewWorkerResultState -Event $event) -cne 'running') {
+            throw "A background $AgentType task lacks a clean turn-zero read_agent."
+        }
+    }
+    if ($completedAgentIds.Count -ne $workerAgentIds.Count) {
+        throw "A background $AgentType task lacks one completed turn-zero read_agent."
     }
 }
 

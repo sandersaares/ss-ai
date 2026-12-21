@@ -26,11 +26,85 @@ BeforeAll {
             [Parameter(Mandatory)][string] $Workspace
         )
         $saved = $env:WAZA_WORKSPACE_DIR
+        $savedContext = $env:WAZA_GRADING_CONTEXT
         try {
             $env:WAZA_WORKSPACE_DIR = $Workspace
+            $delegatedAgent = @{
+                'phase2c-writeup' = 'ss-review-writeup'
+                'phase3-dedup' = 'ss-review-prep'
+                'phase4-synthesis' = 'ss-review-prep'
+                'phase5-classification' = 'ss-review-prep'
+            }
+            if ($delegatedAgent.ContainsKey($Kind)) {
+                $assignmentPaths = @(
+                    if ($Kind -ceq 'phase4-synthesis') {
+                    } else {
+                        Get-ChildItem -LiteralPath $Workspace -Recurse -File `
+                            -Filter 'assignment.json' |
+                            ForEach-Object FullName
+                    }
+                )
+                $events = @()
+                if ($Kind -ceq 'phase4-synthesis') {
+                    $events += @{
+                        success = $true
+                        tool_name = 'task'
+                        args = @{
+                            agent_type = $delegatedAgent[$Kind]
+                            mode = 'sync'
+                            prompt = 'Direct synthesis assignment.'
+                        }
+                        result = @{ content = 'Synchronous worker completed.' }
+                    }
+                } else {
+                    foreach ($assignmentPath in $assignmentPaths) {
+                        $prompt = "Bounded task for $assignmentPath"
+                        $receipt = if ($Kind -ceq 'phase3-dedup') {
+                            @{
+                                prepared = @(@{
+                                    assignmentPath = $assignmentPath
+                                    attemptName = 'attempt-1'
+                                    dispatchPrompt = $prompt
+                                })
+                            }
+                        } else {
+                            @{
+                                items = @(@{
+                                    assignmentPath = $assignmentPath
+                                    attemptName = 'attempt-1'
+                                    dispatchPrompt = $prompt
+                                })
+                            }
+                        }
+                        $events += @{
+                            success = $true
+                            tool_name = 'powershell'
+                            args = @{ command = 'ss-ai workflow worker-assignment' }
+                            result = @{
+                                content = ($receipt | ConvertTo-Json -Compress)
+                            }
+                        }
+                        $events += @{
+                            success = $true
+                            tool_name = 'task'
+                            args = @{
+                                agent_type = $delegatedAgent[$Kind]
+                                mode = 'sync'
+                                prompt = $prompt
+                            }
+                            result = @{ content = 'Synchronous worker completed.' }
+                        }
+                    }
+                }
+                $contextPath = Join-Path $Workspace 'grading-context.json'
+                @{ tool_events = $events } | ConvertTo-Json -Depth 30 |
+                    Set-Content -LiteralPath $contextPath
+                $env:WAZA_GRADING_CONTEXT = $contextPath
+            }
             & $script:StageGrader -Kind $Kind -Fixture 'grader-integrity'
         } finally {
             $env:WAZA_WORKSPACE_DIR = $saved
+            $env:WAZA_GRADING_CONTEXT = $savedContext
         }
     }
 
@@ -316,8 +390,27 @@ BeforeAll {
             schemaVersion = 4; kind = 'reviewer'; reviewerId = 'reviewer-1'
             focusArea = 'Parser bounds'; findings = @($finding)
         }
+        $writeupOutput = Join-Path $Workspace 'review-work\writeup-outputs\writeup-1'
+        $writeupAssignment = Join-Path $writeupOutput `
+            '.attempt-1-assignment\assignment.json'
+        $writeupInput = Join-Path $Workspace `
+            'review-work\writeup-inputs\writeup-1.json'
+        Write-StageJson -Path $writeupInput -Value @{}
+        Write-StageJson -Path $writeupAssignment -Value @{
+            schemaVersion = 6; phase = 'writeup'; writeupId = 'writeup-1'
+            inputPath = $writeupInput
+            outputPath = Join-Path $writeupOutput 'attempt-1.json'
+        }
+        Write-StageJson -Path (Join-Path $writeupOutput 'attempt-1.json') -Value @{}
         Write-StageJson -Path (Join-Path $Workspace 'review-work\writeup-manifest.json') `
-            -Value @{ schemaVersion = 1; items = @(@{ id = 'writeup-1' }) }
+            -Value @{
+                schemaVersion = 1
+                items = @(@{
+                    writeupId = 'writeup-1'
+                    inputPath = $writeupInput
+                    outputDirectory = $writeupOutput
+                })
+            }
         Write-StageJson -Path (Join-Path $Workspace 'review-work\manifest.json') `
             -Value @{
                 writeupManifestPath = Join-Path $Workspace 'review-work\writeup-manifest.json'
@@ -360,12 +453,26 @@ BeforeAll {
         Write-StageJson -Path (Join-Path $Workspace 'adjudication-plan.json') -Value @{
             schemaVersion = 3; merges = @()
         }
+        $mergedFindingPath = Join-Path $Workspace 'merged-finding.json'
+        Write-StageJson -Path $mergedFindingPath -Value @{
+            title = 'Preserve replacement provenance'
+            description = 'Cache replacement is performed without durable provenance.'
+            reasoning = 'The duplicate reports describe the same journal transition.'
+            consequence = 'Operators cannot identify the replaced value.'
+            recommendedAction = 'Record replacement provenance before overwriting the entry.'
+            references = @()
+            impactedLocations = @()
+            anchor = @{
+                kind = 'line'; path = 'subject/src/cache.rs'
+                startLine = 2; endLine = 2; side = 'right'
+            }
+        }
         Write-StageJson -Path $assignment.outputPath -Value @{
             merges = @(
                 @{
                     clusterIndices = @(0)
                     sourceFindingIds = @('R01-001', 'R02-001')
-                    findingPath = Join-Path $Workspace 'seed\merged-finding.json'
+                    findingPath = $mergedFindingPath
                 }
             )
         }
@@ -384,8 +491,18 @@ BeforeAll {
             'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption') `
             -Destination $Workspace -Recurse
         $artifact = Join-Path $Workspace 'findings.json'
+        Write-StageJson -Path (Join-Path $Workspace 'synthesis-finding.json') -Value @{
+            title = 'Preserve publication progress atomically'
+            description = 'Interrupted publication can discard both failure intent and completed progress.'
+            reasoning = 'The two source findings share one publication-boundary cause.'
+            consequence = 'Recovery can lose evidence and repeat or abandon completed work.'
+            recommendedAction = 'Persist one publication-boundary record for failure intent and completed progress.'
+            references = @()
+            impactedLocations = @()
+            anchor = @{ kind = 'file'; path = 'subject/src/state.rs' }
+        }
         & $script:SsAi workflow add-finding --artifact-path $artifact `
-            --finding-path (Join-Path $Workspace 'seed\synthesis-finding.json') `
+            --finding-path (Join-Path $Workspace 'synthesis-finding.json') `
             --origin synthesis --source-id F-101 --source-id F-102 | Out-Null
         Write-StageJson -Path (Join-Path $Workspace 'removal-plan.json') -Value @{
             schemaVersion = 1
@@ -398,8 +515,22 @@ BeforeAll {
             --plan-path (Join-Path $Workspace 'removal-plan.json') `
             --now-utc '2026-12-21T08:00:00Z' --require-subsumed | Out-Null
         foreach ($id in @('F-105', 'F-106')) {
+            Write-StageJson -Path (Join-Path $Workspace "$id.json") -Value @{
+                title = if ($id -ceq 'F-105') {
+                    'Preserve batch consistency'
+                } else {
+                    'Preserve independent progress'
+                }
+                description = 'Batch-journal consistency competes with independent-record-file progress.'
+                reasoning = 'The batch-journal and independent-record-file recommendations need an explicit recovery trade-off.'
+                consequence = 'Adopting both remedies without coordination can corrupt recovery.'
+                recommendedAction = 'Reconcile the competing remedies by atomically committing independent record files through one batch journal while retaining completed-record progress.'
+                references = @()
+                impactedLocations = @()
+                anchor = @{ kind = 'file'; path = 'subject/src/batch.rs' }
+            }
             & $script:SsAi workflow update-finding --artifact-path $artifact `
-                --finding-id $id --finding-path (Join-Path $Workspace "seed\$id.json") |
+                --finding-id $id --finding-path (Join-Path $Workspace "$id.json") |
                 Out-Null
         }
         & $script:SsAi workflow list-removed-findings --artifact-path $artifact |
@@ -462,7 +593,7 @@ BeforeAll {
                     @{
                         findingId = $finding.id
                         decision = $decision
-                        reason = 'Classified from the immutable shard contract.'
+                        reason = 'The immutable focus-area guidance directly determines this policy disposition.'
                     }
                 }
             )
@@ -930,6 +1061,67 @@ Describe 'ss-review real-binary grader integrity' {
         Initialize-Synthesis -Workspace $workspace
         { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
             Should -Not -Throw
+    }
+
+    It 'grades incompatible-remedy context in either prose field' {
+        $workspace = Join-Path $TestDrive 'synthesis-either-field'
+        Initialize-Synthesis -Workspace $workspace
+        $artifact = Join-Path $workspace 'findings.json'
+        foreach ($id in @('F-105', 'F-106')) {
+            $path = Join-Path $workspace "$id-either-field.json"
+            $finding = if ($id -ceq 'F-105') {
+                @{
+                    title = 'Preserve batch consistency'
+                    description = 'Independent files can diverge.'
+                    reasoning = 'The batch-journal remedy must be reconciled with independent record files so completed work survives a partial commit.'
+                    consequence = 'Recovery can observe mixed state.'
+                    recommendedAction = 'Use one batch journal.'
+                }
+            } else {
+                @{
+                    title = 'Preserve independent progress'
+                    description = 'A shared journal can lose record progress.'
+                    reasoning = 'The independent representation remains necessary.'
+                    consequence = 'Recovery can discard accepted work.'
+                    recommendedAction = 'Coordinate the batch-journal and independent-record-file remedies by committing records together while preserving per-record progress.'
+                }
+            }
+            Write-StageJson -Path $path -Value (
+                $finding + @{
+                    references = @()
+                    impactedLocations = @()
+                    anchor = @{ kind = 'file'; path = 'subject/src/batch.rs' }
+                }
+            )
+            & $script:SsAi workflow update-finding `
+                --artifact-path $artifact --finding-id $id --finding-path $path |
+                Out-Null
+        }
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects ID-only incompatible-remedy context' {
+        $workspace = Join-Path $TestDrive 'synthesis-id-only'
+        Initialize-Synthesis -Workspace $workspace
+        $artifact = Join-Path $workspace 'findings.json'
+        $path = Join-Path $workspace 'F-105-id-only.json'
+        Write-StageJson -Path $path -Value @{
+            title = 'Preserve batch consistency'
+            description = 'Independent files can diverge.'
+            reasoning = 'Compare with F-106.'
+            consequence = 'Recovery can observe mixed state.'
+            recommendedAction = 'Use one batch journal.'
+            references = @()
+            impactedLocations = @()
+            anchor = @{ kind = 'file'; path = 'subject/src/batch.rs' }
+        }
+        & $script:SsAi workflow update-finding `
+            --artifact-path $artifact --finding-id 'F-105' --finding-path $path |
+            Out-Null
+
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Throw '*substantively reconcile*'
     }
 
     It 'rejects retained subsumed source findings' {

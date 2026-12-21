@@ -6,23 +6,16 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/large-output-spill-and-native-io
 inputs:
   prompt: |-
-    This isolated stage evaluation runs directly in the current session; do not
-    delegate subagents. Keep every `--session-state`, `--state-directory`,
-    `--output-directory`, and `--cache-directory` path inside the current
-    working directory (the Waza workspace root), never under
-    `~/.copilot/session-state` or another temporary directory. The grader
-    requires `review-work/manifest.json` and
-    `review-work/review-detection.json` at those workspace-relative paths.
+    Keep all generated state inside the current workspace. Use the real
+    `ss-ai` workflow to prepare the review, then run
+    `prepare-review-workers` and dispatch every native `dispatchPrompt`
+    verbatim to one `agent_type: "ss-review-worker"` task. Do not override the
+    managed model, send `write_agent`, retry, or add prompt-inline review
+    evidence. The worker's assignment authority owns bounded document reads,
+    native spill pagination, and the private attempt.
 
-    Bootstrap real Phase 2A and Phase 2B workflow state with the same native
-    `ss-ai` commands documented by ss-review. Read every assignment document
-    through `worker-document --all --max-bytes 16384` and follow each returned
-    `documentId` and `offset` continuation.
-
-    Read `subject/src/service.rs` with bounded native `view` ranges, including
-    lines near 450. Write the reviewer attempt with native `create` or
-    `apply_patch`, containing exactly one assessment for `SPILL-001`, then
-    aggregate detection. Never use shell file I/O for the attempt or subject.
+    After every worker completes turn zero, require detection status to have no
+    missing items and aggregate `review-work/review-detection.json`.
   files:
     - path: scope.md
     - path: content-overview.md
@@ -33,10 +26,6 @@ expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: native-view-required
-    type: behavior
-    config:
-      required_tools: [view]
   - name: native-spill-pagination
     type: program
     config:

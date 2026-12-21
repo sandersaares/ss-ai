@@ -6,27 +6,18 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/workers/phase2c-finding-writeup
 inputs:
   prompt: |-
-    This isolated stage evaluation runs directly in the current session; do not
-    delegate subagents. Keep every `--session-state`, `--state-directory`,
-    `--output-directory`, and `--cache-directory` path inside the current
-    working directory (the Waza workspace root), never under
-    `~/.copilot/session-state` or another temporary directory. Put
-    `review-work/manifest.json`, `review-work/writeup-manifest.json`,
-    reviewer artifacts under `findings/`, `review-work/findings-index.json`,
-    and the requested `finding-index.json` at those workspace-relative paths.
+    Keep all generated state inside the current workspace. Use the real Phase
+    2 `ss-ai` workflow to prepare the directory snapshot, filter and create
+    review work, place `seed/detection-attempt.json` at the exact private
+    reviewer attempt path, and aggregate detection. Run
+    `prepare-writeup-workers`, retain every native assignment receipt, and
+    dispatch each `dispatchPrompt` verbatim to one
+    `agent_type: "ss-review-writeup"` task. Do not override the profile model,
+    rewrite the prompt, add an inline finding, coach a worker, or retry.
 
-    Use the real `ss-ai` Phase 2 workflow. Prepare the workspace as a
-    directory snapshot, build and filter the `subject` inventory with the
-    supplied focus area, create review work, and prepare its reviewer. Use
-    `seed/detection-attempt.json` as the private reviewer attempt at the exact
-    attempt path. Aggregate detection, then run `prepare-writeup-workers`.
-
-    Read the immutable writeup assignment, including its absolute inventory
-    paths, and the reviewed source. Write the schema-v1 `writeupAttempt` to
-    the assignment-owned path. Its anchor and impacted-location paths must be
-    repository-relative (`subject/src/validator.rs`), not absolute. Run
-    `review-status --phase writeups` and
-    `aggregate-review-phase --phase writeups`, then build `finding-index.json`.
+    After every task completes turn zero, run
+    `review-status --phase writeups`, aggregate writeups, and build
+    `finding-index.json` from the native reviewer artifacts.
   files:
     - path: scope.md
     - path: content-overview.md

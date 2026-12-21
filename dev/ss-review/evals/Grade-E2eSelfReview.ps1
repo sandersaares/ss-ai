@@ -42,7 +42,7 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 $env:CARGO_TARGET_DIR = Join-Path $root 'checkout-build'
 cargo build --locked --package ss-ai --bin ss-ai
 $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH
-& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\full-self-review.yaml' -Task 'local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
+& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\full-self-review.eval.yaml' -Task 'local-pass-validity' -Model 'gpt-6.1-terra' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
 # Retain $root and the Waza workspace until inspection or re-grading is complete.
 
 .EXAMPLE
@@ -59,7 +59,7 @@ $env:SS_REVIEW_ONE_FOCUS_CACHE_DIR = Join-Path $root 'one-focus-cache'
 $env:SS_REVIEW_ONE_FOCUS_SKILL_ROOT = Join-Path $root 'one-focus-skill'
 cargo build --locked --package ss-ai --bin ss-ai
 $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH
-& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\one-focus-self-review.yaml' -Task 'one-focus-local-pass-validity' -Model 'gpt-6.2-sol' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
+& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals\ss-review\one-focus-self-review.eval.yaml' -Task 'one-focus-local-pass-validity' -Model 'gpt-6.1-terra' -OutputDirectory (Join-Path $root 'results') -KeepWorkspace
 # A later trial can reuse the cache and build with a new staged skill root.
 # Retain $root and the Waza workspace until inspection or re-grading is complete.
 #>
