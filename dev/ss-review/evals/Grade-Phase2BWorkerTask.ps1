@@ -109,16 +109,25 @@ switch ($Kind) {
             'phase2b-partial-detection-status-and-resume' { @() }
         })
         $actualFindingIds = @(
-            $detection.reviewers | ForEach-Object { @($_.assessments) } |
-                Where-Object { $null -ne $_ } | ForEach-Object {
+            foreach ($reviewer in @($detection['reviewers'])) {
+                foreach ($assessment in @($reviewer['assessments'])) {
+                    if ($null -eq $assessment) {
+                        continue
+                    }
+                    $resolvedId = $null
                     foreach ($prop in @('findingId', 'candidateId', 'id')) {
-                        if ($_.PSObject.Properties[$prop] -and
-                            -not [string]::IsNullOrWhiteSpace([string]$_.$prop)) {
-                            return [string]$_.$prop
+                        if ($assessment.ContainsKey($prop) -and
+                            -not [string]::IsNullOrWhiteSpace([string]$assessment[$prop])) {
+                            $resolvedId = [string]$assessment[$prop]
+                            break
                         }
                     }
-                    throw 'Reviewer assessment does not include a findingId, candidateId, or id.'
+                    if ($null -eq $resolvedId) {
+                        throw 'Reviewer assessment does not include a findingId, candidateId, or id.'
+                    }
+                    $resolvedId
                 }
+            }
         )
         if ($assessmentCount -ne $expectedFindingIds.Count) {
             throw "Native detection retained $assessmentCount assessments; expected $($expectedFindingIds.Count)."
