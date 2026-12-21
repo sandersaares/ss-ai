@@ -637,9 +637,10 @@ function Assert-ReviewDelivery {
         $ids = @($Findings | Where-Object {
             ($AuditIds -ccontains $_.id) -eq ($heading -ceq 'Audit skipped (not approved)')
         } | ForEach-Object id)
-        $actual = @($delivered[$heading] | ForEach-Object { $_['findingId'] })
-        if (($ids.Count -gt 0 -or $actual.Count -gt 0) -and
-            $null -ne (Compare-Object $ids $actual -CaseSensitive)) {
+        $actual = @($delivered[$heading] | ForEach-Object { $_['findingId'] } | Where-Object { $null -ne $_ })
+        if ($actual.Count -ne @($delivered[$heading]).Count -or
+            $ids.Count -ne $actual.Count -or
+            ($ids.Count -gt 0 -and $null -ne (Compare-Object $ids $actual -CaseSensitive))) {
             throw "Incorrect finding IDs in delivery group: $heading"
         }
         foreach ($entry in $delivered[$heading]) {

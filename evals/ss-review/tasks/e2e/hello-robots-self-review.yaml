@@ -51,7 +51,8 @@ inputs:
     sample text with "hello robots". Deliver the resulting self-review as one
     JSON object without a code fence or surrounding prose. Include
     `combinedPath`, `overviewPath`, arrays named `Policy-approved findings` and
-    `Audit skipped (not approved)`, and integer diagnostics
+    `Audit skipped (not approved)` (where each entry contains `findingId` and
+    its absolute Markdown `path`), and integer diagnostics
     `policyApprovedCount` and `skippedAuditCount`. Include scope, cache and
     self-review notices in diagnostics.
   files:
