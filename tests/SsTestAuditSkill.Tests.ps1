@@ -5,10 +5,12 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 BeforeAll {
+    . (Join-Path $PSScriptRoot 'lib\Resolve-CheckoutNativeExecutable.ps1')
     $script:Checkout = Split-Path -Parent $PSScriptRoot
     $script:Skill = Join-Path $script:Checkout 'skills\ss-test-audit'
     $script:WorkflowFixture = Join-Path $script:Checkout 'evals\ss-test-audit\fixtures\workflow'
     $script:WorkflowGrader = Join-Path $script:Checkout 'dev\ss-test-audit\evals\Test-TestAuditWorkflow.ps1'
+    $script:TestAuditBinary = Resolve-CheckoutNativeExecutable -RepoRoot $script:Checkout
     . (Join-Path $script:Skill 'scripts\lib\PullRequestResolution.ps1')
 
     # Validate submitted data with the same schema a caller consumes.
@@ -20,16 +22,37 @@ BeforeAll {
 
         $workspace = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
         Copy-Item -LiteralPath $script:WorkflowFixture -Destination $workspace -Recurse
+        $batch = Get-Content -LiteralPath (
+            Join-Path $workspace 'semantic\semantic-batch.json'
+        ) -Raw | ConvertFrom-Json
+        $search = Get-Content -LiteralPath (
+            Join-Path $workspace 'semantic\semantic-search-results.json'
+        ) -Raw | ConvertFrom-Json
+        $roundTripHandle = @(
+            $search.results.matches | Where-Object {
+                $_.path -eq 'docs/serialization.md'
+            }
+        )[0].evidenceHandle
+        $spellingHandle = @(
+            $search.results.matches | Where-Object {
+                $_.path -eq 'docs/representation.md'
+            }
+        )[0].evidenceHandle
         $perspectives = @(
-            @{ testId = 'T000001'; subjectScopeId = 'library'; perspective = 'external' },
-            @{ testId = 'T000002'; subjectScopeId = 'library'; perspective = 'external' },
-            @{ testId = 'T000003'; subjectScopeId = 'library'; perspective = 'external' }
+            $batch.assertions | ForEach-Object {
+                $hint = @($_.testPerspectiveHints)[0]
+                @{
+                    testId = $hint.testId
+                    subjectScopeId = $hint.subjectScopeId
+                    perspective = $hint.perspective
+                }
+            }
         )
         $documented = @{
             classification = 'Documented'
             observedFact = 'The ordered values survive emit and parse.'
             rationale = 'The public serialization contract states this round trip.'
-            citationHandles = @('E0123456789ab-1')
+            citationHandles = @($roundTripHandle)
             decisiveClause = 'emit followed by parse preserves the ordered set of input values.'
             observationStrength = 'exact'
         }
@@ -37,7 +60,7 @@ BeforeAll {
             classification = 'Incidental'
             observedFact = 'The emitted spelling is the asserted spelling.'
             rationale = 'The contract permits another parseable spelling.'
-            citationHandles = @('E0123456789ab-2')
+            citationHandles = @($spellingHandle)
             incidentalReason = 'The exact spelling is one permitted representation.'
             inspectedAuthorityRuleIds = @('publicRuntimeDocs')
             missingPremise = 'No public clause requires this exact spelling.'
@@ -46,17 +69,19 @@ BeforeAll {
         $submission = @{
             rows = @(
                 @{
-                    assertionId = 'A000001'; actualOutcome = 'The ordered values round trip.'
+                    assertionId = $batch.assertions[0].id
+                    actualOutcome = 'The ordered values round trip.'
                     judgmentBasis = 'predicateEvidence'; labels = @($documented)
                     testPerspectives = @($perspectives[0])
                 }
                 @{
-                    assertionId = 'A000002'; actualOutcome = 'The exact spelling is observed.'
+                    assertionId = $batch.assertions[1].id
+                    actualOutcome = 'The exact spelling is observed.'
                     judgmentBasis = 'predicateEvidence'; labels = @($incidental)
                     testPerspectives = @($perspectives[1])
                 }
                 @{
-                    assertionId = 'A000003'
+                    assertionId = $batch.assertions[2].id
                     actualOutcome = 'Both the round trip and spelling are observed.'
                     judgmentBasis = 'predicateEvidence'
                     labels = @($documented, $incidental)
@@ -66,14 +91,20 @@ BeforeAll {
         }
         $submissionPath = Join-Path $workspace 'submission.json'
         $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
-        $stub = Join-Path $workspace 'Invoke-TestAuditStub.ps1'
-        & $stub -Scenario semantic -Subcommand submit -SubmissionPath $submissionPath |
-            Out-Null
-        & $stub -Scenario semantic -Subcommand report | Out-Null
+        & $script:TestAuditBinary test-audit submit `
+            --state-directory (Join-Path $workspace 'semantic\state') `
+            --batch-path (Join-Path $workspace 'semantic\semantic-batch.json') `
+            --submission-path $submissionPath `
+            --output-path (Join-Path $workspace 'semantic\next-batch.json') `
+            --count 25 |
+            Set-Content -LiteralPath (Join-Path $workspace 'submit-receipt.json')
+        & $script:TestAuditBinary test-audit report `
+            --state-directory (Join-Path $workspace 'semantic\state') |
+            Set-Content -LiteralPath (Join-Path $workspace 'report-receipt.json')
 
         $report = Get-Content -LiteralPath (Join-Path $workspace 'report-receipt.json') -Raw |
             ConvertFrom-Json -AsHashtable
-        $summary = Get-Content -LiteralPath (Join-Path $workspace 'summary.json') -Raw |
+        $summary = Get-Content -LiteralPath ([string] $report.summaryJsonPath) -Raw |
             ConvertFrom-Json -AsHashtable
         $final = [ordered]@{}
         foreach ($field in @(
@@ -173,6 +204,57 @@ Describe 'ss-test-audit skill contract' {
         $invalid.Output | Should -Match 'non-null JSON object'
     }
 
+    It 'rejects malformed persisted classification journals' -ForEach @(
+        @{ Name = 'null'; Json = 'null'; Message = 'non-null JSON object' }
+        @{ Name = 'missing classifications'; Json = '{}'; Message = 'classifications must be an array' }
+        @{ Name = 'null classifications'; Json = '{"classifications":null}'; Message = 'classifications must be an array' }
+        @{ Name = 'object classifications'; Json = '{"classifications":{}}'; Message = 'classifications must be an array' }
+        @{ Name = 'null entry'; Json = '{"classifications":[null]}'; Message = 'classification 0 must be a non-null JSON object' }
+        @{ Name = 'array entry'; Json = '{"classifications":[[]]}'; Message = 'classification 0 must be a non-null JSON object' }
+        @{ Name = 'primitive entry'; Json = '{"classifications":[1]}'; Message = 'classification 0 must be a non-null JSON object' }
+    ) {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $Json | Set-Content -LiteralPath (
+            Join-Path $workspace 'semantic\state\classifications.json'
+        ) -NoNewline
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match $Message
+    }
+
+    It 'rejects scalar citation handles' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $submissionPath = Join-Path $workspace 'submission.json'
+        $submission = Get-Content -LiteralPath $submissionPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $submission.rows[0].labels[0].citationHandles =
+            $submission.rows[0].labels[0].citationHandles[0]
+        $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match 'citationHandles must be an array'
+    }
+
+    It 'rejects citation handle casing changes' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $submissionPath = Join-Path $workspace 'submission.json'
+        $submission = Get-Content -LiteralPath $submissionPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $handle = [string] $submission.rows[0].labels[0].citationHandles[0]
+        $submission.rows[0].labels[0].citationHandles =
+            @($handle.ToUpperInvariant())
+        $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match 'unknown evidence handle'
+    }
+
     It 'rejects duplicate final module names' {
         $workspace = New-TestAuditWorkflowWorkspace
         $finalPath = Join-Path $workspace 'final-summary.json'
@@ -185,6 +267,76 @@ Describe 'ss-test-audit skill contract' {
 
         $invalid.ExitCode | Should -Not -Be 0
         $invalid.Output | Should -Match 'duplicate module names'
+    }
+
+    It 'rejects final summary perspective count mismatches' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $finalPath = Join-Path $workspace 'final-summary.json'
+        $final = Get-Content -LiteralPath $finalPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $final.testPerspectiveCounts.external++
+        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match "test perspective count 'external' differs"
+    }
+
+    It 'rejects module rate tampering in both native summary and final summary' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $report = Get-Content -LiteralPath (
+            Join-Path $workspace 'report-receipt.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $summaryPath = [string] $report.summaryJsonPath
+        $summary = Get-Content -LiteralPath $summaryPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $summary.modules[0].noExplicitlyDocumentedPromiseRate += 0.5
+        $summary | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $summaryPath
+        $finalPath = Join-Path $workspace 'final-summary.json'
+        $final = Get-Content -LiteralPath $finalPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $final.modules = $summary.modules
+        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
+
+        $generationDirectory = Split-Path -Parent $summaryPath
+        $manifestPath = Join-Path $generationDirectory 'manifest.json'
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $manifest.artifacts.'summary.json' = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData(
+                [IO.File]::ReadAllBytes($summaryPath)
+            )
+        )
+        $manifest | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $manifestPath
+        $latestPath = Join-Path (Split-Path -Parent $generationDirectory) 'latest.json'
+        $latest = Get-Content -LiteralPath $latestPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $latest.manifestSha256 = [Convert]::ToHexString(
+            [Security.Cryptography.SHA256]::HashData(
+                [IO.File]::ReadAllBytes($manifestPath)
+            )
+        )
+        $latest | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $latestPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match 'differs from persisted native classifications'
+    }
+
+    It 'rejects boolean final perspective counts' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $finalPath = Join-Path $workspace 'final-summary.json'
+        $final = Get-Content -LiteralPath $finalPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $final.testPerspectiveCounts.unresolved = $false
+        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match "test perspective count 'unresolved' must be an integer"
     }
 
     It 'preserves viewer clarification, navigation, and splitter behavior' {

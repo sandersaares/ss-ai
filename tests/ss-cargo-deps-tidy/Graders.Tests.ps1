@@ -8,7 +8,10 @@ BeforeAll {
     . (Join-Path $PSScriptRoot '..\lib\Resolve-CheckoutNativeExecutable.ps1')
     $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     $script:Grader = Join-Path $repository 'dev\ss-cargo-deps-tidy\evals\Test-CargoTidied.ps1'
+    $script:InventoryGrader = Join-Path $repository 'dev\ss-cargo-deps-tidy\evals\Grade-InventoryQueryTask.ps1'
     $script:Utility = Resolve-CheckoutNativeExecutable -RepoRoot $repository
+    $script:InventoryFixture = Join-Path $repository `
+        'evals\ss-cargo-deps-tidy\fixtures\workflow\native-inventory-query'
     $script:OriginalPath = $env:PATH
     $env:PATH = (Split-Path -Parent $script:Utility) +
         [IO.Path]::PathSeparator + $env:PATH
@@ -17,6 +20,30 @@ BeforeAll {
 AfterAll {
     if (Test-Path -Path Variable:script:OriginalPath) {
         $env:PATH = $script:OriginalPath
+    }
+}
+
+Describe 'Native inventory query grader' {
+    It 'accepts outputs from the real inventory and query commands' {
+        $workspace = Join-Path $TestDrive 'native-inventory-query'
+        Copy-Item -LiteralPath $script:InventoryFixture -Destination $workspace -Recurse
+
+        & $script:Utility cargo inventory `
+            --workspace-manifest (Join-Path $workspace 'workspace\Cargo.toml') `
+            --output-path (Join-Path $workspace 'inventory.json') | Out-Null
+        & $script:Utility cargo query `
+            --inventory-path (Join-Path $workspace 'inventory.json') `
+            --section all |
+            Set-Content -LiteralPath (Join-Path $workspace 'query-results.json')
+
+        $previous = $env:WAZA_WORKSPACE_DIR
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            & pwsh -NoProfile -File $script:InventoryGrader
+            $LASTEXITCODE | Should -Be 0
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $previous
+        }
     }
 }
 

@@ -1,0 +1,16 @@
+id: positive-explicit-loop-proactor
+name: Trigger explicit proactor loop
+description: An explicit loop-mode ss-review-proactor request activates the skill.
+tags:
+  - trigger
+context_dir: evals/ss-review-proactor/fixtures/trigger
+inputs:
+  prompt: Run ss-review-proactor in loop mode for the non-real example repository https://github.com/example/project and continue while eligible pull requests remain. Invoke the skill, then stop immediately after loading its instructions. Do not run commands, inspect any repository, contact a provider, or make any claim.
+graders:
+  - type: skill_invocation
+    name: ss-review-proactor-invoked
+    config:
+      required_skills:
+        - ss-review-proactor
+      mode: any_order
+      allow_extra: true

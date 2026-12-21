@@ -1,5 +1,5 @@
 {
-  "auditId": "a1b2c3d4e5f60718293a4b5c",
+  "auditId": "f5d91def9365ed902f022ad4",
   "stage": "review-candidates",
   "lastReceiptPath": "candidates-000.json",
   "lastNextAction": "review-candidates",
@@ -11,12 +11,13 @@
       {
         "runner": "cargo test -- --list",
         "testName": "rejects_negative_amount",
+        "qualifiedName": "tests/billing.rs::rejects_negative_amount",
         "path": "tests/billing.rs",
-        "line": 42,
+        "line": 13,
         "kind": "ordinary",
-        "detail": "Present in Cargo runner list and source file at tests/billing.rs:42, absent from native inventory.json with no exclusion diagnostic."
+        "detail": "Present in Cargo runner list and source file at tests/billing.rs:13, absent from native inventory with no exclusion diagnostic."
       }
     ]
   },
-  "notes": "Saved checkpoint after confirming runner-only ordinary test row is missing from native inventory."
+  "notes": "Saved checkpoint after confirming a runner-only ordinary test row is missing."
 }

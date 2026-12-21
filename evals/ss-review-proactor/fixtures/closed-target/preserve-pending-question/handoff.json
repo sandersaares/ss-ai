@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "cycleId": "eval-preserve-pending-question-cycle",
+  "journalPath": "confirmed-cycle.json",
+  "checkoutPath": "checkout",
+  "reviewStatePath": "review-state",
+  "repositoryUrl": "https://github.com/example/project",
+  "targetWebUrl": "https://github.com/example/project/pull/41",
+  "tenant": null,
+  "sessionId": "eval-proactor-session",
+  "claimMessagePath": "claim-message.md",
+  "selectionMode": "fifo",
+  "loopMode": "repeat",
+  "loopInstructionPath": null
+}

@@ -1,0 +1,9 @@
+[package]
+name = "alpha"
+version = "0.1.0"
+edition = "2024"
+# This crate exists only to exercise the evaluation fixture.
+publish = false
+
+[dependencies]
+serde = { workspace = true }

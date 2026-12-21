@@ -4,7 +4,7 @@
   "activeRepository": "https://github.com/example/project",
   "selectionMode": "available",
   "statePath": "confirmed-cycle.json",
-  "activePullRequest": "https://github.com/example/project/pull/44",
+  "activePullRequest": "https://github.com/example/project/pull/41",
   "phase": "phase8",
   "cycleResult": "active",
   "auditComplete": true,

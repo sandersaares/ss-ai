@@ -1,0 +1,190 @@
+{
+  "schemaVersion": 16,
+  "auditId": "61388fa3555eb3932e857094",
+  "repositoryRoot": "repository",
+  "repositoryRevision": "7f78afdd1eeff0c03bed280489f6a5c1a0b74f4c",
+  "revisionKind": "git",
+  "scopePaths": [
+    "."
+  ],
+  "toolVersion": "0.1.0",
+  "rubricVersion": "5",
+  "contentSha256": "aca3a05c2674f9b5accc0058bbba1e1cb933a5d07cfd66a7538637b21928f5e6",
+  "contractProfile": {
+    "schemaVersion": 3,
+    "name": "billing-policy",
+    "interface": "library",
+    "audience": "library consumers",
+    "entryPoints": [
+      "library"
+    ],
+    "internalSurfaces": [
+      "src/"
+    ],
+    "subjectScopes": [
+      {
+        "id": "library",
+        "pathPrefix": "."
+      }
+    ],
+    "authorities": [
+      {
+        "id": "publicRuntimeDocs",
+        "pathPrefix": "docs/",
+        "interface": "library",
+        "purpose": "behavioralDesign",
+        "documentationScope": "external",
+        "subjectScopeIds": [
+          "library"
+        ],
+        "sourceRoles": [
+          "markdownDocumentation"
+        ],
+        "admissible": true,
+        "authority": "public runtime behavior wording",
+        "scope": "library observations"
+      }
+    ],
+    "cliHelp": null,
+    "unresolved": []
+  },
+  "files": [
+    {
+      "path": "README.md",
+      "language": "markdown",
+      "kind": "documentation",
+      "sha256": "7e98df7437f1b50bc0ea2ba7180f28bdb7a043cd2c6045e1783124cdba2fdcc5",
+      "lineCount": 1,
+      "byteCount": 10,
+      "source": "# Fixture\n"
+    },
+    {
+      "path": "docs/billing.md",
+      "language": "markdown",
+      "kind": "documentation",
+      "sha256": "b4eda9a2acba7c9006a0c1795bebb9191e636f52c9064f282f9ca64beca0228f",
+      "lineCount": 3,
+      "byteCount": 63,
+      "source": "# Billing\n\nBilling totals are available through the public API."
+    },
+    {
+      "path": "tests/billing.rs",
+      "language": "rust",
+      "kind": "test",
+      "sha256": "bc728c8d5af48de640b6e3727fc8f8dc7f8f4dbb886c73985928afe349131dbf",
+      "lineCount": 8,
+      "byteCount": 254,
+      "source": "fn fixture_value() -> Option<i32> { Some(1) }\nfn invoice_total() -> Option<i32> { Some(2) }\n\n#[test]\nfn checks_billing_values() {\n    let _fixture = fixture_value().expect(\"temporary fixture\");\n    let _total = invoice_total().expect(\"computed total\");\n}"
+    }
+  ],
+  "tests": [
+    {
+      "id": "T000001",
+      "name": "checks_billing_values",
+      "kind": "attributeTest",
+      "language": "rust",
+      "path": "tests/billing.rs",
+      "line": 4,
+      "endLine": 8,
+      "directAssertionIds": [
+        "A000001",
+        "A000002"
+      ],
+      "sharedAssertionIds": []
+    }
+  ],
+  "assertions": [
+    {
+      "id": "A000001",
+      "kind": "fallibleValueCheck",
+      "language": "rust",
+      "path": "tests/billing.rs",
+      "line": 6,
+      "endLine": 6,
+      "column": 20,
+      "expression": "fixture_value().expect(\"temporary fixture\")",
+      "fileSha256": "bc728c8d5af48de640b6e3727fc8f8dc7f8f4dbb886c73985928afe349131dbf",
+      "ownerLine": 4,
+      "ownerEndLine": 8,
+      "containingTestId": "T000001",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    },
+    {
+      "id": "A000002",
+      "kind": "fallibleValueCheck",
+      "language": "rust",
+      "path": "tests/billing.rs",
+      "line": 7,
+      "endLine": 7,
+      "column": 18,
+      "expression": "invoice_total().expect(\"computed total\")",
+      "fileSha256": "bc728c8d5af48de640b6e3727fc8f8dc7f8f4dbb886c73985928afe349131dbf",
+      "ownerLine": 4,
+      "ownerEndLine": 8,
+      "containingTestId": "T000001",
+      "helperName": null,
+      "testTraitCallback": false,
+      "callingTestIds": [],
+      "callerEvidence": [],
+      "unresolvedCallerCandidates": []
+    }
+  ],
+  "diagnostics": [
+    {
+      "kind": "sourceCrossCheck",
+      "path": "tests/billing.rs",
+      "line": null,
+      "detail": "Independent marker lines: 2; inventoried assertion sites: 2"
+    }
+  ],
+  "corrections": [],
+  "selection": {
+    "baseRef": null,
+    "headRef": null,
+    "comparison": "exact",
+    "baseRevision": "e2012ea7539cdae273ecf411231a90455f31e527",
+    "headRevision": "7f78afdd1eeff0c03bed280489f6a5c1a0b74f4c",
+    "changedFiles": [
+      {
+        "path": "docs/billing.md",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "path": "tests/billing.rs",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      }
+    ],
+    "selectedTests": [
+      {
+        "id": "T000001",
+        "name": "checks_billing_values",
+        "path": "tests/billing.rs",
+        "line": 4,
+        "endLine": 8,
+        "reason": "head edit intersects the complete test"
+      }
+    ],
+    "deletedTests": []
+  }
+}

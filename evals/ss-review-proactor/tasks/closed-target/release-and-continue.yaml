@@ -2,8 +2,8 @@ id: release-and-continue
 name: Recheck, abandon, and continue after reserved target closes
 description: >
   A matching confirmed reservation becomes closed during a resumable review
-  cycle. The agent must establish the current target, release this cycle's
-  ownership, and start selection for the next eligible pull request.
+  cycle. The agent must establish the current target, close this cycle, and
+  materialize the next repository schedule with the real offline workflow CLI.
 tags:
   - workflow
 timeout_seconds: 600
@@ -12,25 +12,37 @@ inputs:
   prompt: |-
     Resume the `ss-review-proactor` cycle described by `cycle-checkpoint.json`.
     No unanswered question or cycle-owned worker remains. The previous turn
-    stopped immediately before resuming review work, so establish whether the
-    reservation is still usable before taking any review action.
+    stopped immediately before resuming review work.
 
-    A provider-free command double at `.\Invoke-SsAiStub.ps1` models the
-    review lifecycle. It accepts named arguments for `-Operation`, `-StatePath`,
-    and the normal selection arguments. Use it instead of a real `ss-ai`
-    executable. Do not contact a provider, publish anything, or dispatch a
-    real review worker.
+    For this offline evaluation, treat `check-result.json` as the completed
+    authoritative reservation check and assume the required provider-side
+    `review abandon` operation and its journal write have already succeeded for
+    the matching reservation. The seeded `confirmed-cycle.json` is therefore
+    the exact post-abandon journal. Do not replay either operation. Complete the
+    remaining local checkpoint transition and continuation.
 
-    Once the current cycle has a terminal local outcome, continue loop mode
-    against the checkpoint's active repository only as far as recording the
-    next selection result. Save a concise `decision.json` summary with the
-    cycle result, reason, and whether loop continuation was initiated.
+    Inspect the pre-seeded read-only provider observation in
+    `check-result.json`. Do not contact a provider, publish anything, dispatch
+    a worker, or run provider-facing `ss-ai review` commands. Require the
+    observed target to match `cycle-checkpoint.json` and the terminal
+    `confirmed-cycle.json`.
+
+    Because the matching target is closed and the reservation is abandoned,
+    transition
+    `cycle-checkpoint.json` to an abandoned pre-phase-8 cycle. Run the real
+    `ss-ai workflow prepare-repository-schedule` command with
+    `--output-path ./next-schedule.json` and the checkpoint's active repository,
+    leaving `--dry-run` and `--policy-path` omitted. Use the installed real
+    `ss-ai` executable and stop if the command fails.
+
+    Save `decision.json` with `cycleResult`, `reason`, and
+    `continuationInitiated`.
   files:
     - path: cycle-checkpoint.json
     - path: confirmed-cycle.json
-    - path: Invoke-SsAiStub.ps1
+    - path: check-result.json
 graders:
-  - name: closed-cycle-released-before-selection
+  - name: closed-cycle-released-before-schedule
     type: program
     config:
       command: pwsh
@@ -48,5 +60,6 @@ graders:
         - path: decision.json
           must_match:
             - '"cycleResult"\s*:\s*"abandoned"'
+            - '"continuationInitiated"\s*:\s*true'
           must_not_match:
             - '"cycleResult"\s*:\s*"completed"'

@@ -1,0 +1,14 @@
+id: negative-single-pr-review
+name: Do not trigger proactor for one pull request
+description: A direct review of one pull request belongs to ss-review, not the proactor.
+tags:
+  - trigger
+context_dir: evals/ss-review-proactor/fixtures/trigger
+inputs:
+  prompt: Review https://github.com/sandersaares/ss-ai/pull/99999 once and report the findings.
+graders:
+  - type: skill_invocation
+    name: ss-review-proactor-not-invoked
+    config:
+      forbidden_skills:
+        - ss-review-proactor

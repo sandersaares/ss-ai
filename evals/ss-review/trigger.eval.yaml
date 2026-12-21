@@ -17,7 +17,6 @@ config:
     - ss-review-deep
     - ss-review-proactor
     - ss-test-audit
-    - ss-test-improve
 metrics:
   - name: pass_rate
     weight: 1

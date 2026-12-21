@@ -1225,15 +1225,23 @@ Describe 'ss-review real-binary grader integrity' {
         }
     }
 
-    It 'keeps executable simulation scripts outside ss-review fixtures' {
-        $fixtureRoot = Join-Path $script:Repository 'evals\ss-review\fixtures'
-        $outsideSubject = @(
+    It 'keeps executable simulation scripts outside migrated fixture trees' {
+        # These migrated fixture trees contain evaluation data and subject code,
+        # not executable orchestration that can hide grader simulation behavior.
+        $fixtureRoots = @(
+            'evals\ss-review\fixtures'
+            'evals\ss-review-proactor\fixtures'
+            'evals\ss-test-audit\fixtures'
+            'evals\ss-cargo-deps-tidy\fixtures\workflow\native-inventory-query'
+        )
+        $outsideSubject = foreach ($relativeRoot in $fixtureRoots) {
+            $fixtureRoot = Join-Path $script:Repository $relativeRoot
             Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File |
                 Where-Object {
                     $_.Extension -in @('.ps1', '.psm1') -and
                     $_.FullName -notmatch '[\\/]subject[\\/]'
                 }
-        )
+        }
         $outsideSubject | Should -BeNullOrEmpty
     }
 }

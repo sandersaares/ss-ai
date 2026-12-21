@@ -1,0 +1,25 @@
+name: ss-test-audit-trigger
+description: Trigger precision for explicit test-audit requests and related work.
+skill: ss-test-audit
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 300
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.1-terra
+  inject_skill_body: false
+  disabled_skills:
+    - ss-autoreapprove
+    - ss-cargo-deps-tidy
+    - ss-evaluate-mutant
+    - ss-quad
+    - ss-review
+    - ss-review-deep
+    - ss-review-proactor
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/trigger/*.yaml

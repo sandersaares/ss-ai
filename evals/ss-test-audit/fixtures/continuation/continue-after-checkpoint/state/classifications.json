@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 16,
+  "auditId": "61388fa3555eb3932e857094",
+  "snapshotSha256": "99519a615aee38edad69fe66f150c6a7617051d7108a068254c8e59d5dd61a7e",
+  "contentSha256": "aca3a05c2674f9b5accc0058bbba1e1cb933a5d07cfd66a7538637b21928f5e6",
+  "indexSha256": "ae6e07318a2029ad272dd5d52517d31f530284939b82a3d00ac6cc93ecbceee1",
+  "toolVersion": "0.1.0",
+  "rubricVersion": "5",
+  "contractProfileSha256": "f5fa18a4491fd5a115d1482a3b064d3f61c36b2b2e801378fd8e0e211f5f5bcb",
+  "classifications": []
+}

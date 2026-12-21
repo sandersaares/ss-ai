@@ -5,6 +5,16 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+/// Binds each natural-discovery trigger lane to its owning skill.
+const REQUIRED_TRIGGER_SPECS: [(&str, &str); 3] = [
+    ("evals/ss-review/trigger.eval.yaml", "ss-review"),
+    (
+        "evals/ss-review-proactor/trigger.eval.yaml",
+        "ss-review-proactor",
+    ),
+    ("evals/ss-test-audit/trigger.eval.yaml", "ss-test-audit"),
+];
+
 #[test]
 fn eval_specs_are_valid_yaml_with_current_models() {
     let root = repository_root();
@@ -20,6 +30,12 @@ fn eval_specs_are_valid_yaml_with_current_models() {
         assert!(
             specs.iter().any(|path| relative(&root, path) == required),
             "top-level opt-in eval spec is missing: {required}"
+        );
+    }
+    for (required, _) in REQUIRED_TRIGGER_SPECS {
+        assert!(
+            specs.iter().any(|path| relative(&root, path) == required),
+            "required trigger eval spec is missing: {required}"
         );
     }
     specs.sort();
@@ -97,7 +113,7 @@ fn eval_specs_are_valid_yaml_with_current_models() {
                 })),
             "{relative_path} must define pass_rate"
         );
-        assert_trigger_contract(&relative_path, &document);
+        assert_trigger_contract(&root, &relative_path, &document);
 
         let task_patterns = document
             .pointer("/tasks")
@@ -224,30 +240,40 @@ fn precursor_filter_evals_use_only_v3_file_backed_contracts() {
 #[test]
 fn ss_review_fixtures_ban_simulation_scripts() {
     let root = repository_root();
-    let fixtures = root.join("evals/ss-review/fixtures");
-    let mut files = Vec::new();
-    collect_all_files(&fixtures, &mut files);
-    for path in files {
-        let relative = relative(&root, &path).replace('\\', "/");
-        let extension = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("");
-        let is_script =
-            extension.eq_ignore_ascii_case("ps1") || extension.eq_ignore_ascii_case("psm1");
-        if is_script {
-            assert!(
-                relative.split('/').any(|part| part == "subject"),
-                "ss-review fixture script is outside reviewed subject code: {relative}"
-            );
-            let name = path
-                .file_name()
+
+    // These are the migrated trees whose non-subject content must remain inert
+    // evaluation data rather than executable simulation infrastructure.
+    for fixture_root in [
+        "evals/ss-review/fixtures",
+        "evals/ss-review-proactor/fixtures",
+        "evals/ss-test-audit/fixtures",
+        "evals/ss-cargo-deps-tidy/fixtures/workflow/native-inventory-query",
+    ] {
+        let fixtures = root.join(fixture_root);
+        let mut files = Vec::new();
+        collect_all_files(&fixtures, &mut files);
+        for path in files {
+            let relative = relative(&root, &path);
+            let extension = path
+                .extension()
                 .and_then(|value| value.to_str())
                 .unwrap_or("");
-            assert!(
-                !name.starts_with("Invoke-") && !name.starts_with("Record-"),
-                "ss-review fixture retains a simulation script: {relative}"
-            );
+            let is_script =
+                extension.eq_ignore_ascii_case("ps1") || extension.eq_ignore_ascii_case("psm1");
+            if is_script {
+                assert!(
+                    relative.split('/').any(|part| part == "subject"),
+                    "migrated fixture script is outside reviewed subject code: {relative}"
+                );
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("");
+                assert!(
+                    !name.starts_with("Invoke-") && !name.starts_with("Record-"),
+                    "migrated fixture retains a simulation script: {relative}"
+                );
+            }
         }
     }
 }
@@ -398,28 +424,60 @@ fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
 
 #[test]
 fn ss_review_trigger_lane_has_balanced_skill_invocation_tasks() {
-    let root = repository_root();
-    let task_directory = root.join("evals/ss-review/tasks/trigger");
+    assert_trigger_lane_has_balanced_skill_invocation_tasks(
+        &repository_root(),
+        "evals/ss-review/tasks/trigger",
+        "ss-review",
+    );
+}
+
+#[test]
+fn ss_review_proactor_trigger_lane_has_balanced_skill_invocation_tasks() {
+    assert_trigger_lane_has_balanced_skill_invocation_tasks(
+        &repository_root(),
+        "evals/ss-review-proactor/tasks/trigger",
+        "ss-review-proactor",
+    );
+}
+
+#[test]
+fn ss_test_audit_trigger_lane_has_balanced_skill_invocation_tasks() {
+    assert_trigger_lane_has_balanced_skill_invocation_tasks(
+        &repository_root(),
+        "evals/ss-test-audit/tasks/trigger",
+        "ss-test-audit",
+    );
+}
+
+/// Verifies that one skill's trigger lane covers positive and negative activation.
+fn assert_trigger_lane_has_balanced_skill_invocation_tasks(
+    root: &Path,
+    task_relative_directory: &str,
+    skill: &str,
+) {
+    let task_directory = root.join(task_relative_directory);
     let mut tasks = Vec::new();
     collect_files(&task_directory, ".yaml", &mut tasks);
     assert_eq!(
         tasks.len(),
+        // A bounded equal-sized prompt sample keeps trigger evaluation fast and
+        // gives activation and non-activation behavior comparable weight.
         6,
         "the trigger lane must cover six focused prompts"
     );
-    let mut positive = 0;
-    let mut negative = 0;
+    let mut positive: usize = 0;
+    let mut negative: usize = 0;
     for path in tasks {
         let task: Value = serde_yml::from_str(&fs::read_to_string(&path).expect("trigger task"))
             .unwrap_or_else(|error| {
-                panic!("invalid trigger task {}: {error}", relative(&root, &path))
+                panic!("invalid trigger task {}: {error}", relative(root, &path))
             });
         assert!(
             task.pointer("/tags")
                 .and_then(Value::as_array)
                 .is_some_and(|tags| tags.iter().any(|tag| tag == "trigger")),
             "{} is not tagged trigger",
-            relative(&root, &path)
+            relative(root, &path)
         );
         let graders = task
             .pointer("/graders")
@@ -438,17 +496,17 @@ fn ss_review_trigger_lane_has_balanced_skill_invocation_tasks() {
         if grader
             .pointer("/config/required_skills")
             .and_then(Value::as_array)
-            .is_some_and(|skills| skills.iter().any(|skill| skill == "ss-review"))
+            .is_some_and(|skills| skills.iter().any(|candidate| candidate == skill))
         {
-            positive += 1;
+            positive = positive.saturating_add(1);
         } else if grader
             .pointer("/config/forbidden_skills")
             .and_then(Value::as_array)
-            .is_some_and(|skills| skills.iter().any(|skill| skill == "ss-review"))
+            .is_some_and(|skills| skills.iter().any(|candidate| candidate == skill))
         {
-            negative += 1;
+            negative = negative.saturating_add(1);
         } else {
-            panic!("{} does not target ss-review", relative(&root, &path));
+            panic!("{} does not target {skill}", relative(root, &path));
         }
     }
     assert_eq!((positive, negative), (3, 3));
@@ -676,7 +734,7 @@ fn required_eval_model(relative_path: &str) -> Option<&'static str> {
     if relative_path == "evals/ss-autoreapprove/workers.eval.yaml" {
         Some("gpt-6.2-sol")
     } else if relative_path.ends_with("/workflow.eval.yaml")
-        || relative_path == "evals/ss-review/trigger.eval.yaml"
+        || is_trigger_eval_spec(relative_path)
         || relative_path == "evals/ss-autoreapprove/trigger.eval.yaml"
         || relative_path == "evals/ss-review/workers.eval.yaml"
         || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.yaml"
@@ -688,12 +746,16 @@ fn required_eval_model(relative_path: &str) -> Option<&'static str> {
     }
 }
 
-/// Enforces trigger eval discovery without pre-injecting the target skill body.
-fn assert_trigger_contract(relative_path: &str, document: &Value) {
-    if matches!(
-        relative_path,
-        "evals/ss-review/trigger.eval.yaml" | "evals/ss-autoreapprove/trigger.eval.yaml"
-    ) {
+/// Identifies trigger lanes that exercise natural skill discovery.
+fn is_trigger_eval_spec(relative_path: &str) -> bool {
+    REQUIRED_TRIGGER_SPECS
+        .iter()
+        .any(|(path, _)| *path == relative_path)
+}
+
+/// Enforces one isolated, complete natural-discovery trigger lane.
+fn assert_trigger_contract(root: &Path, relative_path: &str, document: &Value) {
+    if relative_path == "evals/ss-autoreapprove/trigger.eval.yaml" {
         assert_eq!(
             document
                 .pointer("/config/inject_skill_body")
@@ -701,5 +763,74 @@ fn assert_trigger_contract(relative_path: &str, document: &Value) {
             Some(false),
             "{relative_path} must preserve natural skill discovery"
         );
+        return;
     }
+
+    let Some((_, skill)) = REQUIRED_TRIGGER_SPECS
+        .iter()
+        .find(|(path, _)| *path == relative_path)
+    else {
+        return;
+    };
+
+    assert_eq!(
+        document.pointer("/skill").and_then(Value::as_str),
+        Some(*skill),
+        "{relative_path} must activate its owning skill"
+    );
+    assert_eq!(
+        document
+            .pointer("/config/inject_skill_body")
+            .and_then(Value::as_bool),
+        Some(false),
+        "{relative_path} must preserve natural skill discovery"
+    );
+
+    let task_patterns = document
+        .pointer("/tasks")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{relative_path} lacks tasks"))
+        .iter()
+        .map(|pattern| {
+            pattern
+                .as_str()
+                .unwrap_or_else(|| panic!("{relative_path} has a non-string task path"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        task_patterns,
+        ["tasks/trigger/*.yaml"],
+        "{relative_path} must reference exactly its trigger task set"
+    );
+
+    let mut disabled_skills = document
+        .pointer("/config/disabled_skills")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{relative_path} lacks disabled_skills"))
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .unwrap_or_else(|| panic!("{relative_path} has a non-string disabled skill"))
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    disabled_skills.sort();
+    let mut expected_disabled = fs::read_dir(root.join("skills"))
+        .expect("skills directory is readable")
+        .map(|entry| entry.expect("skill entry is readable").path())
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            path.file_name()
+                .expect("skill directory has a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.as_str() != *skill)
+        .collect::<Vec<_>>();
+    expected_disabled.sort();
+    assert_eq!(
+        disabled_skills, expected_disabled,
+        "{relative_path} must disable every other checked-in skill"
+    );
 }

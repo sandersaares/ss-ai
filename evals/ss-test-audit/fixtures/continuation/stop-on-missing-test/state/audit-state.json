@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 16,
+  "auditId": "f5d91def9365ed902f022ad4",
+  "snapshotSha256": "bcda524d065d0265afae3d986cdf04742244f4e815170d0022195ad333e629e0",
+  "indexSha256": "6ea3a859a1bbfe2cd02ef69f5ccba39385f63d37d5ddba879f9b5640a0cdea8e",
+  "repositoryRoot": "repository",
+  "repositoryRevision": "6bdd7b26a9943c36dfd85852ca4cabab0927a513",
+  "revisionKind": "git",
+  "scopePaths": [
+    "."
+  ],
+  "toolVersion": "0.1.0",
+  "rubricVersion": "5",
+  "contractProfileSha256": "f5fa18a4491fd5a115d1482a3b064d3f61c36b2b2e801378fd8e0e211f5f5bcb",
+  "contentSha256": "716e22223f8bf75b38542ae65a8183ba1f8661421258410092b3a79c138d8265",
+  "scannedAt": "2026-12-21T10:49:01.4130293Z",
+  "testCount": 1,
+  "assertionCount": 2
+}

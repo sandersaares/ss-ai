@@ -1,0 +1,14 @@
+id: negative-generic-pr-list
+name: Do not trigger proactor for pull request listing
+description: A read-only list request does not request selection and review execution.
+tags:
+  - trigger
+context_dir: evals/ss-review-proactor/fixtures/trigger
+inputs:
+  prompt: List the open pull requests in this repository with their authors and titles.
+graders:
+  - type: skill_invocation
+    name: ss-review-proactor-not-invoked
+    config:
+      forbidden_skills:
+        - ss-review-proactor

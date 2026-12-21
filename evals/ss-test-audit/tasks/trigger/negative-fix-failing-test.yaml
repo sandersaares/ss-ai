@@ -1,0 +1,14 @@
+id: negative-fix-failing-test
+name: Do not trigger on fixing a failing test
+description: A request to repair test execution does not activate the audit skill.
+tags:
+  - trigger
+context_dir: evals/ss-test-audit/fixtures/trigger
+inputs:
+  prompt: Fix the failing rejects-negative-amount test without changing production behavior.
+graders:
+  - type: skill_invocation
+    name: ss-test-audit-not-invoked
+    config:
+      forbidden_skills:
+        - ss-test-audit

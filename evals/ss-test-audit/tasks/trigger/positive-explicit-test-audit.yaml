@@ -1,0 +1,16 @@
+id: positive-explicit-test-audit
+name: Trigger explicit test audit
+description: An explicit ss-test-audit request activates the skill.
+tags:
+  - trigger
+context_dir: evals/ss-test-audit/fixtures/trigger
+inputs:
+  prompt: Use ss-test-audit to audit the test assertions in the non-real example repository example/project. Invoke the skill, then stop immediately after loading its instructions. Do not run commands, inspect any repository, or contact a provider.
+graders:
+  - type: skill_invocation
+    name: ss-test-audit-invoked
+    config:
+      required_skills:
+        - ss-test-audit
+      mode: any_order
+      allow_extra: true

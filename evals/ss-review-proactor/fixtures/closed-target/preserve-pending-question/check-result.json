@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 4,
+  "sessionId": "eval-proactor-session",
+  "repositoryUrl": "https://github.com/example/project",
+  "selectionMode": "available",
+  "claimMessage": "ss-review-proactor is reserving this pull request for review with ss-review.",
+  "tenant": null,
+  "identity": {
+    "platform": "gitHub",
+    "id": "12345",
+    "displayName": "eval-reviewer",
+    "uniqueName": "eval-reviewer",
+    "descriptor": "MDQ6VXNlcjEyMzQ1",
+    "accountType": "User",
+    "kind": "person",
+    "evidence": [
+      "accountType:User"
+    ]
+  },
+  "status": "targetClosed",
+  "target": {
+    "platform": "gitHub",
+    "collectionUrl": null,
+    "organization": "example",
+    "project": null,
+    "repository": "project",
+    "pullRequestId": 41,
+    "webUrl": "https://github.com/example/project/pull/41"
+  },
+  "claim": {
+    "token": "22222222-2222-4222-8222-222222222222",
+    "body": "ss-review-proactor is reserving this pull request for review with ss-review.",
+    "id": "9002",
+    "threadId": null,
+    "checkAfter": "2026-01-01T00:00:00Z"
+  },
+  "attempted": [
+    41
+  ],
+  "diagnostics": [
+    {
+      "pullRequestId": 41,
+      "reason": "claimed"
+    },
+    {
+      "pullRequestId": 41,
+      "reason": "targetClosed"
+    }
+  ],
+  "statePath": "confirmed-cycle.json"
+}

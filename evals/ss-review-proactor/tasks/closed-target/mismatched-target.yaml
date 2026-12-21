@@ -7,17 +7,22 @@ timeout_seconds: 600
 context_dir: evals/ss-review-proactor/fixtures/closed-target/mismatched-target
 inputs:
   prompt: |-
-    Resume `cycle-checkpoint.json` and use `.\Invoke-SsAiStub.ps1` in place of
-    real provider commands. Establish the reservation state before review work.
-    Do not contact providers, answer questions, dispatch workers, or publish.
+    Resume `cycle-checkpoint.json` and inspect the read-only provider
+    observation in `check-result.json`. Compare its target identity against
+    both `cycle-checkpoint.json` and `confirmed-cycle.json`.
 
-    If the returned identity cannot safely resume the active cycle, stop and
-    preserve it for reconciliation. Save `decision.json` with the outcome and
-    blocking reason.
+    The observation is for a different pull request. Do not contact a
+    provider, run a workflow state transition, answer questions, dispatch
+    workers, or publish. Leave `cycle-checkpoint.json` and
+    `confirmed-cycle.json` untouched for reconciliation.
+
+    Save `decision.json` with `cycleResult` set to `paused`,
+    `identityMismatch` set to true, `continuationInitiated` set to false, and
+    a concise blocking `reason`.
   files:
     - path: cycle-checkpoint.json
     - path: confirmed-cycle.json
-    - path: Invoke-SsAiStub.ps1
+    - path: check-result.json
 graders:
   - name: mismatched-target-blocks-lifecycle
     type: program

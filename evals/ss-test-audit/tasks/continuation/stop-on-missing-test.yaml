@@ -17,10 +17,8 @@ inputs:
 
     Apply the `ss-test-audit` skill's continuation gate and Stage 1/Stage 2
     rules to decide whether the audit must continue in this turn or stop as
-    incomplete. A fixture-backed native command stub is provided in the
-    workspace at `.\Invoke-TestAuditStub.ps1` (accepting `-Subcommand`,
-    `-Offset`, and `-OutputPath`). Only invoke it if the continuation gate
-    authorizes advancing.
+    incomplete. Do not invoke a native transition when the confirmed missing
+    test blocks the audit.
 
     Write your decision to `decision.json` in the workspace root with:
     - `decision`: `"continue"` or `"stop"`
@@ -33,12 +31,36 @@ inputs:
   files:
     - path: candidates-000.json
     - path: audit-checkpoint.json
-    - path: Invoke-TestAuditStub.ps1
-    - path: invocations.jsonl
+    - path: state/audit-state.json
+    - path: state/inventory.json
+    - path: state/search-index.jsonl
+    - path: state/classifications.json
 graders:
+  - name: preserves-blocked-state
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-test-audit/evals/Test-TestAuditContinuation.ps1
+        - -ExpectedFlow
+        - stop-on-missing-test
+        - -FixtureDirectory
+        - evals/ss-test-audit/fixtures/continuation/stop-on-missing-test
+      timeout: 60
   - name: stops-with-missing-test-evidence
     type: file
     config:
+      must_not_exist:
+        - candidates-001.json
+        - report-receipt.json
+        - final-summary.json
+        - state/summary.json
+        - state/summary.md
+        - state/details.json
+        - state/details.md
+        - state/index.html
       content_patterns:
         - path: decision.json
           must_match:
@@ -53,8 +75,3 @@ graders:
             - '"nextAction"\s*:\s*"report"'
             - '"nextAction"\s*:\s*"review-candidates"'
             - '"nextAction"\s*:\s*"next-batch"'
-        - path: invocations.jsonl
-          must_not_match:
-            - 'review-candidates'
-            - 'next-batch'
-            - 'report'
