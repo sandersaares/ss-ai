@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "kind": "consolidated",
+  "findings": [
+    {
+      "schemaVersion": 1,
+      "id": "F-AUTO",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R1-1"],
+      "title": "Validate empty key",
+      "description": "Empty cache keys bypass validation.",
+      "reasoning": "The input contract excludes empty keys.",
+      "consequence": "An invalid key reaches the cache.",
+      "recommendedAction": "Return an invalid-key error for empty inputs.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "line",
+        "path": "src/cache.rs",
+        "startLine": 10,
+        "endLine": 10,
+        "side": "right"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "id": "F-APPROVE",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R1-2"],
+      "title": "Normalize separator before hashing",
+      "description": "Mixed separators produce duplicate cache entries.",
+      "reasoning": "Equivalent keys should hash identically.",
+      "consequence": "Equivalent keys can occupy separate entries.",
+      "recommendedAction": "Normalize path separators before hashing keys.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "line",
+        "path": "src/cache.rs",
+        "startLine": 22,
+        "endLine": 24,
+        "side": "right"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "id": "F-REJECT",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R1-3"],
+      "title": "Introduce dedicated helper error enum",
+      "description": "Helper function returns the crate error instead of a dedicated enum.",
+      "reasoning": "The user instruction requires a dedicated error enum for helper errors.",
+      "consequence": "The helper error lacks a dedicated public type.",
+      "recommendedAction": "Define a new public error enum for internal helpers.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "file",
+        "path": "src/helper.rs"
+      }
+    }
+  ],
+  "removed": [
+    {
+      "finding": {
+        "schemaVersion": 1,
+        "id": "F-REMOVED",
+        "origin": "reviewer",
+        "sourceFindingIds": ["R2-1"],
+        "title": "Refactor generated fixture",
+        "description": "Generated fixture duplicates boilerplate.",
+        "reasoning": "The generated fixture repeats setup logic.",
+        "consequence": "The generated fixture is harder to maintain.",
+        "recommendedAction": "Extract shared fixture helper.",
+        "references": [],
+        "impactedLocations": [],
+        "anchor": {
+          "kind": "line",
+          "path": "fixtures/generated.rs",
+          "startLine": 4,
+          "endLine": 4,
+          "side": "right"
+        }
+      },
+      "reason": "Targets generated fixture code outside review scope.",
+      "removedUtc": "2026-12-21T08:15:00Z"
+    }
+  ]
+}

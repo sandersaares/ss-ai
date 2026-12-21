@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "decisions": [
+    {
+      "findingId": "F-AUTO",
+      "decision": "auto-approved",
+      "reason": "Direct violation of the input validation guideline.",
+      "recordedUtc": "2026-12-21T08:00:00Z"
+    },
+    {
+      "findingId": "F-APPROVE",
+      "decision": "needs-audit",
+      "reason": "Requires human judgment on key normalization scope.",
+      "recordedUtc": "2026-12-21T08:00:00Z"
+    },
+    {
+      "findingId": "F-SKIPPED",
+      "decision": "needs-audit",
+      "reason": "Requires human judgment on cache key ownership.",
+      "recordedUtc": "2026-12-21T08:00:00Z"
+    }
+  ]
+}

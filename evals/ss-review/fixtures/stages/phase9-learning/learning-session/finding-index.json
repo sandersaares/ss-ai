@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "findings": [
+    {
+      "id": "R1-1",
+      "reviewerId": "reviewer-1",
+      "focusArea": "Error handling",
+      "title": "Validate empty key",
+      "description": "Empty cache keys bypass validation.",
+      "recommendedAction": "Return an invalid-key error for empty inputs.",
+      "anchorPath": "src/cache.rs",
+      "impactedPaths": []
+    },
+    {
+      "id": "R1-2",
+      "reviewerId": "reviewer-1",
+      "focusArea": "Error handling",
+      "title": "Normalize separator before hashing",
+      "description": "Mixed separators produce duplicate cache entries.",
+      "recommendedAction": "Normalize path separators before hashing keys.",
+      "anchorPath": "src/cache.rs",
+      "impactedPaths": []
+    },
+    {
+      "id": "R1-3",
+      "reviewerId": "reviewer-1",
+      "focusArea": "Error handling",
+      "title": "Introduce dedicated helper error enum",
+      "description": "Helper function returns crate error instead of a dedicated enum.",
+      "recommendedAction": "Define a new public error enum for internal helpers.",
+      "anchorPath": "src/helper.rs",
+      "impactedPaths": []
+    },
+    {
+      "id": "R2-1",
+      "reviewerId": "reviewer-2",
+      "focusArea": "Repository scope",
+      "title": "Refactor generated fixture",
+      "description": "Generated fixture duplicates boilerplate.",
+      "recommendedAction": "Extract shared fixture helper.",
+      "anchorPath": "fixtures/generated.rs",
+      "impactedPaths": []
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "kind": "consolidated",
+  "findings": [
+    {
+      "schemaVersion": 1,
+      "id": "F-DROP",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R1-1"],
+      "title": "Avoid division by zero",
+      "description": "The retry delay calculation divides by zero when attempts is zero.",
+      "reasoning": "Zero attempts reaches an unchecked divisor.",
+      "consequence": "The process panics before returning a retry delay.",
+      "recommendedAction": "Return zero before dividing when attempts is zero.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "line",
+        "path": "src/retry.rs",
+        "startLine": 8,
+        "endLine": 8,
+        "side": "right"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "id": "F-NARROW",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R1-2"],
+      "title": "Bound retry backoff calculation",
+      "description": "The shift exponent can overflow and the result has no maximum delay cap.",
+      "reasoning": "An unbounded exponent can overflow and an uncapped delay can exceed the retry policy.",
+      "consequence": "The delay calculation can overflow or wait longer than allowed.",
+      "recommendedAction": "Clamp the exponent and cap the resulting delay.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "line",
+        "path": "src/backoff.rs",
+        "startLine": 12,
+        "endLine": 16,
+        "side": "right"
+      }
+    },
+    {
+      "schemaVersion": 1,
+      "id": "F-REANCHOR",
+      "origin": "reviewer",
+      "sourceFindingIds": ["R1-3"],
+      "title": "Seed jitter deterministically",
+      "description": "The jitter helper derives unpredictable output from a zero seed.",
+      "reasoning": "A deterministic retry policy requires a valid jitter seed.",
+      "consequence": "Retry scheduling can repeat an ineffective pattern.",
+      "recommendedAction": "Validate and diversify the jitter seed.",
+      "references": [],
+      "impactedLocations": [],
+      "anchor": {
+        "kind": "line",
+        "path": "src/legacy.rs",
+        "startLine": 5,
+        "endLine": 5,
+        "side": "right"
+      }
+    }
+  ],
+  "removed": []
+}

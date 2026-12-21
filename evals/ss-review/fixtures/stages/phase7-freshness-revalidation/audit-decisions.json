@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "decisions": [
+    {
+      "findingId": "F-DROP",
+      "decision": "approved",
+      "reason": "The division-by-zero issue was valid at the audited revision.",
+      "recordedUtc": "2026-12-21T08:00:00Z"
+    },
+    {
+      "findingId": "F-NARROW",
+      "decision": "approved",
+      "reason": "The backoff issue requires remediation.",
+      "recordedUtc": "2026-12-21T08:00:00Z"
+    },
+    {
+      "findingId": "F-REANCHOR",
+      "decision": "approved",
+      "reason": "The jitter issue requires remediation.",
+      "recordedUtc": "2026-12-21T08:00:00Z"
+    }
+  ]
+}
