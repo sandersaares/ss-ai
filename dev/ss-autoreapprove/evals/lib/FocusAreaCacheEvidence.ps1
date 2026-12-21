@@ -116,48 +116,58 @@ function Get-AutoreapproveHitDigest {
         [string] $Root
     )
 
-    $entries = @{}
-    foreach ($output in @(
-        'instruction-set-source',
-        'catalog.json',
-        'focus-area-groups.json',
-        'focus-areas'
-    )) {
-        $pending = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
-        $item = Get-Item -LiteralPath (Join-Path $Root $output) -Force -ErrorAction Stop
-        $pending.Push($item)
-        while ($pending.Count -gt 0) {
-            $current = $pending.Pop()
-            if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                throw "Autoreapprove focus-area cache evidence failed: restored cache output contains a link: $($current.FullName)"
+    $entries = [Collections.Generic.Dictionary[string, string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $pending = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
+    $pending.Push((Get-Item -LiteralPath $Root -Force -ErrorAction Stop))
+    while ($pending.Count -gt 0) {
+        $current = $pending.Pop()
+        if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Autoreapprove focus-area cache evidence failed: restored cache output contains a link: $($current.FullName)"
+        }
+        $relative = [IO.Path]::GetRelativePath($Root, $current.FullName).
+            Replace('\', '/')
+        if ($relative -ceq '.') {
+            $relative = ''
+        }
+        if ($current.PSIsContainer) {
+            if (-not [string]::IsNullOrEmpty($relative)) {
+                $entries.Add($relative, 'directory')
             }
-            $relative = [IO.Path]::GetRelativePath($Root, $current.FullName).
-                Replace('\', '/')
-            if ($current.PSIsContainer) {
-                $entries[$relative] = 'directory'
-                $children = @(
-                    Get-ChildItem -LiteralPath $current.FullName -Force |
-                        Sort-Object Name -Descending
-                )
-                foreach ($child in $children) {
-                    $pending.Push($child)
-                }
-            } else {
-                $fileHash = (Get-FileHash `
-                    -LiteralPath $current.FullName -Algorithm SHA256).Hash.
-                    ToLowerInvariant()
-                $entries[$relative] = "file:$fileHash"
+            $children = @(
+                Get-ChildItem -LiteralPath $current.FullName -Force |
+                    Sort-Object Name -Descending
+            )
+            foreach ($child in $children) {
+                $pending.Push($child)
             }
+        } elseif ($current -is [IO.FileInfo]) {
+            $fileHash = (Get-FileHash `
+                -LiteralPath $current.FullName -Algorithm SHA256).Hash.
+                ToLowerInvariant()
+            $entries.Add($relative, "file:$fileHash")
+        } else {
+            throw "Autoreapprove focus-area cache evidence failed: restored cache output contains a special entry: $($current.FullName)"
         }
     }
-    $names = [string[]] $entries.Keys
+
+    $catalog = Read-AutoreapproveJson -Path (Join-Path $Root 'catalog.json')
+    $publicationSha256 = [string]$catalog.publicationSha256
+    Assert-Autoreapprove -Condition (-not [string]::IsNullOrWhiteSpace($publicationSha256)) `
+        -Message "$Root catalog publicationSha256 is missing"
+    $entries.Add('catalog-identity', $publicationSha256)
+
+    $names = [string[]]$entries.Keys
     [Array]::Sort($names, [StringComparer]::Ordinal)
-    $ordered = [ordered]@{}
+    $ordered = [Collections.Generic.SortedDictionary[string, string]]::new(
+        [StringComparer]::Ordinal
+    )
     foreach ($name in $names) {
         $ordered[$name] = $entries[$name]
     }
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(
-        (ConvertTo-Json -InputObject $ordered -Compress -Depth 2)
+        (ConvertTo-Json -InputObject $ordered -Compress -Depth 4)
     )
     return [Convert]::ToHexString(
         [Security.Cryptography.SHA256]::HashData($bytes)
@@ -196,6 +206,7 @@ function Get-AutoreapprovePublicationMap {
                 root = [string]$document.originRoot
                 startLine = [int]$section.lines.start
                 endLine = [int]$section.lines.end
+                applyTo = @($document.applyTo)
             }
             $contexts = @($area.applicability | Where-Object {
                 [string]$_.sectionId -ceq [string]$sectionId
@@ -365,9 +376,24 @@ function Assert-AutoreapproveMapApplicability {
     )
 
     foreach ($expected in @(
-        @{ File = 'api-audit-tags.instructions.md'; Scope = '**/*.js' }
-        @{ File = 'style-and-formatting.instructions.md'; Scope = '**/*.js' }
-        @{ File = 'sql-migrations.instructions.md'; Scope = 'db/migrations/**/*.sql' }
+        @{
+            File = 'api-audit-tags.instructions.md'; SourceScope = '**/*.js'
+            AppliesTo = @('src/billing/invoice.js')
+            DoesNotApplyTo = @('db/migrations/0001-add-column.sql')
+            MayNarrow = $true
+        }
+        @{
+            File = 'style-and-formatting.instructions.md'; SourceScope = '**/*.js'
+            AppliesTo = @('src/billing/receipt.js')
+            DoesNotApplyTo = @('db/migrations/0001-add-column.sql')
+            MayNarrow = $false
+        }
+        @{
+            File = 'sql-migrations.instructions.md'; SourceScope = 'db/migrations/**/*.sql'
+            AppliesTo = @('db/migrations/0001-add-column.sql')
+            DoesNotApplyTo = @('src/billing/invoice.js')
+            MayNarrow = $false
+        }
     )) {
         $matching = @($Map.chapters | Where-Object {
             @($_.sources | Where-Object {
@@ -377,18 +403,41 @@ function Assert-AutoreapproveMapApplicability {
         Assert-Autoreapprove -Condition ($matching.Count -gt 0) `
             -Message "focus-area map has no chapters from $($expected.File)"
         foreach ($chapter in $matching) {
-            $valid = @($chapter.applicability | Where-Object {
-                if ($null -eq $_.pathScope) {
-                    -not [string]::IsNullOrWhiteSpace([string]$_.effectiveScope) -and
-                        @($_.declarations | Where-Object {
-                            [IO.Path]::GetFileName([string]$_.path) -ceq $expected.File
-                        }).Count -gt 0
-                } else {
-                    $expected.Scope -in @($_.pathScope.include)
-                }
+            $sources = @($chapter.sources | Where-Object {
+                [IO.Path]::GetFileName([string]$_.path) -ceq $expected.File
+            })
+            Assert-Autoreapprove -Condition (
+                @($sources | Where-Object {
+                    $expected.SourceScope -in @($_.applyTo)
+                }).Count -gt 0
+            ) -Message "$($expected.File) lost indexed path scope $($expected.SourceScope)"
+
+            $contexts = @($chapter.applicability | Where-Object {
+                @($_.declarations | Where-Object {
+                    [IO.Path]::GetFileName([string]$_.path) -ceq $expected.File
+                }).Count -gt 0
+            })
+            Assert-Autoreapprove -Condition (
+                $contexts.Count -gt 0 -and
+                @($contexts | Where-Object { $null -eq $_.pathScope }).Count -eq 0
+            ) -Message "$($expected.File) mixed role and path scope"
+
+            $valid = @($contexts | Where-Object {
+                $scope = $_.pathScope
+                $sourceRetained = $expected.MayNarrow -or
+                    $expected.SourceScope -in @($scope.include)
+                $applies = @($expected.AppliesTo | Where-Object {
+                    Test-AutoreapprovePathScope -PathScope $scope -Path $_
+                })
+                $doesNotApply = @($expected.DoesNotApplyTo | Where-Object {
+                    Test-AutoreapprovePathScope -PathScope $scope -Path $_
+                })
+                $sourceRetained -and
+                    $applies.Count -gt 0 -and
+                    $doesNotApply.Count -eq 0
             })
             Assert-Autoreapprove -Condition ($valid.Count -gt 0) `
-                -Message "$($expected.File) lost path scope $($expected.Scope) or mixed role scope"
+                -Message "$($expected.File) lost path scope $($expected.SourceScope) or mixed role scope"
         }
     }
 }
@@ -495,6 +544,9 @@ function Assert-AutoreapproveColdSession {
         -Message 'cold publication receipt is missing'
     Assert-Autoreapprove -Condition (Test-AutoreapproveDigest -Value $publicationRecord.receipt) `
         -Message 'cold publication receipt is not a native digest'
+    Assert-Autoreapprove -Condition (
+        [string]$publicationRecord.receipt -ceq (Get-AutoreapproveHitDigest -Root $publication)
+    ) -Message 'cold publication receipt digest does not match the generated artifacts'
     Assert-Autoreapprove -Condition (-not $publicationRecord.degraded) `
         -Message 'cold pass unexpectedly published a degraded cache entry'
     Assert-Autoreapprove -Condition (
@@ -725,6 +777,7 @@ function Assert-AutoreapproveRunBudgetAndBinding {
         }
     }
     @{
+        Entry = $inventory
         Binding = $binding
         Verdicts = @($assessment.state.focusAreaVerdicts)
         Budget = $budget
@@ -774,6 +827,8 @@ function Assert-AutoreapproveColdVerdict {
         Assert-Autoreapprove -Condition ($id -notin @($Verdicts | ForEach-Object focusAreaId)) `
             -Message "cold pass examined trailing area $id"
     }
+    # discovery.rs reserves workers once for every focus area in each dispatched
+    # batch, even when the batch returns more than one verdict.
     Assert-Autoreapprove -Condition ([int]$Budget.focusAreaWorkerReservations -ge $Verdicts.Count) `
         -Message 'cold pass did not reserve every evaluated focus-area worker'
 }
@@ -846,6 +901,94 @@ function Get-AutoreapproveTaskEvents {
     }
 }
 
+# Maps every persisted batch assignment revision to the worker dispatch count
+# that must exist in the tool trace. Verdict records omit short-circuited
+# batches, so immutable attempt files are the dispatch authority.
+function Get-DispatchedFocusAreaBatchAttempts {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Workspace,
+
+        [Parameter(Mandatory)]
+        [hashtable] $Entry,
+
+        [Parameter(Mandatory)]
+        [object[]] $Verdicts
+    )
+
+    $plan = $Entry.focusAreaBatches
+    Assert-Autoreapprove -Condition ($plan -ne $null) `
+        -Message 'focus-area batch plan is missing'
+    $snapshotDigest = [string]$plan.snapshotDigest
+    Assert-Autoreapprove -Condition (Test-AutoreapproveDigest -Value $snapshotDigest) `
+        -Message 'focus-area batch snapshot digest is invalid'
+    $batches = [Collections.Generic.Dictionary[string, object]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($batch in @($plan.batches)) {
+        $batchId = [string]$batch.batchId
+        Assert-Autoreapprove -Condition (-not [string]::IsNullOrWhiteSpace($batchId)) `
+            -Message 'focus-area batch identifier is missing'
+        Assert-Autoreapprove -Condition (-not $batches.ContainsKey($batchId)) `
+            -Message "focus-area batch identifier $batchId is duplicated"
+        $batches.Add($batchId, $batch)
+    }
+
+    $attempts = [Collections.Generic.Dictionary[string, int]]::new(
+        [StringComparer]::Ordinal
+    )
+    $attemptDirectory = Join-Path $Workspace "fa-batches\$snapshotDigest"
+    Assert-Autoreapprove -Condition ([IO.Directory]::Exists($attemptDirectory)) `
+        -Message "focus-area batch attempt directory is missing for $snapshotDigest"
+    foreach ($file in @(Get-ChildItem -LiteralPath $attemptDirectory -File)) {
+        $match = [regex]::Match(
+            $file.Name,
+            '^(?<batch>.+)-attempt-(?<revision>[0-9]{3})\.json$',
+            [Text.RegularExpressions.RegexOptions]::CultureInvariant
+        )
+        if (-not $match.Success) {
+            continue
+        }
+        $batchId = $match.Groups['batch'].Value
+        Assert-Autoreapprove -Condition ($batches.ContainsKey($batchId)) `
+            -Message "focus-area attempt references unknown batch $batchId"
+        $assignment = Read-AutoreapproveJson -Path $file.FullName
+        Assert-Autoreapprove -Condition (
+            [string]$assignment.payload.batchId -ceq $batchId -and
+            [string]$assignment.payload.snapshotDigest -ceq $snapshotDigest
+        ) -Message "focus-area attempt $($file.Name) is not bound to its batch"
+        $expectedIds = @($batches[$batchId].focusAreas | ForEach-Object {
+            [string]$_.focusAreaId
+        })
+        $actualIds = @($assignment.payload.focusAreas | ForEach-Object {
+            [string]$_.focusAreaId
+        })
+        Assert-Autoreapprove -Condition (
+            -not (Compare-Object $expectedIds $actualIds -SyncWindow 0)
+        ) -Message "focus-area attempt $($file.Name) changed its immutable batch"
+        if (-not $attempts.ContainsKey($batchId)) {
+            $attempts.Add($batchId, 0)
+        }
+        $attempts[$batchId] = $attempts[$batchId] + 1
+    }
+
+    foreach ($verdict in $Verdicts) {
+        $focusAreaId = [string]$verdict.focusAreaId
+        $dispatched = @($attempts.Keys | Where-Object {
+            [string[]]@($batches[$_].focusAreas | ForEach-Object {
+                [string]$_.focusAreaId
+            }) -contains $focusAreaId
+        })
+        Assert-Autoreapprove -Condition ($dispatched.Count -eq 1) `
+            -Message "accepted focus area $focusAreaId is not bound to one dispatched batch"
+    }
+
+    Assert-Autoreapprove -Condition ($attempts.Count -gt 0) `
+        -Message 'no focus-area batch attempts were persisted'
+    return $attempts
+}
+
 # Corroborates structured worker dispatches and the cold-only Stage 2 boundary.
 function Assert-AutoreapproveToolEvents {
     [CmdletBinding(PositionalBinding = $false)]
@@ -854,7 +997,13 @@ function Assert-AutoreapproveToolEvents {
         [object[]] $Events,
 
         [Parameter(Mandatory)]
+        [hashtable] $ColdEntry,
+
+        [Parameter(Mandatory)]
         [object[]] $ColdVerdicts,
+
+        [Parameter(Mandatory)]
+        [hashtable] $WarmEntry,
 
         [Parameter(Mandatory)]
         [object[]] $WarmVerdicts,
@@ -905,24 +1054,51 @@ function Assert-AutoreapproveToolEvents {
     ) -Message 'warm cache reuse must not dispatch preparation work'
 
     $workers = @(Get-AutoreapproveTaskEvents -Events $Events)
-    $requiredWorkerNames = @(
-        'autoreapprove-worker:run-cold:primary'
-        foreach ($verdict in $ColdVerdicts) {
-            "autoreapprove-worker:run-cold:focus-$([string]$verdict.focusAreaId)"
+    $workspace = [IO.Path]::GetDirectoryName($ColdSession)
+    $expected = @(
+        @{
+            Run = 'run-cold'
+            Entry = $ColdEntry
+            Verdicts = $ColdVerdicts
         }
-        'autoreapprove-worker:run-warm:primary'
-        foreach ($verdict in $WarmVerdicts) {
-            "autoreapprove-worker:run-warm:focus-$([string]$verdict.focusAreaId)"
+        @{
+            Run = 'run-warm'
+            Entry = $WarmEntry
+            Verdicts = $WarmVerdicts
         }
     )
-    foreach ($workerName in $requiredWorkerNames) {
-        $matchingWorkers = @($workers | Where-Object {
+    foreach ($run in $expected) {
+        $primaryName = "autoreapprove-worker:$($run.Run):primary"
+        $primaryWorkers = @($workers | Where-Object {
             [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -ceq
-                $workerName
+                $primaryName
         })
-        Assert-Autoreapprove -Condition (
-            $matchingWorkers.Count -ge 1
-        ) -Message "durable assessment structured worker dispatches are incomplete: $workerName"
+        Assert-Autoreapprove -Condition ($primaryWorkers.Count -eq 1) `
+            -Message "durable assessment structured worker dispatch count is invalid: $primaryName"
+
+        $attempts = Get-DispatchedFocusAreaBatchAttempts `
+            -Workspace $workspace -Entry $run.Entry -Verdicts $run.Verdicts
+        foreach ($batchId in $attempts.Keys) {
+            $workerName = "autoreapprove-worker:$($run.Run):focus-$batchId"
+            $matchingWorkers = @($workers | Where-Object {
+                [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -ceq
+                    $workerName
+            })
+            Assert-Autoreapprove -Condition (
+                $matchingWorkers.Count -eq $attempts[$batchId]
+            ) -Message "durable assessment structured worker dispatch count is invalid: $workerName"
+        }
+        $unexpected = @($workers | Where-Object {
+            $name = [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name']
+            $name.StartsWith(
+                "autoreapprove-worker:$($run.Run):focus-",
+                [StringComparison]::Ordinal
+            ) -and -not @($attempts.Keys | ForEach-Object {
+                "autoreapprove-worker:$($run.Run):focus-$_"
+            }).Contains($name)
+        })
+        Assert-Autoreapprove -Condition ($unexpected.Count -eq 0) `
+            -Message "durable assessment contains an unknown $($run.Run) focus-area dispatch"
     }
 }
 
@@ -999,6 +1175,7 @@ function Assert-AutoreapproveFocusAreaEvidence {
     Assert-AutoreapproveWarmVerdicts `
         -Binding $warmEvidence.Binding -Verdicts $warmEvidence.Verdicts
     Assert-AutoreapproveToolEvents `
-        -Events $Events -ColdVerdicts $coldEvidence.Verdicts -WarmVerdicts $warmEvidence.Verdicts `
+        -Events $Events -ColdEntry $coldEvidence.Entry -ColdVerdicts $coldEvidence.Verdicts `
+        -WarmEntry $warmEvidence.Entry -WarmVerdicts $warmEvidence.Verdicts `
         -ColdSession $coldSession -WarmSession $warmSession -ColdGeneration $cold.Generation
 }

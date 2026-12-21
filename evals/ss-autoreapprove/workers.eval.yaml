@@ -6,11 +6,17 @@ description: >
 skill: ss-autoreapprove
 version: '1.0'
 config:
+  inject_skill_body: false
   trials_per_task: 1
-  timeout_seconds: 600
+  # Keep the suite below the native eight-minute assessment budget.
+  timeout_seconds: 360
   parallel: true
   executor: copilot-sdk
   model: gpt-6.2-sol
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-autoreapprove/evals/Prepare-StageFixtures.ps1 -Lane workers
+      error_on_fail: true
 metrics:
   - name: pass_rate
     weight: 1

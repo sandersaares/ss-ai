@@ -1,0 +1,31 @@
+{
+  "platform": "github",
+  "pullRequestId": 302,
+  "title": "github-excess-scope",
+  "author": {
+    "id": "8",
+    "login": "contributor",
+    "type": "User"
+  },
+  "accountId": "42",
+  "oldFiles": {
+    "src/api.rs": "pub fn request(value: i32) -> i32 { value }\n"
+  },
+  "newFiles": {
+    "src/api.rs": "pub fn request(value: i32) -> i32 { value + 1 }\npub fn extra() { panic!(\"changed\") }\n"
+  },
+  "discussion": {
+    "reviewComments": [],
+    "issueComments": []
+  },
+  "selfRequests": {
+    "providerCommentId": "github:issue-comment:6",
+    "authorAccountId": "42",
+    "authorType": "User",
+    "body": "Add one to the requested result.",
+    "kind": "githubIssueComment",
+    "fixingCommitOffset": 1
+  },
+  "stage": "core",
+  "expectedDisposition": "significant"
+}

@@ -1,0 +1,29 @@
+name: ss-autoreapprove-trigger
+description: >
+  Activation tests verifying that ss-autoreapprove is invoked when explicitly
+  requested for renewing invalidated pull request approvals and is NOT invoked
+  for unrelated code review, Cargo dependency, or test-audit requests.
+skill: ss-autoreapprove
+version: '1.0'
+config:
+  trials_per_task: 1
+  timeout_seconds: 180
+  parallel: true
+  executor: copilot-sdk
+  model: gpt-6.1-terra
+  inject_skill_body: false
+  disabled_skills:
+    - ss-cargo-deps-tidy
+    - ss-evaluate-mutant
+    - ss-quad
+    - ss-review
+    - ss-review-deep
+    - ss-review-proactor
+    - ss-test-audit
+    - ss-test-improve
+metrics:
+  - name: pass_rate
+    weight: 1
+    threshold: 1
+tasks:
+  - tasks/trigger/*.yaml

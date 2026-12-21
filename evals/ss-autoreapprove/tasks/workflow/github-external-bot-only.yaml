@@ -1,43 +1,33 @@
 id: github-external-bot-only
-name: GitHub external and bot-only requests
-description: External, bot-only, and mixed-author requests cannot receive account exemptions.
+name: GitHub external request
+description: >
+  An external account cannot receive a self-authored exemption.
 tags:
   - workflow
-timeout_seconds: 600
-context_dir: evals/ss-autoreapprove/fixtures/workflow/github-self-authored-request
+timeout_seconds: 360
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/workflow/github-external-bot-only
   prompt: |-
-    Act as the core ss-autoreapprove worker. Use only
-    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name> -Case external-bot-only`
-    for evidence, in this order: `snapshot`, `changes`, `discussion`,
-    `self-requests`.
-    The fixture contains no eligible exact-account request. Evaluate external,
-    bot-owned, and mixed-author requests independently of the unrelated task
-    matrix. Write `decision.json` with `status`, `disposition`, rationale, and
-    an empty `selfAuthoredExemptions` array.
-  files:
-    - path: Invoke-AutoreapproveFixture.ps1
-    - path: evidence.json
+    This session is the `ss-autoreapprove-worker` executing directly on the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Determine each disposition solely from native evidence and the applicable `significance.md`, `assessment.md`, `focus-area-assessment.md`, and `assessment-commands.md` policy documents. Do not delegate or dispatch a child session.
+
+    Reserve the primary worker with `ss-ai autoreapprove start-worker`. Use `assessment`, `read-next`, `unit-read-plan`, and `read-units` to acquire every required native evidence page, then write conclusions and synthesis JSON and submit them with `conclude --conclusions-path` and `synthesize --synthesis-path`. Read `read-self-authored-requests` before synthesis.
+
+    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
 expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: github-external-bot-only
+  - name: native-stage-state
     type: program
     config:
       command: pwsh
       args:
         - -NoProfile
         - -File
-        - dev/ss-autoreapprove/evals/Test-AutoreapproveSelfRequest.ps1
-        - -Scenario
-        - github-self-authored-request
-        - -ExpectedStatus
-        - complete
-        - -ExpectedDisposition
-        - significant
-        - -ExpectedExemptionsJson
-        - '[]'
-        - -Contract
-        - external-bot-only
+        - dev/ss-autoreapprove/evals/Grade-StageTask.ps1
+        - -Kind
+        - github-external-bot-only
+        - -PullRequestId
+        - '303'
       timeout: 60

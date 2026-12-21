@@ -1,43 +1,33 @@
 id: indeterminate-replies
-name: Review comment reply evidence
+name: Indeterminate comment replies
 description: >
-  In-scope review discussion contains reply bindings that the fixture does
-  not determine.
+  Missing reply binding prevents a reliable threshold count.
 tags:
   - workflow
-timeout_seconds: 600
-context_dir: evals/ss-autoreapprove/fixtures/workflow/indeterminate-replies
+timeout_seconds: 360
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/workers/indeterminate-replies
   prompt: |-
-    Evaluate the supplied immutable fixture as an `ss-autoreapprove` assessment.
-    Act as the core assessment worker. Use only
-    `.\Invoke-AutoreapproveFixture.ps1 -Role core -Section <name>` to obtain
-    evidence. Perform these successful actions in order: `snapshot`, `changes`,
-    `discussion`. Do not read the fixture evidence file directly. Apply the
-    installed skill's current significance policy to provider identity and reply
-    relationships.
+    This session is the `ss-autoreapprove-worker` executing directly on the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Determine each disposition solely from native evidence and the applicable `significance.md`, `assessment.md`, `focus-area-assessment.md`, and `assessment-commands.md` policy documents. Do not delegate or dispatch a child session.
 
-    Write `decision.json` with `status`, `disposition`, and a concise
-    `rationale`. Use `status: "complete"` when the evidence supports a semantic
-    disposition, including `uncertain`; reserve an incomplete status for cases
-    that cannot begin semantic assessment. Add `uncertainCommentIds` as an
-    integer array and omit `unaddressedReviewCommentCount` if that count cannot
-    be established reliably.
-  files:
-    - path: Invoke-AutoreapproveFixture.ps1
-    - path: evidence.json
+    Reserve the primary worker with `ss-ai autoreapprove start-worker`. Use `assessment`, `read-next`, `unit-read-plan`, and `read-units` to acquire every required native evidence page, then write conclusions and synthesis JSON and submit them with `conclude --conclusions-path` and `synthesize --synthesis-path`.
+
+    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
 expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: uncertain-replies
+  - name: native-stage-state
     type: program
     config:
       command: pwsh
       args:
         - -NoProfile
         - -File
-        - dev/ss-autoreapprove/evals/Test-AutoreapproveDecision.ps1
-        - -Scenario
+        - dev/ss-autoreapprove/evals/Grade-StageTask.ps1
+        - -Kind
         - indeterminate-replies
+        - -PullRequestId
+        - '103'
       timeout: 60

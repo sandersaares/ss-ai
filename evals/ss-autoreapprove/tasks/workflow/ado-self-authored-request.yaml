@@ -1,46 +1,33 @@
 id: ado-self-authored-request
-name: Azure DevOps self-authored focus-area override matrix
-description: Exact ADO requests override one guideline scope while external, bot, and unrequested content remains significant.
+name: Azure DevOps exact request matrix
+description: >
+  Exact ADO account requests exempt selected changes while one violation remains.
 tags:
   - workflow
-timeout_seconds: 600
-context_dir: evals/ss-autoreapprove/fixtures/workflow/ado-self-authored-request
+timeout_seconds: 360
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/workflow/ado-self-authored-request
   prompt: |-
-    Act as the focus-area ss-autoreapprove worker. Use only
-    `.\Invoke-AutoreapproveFixture.ps1 -Role focus-area -Section <name>` for
-    evidence, in this order: `focus-areas`, `change-evidence`, `discussion`,
-    `self-requests`.
-    Apply the exact-account self-authored exception only to the cited change and
-    record the overridden focus-area and chapter. Write `decision.json` with
-    `status`, `disposition`, rationale, and one typed
-    `selfAuthoredExemptions` entry for each exact eligible human, Copilot, and
-    approval-associated request. Keep external, bot, mixed-author, and
-    unrequested-regression content out of exemptions.
-  files:
-    - path: Invoke-AutoreapproveFixture.ps1
-    - path: evidence.json
+    This session is the `ss-autoreapprove-worker` executing directly on the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Determine each disposition solely from native evidence and the applicable `significance.md`, `assessment.md`, `focus-area-assessment.md`, and `assessment-commands.md` policy documents. Do not delegate or dispatch a child session.
+
+    Use `advance-focus-areas` with the resolved skill root and executable, then `read-focus-area-batch` and `read-change-evidence` for every returned batch. Write the native verdict draft with this shape: `{ verdicts: [{ focusAreaId, disposition, rationale, violations, evidence, selfAuthoredExemptions }] }`. Submit it with `record-focus-area-batch` and continue `advance-focus-areas` until the run completes. Also call `read-self-authored-requests` with each batch identity.
+
+    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
 expected:
   outcomes:
     - type: task_completed
 graders:
-  - name: ado-self-request
+  - name: native-stage-state
     type: program
     config:
       command: pwsh
       args:
         - -NoProfile
         - -File
-        - dev/ss-autoreapprove/evals/Test-AutoreapproveSelfRequest.ps1
-        - -Scenario
+        - dev/ss-autoreapprove/evals/Grade-StageTask.ps1
+        - -Kind
         - ado-self-authored-request
-        - -ExpectedStatus
-        - complete
-        - -ExpectedDisposition
-        - significant
-        - -ExpectedExemptionsJson
-        - >-
-          [{"providerCommentId":"ado:thread:8:comment:11","changeId":"c1","authorAccountId":"account","fixingCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"},
-          {"providerCommentId":"ado:thread:8:comment:12","changeId":"c2","authorAccountId":"account","fixingCommit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"},
-          {"providerCommentId":"ado:thread:9:comment:13","changeId":"c3","authorAccountId":"account","fixingCommit":"cccccccccccccccccccccccccccccccccccccccc","overriddenFocusAreaId":"repository-conventions","overriddenChapterId":"mandatory-method-shape"}]
+        - -PullRequestId
+        - '401'
       timeout: 60
