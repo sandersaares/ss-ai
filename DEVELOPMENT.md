@@ -225,7 +225,11 @@ under `evals/<skill-name>/tasks/**/*.yaml`.
 
 ## Prerequisites
 
-- Waza CLI (use the latest release).
+- Waza CLI v0.42.6 or later. Install an official release from
+  [microsoft/waza releases](https://github.com/microsoft/waza/releases), or
+  check out a compatible release from [microsoft/waza](https://github.com/microsoft/waza)
+  and follow its source-build instructions. Custom-agent end-to-end evals use
+  `config.agent_directories`, which older Waza versions do not support.
 - Always invoke `waza run` from the repo root so relative paths in eval
   specs resolve correctly.
 - `waza preflight <spec>` inspects configuration and task discovery offline;
@@ -460,11 +464,10 @@ instructions:
 just eval-self-review-hello-robots
 ```
 
-The hello-robots task remains disabled until
-[microsoft/waza#1274](https://github.com/microsoft/waza/issues/1274) supports
-the custom-agent configuration it requires. The opt-in recipes retain the
-temporary build, cache, staged skill, instruction copy, Waza workspace and
-results for inspection and re-grading.
+These custom-agent end-to-end evals require Waza v0.42.6 or later for
+`config.agent_directories`. The opt-in recipes retain the temporary build,
+cache, staged skill, instruction copy, Waza workspace and results for
+inspection and re-grading.
 
 For repeated one-focus trials, set `SS_REVIEW_ONE_FOCUS_CACHE_DIR` to an
 explicit caller-owned directory under the operating system temporary directory.

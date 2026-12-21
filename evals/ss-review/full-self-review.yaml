@@ -13,6 +13,7 @@ config:
   parallel: false
   executor: copilot-sdk
   model: gpt-6.1-terra
+  agent_directories: [../../agents]
 metrics:
   - name: pass_rate
     weight: 1

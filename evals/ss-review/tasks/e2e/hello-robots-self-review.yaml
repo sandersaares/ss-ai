@@ -1,6 +1,4 @@
 id: hello-robots-self-review
-# Temporary: re-enable per TODO.md after https://github.com/microsoft/waza/issues/1274 is fixed and released.
-enabled: false
 name: Deliver a fast hello-robots self-review
 description: >
   Exercise every self-review phase against one synthetic user instruction.
