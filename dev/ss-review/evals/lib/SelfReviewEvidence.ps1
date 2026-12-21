@@ -174,14 +174,22 @@ function Assert-OneFocusReviewEvidence {
     )
     $generationPath = Join-Path $State 'focus-area-generation.json'
     $generation = Get-Content -Raw -LiteralPath $generationPath | ConvertFrom-Json
-    if ([int] $generation.schemaVersion -ne 4 -or
-        [string] $generation.publicationRevisionId -notmatch '^(p|c)-[0-9a-f]{8}$' -or
-        [string] $generation.publicationRelativeDir -cne
-            ("fa/" + [string] $generation.publicationRevisionId)) {
+    $publicationInfo = if ($null -ne $generation.PSObject.Properties['work'] -and
+        $null -ne $generation.work -and
+        $null -ne $generation.work.PSObject.Properties['publication']) {
+        $generation.work.publication
+    } else {
+        $null
+    }
+    if ([int] $generation.schemaVersion -ne 5 -or
+        $null -eq $publicationInfo -or
+        [string] $publicationInfo.revisionId -notmatch '^(p|c)-[0-9a-f]{8}$' -or
+        [string] $publicationInfo.relativeDir -cne
+            ("fa/" + [string] $publicationInfo.revisionId)) {
         throw 'The focus-area generation does not identify an immutable publication revision.'
     }
     $publication = Join-Path $State (
-        [string] $generation.publicationRelativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
+        [string] $publicationInfo.relativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
     )
     if (-not (Test-ReviewPathIdentity $SkillRoot ([string] $generation.cacheConfig.skillRoot))) {
         throw 'Focus preparation did not use the staged skill root.'
@@ -199,7 +207,7 @@ function Assert-OneFocusReviewEvidence {
     }
     $identityPath = Join-Path $State 'focus-area-source-identity.json'
     $identity = Get-Content -Raw -LiteralPath $identityPath | ConvertFrom-Json
-    if ([int] $identity.schemaVersion -ne 4 -or
+    if ([int] $identity.schemaVersion -ne 5 -or
         [string] $identity.sourceRevisionId -cne [string] $snapshot.revisionId -or
         [string] $identity.sourceRelativeDir -cne [string] $snapshot.sourceRelativeDir) {
         throw 'The native instruction identity is not bound to the snapshot revision.'
@@ -630,7 +638,10 @@ function Assert-ReviewDelivery {
             ($AuditIds -ccontains $_.id) -eq ($heading -ceq 'Audit skipped (not approved)')
         } | ForEach-Object id)
         $actual = @($delivered[$heading] | ForEach-Object { $_['findingId'] })
-        if (Compare-Object $ids $actual -CaseSensitive) { throw "Incorrect finding IDs in delivery group: $heading" }
+        if (($ids.Count -gt 0 -or $actual.Count -gt 0) -and
+            $null -ne (Compare-Object $ids $actual -CaseSensitive)) {
+            throw "Incorrect finding IDs in delivery group: $heading"
+        }
         foreach ($entry in $delivered[$heading]) {
             $expected = Join-Path $State "self-review-rendered\$($entry['findingId']).md"
             if (-not (Test-ReviewFileIdentity $expected $entry['path'])) { throw "Wrong delivered path for $($entry['findingId'])." }

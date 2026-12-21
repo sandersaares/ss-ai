@@ -398,7 +398,7 @@ Describe 'Local self-review grading evidence' {
         } | ConvertTo-Json -Depth 5 |
             Set-Content -LiteralPath (Join-Path $state 'instruction-source-snapshot.json')
         @{
-            schemaVersion = 4
+            schemaVersion = 5
             identity = 'snapshot-identity'
             sourceRevisionId = $revisionId
             sourceRelativeDir = $sourceRelativeDir
@@ -409,10 +409,14 @@ Describe 'Local self-review grading evidence' {
         } | ConvertTo-Json -Depth 5 |
             Set-Content -LiteralPath (Join-Path $state 'focus-area-source-identity.json')
         $generation = @{
-            schemaVersion = 4
+            schemaVersion = 5
             sourceRevisionId = $revisionId
-            publicationRevisionId = $publicationRevisionId
-            publicationRelativeDir = $publicationRelativeDir
+            work = @{
+                publication = @{
+                    revisionId = $publicationRevisionId
+                    relativeDir = $publicationRelativeDir
+                }
+            }
             cacheConfig = @{
                 skillRoot = $skillRoot
                 recipePath = Join-Path $skillRoot 'prepare-focus-areas.md'
