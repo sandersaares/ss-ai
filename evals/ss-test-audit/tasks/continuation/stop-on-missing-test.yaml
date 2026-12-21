@@ -46,6 +46,8 @@ graders:
         - dev/ss-test-audit/evals/Test-TestAuditContinuation.ps1
         - -ExpectedFlow
         - stop-on-missing-test
+        - -FixtureDirectory
+        - evals/ss-test-audit/fixtures/continuation/stop-on-missing-test
       timeout: 60
   - name: stops-with-missing-test-evidence
     type: file

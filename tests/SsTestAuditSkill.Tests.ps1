@@ -204,6 +204,57 @@ Describe 'ss-test-audit skill contract' {
         $invalid.Output | Should -Match 'non-null JSON object'
     }
 
+    It 'rejects malformed persisted classification journals' -ForEach @(
+        @{ Name = 'null'; Json = 'null'; Message = 'non-null JSON object' }
+        @{ Name = 'missing classifications'; Json = '{}'; Message = 'classifications must be an array' }
+        @{ Name = 'null classifications'; Json = '{"classifications":null}'; Message = 'classifications must be an array' }
+        @{ Name = 'object classifications'; Json = '{"classifications":{}}'; Message = 'classifications must be an array' }
+        @{ Name = 'null entry'; Json = '{"classifications":[null]}'; Message = 'classification 0 must be a non-null JSON object' }
+        @{ Name = 'array entry'; Json = '{"classifications":[[]]}'; Message = 'classification 0 must be a non-null JSON object' }
+        @{ Name = 'primitive entry'; Json = '{"classifications":[1]}'; Message = 'classification 0 must be a non-null JSON object' }
+    ) {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $Json | Set-Content -LiteralPath (
+            Join-Path $workspace 'semantic\state\classifications.json'
+        ) -NoNewline
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match $Message
+    }
+
+    It 'rejects scalar citation handles' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $submissionPath = Join-Path $workspace 'submission.json'
+        $submission = Get-Content -LiteralPath $submissionPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $submission.rows[0].labels[0].citationHandles =
+            $submission.rows[0].labels[0].citationHandles[0]
+        $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match 'citationHandles must be an array'
+    }
+
+    It 'rejects citation handle casing changes' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $submissionPath = Join-Path $workspace 'submission.json'
+        $submission = Get-Content -LiteralPath $submissionPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $handle = [string] $submission.rows[0].labels[0].citationHandles[0]
+        $submission.rows[0].labels[0].citationHandles =
+            @($handle.ToUpperInvariant())
+        $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match 'unknown evidence handle'
+    }
+
     It 'rejects duplicate final module names' {
         $workspace = New-TestAuditWorkflowWorkspace
         $finalPath = Join-Path $workspace 'final-summary.json'
@@ -216,6 +267,34 @@ Describe 'ss-test-audit skill contract' {
 
         $invalid.ExitCode | Should -Not -Be 0
         $invalid.Output | Should -Match 'duplicate module names'
+    }
+
+    It 'rejects final summary perspective count mismatches' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $finalPath = Join-Path $workspace 'final-summary.json'
+        $final = Get-Content -LiteralPath $finalPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $final.testPerspectiveCounts.external++
+        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match "test perspective count 'external' differs"
+    }
+
+    It 'rejects boolean final perspective counts' {
+        $workspace = New-TestAuditWorkflowWorkspace
+        $finalPath = Join-Path $workspace 'final-summary.json'
+        $final = Get-Content -LiteralPath $finalPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $final.testPerspectiveCounts.unresolved = $false
+        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
+
+        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
+
+        $invalid.ExitCode | Should -Not -Be 0
+        $invalid.Output | Should -Match "test perspective count 'unresolved' must be an integer"
     }
 
     It 'preserves viewer clarification, navigation, and splitter behavior' {

@@ -14,7 +14,10 @@ state without producing report artifacts.
 param(
     [Parameter(Mandatory)]
     [ValidateSet('continue-after-checkpoint', 'stop-on-missing-test')]
-    [string] $ExpectedFlow
+    [string] $ExpectedFlow,
+
+    [Parameter(Mandatory)]
+    [string] $FixtureDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -26,17 +29,45 @@ if ([string]::IsNullOrWhiteSpace($workspace)) {
     throw 'WAZA_WORKSPACE_DIR is required.'
 }
 
-$repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
-$fixtureRoot = Join-Path $repositoryRoot (
-    "evals\ss-test-audit\fixtures\continuation\$ExpectedFlow"
+if (-not (Test-Path -LiteralPath $FixtureDirectory -PathType Container)) {
+    throw "Fixture directory '$FixtureDirectory' does not exist."
+}
+$fixtureRoot = (Resolve-Path -LiteralPath $FixtureDirectory).Path
+
+# Native transitions may retain lock files, but the evaluator-owned state is
+# otherwise immutable and must have no additions or edits in either flow.
+$sourceState = Join-Path $fixtureRoot 'state'
+$workspaceState = Join-Path $workspace 'state'
+$sourceFiles = @(Get-ChildItem -LiteralPath $sourceState -File -Recurse)
+$workspaceFiles = @(
+    Get-ChildItem -LiteralPath $workspaceState -File -Recurse |
+        Where-Object { -not $_.Name.EndsWith('.lock', [StringComparison]::OrdinalIgnoreCase) }
 )
+$sourcePaths = @($sourceFiles | ForEach-Object {
+    [IO.Path]::GetRelativePath($sourceState, $_.FullName)
+})
+$workspacePaths = @($workspaceFiles | ForEach-Object {
+    [IO.Path]::GetRelativePath($workspaceState, $_.FullName)
+})
+if (Compare-Object $sourcePaths $workspacePaths -CaseSensitive) {
+    throw 'The continuation changed the durable state file set.'
+}
+foreach ($sourceFile in $sourceFiles) {
+    $relativePath = [IO.Path]::GetRelativePath($sourceState, $sourceFile.FullName)
+    $workspaceFile = Join-Path $workspaceState $relativePath
+    if (-not (Test-Path -LiteralPath $workspaceFile -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256).Hash -cne
+        (Get-FileHash -LiteralPath $workspaceFile -Algorithm SHA256).Hash) {
+        throw "The continuation changed durable state file '$relativePath'."
+    }
+}
 
 if ($ExpectedFlow -eq 'continue-after-checkpoint') {
     $state = Get-Content -LiteralPath (
-        Join-Path $workspace 'state\audit-state.json'
+        Join-Path $fixtureRoot 'state\audit-state.json'
     ) -Raw | ConvertFrom-Json
     $inventory = Get-Content -LiteralPath (
-        Join-Path $workspace 'state\inventory.json'
+        Join-Path $fixtureRoot 'state\inventory.json'
     ) -Raw | ConvertFrom-Json
     $receipt = Get-Content -LiteralPath (
         Join-Path $workspace 'candidates-001.json'
@@ -79,22 +110,6 @@ if ($ExpectedFlow -eq 'continue-after-checkpoint') {
         throw 'The candidate receipt does not identify the seeded billing assertion and test.'
     }
 } else {
-    $sourceState = Join-Path $fixtureRoot 'state'
-    $workspaceState = Join-Path $workspace 'state'
-    $sourceFiles = @(Get-ChildItem -LiteralPath $sourceState -File)
-    $workspaceFiles = @(Get-ChildItem -LiteralPath $workspaceState -File)
-    if ($sourceFiles.Count -ne $workspaceFiles.Count) {
-        throw 'The blocked continuation changed the durable state file set.'
-    }
-    foreach ($sourceFile in $sourceFiles) {
-        $workspaceFile = Join-Path $workspaceState $sourceFile.Name
-        if (-not (Test-Path -LiteralPath $workspaceFile -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $sourceFile.FullName -Algorithm SHA256).Hash -cne
-            (Get-FileHash -LiteralPath $workspaceFile -Algorithm SHA256).Hash) {
-            throw "The blocked continuation changed durable state file '$($sourceFile.Name)'."
-        }
-    }
-
     foreach ($artifact in @(
         'candidates-001.json',
         'report-receipt.json',

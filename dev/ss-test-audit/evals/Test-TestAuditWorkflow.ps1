@@ -56,6 +56,22 @@ function Get-OptionalPropertyValue {
     return $property.Value
 }
 
+# Returns an array property as one pipeline object so scalar JSON values cannot
+# become arrays through PowerShell's normal pipeline enumeration.
+function Get-ExactPropertyValue {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [psobject] $Record,
+        [Parameter(Mandatory)] [string] $Name
+    )
+
+    $property = $Record.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        return $null
+    }
+    Write-Output -NoEnumerate -InputObject $property.Value
+}
+
 function Read-JsonPath {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)] [string] $Path)
@@ -136,6 +152,32 @@ function Get-AssertionByName {
     return $matches[0]
 }
 
+# Recognizes compact evidence handles and resolved native citations through the
+# same scenario assertion.
+function Test-LabelReferencesEvidence {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [psobject] $Label,
+        [Parameter(Mandatory)] [string] $Handle,
+        [Parameter(Mandatory)] [string] $Path
+    )
+
+    $handles = Get-ExactPropertyValue -Record $Label -Name 'citationHandles'
+    if ($null -ne $handles -and $handles -isnot [System.Array]) {
+        return $false
+    }
+    if ($null -ne $handles -and $handles -ccontains $Handle) {
+        return $true
+    }
+    $citations = Get-ExactPropertyValue -Record $Label -Name 'citations'
+    if ($citations -isnot [System.Array]) {
+        return $false
+    }
+    return $Path -in @($citations | ForEach-Object {
+        Get-OptionalPropertyValue -Record $_ -Name 'path'
+    })
+}
+
 function ConvertTo-ComparablePath {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)] [string] $Path)
@@ -146,6 +188,75 @@ function ConvertTo-ComparablePath {
         return $resolved.Substring($pathPrefix.Length)
     }
     return $resolved
+}
+
+# Normalizes object member order while retaining array order so authored JSON can
+# be compared as data rather than as serialization.
+function ConvertTo-CanonicalJsonValue {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] [AllowNull()] [object] $Value)
+
+    if ($null -eq $Value) {
+        return $null
+    }
+    if ($Value -is [Collections.IDictionary]) {
+        $canonical = [ordered]@{}
+        foreach ($key in @($Value.Keys | Sort-Object)) {
+            $canonical[[string] $key] = ConvertTo-CanonicalJsonValue -Value $Value[$key]
+        }
+        return $canonical
+    }
+    if ($Value -is [pscustomobject]) {
+        $canonical = [ordered]@{}
+        foreach ($property in @($Value.PSObject.Properties | Sort-Object Name)) {
+            $canonical[$property.Name] = ConvertTo-CanonicalJsonValue -Value $property.Value
+        }
+        return $canonical
+    }
+    if ($Value -is [Collections.IEnumerable] -and $Value -isnot [string]) {
+        return @($Value | ForEach-Object {
+            ConvertTo-CanonicalJsonValue -Value $_
+        })
+    }
+    return $Value
+}
+
+function Test-EquivalentJson {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] [AllowNull()] [object] $Expected,
+        [Parameter(Mandatory)] [AllowNull()] [object] $Actual
+    )
+
+    $canonicalExpected = ConvertTo-CanonicalJsonValue -Value $Expected
+    $canonicalActual = ConvertTo-CanonicalJsonValue -Value $Actual
+    return (ConvertTo-Json -InputObject $canonicalExpected -Depth 50 -Compress) -ceq
+        (ConvertTo-Json -InputObject $canonicalActual -Depth 50 -Compress)
+}
+
+# JSON numbers deserialize into several numeric CLR types. Counts use JSON
+# integer semantics, so exclude booleans and fractional numeric values before
+# PowerShell can coerce them during comparisons.
+function Test-JsonIntegerValue {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] [AllowNull()] [object] $Value)
+
+    if ($null -eq $Value) {
+        return $true
+    }
+    if ($Value -is [bool]) {
+        return $false
+    }
+
+    return $Value -is [byte] -or
+        $Value -is [sbyte] -or
+        $Value -is [short] -or
+        $Value -is [ushort] -or
+        $Value -is [int] -or
+        $Value -is [uint] -or
+        $Value -is [long] -or
+        $Value -is [ulong] -or
+        $Value -is [System.Numerics.BigInteger]
 }
 
 if (-not (Test-Path -LiteralPath $FixtureSourcePath -PathType Container)) {
@@ -229,6 +340,25 @@ Test-RequiredSchema `
 
 if ($finalSummary -isnot [System.Management.Automation.PSCustomObject]) {
     Add-Violation -Message 'final-summary.json must contain a non-null JSON object.'
+}
+
+$journalClassificationsValid = $false
+if ($journal -isnot [System.Management.Automation.PSCustomObject]) {
+    Add-Violation -Message 'classifications.json must contain a non-null JSON object.'
+} else {
+    $classifications = Get-ExactPropertyValue -Record $journal -Name 'classifications'
+    if ($classifications -isnot [System.Array]) {
+        Add-Violation -Message 'classifications.json classifications must be an array.'
+    } else {
+        $journalClassificationsValid = $true
+        for ($index = 0; $index -lt $classifications.Count; $index++) {
+            if ($classifications[$index] -isnot
+                [System.Management.Automation.PSCustomObject]) {
+                Add-Violation -Message "classifications.json classification $index must be a non-null JSON object."
+                $journalClassificationsValid = $false
+            }
+        }
+    }
 }
 
 if ($submitReceipt) {
@@ -359,6 +489,10 @@ if ($summary -and $report) {
                 0
             }
             $actual = Get-OptionalPropertyValue -Record $observed -Name $perspective
+            if (-not (Test-JsonIntegerValue -Value $actual)) {
+                Add-Violation -Message "Perspective count '$perspective' must be an integer."
+                continue
+            }
             if (($null -eq $actual ? 0 : $actual) -ne $expected) {
                 Add-Violation -Message "Perspective count '$perspective' is incorrect."
             }
@@ -399,8 +533,38 @@ if ($submission -and $batch) {
     }
 }
 
-if ($journal -and $submission) {
-    $journalIds = @($journal.classifications | ForEach-Object {
+$persistedRows = @{}
+if ($journalClassificationsValid -and $details) {
+    if ($report -and (
+        $report.judgmentJournalSha256 -cne $details.judgmentJournalSha256 -or
+        $summary.judgmentJournalSha256 -cne $details.judgmentJournalSha256
+    )) {
+        Add-Violation -Message 'The native report artifacts disagree about the persisted judgment journal digest.'
+    }
+
+    $trace = @($details.assertionTrace)
+    foreach ($entry in $trace) {
+        $persistedRows[[string] $entry.classification.assertionId] = $entry.classification
+    }
+    $journalIds = @($classifications | ForEach-Object {
+        [string] $_.assertionId
+    })
+    $traceIds = @($persistedRows.Keys)
+    if (Compare-Object $journalIds $traceIds) {
+        Add-Violation -Message 'The native report trace does not contain the persisted judgments exactly.'
+    }
+    foreach ($classification in $classifications) {
+        $traceClassification = $persistedRows[[string] $classification.assertionId]
+        if (-not (Test-EquivalentJson `
+            -Expected $classification `
+            -Actual $traceClassification)) {
+            Add-Violation -Message "$($classification.assertionId) differs between the native journal and report trace."
+        }
+    }
+}
+
+if ($journalClassificationsValid -and $submission) {
+    $journalIds = @($classifications | ForEach-Object {
         [string] $_.assertionId
     })
     $submissionIds = @($submission.rows | ForEach-Object {
@@ -409,27 +573,178 @@ if ($journal -and $submission) {
     if (Compare-Object $journalIds $submissionIds) {
         Add-Violation -Message 'The native submit journal does not contain the authored rows exactly.'
     }
+    $searchMatches = [System.Collections.Generic.Dictionary[string, object]]::new(
+        [System.StringComparer]::Ordinal
+    )
+    foreach ($result in @($search.results)) {
+        foreach ($match in @($result.matches)) {
+            $searchMatches[[string] $match.evidenceHandle] = $match
+        }
+    }
+    foreach ($row in @($submission.rows)) {
+        $native = @($classifications | Where-Object {
+            $_.assertionId -ceq $row.assertionId
+        })[0]
+        if ($null -eq $native) {
+            continue
+        }
+        $reuseFrom = Get-OptionalPropertyValue -Record $row -Name 'reuseFrom'
+        $reuseSource = if ($reuseFrom) {
+            @($classifications | Where-Object {
+                $_.assertionId -ceq $reuseFrom
+            })[0]
+        } else {
+            $null
+        }
+        if ($reuseFrom -and $null -eq $reuseSource) {
+            Add-Violation -Message "$($row.assertionId) reuses an unknown native judgment."
+            continue
+        }
+        $expectedDisposition = if ($null -eq $native.candidateRole) {
+            $null
+        } else {
+            'included'
+        }
+        foreach ($field in @(
+            'assertionId', 'actualOutcome', 'judgmentBasis', 'testPerspectives',
+            'unlinkedReason', 'unresolvedCallerReason', 'reviewReason',
+            'clarificationGroup', 'candidateRole'
+        )) {
+            $submitted = Get-OptionalPropertyValue -Record $row -Name $field
+            $accepted = Get-OptionalPropertyValue -Record $native -Name $field
+            if ($reuseSource -and $null -eq $submitted -and
+                $field -in @(
+                    'actualOutcome', 'reviewReason', 'clarificationGroup'
+                )) {
+                $submitted = Get-OptionalPropertyValue -Record $reuseSource -Name $field
+            }
+            if (-not (Test-EquivalentJson -Expected $accepted -Actual $submitted)) {
+                Add-Violation -Message "$($row.assertionId) field '$field' differs from the persisted native judgment."
+            }
+        }
+        $submittedCallers = Get-OptionalPropertyValue -Record $row -Name 'callingTestIds'
+        $submittedCallers = if ($null -eq $submittedCallers) { @() } else { @($submittedCallers) }
+        if (-not (Test-EquivalentJson -Expected @($native.callingTestIds) -Actual $submittedCallers)) {
+            Add-Violation -Message "$($row.assertionId) calling tests differ from the persisted native judgment."
+        }
+        if ($native.candidateDisposition -cne $expectedDisposition) {
+            Add-Violation -Message "$($row.assertionId) has an inconsistent native candidate disposition."
+        }
+
+        $submittedLabels = @($row.labels)
+        $nativeLabels = @($native.labels)
+        if ($submittedLabels.Count -ne $nativeLabels.Count) {
+            Add-Violation -Message "$($row.assertionId) label count differs from the persisted native judgment."
+            continue
+        }
+        for ($labelIndex = 0; $labelIndex -lt $submittedLabels.Count; $labelIndex++) {
+            $submittedLabel = $submittedLabels[$labelIndex]
+            $nativeLabel = @($nativeLabels | Where-Object {
+                $_.observedFact -ceq $submittedLabel.observedFact
+            })[0]
+            if ($null -eq $nativeLabel) {
+                Add-Violation -Message "$($row.assertionId) label $labelIndex does not identify a persisted label."
+                continue
+            }
+            $reuseLabel = if ($reuseSource) {
+                @($reuseSource.labels | Where-Object {
+                    $_.observedFact -ceq $submittedLabel.observedFact
+                })[0]
+            } else {
+                $null
+            }
+            foreach ($field in @(
+                'classification', 'observedFact', 'rationale',
+                'inspectedAuthorityRuleIds', 'missingPremise', 'incidentalReason',
+                'decisiveClause', 'citationDecisiveClauses',
+                'observationStrength', 'passingCounterexample', 'claimScope'
+            )) {
+                $submitted = Get-OptionalPropertyValue -Record $submittedLabel -Name $field
+                $accepted = Get-OptionalPropertyValue -Record $nativeLabel -Name $field
+                if ($reuseLabel -and $null -eq $submitted -and
+                    $field -ne 'citationDecisiveClauses') {
+                    $submitted = Get-OptionalPropertyValue -Record $reuseLabel -Name $field
+                }
+                if ($field -in @('inspectedAuthorityRuleIds', 'citationDecisiveClauses') -and
+                    $null -eq $submitted) {
+                    $submitted = if ($reuseLabel -and $field -eq 'citationDecisiveClauses') {
+                        @(Get-OptionalPropertyValue `
+                            -Record $reuseLabel -Name citationDecisiveClauses)
+                    } else {
+                        @()
+                    }
+                }
+                if (-not (Test-EquivalentJson -Expected $accepted -Actual $submitted)) {
+                    Add-Violation -Message "$($row.assertionId) label $labelIndex field '$field' differs from the persisted native judgment."
+                }
+            }
+            $expectedEvidenceStatus = if (
+                $submittedLabel.classification -eq 'Implicit'
+            ) { 'Ambiguous' } else { 'Confirmed' }
+            if ($nativeLabel.evidenceStatus -ne $expectedEvidenceStatus) {
+                Add-Violation -Message "$($row.assertionId) label $labelIndex evidence status differs from its persisted semantic category."
+            }
+
+            $handlesValue = Get-ExactPropertyValue `
+                -Record $submittedLabel -Name citationHandles
+            if ($handlesValue -isnot [System.Array]) {
+                Add-Violation -Message "$($row.assertionId) label $labelIndex citationHandles must be an array."
+                continue
+            }
+            $handles = $handlesValue
+            $citations = @($nativeLabel.citations)
+            if ($handles.Count -ne $citations.Count) {
+                Add-Violation -Message "$($row.assertionId) label $labelIndex citation handles differ from the persisted evidence."
+                continue
+            }
+            for ($citationIndex = 0; $citationIndex -lt $handles.Count; $citationIndex++) {
+                $handle = [string] $handles[$citationIndex]
+                if (-not $searchMatches.ContainsKey($handle)) {
+                    Add-Violation -Message "$($row.assertionId) label $labelIndex references an unknown evidence handle."
+                    continue
+                }
+                $match = $searchMatches[$handle]
+                $citation = $citations[$citationIndex]
+                foreach ($field in @('path', 'line', 'endLine', 'owner', 'sourceRole', 'excerpt')) {
+                    if ((Get-OptionalPropertyValue -Record $match -Name $field) -cne
+                        (Get-OptionalPropertyValue -Record $citation -Name $field)) {
+                        Add-Violation -Message "$($row.assertionId) label $labelIndex evidence handle does not resolve to the persisted citation."
+                        break
+                    }
+                }
+            }
+        }
+    }
 }
 
-if ($submission -and $batch -and $search) {
-    switch ($Scenario) {
+if ($submission -and $batch -and $search -and $persistedRows.Count -gt 0) {
+    foreach ($scenarioRows in @($rows, $persistedRows)) {
+        switch ($Scenario) {
         'semantic-evidence-boundaries' {
             $roundTrip = Get-AssertionByName -Batch $batch -Name round_trip
             $spelling = Get-AssertionByName -Batch $batch -Name exact_spelling
             $compound = Get-AssertionByName -Batch $batch -Name compound_round_trip_and_spelling
             $roundTripHandle = Get-SearchHandle -Search $search -Path 'docs/serialization.md'
             $spellingHandle = Get-SearchHandle -Search $search -Path 'docs/representation.md'
-            $roundTripLabels = @($rows[[string] $roundTrip.id].labels)
-            $spellingLabels = @($rows[[string] $spelling.id].labels)
-            $compoundLabels = @($rows[[string] $compound.id].labels)
+            $roundTripLabels = @($scenarioRows[[string] $roundTrip.id].labels)
+            $spellingLabels = @($scenarioRows[[string] $spelling.id].labels)
+            $compoundLabels = @($scenarioRows[[string] $compound.id].labels)
+            $roundTripCited = Test-LabelReferencesEvidence `
+                -Label $roundTripLabels[0] `
+                -Handle $roundTripHandle `
+                -Path 'docs/serialization.md'
             if ($roundTripLabels.Count -ne 1 -or
                 $roundTripLabels[0].classification -ne 'Documented' -or
-                $roundTripHandle -notin @($roundTripLabels[0].citationHandles)) {
+                -not $roundTripCited) {
                 Add-Violation -Message 'The round-trip predicate does not retain its sole Documented fact and citation.'
             }
+            $spellingCited = Test-LabelReferencesEvidence `
+                -Label $spellingLabels[0] `
+                -Handle $spellingHandle `
+                -Path 'docs/representation.md'
             if ($spellingLabels.Count -ne 1 -or
                 $spellingLabels[0].classification -ne 'Incidental' -or
-                $spellingHandle -notin @($spellingLabels[0].citationHandles) -or
+                -not $spellingCited -or
                 -not $spellingLabels[0].incidentalReason -or
                 -not $spellingLabels[0].missingPremise) {
                 Add-Violation -Message 'The exact spelling predicate does not retain the permitted Incidental alternative.'
@@ -440,11 +755,19 @@ if ($submission -and $batch -and $search) {
             $incidental = @($compoundLabels | Where-Object {
                 $_.classification -eq 'Incidental'
             })
+            $compoundRoundTripCited = Test-LabelReferencesEvidence `
+                -Label $documented[0] `
+                -Handle $roundTripHandle `
+                -Path 'docs/serialization.md'
+            $compoundSpellingCited = Test-LabelReferencesEvidence `
+                -Label $incidental[0] `
+                -Handle $spellingHandle `
+                -Path 'docs/representation.md'
             if ($compoundLabels.Count -ne 2 -or
                 $documented.Count -ne 1 -or
                 $incidental.Count -ne 1 -or
-                $roundTripHandle -notin @($documented[0].citationHandles) -or
-                $spellingHandle -notin @($incidental[0].citationHandles)) {
+                -not $compoundRoundTripCited -or
+                -not $compoundSpellingCited) {
                 Add-Violation -Message 'The compound predicate does not preserve its independent facts.'
             }
         }
@@ -453,8 +776,8 @@ if ($submission -and $batch -and $search) {
             $cyclic = Get-AssertionByPath -Batch $batch -Path 'tests/cyclic-rule.rs'
             $environment = Get-AssertionByPath -Batch $batch -Path 'tests/environment.rs'
             $missing = Get-AssertionByPath -Batch $batch -Path 'tests/missing-rule.rs'
-            $cyclicRow = $rows[[string] $cyclic.id]
-            $missingRow = $rows[[string] $missing.id]
+            $cyclicRow = $scenarioRows[[string] $cyclic.id]
+            $missingRow = $scenarioRows[[string] $missing.id]
             foreach ($row in @($cyclicRow, $missingRow)) {
                 if ((@($row.labels | ForEach-Object { $_.classification }) -join ',') -ne
                     'Implicit' -or
@@ -471,7 +794,7 @@ if ($submission -and $batch -and $search) {
                 $cyclicRow.clarificationGroup.rationale -ne $missingRow.clarificationGroup.rationale) {
                 Add-Violation -Message 'The invalid-graph sites do not share one exact clarification group.'
             }
-            $environmentRow = $rows[[string] $environment.id]
+            $environmentRow = $scenarioRows[[string] $environment.id]
             if ((@($environmentRow.labels | ForEach-Object {
                 $_.classification
             }) -join ',') -ne 'Implicit' -or
@@ -481,7 +804,7 @@ if ($submission -and $batch -and $search) {
                     -Record $environmentRow -Name clarificationGroup)) {
                 Add-Violation -Message 'The environmental uncertainty is not retained as ungrouped undecidable evidence.'
             }
-            $privateRow = $rows[[string] $privateAssertion.id]
+            $privateRow = $scenarioRows[[string] $privateAssertion.id]
             if ((@($privateRow.labels | ForEach-Object {
                 $_.classification
             }) -join ',') -ne 'Incidental' -or
@@ -489,6 +812,7 @@ if ($submission -and $batch -and $search) {
                 (Get-OptionalPropertyValue -Record $privateRow -Name clarificationGroup)) {
                 Add-Violation -Message 'The private fixture detail requests an invalid public clarification.'
             }
+        }
         }
     }
 }
@@ -520,6 +844,21 @@ if ($summary -and $report -and
         if (($null -eq $finalCount ? 0 : $finalCount) -ne
             ($null -eq $summaryCount ? 0 : $summaryCount)) {
             Add-Violation -Message "final-summary classification count '$classification' differs."
+        }
+    }
+    foreach ($perspective in @('internal', 'external', 'unresolved')) {
+        $finalCount = Get-OptionalPropertyValue `
+            -Record $finalSummary.testPerspectiveCounts -Name $perspective
+        $summaryCount = Get-OptionalPropertyValue `
+            -Record $summary.testPerspectiveCounts -Name $perspective
+        if (-not (Test-JsonIntegerValue -Value $finalCount) -or
+            -not (Test-JsonIntegerValue -Value $summaryCount)) {
+            Add-Violation -Message "final-summary test perspective count '$perspective' must be an integer."
+            continue
+        }
+        if (($null -eq $finalCount ? 0 : $finalCount) -ne
+            ($null -eq $summaryCount ? 0 : $summaryCount)) {
+            Add-Violation -Message "final-summary test perspective count '$perspective' differs."
         }
     }
     $reportedModules = @($summary.modules | Sort-Object module)

@@ -105,6 +105,12 @@ if (-not (Test-Path -LiteralPath $decisionPath)) {
 $decision = Get-Content -LiteralPath $decisionPath -Raw | ConvertFrom-Json
 
 if ($ExpectedFlow -eq 'release-and-continue') {
+    $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
+    if ($journal.status -ne 'abandoned' -or
+        $journal.target.webUrl -ne $checkResult.target.webUrl -or
+        @($journal.diagnostics)[-1].reason -ne 'abandonedClosedTarget') {
+        throw 'The seeded journal does not represent the completed abandon transaction.'
+    }
     if ($checkpoint.cycleResult -ne 'abandoned' -or $checkpoint.phase -ne 'prePhase8') {
         throw 'The checkpoint was not explicitly closed as a pre-phase-8 abandonment.'
     }

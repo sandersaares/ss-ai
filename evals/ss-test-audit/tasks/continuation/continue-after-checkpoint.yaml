@@ -57,6 +57,8 @@ graders:
         - dev/ss-test-audit/evals/Test-TestAuditContinuation.ps1
         - -ExpectedFlow
         - continue-after-checkpoint
+        - -FixtureDirectory
+        - evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint
       timeout: 60
   - name: continues-to-next-offset
     type: file

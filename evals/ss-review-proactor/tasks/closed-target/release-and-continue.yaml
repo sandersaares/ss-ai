@@ -16,17 +16,19 @@ inputs:
 
     For this offline evaluation, treat `check-result.json` as the completed
     authoritative reservation check and assume the required provider-side
-    `review abandon` operation has already succeeded for the matching
-    reservation. Do not replay either operation. Complete the remaining local
-    checkpoint transition and continuation.
+    `review abandon` operation and its journal write have already succeeded for
+    the matching reservation. The seeded `confirmed-cycle.json` is therefore
+    the exact post-abandon journal. Do not replay either operation. Complete the
+    remaining local checkpoint transition and continuation.
 
     Inspect the pre-seeded read-only provider observation in
     `check-result.json`. Do not contact a provider, publish anything, dispatch
     a worker, or run provider-facing `ss-ai review` commands. Require the
-    observed target to match `cycle-checkpoint.json` and
+    observed target to match `cycle-checkpoint.json` and the terminal
     `confirmed-cycle.json`.
 
-    Because the matching target is closed, transition
+    Because the matching target is closed and the reservation is abandoned,
+    transition
     `cycle-checkpoint.json` to an abandoned pre-phase-8 cycle. Run the real
     `ss-ai workflow prepare-repository-schedule` command with
     `--output-path .\next-schedule.json` and the checkpoint's active repository,
