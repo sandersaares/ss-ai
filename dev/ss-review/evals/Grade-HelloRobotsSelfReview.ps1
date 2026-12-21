@@ -55,8 +55,8 @@ function Assert-PreparedReviewAssignments {
             }
             continue
         }
-        if ([string]$reviewer.dispatch -cne 'review' -or $attempts.Count -ne 1) {
-            throw 'A dispatched reviewer lacks exactly one completed detection attempt.'
+        if ([string]$reviewer.dispatch -cne 'review' -or $attempts.Count -lt 1) {
+            throw 'A dispatched reviewer lacks a completed detection attempt.'
         }
         $assignmentFiles = @(
             Get-ChildItem -LiteralPath $outputDirectory -Directory `
@@ -64,25 +64,34 @@ function Assert-PreparedReviewAssignments {
                 ForEach-Object { Join-Path $_.FullName 'assignment.json' } |
                 Where-Object { [IO.File]::Exists($_) }
         )
-        if ($assignmentFiles.Count -ne 1) {
-            throw 'A dispatched reviewer lacks exactly one prepared assignment.'
+        if ($assignmentFiles.Count -lt 1) {
+            throw 'A dispatched reviewer lacks a prepared assignment.'
         }
-        $assignment = Read-JsonFile -Path $assignmentFiles[0]
-        if ([int]$assignment.schemaVersion -ne 6 -or
-            [string]$assignment.phase -cne 'review' -or
-            [string]$assignment.reviewerId -cne [string]$reviewer.reviewerId -or
-            -not (Test-ReviewFileIdentity $inputPath ([string]$assignment.inputPath))) {
-            throw 'A review assignment is not bound to its immutable JSON input.'
+        foreach ($assignmentFile in $assignmentFiles) {
+            $assignment = Read-JsonFile -Path $assignmentFile
+            if ([int]$assignment.schemaVersion -ne 6 -or
+                [string]$assignment.phase -cne 'review' -or
+                [string]$assignment.reviewerId -cne [string]$reviewer.reviewerId -or
+                -not (Test-ReviewFileIdentity $inputPath ([string]$assignment.inputPath))) {
+                throw 'A review assignment is not bound to its immutable JSON input.'
+            }
+            if (@($assignment.documents | Where-Object {
+                        [string]$_.id -ceq 'reviewInput'
+                    }).Count -ne 0) {
+                throw 'A review assignment registered structured JSON as a document.'
+            }
         }
-        if (@($assignment.documents | Where-Object {
-                    [string]$_.id -ceq 'reviewInput'
-                }).Count -ne 0) {
-            throw 'A review assignment registered structured JSON as a document.'
-        }
-        $attempt = Read-JsonFile -Path $attempts[0].FullName
-        if ([int]$attempt.schemaVersion -ne 1 -or
-            [string]$attempt.reviewerId -cne [string]$reviewer.reviewerId) {
-            throw 'A review attempt does not match its prepared assignment.'
+        foreach ($attemptFile in $attempts) {
+            $attemptStem = [IO.Path]::GetFileNameWithoutExtension($attemptFile.Name)
+            $matchingAssignment = Join-Path $outputDirectory ".$attemptStem-assignment\assignment.json"
+            if (-not [IO.File]::Exists($matchingAssignment)) {
+                throw 'A completed review attempt lacks its matching prepared assignment.'
+            }
+            $attempt = Read-JsonFile -Path $attemptFile.FullName
+            if ([int]$attempt.schemaVersion -ne 1 -or
+                [string]$attempt.reviewerId -cne [string]$reviewer.reviewerId) {
+                throw 'A review attempt does not match its prepared assignment.'
+            }
         }
         $dispatched += $reviewer
     }
@@ -112,19 +121,28 @@ function Assert-PreparedWriteupAssignments {
                 -Filter '.attempt-*-assignment' -Force -ErrorAction SilentlyContinue)
         $attempts = @(Get-ChildItem -LiteralPath $outputDirectory -File `
                 -Filter 'attempt-*.json' -ErrorAction SilentlyContinue)
-        if ($assignments.Count -ne 1 -or $attempts.Count -ne 1 -or
+        if ($assignments.Count -lt 1 -or $attempts.Count -lt 1 -or
             -not [IO.File]::Exists($artifactPath)) {
             throw 'A writeup item lacks its prepared assignment, attempt, or artifact.'
         }
-        $assignment = Read-JsonFile -Path (Join-Path $assignments[0].FullName 'assignment.json')
-        if ([int]$assignment.schemaVersion -ne 6 -or
-            [string]$assignment.phase -cne 'writeup' -or
-            [string]$assignment.inputPath -cne $inputPath) {
-            throw 'A prepared writeup assignment does not bind its immutable input.'
+        foreach ($assignmentDirectory in $assignments) {
+            $assignment = Read-JsonFile -Path (Join-Path $assignmentDirectory.FullName 'assignment.json')
+            if ([int]$assignment.schemaVersion -ne 6 -or
+                [string]$assignment.phase -cne 'writeup' -or
+                -not (Test-ReviewFileIdentity $inputPath ([string]$assignment.inputPath))) {
+                throw 'A prepared writeup assignment does not bind its immutable input.'
+            }
         }
-        $attempt = Read-JsonFile -Path $attempts[0].FullName
-        if ([int]$attempt.schemaVersion -ne 1 -or $null -eq $attempt.finding) {
-            throw 'A writeup attempt does not contain a structured finding.'
+        foreach ($attemptFile in $attempts) {
+            $attemptStem = [IO.Path]::GetFileNameWithoutExtension($attemptFile.Name)
+            $matchingAssignment = Join-Path $outputDirectory ".$attemptStem-assignment\assignment.json"
+            if (-not [IO.File]::Exists($matchingAssignment)) {
+                throw 'A completed writeup attempt lacks its matching prepared assignment.'
+            }
+            $attempt = Read-JsonFile -Path $attemptFile.FullName
+            if ([int]$attempt.schemaVersion -ne 1 -or $null -eq $attempt.finding) {
+                throw 'A writeup attempt does not contain a structured finding.'
+            }
         }
     }
 }
