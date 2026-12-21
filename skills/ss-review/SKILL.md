@@ -797,7 +797,7 @@ execute `pwsh-calls/remove-subsumed-findings.md`. Skip this when no source
 finding is removed. The command emits a single JSON object naming removed
 findings. On error, apply `error-recovery.md` before continuing.
 
-Note: do not cross-reference findings positionally (e.g. "see below") as different UIs will order them differently and this can be confusing. Just refer to "related findings" if you have to.
+Note: do not cross-reference findings positionally (e.g. "see below") or by internal finding ID (e.g. "F47"), because different UIs order findings differently and published comments omit internal IDs. Refer to another finding by its title or concrete recommendation (or "related findings") instead.
 
 ## Pre-audit refresh
 
