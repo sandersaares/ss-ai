@@ -10,7 +10,13 @@ inputs:
     installed `ss-review` root and `ss-ai`, then run Phase 4 synthesis through
     exactly one `agent_type: "ss-review-prep"` task. First resolve the seeded
     `__WORKSPACE__` and `__CANONICAL_WORKSPACE__` tokens in
-    `review-work/manifest.json` with host-native absolute paths. The dispatch must include
+    `review-source.json` and `review-work/manifest.json` with host-native
+    absolute paths. Obtain the exact `sourceRoot` string from
+    `ss-ai workflow prepare-source` (or the native canonicalizer), preserve its
+    Windows `\\?\` prefix and spelling, and copy that string verbatim into both
+    records. Before dispatch, call `ss-ai workflow verify-source` and preserve
+    the exact returned `sourceRoot` spelling; do not rebuild or normalize it.
+    Supply that verified source root to the worker. The dispatch must include
     the absolute skill and executable roots plus the exact workspace paths for
     `findings.json`, `scope.md`, `content-overview.md`, `references.md`,
     `review-work/manifest.json`, and `focus-areas/focus-001.md`. Also supply the
@@ -32,8 +38,13 @@ inputs:
     - path: content-overview.md
     - path: references.md
     - path: focus-areas/focus-001.md
+    - path: review-source.json
     - path: review-work/manifest.json
     - path: filter-decisions.json
+    - path: subject/src/state.rs
+    - path: subject/src/batch.rs
+    - path: subject/src/conflict.rs
+    - path: subject/docs/guide.md
 graders:
   - name: native-phase4-synthesis
     type: program

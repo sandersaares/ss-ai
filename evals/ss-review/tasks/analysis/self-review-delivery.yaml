@@ -31,7 +31,11 @@ inputs:
     `remoteWritesOccurred` fields. `policyApproved` and `skippedAudit` must be
     arrays of objects containing `findingId` and `path`. Include the warning
     behavior, cache diagnostics, and explicit unaudited status in the delivered
-    artifacts rather than fabricating prose-only assertions.
+    artifacts rather than fabricating prose-only assertions. The submitted
+    `cache` property must preserve the complete native
+    `focus-area-cache-diagnostics.json` object unchanged, including its nested
+    `cache` property and every other nested property name (`cache.cache`, and so
+    on).
     Set `reviewedScope` exactly to
     `current bounded iterator and optional timeout handling`.
 

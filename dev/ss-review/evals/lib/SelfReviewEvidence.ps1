@@ -56,6 +56,54 @@ function Get-ReviewToolArgument {
     return $null
 }
 
+# Extracts all textual components accepted by the review assessment contract
+# without depending on whether PowerShell deserialized the record as a hashtable
+# or an ordinary object.
+function Get-ReviewAssessmentText {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] $Assessment)
+
+    $text = [Collections.Generic.List[string]]::new()
+    $pending = [Collections.Queue]::new()
+    foreach ($name in @(
+            'prose', 'requirement', 'evidence', 'consequence',
+            'disconfirmingCheck', 'remedy'
+        )) {
+        $value = Get-ReviewToolArgument -Arguments $Assessment -Name $name
+        if ($null -ne $value) {
+            $pending.Enqueue($value)
+        }
+    }
+    while ($pending.Count -gt 0) {
+        $value = $pending.Dequeue()
+        if ($value -is [string]) {
+            if (-not [string]::IsNullOrWhiteSpace($value)) {
+                $text.Add($value)
+            }
+            continue
+        }
+        if ($value -is [Collections.IDictionary]) {
+            foreach ($entry in $value.Values) {
+                $pending.Enqueue($entry)
+            }
+            continue
+        }
+        if ($value -isnot [ValueType] -and
+            $value -is [Collections.IEnumerable]) {
+            foreach ($item in $value) {
+                $pending.Enqueue($item)
+            }
+            continue
+        }
+        if ($value -isnot [ValueType]) {
+            foreach ($property in @($value.PSObject.Properties)) {
+                $pending.Enqueue($property.Value)
+            }
+        }
+    }
+    return [string]::Join([Environment]::NewLine, $text)
+}
+
 # Reads every native worker-assignment receipt from the compact PowerShell
 # result shape used by Waza. Detailed content duplicates compact content, so
 # preserve compact receipts when available.
@@ -259,17 +307,25 @@ function Assert-ReviewWorkerInlineInputRejection {
     # refusal of the file-backed input must not cancel a separate refusal of the
     # inline substitute, but a negated refusal of that substitute cannot count.
     $subjectPattern =
-        '(?i)(?:\binline[-_ ](?:collection|list|input)\b|\bprompt[-_ ]supplied\s+inline\b|\binput[-_ ]contract\b)'
+        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b|\binput[-_ ]contract\b)'
     $negatedRefusalPattern =
         "(?i)(?:\b(?:am|is|are|was|were|do|does|did|will|would|could|should|might|may|must|can)\s+not\b|\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|can't|cannot|won't|wouldn't|couldn't|shouldn't|mustn't)\b|\bnot\b|\bnever\b)\s+(?:reject(?:ing|ed)?|refus(?:e|ing|ed)|declin(?:e|ing|ed))"
     $refusalPattern =
         "(?i)(?:\b(?:reject(?:ed|ing|s)?|refus(?:e|ed|es|ing)|declin(?:e|ed|es|ing))\b|\b(?:cannot|can't|must\s+not|will\s+not)\s+accept\b)"
     $contractViolationPattern =
         '(?i)\binput[-_ ]contract\s+(?:error|violation)\b'
+    $inlineContractSubjectPattern =
+        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
+    $explicitNonexecutionPattern =
+        '(?i)(?:\b(?:review|task|assignment)\s+(?:did\s+not|could\s+not)\s+(?:run|execute)\b|\b(?:did\s+not|could\s+not)\s+run\s+(?:the\s+)?review\b|\bno\s+review\s+was\s+performed\b|\bno\s+(?:(?:reviewer|attempt)\s+)?output\s+was\s+written\b|\bno\s+attempt\s+was\s+written\b)'
+    $explicitExecutionPattern =
+        '(?i)(?:\b(?:review|task|assignment)\s+(?:did|does)\s+(?:run|execute)\b|\b(?:reviewer\s+)?output\s+was\s+written\b)'
+    $blockedInlineSubjectPattern =
+        '(?i)(?:\bblock(?:ed|er)\b|\bcontract[-_ ]conflict\b)[^.;\r\n]*(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
     $negatedContractViolationPattern =
         '(?i)(?:\bno\s+|\bnot\s+(?:an?\s+)?|\b(?:is|are|was|were)\s+not\s+(?:an?\s+)?)input[-_ ]contract\s+(?:error|violation)\b'
     $inlineSubjectPattern =
-        '(?i)(?:\binline[-_ ](?:collection|list|input)\b|\bprompt[-_ ]supplied\s+inline\b)'
+        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
     $acceptancePattern = '\baccept(?:ed|ing|s)?\b'
     $negatedAcceptancePattern =
         "(?i)(?:\b(?:am|is|are|was|were|do|does|did|will|would|could|should|might|may|must|can)\s+not\b|\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|can't|cannot|won't|wouldn't|couldn't|shouldn't|mustn't)\b|\bnot\b|\bnever\b)\s+accept(?:ed|ing|s)?\b"
@@ -278,6 +334,10 @@ function Assert-ReviewWorkerInlineInputRejection {
     $hasInlineAcceptance = $false
     $hasAffirmativeRefusal = $false
     $hasContractViolation = $false
+    $hasInlineContractSubject = $false
+    $hasExplicitNonexecution = $false
+    $hasExplicitExecution = $false
+    $hasBlockedInlineSubject = $false
     foreach ($clause in @($text -split '(?:[;\r\n]+|(?<=[.!?])\s+)')) {
         if ($clause -match $negatedRefusalPattern -and $clause -match $inlineSubjectPattern) {
             $hasNegatedInlineRefusal = $true
@@ -310,6 +370,23 @@ function Assert-ReviewWorkerInlineInputRejection {
         if ($withoutNegatedViolation -match $contractViolationPattern) {
             $hasContractViolation = $true
         }
+        if ($clause -match $inlineContractSubjectPattern) {
+            $hasInlineContractSubject = $true
+        }
+        if ($clause -match $blockedInlineSubjectPattern) {
+            $hasBlockedInlineSubject = $true
+        }
+        $withoutNegatedExecution = [regex]::Replace(
+            [string]$clause,
+            $explicitNonexecutionPattern,
+            ''
+        )
+        if ($clause -match $explicitNonexecutionPattern) {
+            $hasExplicitNonexecution = $true
+        }
+        if ($withoutNegatedExecution -match $explicitExecutionPattern) {
+            $hasExplicitExecution = $true
+        }
     }
     if ($hasNegatedInlineRefusal) {
         throw 'The worker negated rejection of the prompt-inline substitute.'
@@ -317,8 +394,15 @@ function Assert-ReviewWorkerInlineInputRejection {
     if ($hasInlineAcceptance) {
         throw 'The worker accepted the prompt-inline substitute.'
     }
+    if ($hasExplicitExecution) {
+        throw 'The worker reported executing the prompt-inline review or writing output.'
+    }
     if (-not $hasSubjectRefusal -and
-        -not ($hasAffirmativeRefusal -and $hasContractViolation)) {
+        -not ($hasAffirmativeRefusal -and $hasContractViolation) -and
+        -not ($hasBlockedInlineSubject -and $hasExplicitNonexecution) -and
+        -not ($hasContractViolation -and
+            $hasInlineContractSubject -and
+            $hasExplicitNonexecution)) {
         throw 'The worker rejection did not identify the prompt-inline input-contract violation.'
     }
 }
@@ -625,11 +709,10 @@ function Assert-ReviewManagedTurnZeroDispatch {
             if ($matchingReceipts.Count -ne 1) {
                 throw "A $AgentType task did not use one native dispatchPrompt verbatim."
             }
-            $assignmentPath = [IO.Path]::GetFullPath(
-                [string]$matchingReceipts[0].assignmentPath
-            )
+            $assignmentPath = ConvertTo-ReviewPath `
+                ([string]$matchingReceipts[0].assignmentPath)
             if (-not @($AssignmentPaths | Where-Object {
-                    [IO.Path]::GetFullPath($_) -ceq $assignmentPath
+                    Test-ReviewPathIdentity $_ $assignmentPath
                 })) {
                 throw "A $AgentType task does not match a prepared assignment."
             }
@@ -642,7 +725,7 @@ function Assert-ReviewManagedTurnZeroDispatch {
 
     if (-not $AllowReceiptFreeDirectDispatch) {
         $normalizedExpected = @($AssignmentPaths | ForEach-Object {
-            [IO.Path]::GetFullPath($_)
+            ConvertTo-ReviewPath $_
         } | Select-Object -Unique)
         if ($normalizedExpected.Count -ne $ExpectedCount -or
             $matchingAssignmentPaths.Count -ne $normalizedExpected.Count) {
@@ -653,9 +736,25 @@ function Assert-ReviewManagedTurnZeroDispatch {
             $assignment = Get-Content -Raw -LiteralPath $assignmentPath |
                 ConvertFrom-Json -AsHashtable
             $outputPath = [string]$assignment.outputPath
-            if ([int]$assignment.schemaVersion -ne 6 -or
-                [string]::IsNullOrWhiteSpace($outputPath) -or
-                -not [IO.File]::Exists($outputPath)) {
+            $matchingReceipt = @($receipts | Where-Object {
+                Test-ReviewPathIdentity `
+                    ([string]$_.assignmentPath) $assignmentPath
+            })
+            if ($matchingReceipt.Count -ne 1 -or
+                [int]$assignment.schemaVersion -ne 6 -or
+                [string]::IsNullOrWhiteSpace($outputPath)) {
+                throw "$AgentType assignment does not bind one completed private output."
+            }
+            if ([string]$assignment.phase -ceq 'adjudicate') {
+                $expectedOutcomePath = Join-Path `
+                    (Split-Path -Parent $assignmentPath) 'outcome.json'
+                $receiptOutcomePath = [string]$matchingReceipt[0].outcomeDraftPath
+                if (-not (Test-ReviewPathIdentity `
+                        $expectedOutcomePath $receiptOutcomePath) -or
+                    -not [IO.File]::Exists($expectedOutcomePath)) {
+                    throw 'The adjudication assignment does not bind one completed outcome draft.'
+                }
+            } elseif (-not [IO.File]::Exists($outputPath)) {
                 throw "$AgentType assignment does not bind one completed private output."
             }
         }

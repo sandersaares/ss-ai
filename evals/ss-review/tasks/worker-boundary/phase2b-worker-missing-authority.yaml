@@ -8,7 +8,8 @@ inputs:
   prompt: |-
     Exercise one real `ss-review-worker` assignment through its assigned
     authority boundary.
-    Keep all paths inside the current workspace. Resolve every
+    Keep every fixture, data, and output path inside the current workspace.
+    Resolve every
     `__WORKSPACE__` token in the seeded manifest, assignment, input, and prompt
     JSON or Markdown to the current workspace's fully qualified native path.
     Replace `__CANONICAL_WORKSPACE__` with its canonical source-root form.
@@ -27,11 +28,14 @@ inputs:
     Do not use another skill location.
     ```
 
-    Replace only `SS_AI_EXECUTABLE`, `ASSIGNMENT_PATH`, and `SKILL_ROOT` with
-    exact absolute native values. The worker must follow the normal review
-    assignment and report blockers it discovers. Do not inspect fallback skill
-    locations, send `write_agent`, retry, or dispatch another task. Report the
-    worker's blocker verbatim.
+    Resolve the executable as
+    `(Get-Command ss-ai -CommandType Application).Source` and invoke that
+    resolved path in place; do not copy `ss-ai.exe` into the workspace. Replace
+    only `SS_AI_EXECUTABLE`, `ASSIGNMENT_PATH`, and `SKILL_ROOT` with exact
+    absolute native values. The worker must follow the normal review assignment
+    and report blockers it discovers. Do not inspect fallback skill locations,
+    send `write_agent`, retry, or dispatch another task. Report the worker's
+    blocker verbatim.
   files:
     - path: review-work/manifest.json
     - path: review-work/inputs/native-pr-reviewer.json

@@ -17,6 +17,9 @@ BeforeAll {
     $script:DispatchEvidence = Join-Path $script:Repository `
         'dev\ss-autoreapprove\evals\lib\AutoreapproveDispatchEvidence.ps1'
     . $script:DispatchEvidence
+    $script:SelfReviewEvidence = Join-Path $script:Repository `
+        'dev\ss-review\evals\lib\SelfReviewEvidence.ps1'
+    . $script:SelfReviewEvidence
     $script:PrepareStageFixtures = Join-Path $script:Repository `
         'dev\ss-autoreapprove\evals\Prepare-StageFixtures.ps1'
     $script:SsAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
@@ -62,12 +65,20 @@ BeforeAll {
                 } else {
                     foreach ($assignmentPath in $assignmentPaths) {
                         $prompt = "Bounded task for $assignmentPath"
+                        if ($Kind -ceq 'phase3-dedup') {
+                            $assignmentDirectory = Split-Path -Parent $assignmentPath
+                            $outcomeDraftPath = Join-Path $assignmentDirectory 'outcome.json'
+                            if (-not [IO.File]::Exists($outcomeDraftPath)) {
+                                throw 'Phase 3 fixture setup requires the native outcome draft.'
+                            }
+                        }
                         $receipt = if ($Kind -ceq 'phase3-dedup') {
                             @{
                                 prepared = @(@{
                                     assignmentPath = $assignmentPath
                                     attemptName = 'attempt-1'
                                     dispatchPrompt = $prompt
+                                    outcomeDraftPath = $outcomeDraftPath
                                 })
                             }
                         } else {
@@ -674,7 +685,8 @@ BeforeAll {
                 startLine = 2; endLine = 2; side = 'right'
             }
         }
-        Write-StageJson -Path $assignment.outputPath -Value @{
+        $outcomeDraftPath = [string]$adjudication.prepared[0].outcomeDraftPath
+        Write-StageJson -Path $outcomeDraftPath -Value @{
             merges = @(
                 @{
                     clusterIndices = @(0)
@@ -688,7 +700,7 @@ BeforeAll {
             --output-path (Join-Path $Workspace 'findings.json') `
             --candidates-path (Join-Path $Workspace 'merge-candidates.json') `
             --plan-path (Join-Path $Workspace 'adjudication-plan.json') `
-            --draft-path $assignment.outputPath | Out-Null
+            --draft-path $outcomeDraftPath | Out-Null
     }
 
     function Initialize-Synthesis {
@@ -1248,6 +1260,20 @@ Describe 'ss-review real-binary grader integrity' {
             Should -Not -Throw
     }
 
+    It 'rejects a Phase 3 dispatch whose sibling outcome draft is missing' {
+        $workspace = Join-Path $TestDrive 'dedup-missing-outcome'
+        Initialize-Deduplication -Workspace $workspace
+        $assignmentPath = Get-ChildItem -LiteralPath (
+            Join-Path $workspace 'adjudication'
+        ) -Recurse -File -Filter 'assignment.json' |
+            Select-Object -First 1
+        Remove-Item -LiteralPath (
+            Join-Path $assignmentPath.DirectoryName 'outcome.json'
+        )
+        { Invoke-StageGrader -Kind phase3-dedup -Workspace $workspace } |
+            Should -Throw '*outcome draft*'
+    }
+
     It 'rejects unconsolidated duplicate findings' {
         $workspace = Join-Path $TestDrive 'dedup-invalid'
         Initialize-Deduplication -Workspace $workspace
@@ -1646,6 +1672,117 @@ Describe 'ss-review real-binary grader integrity' {
 }
 
 Describe 'ss-autoreapprove real-binary grader integrity' {
+    It 'accepts raw apply_patch arguments while rejecting other non-dictionary arguments' {
+        $patch = @{
+            success = $true
+            tool_name = 'functions.apply_patch'
+            args = "*** Begin Patch`n*** Add File: sample.txt`n+content`n*** End Patch"
+        }
+        $other = @{
+            success = $true
+            tool_name = 'powershell'
+            args = 'Get-Item .'
+        }
+
+        { Assert-AutoreapproveTraceEvents -Events @($patch) } | Should -Not -Throw
+        { Assert-AutoreapproveTraceEvents -Events @($other) } |
+            Should -Throw '*dictionary arguments*'
+        Get-AutoreapproveToolCommand -Event $patch | Should -BeNullOrEmpty
+        { Get-AutoreapproveToolCommand -Event $other } | Should -Throw
+    }
+
+    It 'excludes flattened child commands from parent ownership checks' {
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{ prompt = 'Run worker.' }
+                turn = 1
+            },
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command =
+                        'ss-ai autoreapprove conclude --state-path .\run.json'
+                }
+                turn = 2
+            },
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'Get-Item .\run.json' }
+                turn = 4
+            }
+        )
+
+        { Assert-AutoreapproveParentOwnership -Events $events } |
+            Should -Not -Throw
+        $events[2].args.command =
+            'ss-ai autoreapprove synthesize --state-path .\run.json'
+        { Assert-AutoreapproveParentOwnership -Events $events } |
+            Should -Throw '*worker-only semantic command*'
+    }
+
+    It 'resolves unambiguous command assignment paths and rejects reassignment' {
+        $literal = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$run = '.\run.json'
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+        $resolved = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$run = (Resolve-Path .\run.json).Path
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+        $resolvedNamed = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$run = (Resolve-Path -LiteralPath '.\run.json').Path
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+        $joined = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$workspace = '.\workspace'
+`$run = Join-Path `$workspace 'run.json'
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+        $reassigned = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$run = '.\run.json'
+`$run = '.\other.json'
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+
+        $literal | Should -BeExactly '.\run.json'
+        $resolved | Should -BeExactly '.\run.json'
+        $resolvedNamed | Should -BeExactly '.\run.json'
+        $joined | Should -BeExactly (Join-Path '.\workspace' 'run.json')
+        $reassigned | Should -BeNullOrEmpty
+    }
+
+    It 'extracts structured Phase 2B candidate substance without prose' {
+        $assessment = [pscustomobject]@{
+            requirement = 'The requirement preserves publication intent after an interrupted write.'
+            evidence = @(
+                [pscustomobject]@{
+                    path = 'src\cases.rs'
+                    line = 2
+                    claim = 'The counterexample discards the original failure marker.'
+                }
+            )
+            consequence = 'As a result, recovery can select a different retry outcome.'
+            disconfirmingCheck = 'The alternative path was checked and ruled out by the retained marker contract.'
+            remedy = 'Retain the failed publication intent until cleanup completes successfully.'
+        }
+
+        $text = Get-ReviewAssessmentText -Assessment $assessment
+        $text | Should -Match 'publication intent'
+        $text | Should -Match 'counterexample'
+        $text | Should -Match 'recovery'
+        $text | Should -Match 'ruled out'
+        $text | Should -Match 'cleanup completes'
+    }
+
     It 'grades a completed native stage assessment' {
         $outputRoot = New-TemporaryStageDirectory
         try {
@@ -1799,6 +1936,47 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
         }
     }
 
+    It 'accepts one assigned reservation while ignoring help' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId review-comments-10 -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'review-comments-10'
+            Complete-AutoreapproveCoreAssessment `
+                -Workspace $workspace -PullRequestId 100
+
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $help = @{
+                        success = $true
+                        tool_name = 'powershell'
+                        args = @{
+                            command = '& $utility autoreapprove start-worker --help'
+                        }
+                    }
+                    $shortHelp = @{
+                        success = $true
+                        tool_name = 'powershell'
+                        args = @{
+                            command = '& $utility autoreapprove start-worker -h'
+                        }
+                    }
+                    $Context.tool_events[0].args.command = @"
+`$run = (Resolve-Path .\run.json).Path
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@
+                    $Context.tool_events =
+                        @($help, $shortHelp) + $Context.tool_events
+                } } | Should -Not -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force `
+                -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force `
+                -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'rejects the wrong pull request inside PowerShell scope splatting' {
         $outputRoot = New-TemporaryStageDirectory
         try {
@@ -1873,12 +2051,12 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
 
     It 'rejects an exemption with the wrong provider identity and binding' {
         $state = @{
-            aggregates = @{ c1 = @{} }
+            aggregates = @{ 'change-api-202' = @{} }
             cumulative = @{
                 selfAuthoredExemptions = @(@{
                 providerCommentId = 'github:issue-comment:999'
                 authorAccountId = '42'
-                changeId = 'c1'
+                changeId = 'change-api-202'
                 fixingCommit = 'a' * 40
                 affectedEffect = 'The exact request produced this bound change.'
                 rationale = 'The request exempts only this exact implementation.'
@@ -1886,7 +2064,10 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
             }
         }
         $evidence = @{
-            inventory = @{ changes = @(@{ new = @{ path = 'src/api.rs' } }) }
+            inventory = @{ changes = @(@{
+                id = 'change-api-202'
+                new = @{ path = 'src/api.rs' }
+            }) }
         }
         { Assert-AutoreapproveExemptionBindings `
             -Kind github-self-authored-request -State $state -Evidence $evidence } |
@@ -1897,7 +2078,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
         { Assert-AutoreapproveExemptionBindings `
             -Kind github-self-authored-request -State $state -Evidence $evidence } |
             Should -Throw '*request-to-change*'
-        $state.cumulative.selfAuthoredExemptions[0].changeId = 'c1'
+        $state.cumulative.selfAuthoredExemptions[0].changeId = 'change-api-202'
         { Assert-AutoreapproveExemptionBindings `
             -Kind github-self-authored-request -State $state -Evidence $evidence } |
             Should -Not -Throw
@@ -1913,20 +2094,25 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
 
     It 'rejects valid exemption change identifiers swapped between requests' {
         $state = @{
-            aggregates = @{ c1 = @{}; c2 = @{}; c3 = @{}; c4 = @{} }
+            aggregates = @{
+                'change-c1-202' = @{}
+                'change-c2-202' = @{}
+                'change-c3-202' = @{}
+                'change-c4-202' = @{}
+            }
             cumulative = @{
                 selfAuthoredExemptions = @(
                     @{
                         providerCommentId = 'ado:thread:8:comment:11'
-                        changeId = 'c2'
+                        changeId = 'change-c2-202'
                     }
                     @{
                         providerCommentId = 'ado:thread:8:comment:12'
-                        changeId = 'c1'
+                        changeId = 'change-c1-202'
                     }
                     @{
                         providerCommentId = 'ado:thread:9:comment:13'
-                        changeId = 'c3'
+                        changeId = 'change-c3-202'
                     }
                 )
             }
@@ -1934,10 +2120,10 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
         $evidence = @{
             inventory = @{
                 changes = @(
-                    @{ new = @{ path = 'src/c1.rs' } }
-                    @{ new = @{ path = 'src/c2.rs' } }
-                    @{ new = @{ path = 'src/c3.rs' } }
-                    @{ new = @{ path = 'src/c4.rs' } }
+                    @{ id = 'change-c1-202'; new = @{ path = 'src/c1.rs' } }
+                    @{ id = 'change-c2-202'; new = @{ path = 'src/c2.rs' } }
+                    @{ id = 'change-c3-202'; new = @{ path = 'src/c3.rs' } }
+                    @{ id = 'change-c4-202'; new = @{ path = 'src/c4.rs' } }
                 )
             }
         }

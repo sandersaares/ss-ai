@@ -9,7 +9,9 @@ inputs:
     Keep all generated state inside the current workspace. Resolve
     `__WORKSPACE__` and `__CANONICAL_WORKSPACE__` in every seeded review JSON
     without changing non-path values. Normalize token-rooted paths with the
-    host path APIs and native separators.
+    host path APIs and native separators. For canonical paths, use the canonical
+    path spelling returned by `ss-ai` for the prepared snapshot; do not derive a
+    raw `GetFullPath` substitute that omits a required Windows `\\?\` prefix.
 
     Resolve the installed `ss-review` skill root and `ss-ai` executable. Run
     `ss-ai workflow worker-assignment --phase review` for reviewer

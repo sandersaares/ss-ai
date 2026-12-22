@@ -91,9 +91,10 @@ projection, so parent coordination needs no separate `results` or
 `focus-areas` round trip.
 Optional `unresolvedConcerns` retains substantive concerns; any nonempty list
 prevents approval. Optional `evidence` cites additional exact evidence. Optional
-`selfAuthoredExemptions` records exact provider comment IDs, author account IDs,
-canonical change IDs, `fixingCommit` OIDs, affected effects, rationales, and any
-focus-area override.
+`selfAuthoredExemptions` records exact `providerCommentId` values,
+`authorAccountId` values, canonical `changeId` values, `fixingCommit` OIDs,
+`affectedEffect` text, `rationale` text, and any focus-area override. Use the
+exact field name `affectedEffect`; the native parser rejects `effect`.
 Native validation and completion are atomic: missing delivery or change coverage
 leaves the synthesis unrecorded. No separate note, check, or complete call is required.
 

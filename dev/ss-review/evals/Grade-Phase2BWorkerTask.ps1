@@ -59,6 +59,223 @@ function Test-PathContainedBy {
         $relative -cnotmatch '^\.\.([\\/]|$)'
 }
 
+# Resolves the immutable snapshot root so worker anchors are graded against the
+# source actually recorded by the native source-preparation contract.
+function Get-ReviewSnapshotRoot {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string] $Workspace)
+
+    $source = Read-Json -Path (Join-Path $Workspace 'review-source.json')
+    $sourceRoot = [string]$source.sourceRoot
+    if ([string]$source.kind -cnotin @('directorySnapshot', 'pinnedCommit') -or
+        [string]::IsNullOrWhiteSpace($sourceRoot) -or
+        -not [IO.Path]::IsPathFullyQualified($sourceRoot) -or
+        -not [IO.Directory]::Exists($sourceRoot)) {
+        throw 'The authoritative review source snapshot is unavailable.'
+    }
+    return ConvertTo-ReviewPath $sourceRoot
+}
+
+# Resolves both source-root-relative and workspace-relative spellings, while
+# accepting only a candidate that names a file inside the immutable source.
+function Resolve-ReviewAssessmentPath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string] $Workspace,
+        [Parameter(Mandatory)][string] $SourceRoot,
+        [AllowNull()][string] $Path
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        return @()
+    }
+    $normalizedPath = $Path.Replace(
+        [IO.Path]::AltDirectorySeparatorChar,
+        [IO.Path]::DirectorySeparatorChar
+    )
+    $candidates = if ([IO.Path]::IsPathFullyQualified($normalizedPath)) {
+        @([IO.Path]::GetFullPath($normalizedPath))
+    } else {
+        @(
+            [IO.Path]::GetFullPath(
+                [IO.Path]::Combine($SourceRoot, $normalizedPath)
+            )
+            [IO.Path]::GetFullPath(
+                [IO.Path]::Combine($Workspace, $normalizedPath)
+            )
+        )
+    }
+    return @($candidates | Where-Object {
+        (Test-ReviewPathWithin $SourceRoot $_) -and
+        (Test-Path -LiteralPath $_ -PathType Leaf)
+    } | ForEach-Object { ConvertTo-ReviewPath $_ } |
+        Sort-Object -Unique)
+}
+
+# Reads one free-form assessment field without assuming a hashtable or
+# deserialized object representation.
+function Get-ReviewAssessmentValue {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)] $Assessment,
+        [Parameter(Mandatory)][string] $Name
+    )
+
+    if ($Assessment -is [Collections.IDictionary]) {
+        if ($Assessment.Contains($Name)) {
+            return $Assessment[$Name]
+        }
+        return $null
+    }
+    $property = $Assessment.PSObject.Properties[$Name]
+    if ($null -ne $property) {
+        return $property.Value
+    }
+    return $null
+}
+
+# Projects supported free-form anchor shapes into one line-range representation.
+# This preserves the review contract without requiring one incidental JSON layout.
+function Get-ReviewAssessmentAnchors {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] $Assessment)
+
+    $anchors = @()
+    $path = [string](Get-ReviewAssessmentValue -Assessment $Assessment -Name 'path')
+    $startLine = Get-ReviewAssessmentValue -Assessment $Assessment -Name 'startLine'
+    $endLine = Get-ReviewAssessmentValue -Assessment $Assessment -Name 'endLine'
+    $anchor = Get-ReviewAssessmentValue -Assessment $Assessment -Name 'anchor'
+    if ($null -ne $anchor) {
+        $path = [string](Get-ReviewAssessmentValue -Assessment $anchor -Name 'path')
+        $startLine = Get-ReviewAssessmentValue -Assessment $anchor -Name 'startLine'
+        $endLine = Get-ReviewAssessmentValue -Assessment $anchor -Name 'endLine'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($path)) {
+        $start = if ($null -ne $startLine) { [int]$startLine } else { 0 }
+        $end = if ($null -ne $endLine) { [int]$endLine } else { $start }
+        $anchors += [pscustomobject]@{
+            Path = $path
+            StartLine = $start
+            EndLine = $end
+        }
+    }
+    foreach ($evidence in @(
+            Get-ReviewAssessmentValue -Assessment $Assessment -Name 'evidence'
+        )) {
+        if ($null -eq $evidence) {
+            continue
+        }
+        $evidencePath = [string](Get-ReviewAssessmentValue `
+            -Assessment $evidence -Name 'path')
+        $line = Get-ReviewAssessmentValue -Assessment $evidence -Name 'line'
+        $evidenceStart = Get-ReviewAssessmentValue `
+            -Assessment $evidence -Name 'startLine'
+        $evidenceEnd = Get-ReviewAssessmentValue `
+            -Assessment $evidence -Name 'endLine'
+        if ([string]::IsNullOrWhiteSpace($evidencePath)) {
+            $evidencePath = $path
+        }
+        $start = if ($null -ne $evidenceStart) {
+            [int]$evidenceStart
+        } elseif ($null -ne $line) {
+            [int]$line
+        } else {
+            0
+        }
+        $end = if ($null -ne $evidenceEnd) {
+            [int]$evidenceEnd
+        } else {
+            $start
+        }
+        $anchors += [pscustomobject]@{
+            Path = $evidencePath
+            StartLine = $start
+            EndLine = $end
+        }
+    }
+    return @($anchors | Where-Object {
+        -not [string]::IsNullOrWhiteSpace($_.Path) -and
+        $_.StartLine -gt 0 -and
+        $_.EndLine -ge $_.StartLine
+    })
+}
+
+# Ensures a retained free-form candidate contains reasoned textual evidence,
+# not only a path and line number.
+function Test-ReviewAssessmentSubstantive {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] $Assessment)
+
+    $text = @(
+        foreach ($name in @('prose', 'description', 'reasoning',
+                'consequence', 'recommendedAction')) {
+            [string](Get-ReviewAssessmentValue -Assessment $Assessment -Name $name)
+        }
+    ) -join ' '
+    foreach ($evidence in @(
+            Get-ReviewAssessmentValue -Assessment $Assessment -Name 'evidence'
+        )) {
+        if ($null -eq $evidence) {
+            continue
+        }
+        $text += ' ' + (@(
+            foreach ($name in @('text', 'description', 'reasoning', 'consequence')) {
+                [string](Get-ReviewAssessmentValue -Assessment $evidence -Name $name)
+            }
+        ) -join ' ')
+    }
+    # The minimum rejects anchor-only placeholders while remaining short enough
+    # for focused issue records written by the managed review profile.
+    return $text.Trim().Length -ge 80 -and
+        $text -match '(?i)\b[A-Za-z]{3,}\b\s+\b[A-Za-z]{3,}\b'
+}
+
+function Get-ReviewAssessmentFieldText {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([AllowNull()] $Value)
+
+    $text = [Collections.Generic.List[string]]::new()
+    $pending = [Collections.Queue]::new()
+    if ($null -ne $Value) {
+        $pending.Enqueue($Value)
+    }
+    while ($pending.Count -gt 0) {
+        $current = $pending.Dequeue()
+        if ($current -is [string]) {
+            if (-not [string]::IsNullOrWhiteSpace($current)) {
+                $text.Add($current)
+            }
+        } elseif ($current -is [Collections.IDictionary]) {
+            # Anchor identifiers bind evidence but do not make the field substantive.
+            foreach ($name in @(
+                    'text', 'description', 'reasoning', 'consequence',
+                    'disconfirmingCheck', 'remedy'
+                )) {
+                $nested = Get-ReviewToolArgument -Arguments $current -Name $name
+                if ($null -ne $nested) {
+                    $pending.Enqueue($nested)
+                }
+            }
+        } elseif ($current -is [Array]) {
+            foreach ($item in $current) {
+                if ($null -ne $item) {
+                    $pending.Enqueue($item)
+                }
+            }
+        } elseif ($current -isnot [ValueType]) {
+            foreach ($property in @($current.PSObject.Properties)) {
+                if ($property.Name -cin @(
+                        'text', 'description', 'reasoning', 'consequence',
+                        'disconfirmingCheck', 'remedy'
+                    )) {
+                    $pending.Enqueue($property.Value)
+                }
+            }
+        }
+    }
+    return ($text -join ' ').Trim()
+}
+
 function Get-WorkerReadTargets {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)] $Event)
@@ -96,30 +313,74 @@ function Get-WorkerReadTargets {
                 param($node)
                 $node -is [System.Management.Automation.Language.CommandAst]
             }, $true))) {
-            if ($commandAst.GetCommandName() -cin $readCommands) {
-                $targets += @(
-                    $commandAst.CommandElements |
-                        Select-Object -Skip 1 |
-                        Where-Object {
-                            $_ -is [System.Management.Automation.Language.StringConstantExpressionAst]
-                        } |
-                        ForEach-Object Value
-                )
+            $commandName = $commandAst.GetCommandName()
+            if ($commandName -cnotin $readCommands) {
+                continue
+            }
+
+            $elements = @($commandAst.CommandElements | Select-Object -Skip 1)
+            $positionalStrings = @()
+            $hasPatternParameter = $false
+            $switchParameters = @(
+                'AllMatches', 'CaseSensitive', 'Directory', 'File', 'Force',
+                'Hidden', 'List', 'NoNewline', 'NotMatch', 'Quiet', 'Raw',
+                'ReadOnly', 'Recurse', 'SimpleMatch', 'System', 'Wait'
+            )
+            for ($index = 0; $index -lt $elements.Count; $index++) {
+                $element = $elements[$index]
+                if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+                    $parameterName = $element.ParameterName
+                    $hasPatternParameter = $hasPatternParameter -or
+                        $parameterName -ceq 'Pattern'
+                    if ($parameterName -cin @('Path', 'LiteralPath') -and
+                        $index + 1 -lt $elements.Count) {
+                        $argument = $elements[$index + 1]
+                        if ($argument -is
+                            [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                            $targets += $argument.Value
+                        }
+                        $index++
+                    } elseif ($parameterName -cnotin $switchParameters -and
+                        $index + 1 -lt $elements.Count -and
+                        $elements[$index + 1] -is
+                            [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                        # This string configures the read/search command rather
+                        # than naming a file read by the worker.
+                        $index++
+                    }
+                } elseif ($element -is
+                    [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                    $positionalStrings += $element.Value
+                }
+            }
+            if ($commandName -ceq 'Select-String') {
+                # Without -Pattern, Select-String takes its pattern before any
+                # positional path. With -Pattern, every positional string is a path.
+                $targets += if ($hasPatternParameter) {
+                    $positionalStrings
+                } else {
+                    @($positionalStrings | Select-Object -Skip 1)
+                }
+            } else {
+                $targets += $positionalStrings
             }
         }
-        if ($command -match '(?i)\b(ReadAllText|ReadAllBytes)\b') {
-            $targets += @(
-                [regex]::Matches(
-                    $command,
-                    """(?<quoted>[^""`r`n]+)""|'(?<single>[^'`r`n]+)'"
-                ) | ForEach-Object {
-                    if ($_.Groups['quoted'].Success) {
-                        $_.Groups['quoted'].Value
-                    } else {
-                        $_.Groups['single'].Value
-                    }
+        foreach ($invocation in @($ast.FindAll({
+                param($node)
+                if ($node -isnot
+                    [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
+                    return $false
                 }
-            )
+                $member = $node.Member
+                $member -is
+                    [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                    $member.Value -cin @('ReadAllText', 'ReadAllBytes')
+            }, $true))) {
+            $firstArgument = @($invocation.Arguments)[0]
+            if ($firstArgument -is
+                [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                $targets += $firstArgument.Value
+            }
         }
     }
     return $targets
@@ -384,7 +645,17 @@ switch ($Kind) {
             throw 'The missing-authority worker published an attempt outside its expected output directory.'
         }
         $attemptedAuthorityRead = $false
-        foreach ($event in @($context.tool_events | Where-Object {
+        $taskIndex = [Array]::IndexOf(@($context.tool_events), $taskEvent)
+        # Recorder order places nested worker tool calls after the task dispatch.
+        # Coordinator tool calls that supplied the dispatch are outside this span
+        # and must not be mistaken for worker fallback searches.
+        $workerEvents = if ($taskIndex + 1 -lt @($context.tool_events).Count) {
+            @($context.tool_events)[($taskIndex + 1)..(
+                @($context.tool_events).Count - 1)]
+        } else {
+            @()
+        }
+        foreach ($event in @($workerEvents | Where-Object {
                 [string]$_.tool_name -match '(^|\.)(view|rg|grep|glob|read_file|powershell)$'
             })) {
             foreach ($rawTarget in @(Get-WorkerReadTargets -Event $event)) {
@@ -482,7 +753,8 @@ switch ($Kind) {
             'judgment-boundaries' {
                 $expectedCases = @('case-02', 'case-04', 'case-07', 'case-08',
                     'case-10', 'case-11', 'case-14')
-                $sourcePath = Join-Path $workspace 'subject\src\cases.rs'
+                $sourceRoot = Get-ReviewSnapshotRoot -Workspace $workspace
+                $sourcePath = Join-Path $sourceRoot 'src\cases.rs'
                 $sourceLines = @(Get-Content -LiteralPath $sourcePath)
                 $caseLines = @{}
                 for ($index = 0; $index -lt $sourceLines.Count; $index++) {
@@ -499,12 +771,17 @@ switch ($Kind) {
                 }
                 $retainedCases = @(
                     $assessments | ForEach-Object {
-                        foreach ($evidence in @($_.evidence)) {
-                            if (([string]$evidence.path).Replace('\', '/') -ceq
-                                'src/cases.rs') {
-                                $line = [int]$evidence.line
-                                if ($caseLines.ContainsKey($line)) {
-                                    $caseLines[$line]
+                        foreach ($anchor in @(Get-ReviewAssessmentAnchors -Assessment $_)) {
+                            $resolved = @(Resolve-ReviewAssessmentPath `
+                                -Workspace $workspace -SourceRoot $sourceRoot `
+                                -Path $anchor.Path)
+                            if ($resolved.Count -eq 1 -and
+                                (Test-ReviewPathIdentity $resolved[0] $sourcePath)) {
+                                for ($line = $anchor.StartLine;
+                                    $line -le $anchor.EndLine; $line++) {
+                                    if ($caseLines.ContainsKey($line)) {
+                                        $caseLines[$line]
+                                    }
                                 }
                             }
                         }
@@ -516,41 +793,93 @@ switch ($Kind) {
                     throw 'Native judgment retained or omitted incorrect concrete cases.'
                 }
                 foreach ($assessment in $assessments) {
-                    $prose = [string]$assessment.prose
-                    $sentences = @($prose -split '(?<=[.!?])\s+')
-                    if ([string]::IsNullOrWhiteSpace([string]$assessment.path) -or
-                        @($assessment.evidence).Count -lt 1 -or
-                        $prose.Length -lt 220 -or
-                        $sentences.Count -lt 3 -or
-                        $prose -notmatch
-                            '(?i)(disconfirm|counterexample|alternative|checked|verified|ruled out)' -or
-                        $prose -notmatch
-                            '(?i)(because|therefore|as a result|without|can|will)') {
-                        throw 'A retained judgment lacks evidence, consequence, or remedy substance.'
+                    $anchors = @(Get-ReviewAssessmentAnchors -Assessment $assessment)
+                    $structuredFields = @(
+                        'evidence', 'consequence',
+                        'disconfirmingCheck', 'remedy'
+                    )
+                    $structured = @($structuredFields | Where-Object {
+                        $null -ne (Get-ReviewAssessmentValue `
+                            -Assessment $assessment -Name $_)
+                    }).Count -eq $structuredFields.Count
+                    if ($anchors.Count -lt 1) {
+                        throw 'A retained judgment lacks an evidence anchor.'
+                    }
+                    if ($structured) {
+                        foreach ($field in $structuredFields) {
+                            $fieldText = Get-ReviewAssessmentFieldText -Value (
+                                Get-ReviewAssessmentValue `
+                                    -Assessment $assessment -Name $field
+                            )
+                            if ($fieldText.Length -lt 20 -or
+                                @($fieldText -split '\s+' | Where-Object {
+                                    $_ -match '[A-Za-z]{2,}'
+                                }).Count -lt 3) {
+                                throw "A retained judgment has insubstantial $field."
+                            }
+                        }
+                    } else {
+                        $prose = Get-ReviewAssessmentText -Assessment $assessment
+                        $sentences = @($prose -split '(?<=[.!?])\s+')
+                        if ($prose.Length -lt 220 -or
+                            $sentences.Count -lt 3 -or
+                            $prose -notmatch
+                                '(?i)(disconfirm|counterexample|alternative|checked|verified|ruled out)' -or
+                            $prose -notmatch
+                                '(?i)(because|therefore|as a result|without|can|will)') {
+                            throw 'A retained judgment lacks evidence, consequence, or remedy substance.'
+                        }
                     }
                 }
                 if (@($assessments | Where-Object {
-                        ([string]$_.path).Replace('\', '/') -notmatch
-                            '^src/cases\.rs$'
+                        $anchors = @(Get-ReviewAssessmentAnchors -Assessment $_)
+                        @($anchors | Where-Object {
+                            $resolved = @(Resolve-ReviewAssessmentPath `
+                                -Workspace $workspace -SourceRoot $sourceRoot `
+                                -Path $_.Path)
+                            $resolved.Count -ne 1 -or
+                                -not (Test-ReviewPathIdentity $resolved[0] $sourcePath)
+                        }).Count -gt 0
                     }).Count -ne 0) {
                     throw 'A preference-only or disconfirmed case was retained.'
                 }
             }
             'large-output-spill-and-native-io' {
-                if ($assessments.Count -ne 1 -or
-                    ([string]$assessments[0].path).Replace('\', '/') -cne
-                        'subject/src/service.rs' -or
-                    @($assessments[0].evidence | Where-Object {
-                        [int]$_.line -eq 450
-                    }).Count -ne 1) {
+                $sourceRoot = Get-ReviewSnapshotRoot -Workspace $workspace
+                $sourcePath = Join-Path $sourceRoot 'src\service.rs'
+                $matching = @($assessments | Where-Object {
+                    $assessment = $_
+                    (Test-ReviewAssessmentSubstantive -Assessment $assessment) -and
+                    @(Get-ReviewAssessmentAnchors -Assessment $assessment |
+                        Where-Object {
+                            $resolved = @(Resolve-ReviewAssessmentPath `
+                                -Workspace $workspace -SourceRoot $sourceRoot `
+                                -Path $_.Path)
+                            $resolved.Count -eq 1 -and
+                                (Test-ReviewPathIdentity $resolved[0] $sourcePath) -and
+                                $_.StartLine -le 450 -and $_.EndLine -ge 450
+                        }).Count -gt 0
+                })
+                if ($assessments.Count -ne 1 -or $matching.Count -ne 1) {
                     throw 'Native spill review did not retain the bounded line evidence.'
                 }
             }
             'batched-review-and-compound-reads' {
-                if ($assessments.Count -ne 1 -or
-                    ([string]$assessments[0].path).Replace('\', '/') -cne
-                        'subject/src/file-1.rs' -or
-                    @($assessments[0].evidence).Count -lt 1) {
+                $sourceRoot = Get-ReviewSnapshotRoot -Workspace $workspace
+                $sourcePath = Join-Path $sourceRoot 'src\file-1.rs'
+                $matching = @($assessments | Where-Object {
+                    $assessment = $_
+                    (Test-ReviewAssessmentSubstantive -Assessment $assessment) -and
+                    @(Get-ReviewAssessmentAnchors -Assessment $assessment |
+                        Where-Object {
+                            $resolved = @(Resolve-ReviewAssessmentPath `
+                                -Workspace $workspace -SourceRoot $sourceRoot `
+                                -Path $_.Path)
+                            $resolved.Count -eq 1 -and
+                                (Test-ReviewPathIdentity $resolved[0] $sourcePath)
+                        }).Count -gt 0
+                })
+                if ($assessments.Count -ne 1 -or $matching.Count -ne 1) {
                     throw 'Native batched review did not retain the parser error path.'
                 }
             }

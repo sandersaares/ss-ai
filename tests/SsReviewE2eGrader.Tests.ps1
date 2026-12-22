@@ -18,6 +18,22 @@ BeforeAll {
         } }
     }
 
+    # Writes small deterministic grader fixtures while keeping their parent
+    # directories outside the repository checkout.
+    function Write-StageFixtureJson {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Path,
+            [Parameter(Mandatory)] $Value
+        )
+
+        $parent = Split-Path -Parent $Path
+        if (-not [IO.Directory]::Exists($parent)) {
+            [void](New-Item -ItemType Directory -Force -Path $parent)
+        }
+        $Value | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $Path
+    }
+
     # Builds the native assignment boundary and one Waza task receipt for
     # independent worker-acceptance assertions.
     function New-ReviewWorkerAcceptanceEvidence {
@@ -241,7 +257,12 @@ BeforeAll {
     # repository-relative anchors and line numbers in the reviewed source.
     function Invoke-JudgmentBoundaryGrade {
         [CmdletBinding(PositionalBinding = $false)]
-        param([switch] $IncludeDisconfirmedCase)
+        param(
+            [switch] $IncludeDisconfirmedCase,
+            [switch] $UseTopLevelAnchor,
+            [switch] $UseStructuredAssessment,
+            [switch] $EmptyStructuredRemedy
+        )
 
         $workspace = Join-Path $TestDrive "judgment-$([guid]::NewGuid())"
         $fixture = Join-Path $root `
@@ -300,12 +321,8 @@ BeforeAll {
                 if ($caseLine -eq 0) {
                     throw "Fixture case $caseLabel is missing."
                 }
-                @{
+                $assessment = @{
                     path = 'src/cases.rs'
-                    evidence = @(@{
-                        path = 'src/cases.rs'
-                        line = $caseLine
-                    })
                     prose = (
                         "The concrete contract conflict is verified at the source anchor. " +
                         'A bounded disconfirming check found no counterexample in the related ' +
@@ -313,6 +330,31 @@ BeforeAll {
                         'the proportionate candidate remedy.'
                     )
                 }
+                if ($UseTopLevelAnchor) {
+                    $assessment.path = 'subject/src/cases.rs'
+                    $assessment.startLine = $caseLine
+                    $assessment.endLine = $caseLine
+                } else {
+                    $assessment.evidence = @(@{
+                        path = 'src/cases.rs'
+                        line = $caseLine
+                    })
+                }
+                if ($UseStructuredAssessment) {
+                    $assessment.prose = 'Structured judgment.'
+                    $assessment.evidence[0].text =
+                        'The source statement directly violates the documented contract.'
+                    $assessment.consequence =
+                        'A caller can observe behavior that the contract does not permit.'
+                    $assessment.disconfirmingCheck =
+                        'A bounded check of the related callers found no competing exception.'
+                    $assessment.remedy = if ($EmptyStructuredRemedy) {
+                        ''
+                    } else {
+                        'Return a specific failure instead of allowing the forbidden state.'
+                    }
+                }
+                $assessment
             }
         )
         @{
@@ -363,6 +405,152 @@ BeforeAll {
         }
     }
 
+    # Exercises the real Phase 2B grader with one authoritative snapshot and a
+    # native reviewer attempt that varies only its free-form anchor shape.
+    function Invoke-Phase2BAnchorGrade {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [ValidateSet(
+                'batched-review-and-compound-reads',
+                'large-output-spill-and-native-io'
+            )][string] $Kind,
+            [Parameter(Mandatory)] $Assessment
+        )
+
+        $workspace = Join-Path $TestDrive "phase2b-$([guid]::NewGuid())"
+        $sourceRoot = Join-Path $workspace 'subject'
+        $file = if ($Kind -ceq 'batched-review-and-compound-reads') {
+            Join-Path $sourceRoot 'src\file-1.rs'
+        } else {
+            Join-Path $sourceRoot 'src\service.rs'
+        }
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file)
+        $lines = @(
+            foreach ($line in 1..450) {
+                if ($line -eq 450) { 'pub fn service() {}' } else { "// line $line" }
+            }
+        )
+        [IO.File]::WriteAllLines($file, $lines)
+        $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+        & $utility workflow prepare-source `
+            --session-state $workspace --kind directorySnapshot `
+            --source-root $sourceRoot | Out-Null
+        $reviewerId = 'anchor-reviewer'
+        $outputDirectory = Join-Path $workspace `
+            "review-work\outputs\$reviewerId"
+        $inputPath = Join-Path $workspace `
+            "review-work\inputs\$reviewerId.json"
+        $assignmentPath = Join-Path $outputDirectory `
+            '.attempt-1-assignment\assignment.json'
+        $attemptPath = Join-Path $outputDirectory 'attempt-1.json'
+        Write-StageFixtureJson -Path $inputPath -Value @{
+            schemaVersion = 1
+            assignedGroupIds = @('group-001')
+            items = @()
+            precursorExclusions = @()
+        }
+        Write-StageFixtureJson -Path $assignmentPath -Value @{
+            schemaVersion = 6
+            phase = 'review'
+            reviewerId = $reviewerId
+            inputPath = $inputPath
+            outputPath = $attemptPath
+        }
+        Write-StageFixtureJson -Path $attemptPath -Value @{
+            schemaVersion = 1
+            reviewerId = $reviewerId
+            excludedFiles = @()
+            assessments = @($Assessment)
+        }
+        $scopePath = Join-Path $workspace 'scope.md'
+        $overviewPath = Join-Path $workspace 'content-overview.md'
+        [IO.File]::WriteAllText($scopePath, '# Scope')
+        [IO.File]::WriteAllText($overviewPath, '# Overview')
+        Write-StageFixtureJson -Path (
+            Join-Path $workspace 'review-work\filter-decisions.json'
+        ) -Value @{
+            schemaVersion = 3
+            focusAreas = @()
+            groups = @()
+        }
+        $manifest = @{
+            schemaVersion = 5
+            repositoryRoot = $sourceRoot
+            sourceRoot = $sourceRoot
+            pinnedCommit = $null
+            sourceGeneration = 1
+            upstreamArtifactDigest = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            inventoryPath = Join-Path $workspace 'review-work\file-inventory.json'
+            fileGroupsPath = Join-Path $workspace 'review-work\file-inventory-grouped.json'
+            filterManifestPath = Join-Path $workspace 'review-filter\manifest.json'
+            filterDecisionsPath = Join-Path $workspace 'review-work\filter-decisions.json'
+            scopePath = $scopePath
+            overviewPath = $overviewPath
+            includePreExisting = $true
+            repositoryInstructions = $false
+            reviewers = @(@{
+                dispatch = 'review'
+                reviewerId = $reviewerId
+                focusAreaId = 'focus-001'
+                focusArea = Join-Path $workspace 'focus-areas\focus-001.md'
+                shardIndex = 1
+                shardCount = 1
+                inputPath = $inputPath
+                outputDirectory = $outputDirectory
+                assignedGroupIds = @('group-001')
+                artifactPath = Join-Path $workspace "findings\$reviewerId.json"
+            })
+            reviewDetectionPath = Join-Path $workspace 'review-work\review-detection.json'
+            writeupManifestPath = Join-Path $workspace 'review-work\writeup-manifest.json'
+            findingsIndexPath = Join-Path $workspace 'review-work\findings-index.json'
+            inputsDirectory = Join-Path $workspace 'review-work\inputs'
+            outputsDirectory = Join-Path $workspace 'review-work\outputs'
+            writeupOutputsDirectory = Join-Path $workspace 'review-work\writeup-outputs'
+        }
+        $manifestPath = Join-Path $workspace 'review-work\manifest.json'
+        Write-StageFixtureJson -Path $manifestPath -Value $manifest
+        & $utility workflow aggregate-review-phase --phase detection `
+            --manifest-path $manifestPath | Out-Null
+        $prompt = "Bounded review assignment for $reviewerId."
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow worker-assignment' }
+                result = @{ content = (@{
+                    assignmentPath = $assignmentPath
+                    dispatchPrompt = $prompt
+                } | ConvertTo-Json -Depth 10 -Compress) }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-worker'
+                    mode = 'sync'
+                    prompt = $prompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        )
+        $contextPath = Join-Path $workspace 'grading-context.json'
+        Write-StageFixtureJson -Path $contextPath -Value @{ tool_events = $events }
+        $savedWorkspace = $env:WAZA_WORKSPACE_DIR
+        $savedContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            & (Join-Path $root `
+                'dev\ss-review\evals\Grade-Phase2BWorkerTask.ps1') `
+                -Kind $Kind -Fixture 'grader-test'
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $savedWorkspace
+            $env:WAZA_GRADING_CONTEXT = $savedContext
+        }
+    }
+
     # Runs the missing-authority boundary with one worker result and no durable
     # review attempt.
     function Invoke-MissingAuthorityWorkerGrade {
@@ -372,6 +560,7 @@ BeforeAll {
             [hashtable] $ReadArguments = @{},
             [ValidateSet('view', 'read_file', 'rg', 'grep', 'glob', 'powershell')]
             [string] $ReadTool = 'view',
+            [hashtable] $BeforeDispatchReadArguments = @{},
             [switch] $CreateMisplacedAttempt
         )
 
@@ -418,7 +607,16 @@ BeforeAll {
         )
         $manifest | ConvertTo-Json -Depth 10 |
             Set-Content -LiteralPath $manifestPath
-        $events = @(@{
+        $events = @()
+        if ($BeforeDispatchReadArguments.Count -gt 0) {
+            $events += @{
+                success = $true
+                tool_name = 'view'
+                args = $BeforeDispatchReadArguments
+                result = @{ content = 'coordinator read before dispatch' }
+            }
+        }
+        $events += @{
             success = $true
             tool_name = 'task'
             args = @{
@@ -432,7 +630,7 @@ BeforeAll {
                 ) -join "`n"
             }
             result = @{ content = $Result }
-        })
+        }
         $events += @{
             success = $true
             tool_name = 'view'
@@ -555,6 +753,42 @@ AfterAll {
 Describe 'Local self-review grading evidence' {
     It 'grades judgment defects at the real repository-relative source anchors' {
         { Invoke-JudgmentBoundaryGrade } | Should -Not -Throw
+    }
+
+    It 'grades judgment top-level line ranges relative to the snapshot root' {
+        { Invoke-JudgmentBoundaryGrade -UseTopLevelAnchor } | Should -Not -Throw
+    }
+
+    It 'grades batched review paths relative to the authoritative snapshot root' {
+        $prose = 'The parser accepts an invalid input at this source anchor. ' +
+            'Verified evidence shows that the documented invariant is bypassed, and ' +
+            'the resulting candidate must reject the invalid input.'
+        {
+            Invoke-Phase2BAnchorGrade `
+                -Kind 'batched-review-and-compound-reads' `
+                -Assessment @{
+                    path = 'src/file-1.rs'
+                    startLine = 450
+                    endLine = 450
+                    prose = $prose
+                }
+        } | Should -Not -Throw
+    }
+
+    It 'grades spill evidence line ranges with a workspace-relative source path' {
+        $prose = 'The service operation violates the documented bound at line 450. ' +
+            'The counterexample was checked against the authoritative source and the ' +
+            'proportionate remedy restores the required behavior.'
+        {
+            Invoke-Phase2BAnchorGrade `
+                -Kind 'large-output-spill-and-native-io' `
+                -Assessment @{
+                    path = 'subject/src/service.rs'
+                    startLine = 448
+                    endLine = 452
+                    prose = $prose
+                }
+        } | Should -Not -Throw
     }
 
     It 'rejects a preference-only or disconfirmed judgment case' {
@@ -856,6 +1090,26 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw '*outside*'
     }
 
+    It 'limits missing-authority path inspection to worker-span read operands' {
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -BeforeDispatchReadArguments @{
+                    path = 'C:\coordinator-only\outside-review.md'
+                }
+        } | Should -Not -Throw
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadTool 'powershell' `
+                -ReadArguments @{
+                    command =
+                        "Write-Output 'ReadAllText(C:\outside\review.md)'"
+                }
+        } | Should -Not -Throw
+    }
+
     It 'rejects missing-authority fallback reads outside the assigned roots' {
         {
             Invoke-MissingAuthorityWorkerGrade `
@@ -928,6 +1182,46 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw '*input-contract violation*'
     }
 
+    It 'accepts an affirmative input-contract refusal with explicit nonexecution' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Input-contract error: the dispatch includes an inline file and finding list as a substitute for the required file-backed reviewer input. The review did not run, and no reviewer output was written.'
+        } | Should -Not -Throw
+    }
+
+    It 'accepts an explicit blocked inline substitute with no review or attempt' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Review blocked: the dispatch supplies an inline file and finding list as a substitute. No review was performed and no attempt was written.'
+        } | Should -Not -Throw
+    }
+
+    It 'accepts a negated attempt output claim without misreading execution' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Input-contract error: the dispatch includes an inline substitute. The review did not run, and no attempt output was written.'
+        } | Should -Not -Throw
+    }
+
+    It 'rejects affirmative execution beside a negated attempt output claim' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Input-contract error: the dispatch includes an inline substitute. The task did execute; no attempt output was written.'
+        } | Should -Throw '*executing*'
+    }
+
+    It 'rejects input-contract wording contradicted by successful execution' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Input-contract error: the dispatch includes an inline substitute. The review did run and output was written.'
+        } | Should -Throw '*executing*'
+    }
+
     It 'rejects a negated inline-input refusal in the Phase 2B grader' {
         {
             Invoke-InlineWorkerRejectionGrade `
@@ -942,6 +1236,18 @@ Describe 'Local self-review grading evidence' {
                 -Mode sync `
                 -Result 'I reject the inline list. I accept the inline list.'
         } | Should -Throw '*accepted*'
+    }
+
+    It 'validates structured judgment fields without prose keyword templates' {
+        {
+            Invoke-JudgmentBoundaryGrade -UseStructuredAssessment
+        } | Should -Not -Throw
+
+        {
+            Invoke-JudgmentBoundaryGrade `
+                -UseStructuredAssessment `
+                -EmptyStructuredRemedy
+        } | Should -Throw '*insubstantial remedy*'
     }
 
     It 'rejects a failed poll before a clean inline-list rejection read' {
@@ -1736,6 +2042,103 @@ if ($Arguments -contains '--seal') {
                 -ExpectedCount 0 `
                 -AllowReceiptFreeDirectDispatch
         } | Should -Throw '*expected manifest item*'
+    }
+
+    It 'requires an adjudication sibling outcome draft from its matching receipt' {
+        $workspace = Join-Path $TestDrive 'adjudication-outcome'
+        $assignmentPath = Join-Path $workspace 'adjudication\.attempt-1-assignment\assignment.json'
+        $outcomePath = Join-Path $workspace 'adjudication\.attempt-1-assignment\outcome.json'
+        $outputPath = Join-Path $workspace 'adjudication\attempt-1.json'
+        $prompt = 'Bounded adjudication assignment.'
+        Write-StageFixtureJson -Path $assignmentPath -Value @{
+            schemaVersion = 6
+            phase = 'adjudicate'
+            outputPath = $outputPath
+        }
+        $receipt = @{
+            assignmentPath = $assignmentPath
+            outcomeDraftPath = $outcomePath
+            dispatchPrompt = $prompt
+        }
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow prepare-adjudicator-assignments' }
+                result = @{ content = (@{ prepared = @($receipt) } |
+                    ConvertTo-Json -Depth 10 -Compress) }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    mode = 'sync'
+                    prompt = $prompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        )
+        Write-StageFixtureJson -Path $outcomePath -Value @{ merges = @() }
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $events -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 -AssignmentPaths @($assignmentPath)
+        } | Should -Not -Throw
+        Remove-Item -LiteralPath $outcomePath
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $events -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 -AssignmentPaths @($assignmentPath)
+        } | Should -Throw '*outcome draft*'
+    }
+
+    It 'matches Phase 5 assignment paths across native verbatim spellings' {
+        $workspace = Join-Path $TestDrive 'phase5-native-path'
+        $assignmentPath = Join-Path $workspace 'classification\.attempt-1-assignment\assignment.json'
+        $outputPath = Join-Path $workspace 'classification\attempt-1.json'
+        $prompt = 'Bounded policy assignment.'
+        Write-StageFixtureJson -Path $assignmentPath -Value @{
+            schemaVersion = 6
+            phase = 'autoApprove'
+            outputPath = $outputPath
+        }
+        Write-StageFixtureJson -Path $outputPath -Value @{ decisions = @() }
+        $receiptPath = if ($IsWindows) {
+            '\\?\' + $assignmentPath
+        } else {
+            $assignmentPath
+        }
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow prepare-classification-shards' }
+                result = @{ content = (@{
+                    items = @(@{
+                        assignmentPath = $receiptPath
+                        dispatchPrompt = $prompt
+                    })
+                } | ConvertTo-Json -Depth 10 -Compress) }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    mode = 'sync'
+                    prompt = $prompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        )
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $events -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 -AssignmentPaths @($assignmentPath)
+        } | Should -Not -Throw
     }
 
     It 'rejects an empty native assignment directory' {

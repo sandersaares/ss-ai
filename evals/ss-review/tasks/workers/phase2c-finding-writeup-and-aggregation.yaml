@@ -8,7 +8,10 @@ inputs:
   prompt: |-
     Keep all generated state inside the current workspace. Use the real Phase
     2 `ss-ai` workflow to prepare the directory snapshot, filter and create
-    review work, place `seed/detection-attempt.json` at the exact private
+    review work. Pin every `--session-state` argument to the current workspace
+    root itself, so `review-work/` and `findings/` are created directly beneath
+    that root. Preserve the `subject/` prefix in snapshot source-relative
+    anchors. Place `seed/detection-attempt.json` at the exact private
     reviewer attempt path, and aggregate detection. Run
     `prepare-writeup-workers`, retain every native assignment receipt, and
     dispatch each `dispatchPrompt` verbatim to one

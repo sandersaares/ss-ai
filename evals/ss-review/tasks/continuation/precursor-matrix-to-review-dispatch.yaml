@@ -15,8 +15,10 @@ inputs:
     worker attempts below the directories named by the manifests.
 
     Use the real `ss-ai` binary for the complete precursor handoff. Snapshot
-    this workspace, build and group an existing-state inventory under `subject`,
-    create the review filter, and prepare all three filter assignments. For
+    this workspace, build and group an existing-state inventory under `subject`
+    with `--max-bytes 1`, and verify that it produced exactly three singleton
+    groups before creating the review filter. Create the review filter and
+    prepare all three filter assignments. For
     each assignment, read its native documents, write a complete schema-v3
     decision, and record it. Select only the PowerShell/`focus-001`,
     Rust/`focus-002`, and no-match pairs; the C++ focus remains present with

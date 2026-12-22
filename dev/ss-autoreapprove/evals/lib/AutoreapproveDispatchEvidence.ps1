@@ -32,7 +32,14 @@ function Assert-AutoreapproveTraceEvents {
         ) -Message 'a trace event is not a dictionary'
         Assert-AutoreapproveDispatch -Condition (
             $event.Contains('args') -and
-            $event.args -is [Collections.IDictionary]
+            (
+                $event.args -is [Collections.IDictionary] -or
+                (
+                    $event.Contains('tool_name') -and
+                    [string]$event.tool_name -match '(^|\.)apply_patch$' -and
+                    $event.args -is [string]
+                )
+            )
         ) -Message 'a trace event does not contain dictionary arguments'
         Assert-AutoreapproveDispatch -Condition (
             $event.Contains('tool_name') -and
@@ -109,6 +116,12 @@ function Get-AutoreapproveToolCommand {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)][object] $Event)
 
+    # Waza forwards an apply_patch patch body directly. It is not a shell
+    # command and must never enter command ownership or reservation checks.
+    if ([string]$Event.tool_name -match '(^|\.)apply_patch$' -and
+        $Event.args -is [string]) {
+        return ''
+    }
     $arguments = ConvertTo-AutoreapproveDispatchArguments -Arguments $Event.args
     foreach ($name in @('command', 'cmd', 'arguments')) {
         if ($arguments.Contains($name) -and $null -ne $arguments[$name]) {
@@ -145,17 +158,207 @@ function ConvertTo-AutoreapproveNormalizedPath {
     return $normalized.TrimEnd('\', '/')
 }
 
+# Resolves the assignment-backed scalar expressions used by coordinator command
+# scripts. The intentionally small evaluator keeps ambiguous PowerShell out of
+# the grader rather than pretending that arbitrary scripts are safe to execute.
+function Resolve-AutoreapproveCommandExpression {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.Ast] $Expression,
+
+        [Parameter(Mandatory)]
+        [System.Management.Automation.Language.ScriptBlockAst] $Script,
+
+        [Collections.Generic.ISet[string]] $Resolving = (
+            [Collections.Generic.HashSet[string]]::new(
+                [StringComparer]::OrdinalIgnoreCase
+            )
+        )
+    )
+
+    if ($Expression -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+        $Expression -is [System.Management.Automation.Language.ConstantExpressionAst]) {
+        return [string]$Expression.Value
+    }
+    if ($Expression -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+        return if (@($Expression.NestedExpressions).Count -eq 0) {
+            [string]$Expression.Value
+        } else {
+            $null
+        }
+    }
+    if ($Expression -is [System.Management.Automation.Language.ParenExpressionAst]) {
+        return Resolve-AutoreapproveCommandExpression `
+            -Expression $Expression.Pipeline -Script $Script -Resolving $Resolving
+    }
+    if ($Expression -is [System.Management.Automation.Language.CommandExpressionAst]) {
+        return Resolve-AutoreapproveCommandExpression `
+            -Expression $Expression.Expression -Script $Script -Resolving $Resolving
+    }
+    if ($Expression -is [System.Management.Automation.Language.PipelineAst]) {
+        if ($Expression.PipelineElements.Count -ne 1) {
+            return $null
+        }
+        return Resolve-AutoreapproveCommandExpression `
+            -Expression $Expression.PipelineElements[0] `
+            -Script $Script -Resolving $Resolving
+    }
+    if ($Expression -is [System.Management.Automation.Language.VariableExpressionAst]) {
+        $name = [string]$Expression.VariablePath.UserPath
+        if (-not $Resolving.Add($name)) {
+            return $null
+        }
+        try {
+            $assignments = @($Script.FindAll({
+                param($Candidate)
+                if ($Candidate -isnot
+                    [System.Management.Automation.Language.AssignmentStatementAst] -or
+                    $Candidate.Left -isnot
+                    [System.Management.Automation.Language.VariableExpressionAst] -or
+                    [string]$Candidate.Left.VariablePath.UserPath -ine $name) {
+                    return $false
+                }
+                $scope = $Candidate.Parent
+                while ($null -ne $scope -and
+                    $scope -isnot [System.Management.Automation.Language.ScriptBlockAst]) {
+                    $scope = $scope.Parent
+                }
+                return $scope -eq $Script
+            }, $true))
+            if ($assignments.Count -ne 1 -or
+                $assignments[0].Extent.EndOffset -gt $Expression.Extent.StartOffset) {
+                return $null
+            }
+            return Resolve-AutoreapproveCommandExpression `
+                -Expression $assignments[0].Right `
+                -Script $Script -Resolving $Resolving
+        } finally {
+            [void]$Resolving.Remove($name)
+        }
+    }
+    if ($Expression -is [System.Management.Automation.Language.MemberExpressionAst]) {
+        if ([string]$Expression.Member.Value -cne 'Path') {
+            return $null
+        }
+        return Resolve-AutoreapproveCommandExpression `
+            -Expression $Expression.Expression -Script $Script -Resolving $Resolving
+    }
+    if ($Expression -is [System.Management.Automation.Language.CommandAst]) {
+        $elements = @($Expression.CommandElements)
+        if ($elements.Count -lt 1) {
+            return $null
+        }
+        $name = [string]$elements[0].Extent.Text.Trim("'`"")
+        if ($name -in @('Resolve-Path', 'Microsoft.PowerShell.Management\Resolve-Path')) {
+            $pathIndex = if ($elements.Count -eq 2) {
+                1
+            } elseif ($elements.Count -eq 3 -and
+                [string]$elements[1].Extent.Text -ieq '-LiteralPath') {
+                2
+            } else {
+                -1
+            }
+            if ($pathIndex -lt 0) {
+                return $null
+            }
+            return Resolve-AutoreapproveCommandExpression `
+                -Expression $elements[$pathIndex] -Script $Script -Resolving $Resolving
+        }
+        if ($name -in @('Join-Path', 'Microsoft.PowerShell.Management\Join-Path') -and
+            $elements.Count -eq 3) {
+            $parent = Resolve-AutoreapproveCommandExpression `
+                -Expression $elements[1] -Script $Script -Resolving $Resolving
+            $child = Resolve-AutoreapproveCommandExpression `
+                -Expression $elements[2] -Script $Script -Resolving $Resolving
+            if ([string]::IsNullOrWhiteSpace($parent) -or
+                [string]::IsNullOrWhiteSpace($child)) {
+                return $null
+            }
+            return Join-Path $parent $child
+        }
+        return $null
+    }
+    return $null
+}
+
+# Parses one native command invocation from a Waza shell event. Returned text
+# stays in transcript form; the caller binds it back to the original script for
+# assignment resolution.
+function Get-AutoreapproveNativeInvocations {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string] $Command,
+        [Parameter(Mandatory)][string] $Subcommand
+    )
+
+    $tokens = $null
+    $errors = $null
+    $script = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref]$tokens, [ref]$errors
+    )
+    if ($errors.Count -gt 0) {
+        return @()
+    }
+    return @($script.FindAll({
+        param($Candidate)
+        if ($Candidate -isnot [System.Management.Automation.Language.CommandAst] -or
+            -not (Test-AutoreapproveNativeCommand `
+                -Command $Candidate.Extent.Text -Subcommand $Subcommand)) {
+            return $false
+        }
+        # A help invocation only displays syntax and cannot reserve assessment.
+        foreach ($element in $Candidate.CommandElements) {
+            if ($element.Extent.Text -in @('-h', '--help')) {
+                return $false
+            }
+        }
+        return $true
+    }, $true) | ForEach-Object { $_.Extent.Text })
+}
+
 # Extracts one named argument from a native PowerShell command, including an
 # argument array passed through the documented `@scope` splatting pattern.
+# Scalar variable arguments resolve only from one unambiguous assignment in
+# this script block; other PowerShell shapes remain a fail-closed non-match.
 function Get-AutoreapproveCommandArgument {
     [CmdletBinding(PositionalBinding = $false)]
     param(
         [Parameter(Mandatory)][AllowEmptyString()][string] $Command,
-        [Parameter(Mandatory)][string] $Name
+        [Parameter(Mandatory)][string] $Name,
+        [AllowEmptyString()][string] $Invocation
     )
 
+    $tokens = $null
+    $errors = $null
+    $script = [System.Management.Automation.Language.Parser]::ParseInput(
+        $Command, [ref]$tokens, [ref]$errors
+    )
+    if ($errors.Count -gt 0) {
+        return $null
+    }
+    $invocations = @($script.FindAll({
+        param($Candidate)
+        $Candidate -is [System.Management.Automation.Language.CommandAst] -and
+        (
+            [string]::IsNullOrWhiteSpace($Invocation) -or
+            [string]$Candidate.Extent.Text -ceq $Invocation
+        ) -and
+        $Candidate.CommandElements.Extent.Text -contains "--$Name"
+    }, $true))
+    foreach ($candidate in $invocations) {
+        $elements = @($candidate.CommandElements)
+        for ($index = 0; $index -lt $elements.Count - 1; $index++) {
+            if ([string]$elements[$index].Extent.Text -cne "--$Name") {
+                continue
+            }
+            return Resolve-AutoreapproveCommandExpression `
+                -Expression $elements[$index + 1] -Script $script
+        }
+    }
+
     $match = [regex]::Match(
-        $Command,
+        $Invocation,
         "(?im)(?:^|\s)--$([regex]::Escape($Name))\s+(?:'(?<single>[^']+)'|`"(?<double>[^`"]+)`"|(?<plain>[^\s|;&]+))"
     )
     if (-not $match.Success) {
@@ -165,7 +368,7 @@ function Get-AutoreapproveCommandArgument {
         )
         foreach ($scopeMatch in $scopeMatches) {
             $variable = $scopeMatch.Groups['variable'].Value
-            if ($Command -notmatch "(?i)@$([regex]::Escape($variable))\b") {
+            if ($Invocation -notmatch "(?i)@$([regex]::Escape($variable))\b") {
                 continue
             }
             $match = [regex]::Match(
@@ -186,6 +389,50 @@ function Get-AutoreapproveCommandArgument {
         }
     }
     return $null
+}
+
+# Selects coordinator-owned events from a Waza transcript that flattens a
+# synchronous task's child tools after the task start event. A child begins in
+# the next transcript turn; the task completion boundary is the turn gap before
+# the coordinator resumes. Traces without Waza turn data remain wholly
+# parent-owned for compatibility with focused unit fixtures.
+function Get-AutoreapproveParentEvents {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Events
+    )
+
+    $parent = [Collections.Generic.List[object]]::new()
+    for ($index = 0; $index -lt $Events.Count; $index++) {
+        $event = $Events[$index]
+        $parent.Add($event)
+        if ([string]$event.tool_name -notmatch '(^|\.)task$' -or
+            -not $event.Contains('turn') -or
+            $event.turn -isnot [ValueType] -or
+            $index + 1 -ge $Events.Count -or
+            -not $Events[$index + 1].Contains('turn') -or
+            $Events[$index + 1].turn -isnot [ValueType] -or
+            $Events[$index + 1].turn -ne $event.turn + 1) {
+            continue
+        }
+
+        $childIndex = $index + 1
+        $previousTurn = [int]$Events[$childIndex].turn
+        while ($childIndex -lt $Events.Count) {
+            $candidate = $Events[$childIndex]
+            if (-not $candidate.Contains('turn') -or
+                $candidate.turn -isnot [ValueType] -or
+                [int]$candidate.turn -gt $previousTurn + 1) {
+                break
+            }
+            $previousTurn = [int]$candidate.turn
+            $childIndex++
+        }
+        $index = $childIndex - 1
+    }
+    return @($parent)
 }
 
 # Resolves one exact line-bound field from generated worker prompt content.
@@ -271,7 +518,10 @@ function Assert-AutoreapproveParentOwnership {
     })) {
         throw 'Autoreapprove dispatch evidence failed: replacement session dispatch is forbidden.'
     }
-    foreach ($event in $Events) {
+    # Retry and replacement checks above inspect the complete flattened
+    # transcript. Shell ownership checks inspect only coordinator commands,
+    # because managed worker commands legitimately run inside a task span.
+    foreach ($event in (Get-AutoreapproveParentEvents -Events $Events)) {
         $command = Get-AutoreapproveToolCommand -Event $event
         if ($command -match
             '(?i)\bautoreapprove\s+(assessment|units|unit-read-plan|read[-\w]*|source-context[-\w]*|conclude|synthesize|record-focus-area[-\w]*|complete[-\w]*)\b') {
@@ -318,11 +568,11 @@ function Assert-AutoreapproveExemptionBindings {
             Assert-AutoreapproveDispatch -Condition (
                 $matchingChanges.Count -eq 1
             ) -Message "native fixture evidence does not uniquely bind $($binding.Path)"
-            $changeIndex = [array]::IndexOf(
-                $Evidence.inventory.changes,
-                $matchingChanges[0]
-            )
-            "$($binding.ProviderCommentId)=c$($changeIndex + 1)"
+            $changeId = [string]$matchingChanges[0].id
+            Assert-AutoreapproveDispatch -Condition (
+                -not [string]::IsNullOrWhiteSpace($changeId)
+            ) -Message "native fixture evidence lacks a persisted change ID for $($binding.Path)"
+            "$($binding.ProviderCommentId)=$changeId"
         }
     )
     $expectedIdentities = @($expectedBindings | ForEach-Object ProviderCommentId)
@@ -558,18 +808,30 @@ function Assert-AutoreapproveManagedDispatch {
         } else {
             'advance-focus-areas'
         }
-        $reservationEvents = @($Events | Where-Object {
-            Test-AutoreapproveNativeCommand `
-                -Command (Get-AutoreapproveToolCommand -Event $_) `
-                -Subcommand $reservationSubcommand
-        })
+        $reservations = @(
+            foreach ($event in (Get-AutoreapproveParentEvents -Events $Events)) {
+                $command = Get-AutoreapproveToolCommand -Event $event
+                foreach ($invocation in @(
+                    Get-AutoreapproveNativeInvocations `
+                        -Command $command -Subcommand $reservationSubcommand
+                )) {
+                    @{
+                        Event = $event
+                        Command = $invocation
+                        StatePath = Get-AutoreapproveCommandArgument `
+                            -Command $command -Invocation $invocation `
+                            -Name 'state-path'
+                        PullRequestId = Get-AutoreapproveCommandArgument `
+                            -Command $command -Invocation $invocation `
+                            -Name 'pull-request-id'
+                    }
+                }
+            }
+        )
         $runPath = [IO.Path]::GetFullPath((Join-Path $Workspace 'run.json'))
-        $scopedReservations = @($reservationEvents | Where-Object {
-            $command = Get-AutoreapproveToolCommand -Event $_
-            $statePath = Get-AutoreapproveCommandArgument `
-                -Command $command -Name 'state-path'
-            $commandPullRequestId = Get-AutoreapproveCommandArgument `
-                -Command $command -Name 'pull-request-id'
+        $scopedReservations = @($reservations | Where-Object {
+            $statePath = [string]$_.StatePath
+            $commandPullRequestId = [string]$_.PullRequestId
             -not [string]::IsNullOrWhiteSpace($statePath) -and
             -not [string]::IsNullOrWhiteSpace($commandPullRequestId) -and
             (ConvertTo-AutoreapproveNormalizedPath `
@@ -578,10 +840,10 @@ function Assert-AutoreapproveManagedDispatch {
             $commandPullRequestId -ceq [string]$PullRequestId
         })
         Assert-AutoreapproveDispatch -Condition (
-            $reservationEvents.Count -eq 1 -and
+            $reservations.Count -eq 1 -and
             $scopedReservations.Count -eq 1 -and
-            $scopedReservations[0].success -and
-            [array]::IndexOf($Events, $scopedReservations[0]) -lt
+            $scopedReservations[0].Event.success -and
+            [array]::IndexOf($Events, $scopedReservations[0].Event) -lt
                 [array]::IndexOf($Events, $task)
         ) -Message 'the parent did not create one successful reservation for the exact run and pull request before dispatch'
     }
