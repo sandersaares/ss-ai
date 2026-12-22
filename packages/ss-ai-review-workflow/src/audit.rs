@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind as IoErrorKind;
+use std::io::{Error as IoError, ErrorKind as IoErrorKind};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf, absolute};
 use std::str::FromStr;
@@ -1293,14 +1293,49 @@ pub(crate) fn reject_same_file(output: &Path, input: &Path) -> Result<(), AppErr
         || identity(output)
             .zip(identity(input))
             .is_some_and(|(output, input)| output == input)
-        || match (output.try_exists()?, input.try_exists()?) {
-            (true, true) => is_same_file(output, input)?,
+        || match (
+            output.try_exists().map_err(|error| {
+                io_error(
+                    format!(
+                        "Cannot inspect output path {} while checking input path {}",
+                        output.display(),
+                        input.display()
+                    ),
+                    error,
+                )
+            })?,
+            input.try_exists().map_err(|error| {
+                io_error(
+                    format!(
+                        "Cannot inspect input path {} while checking output path {}",
+                        input.display(),
+                        output.display()
+                    ),
+                    error,
+                )
+            })?,
+        ) {
+            (true, true) => is_same_file(output, input).map_err(|error| {
+                io_error(
+                    format!(
+                        "Cannot compare output path {} with input path {}",
+                        output.display(),
+                        input.display()
+                    ),
+                    error,
+                )
+            })?,
             _ => false,
         }
     {
         return Err(invalid("Output must not overwrite an input"));
     }
     Ok(())
+}
+
+/// Classifies contextual filesystem failures at the alias-check boundary.
+fn io_error(message: impl Into<String>, error: IoError) -> AppError {
+    caused_by(ErrorKind::Io, message, error).into()
 }
 
 /// Resolves aliases before a transaction locks and atomically replaces a path.

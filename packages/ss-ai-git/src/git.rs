@@ -210,14 +210,64 @@ pub fn verify_commit_exists(
     commit: &str,
 ) -> Result<(), AppError> {
     validate_commit(commit)?;
-    let output = git_repository(process, repo_root, &["cat-file", "-t", commit])?;
-    if String::from_utf8(output)?.trim() != "commit" {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            format!("Object {commit} is not a Git commit"),
-        ));
+    let repository = git_path_text(repo_root)?;
+    let local_arguments = [
+        "--no-pager",
+        "--no-replace-objects",
+        "--no-lazy-fetch",
+        "-C",
+        &repository,
+        "cat-file",
+        "-t",
+        commit,
+    ]
+    .map(str::to_owned);
+    let local = process.execute("git", &local_arguments, &[])?;
+    if local.success {
+        return verify_commit_type(&local.stdout, commit);
     }
-    Ok(())
+
+    let partial_clone = is_partial_clone(process, repo_root)?;
+    let promisor = if partial_clone {
+        Some(
+            process.execute(
+                "git",
+                &[
+                    "--no-pager",
+                    "--no-replace-objects",
+                    "-C",
+                    &repository,
+                    "cat-file",
+                    "-t",
+                    commit,
+                ]
+                .map(str::to_owned),
+                &[],
+            )?,
+        )
+    } else {
+        None
+    };
+    if let Some(promisor) = &promisor
+        && promisor.success
+    {
+        return verify_commit_type(&promisor.stdout, commit);
+    }
+
+    let stderr = match promisor {
+        Some(output) => format!(
+            "local probe: {}; promisor fetch: {}",
+            String::from_utf8_lossy(&local.stderr).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        None => String::from_utf8_lossy(&local.stderr).trim().to_owned(),
+    };
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Io,
+        format!(
+            "Unable to resolve commit {commit} in Git repository \"{repository}\" (partial clone: {partial_clone}). Git stderr: {stderr}. Run `git -C \"{repository}\" fetch origin {commit}` with valid credentials, or provide a complete clone containing the commit."
+        ),
+    ))
 }
 
 /// Reads exact endpoint paths and blob sizes for a committed range.
@@ -450,7 +500,7 @@ pub fn is_partial_clone(process: &dyn Process, repo_root: &Path) -> Result<bool,
             repository,
             "config".to_owned(),
             "--get-regexp".to_owned(),
-            r"^remote\..*\.promisor$".to_owned(),
+            r"^(remote\..*\.(promisor|partialclonefilter)|extensions\.partialclone)$".to_owned(),
         ],
         &[],
     )?;
@@ -467,9 +517,12 @@ pub fn is_partial_clone(process: &dyn Process, repo_root: &Path) -> Result<bool,
         ));
     }
     Ok(String::from_utf8(output.stdout)?.lines().any(|line| {
-        line.split_whitespace()
-            .nth(1)
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+        let mut fields = line.split_whitespace();
+        let key = fields.next().unwrap_or_default();
+        let value = fields.next().unwrap_or_default();
+        key.to_ascii_lowercase().ends_with(".promisor") && value.eq_ignore_ascii_case("true")
+            || key.to_ascii_lowercase().ends_with(".partialclonefilter") && !value.is_empty()
+            || key.eq_ignore_ascii_case("extensions.partialclone") && !value.is_empty()
     }))
 }
 
@@ -532,45 +585,134 @@ pub fn prefetch_diff_blobs(
     if object_ids.is_empty() {
         return Ok(());
     }
-    let specs = format!("{}\n", object_ids.join("\n")).into_bytes();
     let repository = git_path_text(repo_root)?;
+    let local_specs = format!("{}\n", object_ids.join("\n")).into_bytes();
+    let local = process.execute(
+        "git",
+        &[
+            "--no-pager".to_owned(),
+            "--no-replace-objects".to_owned(),
+            "--no-lazy-fetch".to_owned(),
+            "-C".to_owned(),
+            repository.clone(),
+            "cat-file".to_owned(),
+            "--batch-check=%(objectname) %(objecttype)".to_owned(),
+        ],
+        &local_specs,
+    )?;
+    if !local.success {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Unable to inspect local partial-clone blobs for {old_commit}..{new_commit} in \"{repository}\": {}. Run `git -C \"{repository}\" fetch origin {new_commit}` with valid credentials, or provide a complete clone.",
+                String::from_utf8_lossy(&local.stderr)
+            ),
+        ));
+    }
+    let missing = missing_batch_objects(&object_ids, &local.stdout)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    let missing_specs = format!("{}\n", missing.join("\n")).into_bytes();
     let fetch = process.execute(
         "git",
         &[
             "--no-pager".to_owned(),
+            "--no-replace-objects".to_owned(),
             "-C".to_owned(),
-            repository,
+            repository.clone(),
             "cat-file".to_owned(),
             "--batch-check=%(objectname)".to_owned(),
         ],
-        &specs,
+        &missing_specs,
     )?;
     if !fetch.success {
         return Err(fail(
             ss_ai_runtime::ErrorKind::Io,
             format!(
-                "Unable to prefetch partial-clone blobs for {old_commit}..{new_commit}: {}. Re-clone without --filter=blob:none or provide credentials that can fetch the missing blobs.",
+                "Unable to prefetch missing partial-clone blobs {} for {old_commit}..{new_commit} in \"{repository}\": {}. Run `git -C \"{repository}\" fetch origin {new_commit}` with valid credentials, or provide a complete clone.",
+                missing.join(", "),
                 String::from_utf8_lossy(&fetch.stderr)
             ),
         ));
     }
-    let verify_args = vec![
-        "-c".to_owned(),
-        "core.promisor=false".to_owned(),
-        "cat-file".to_owned(),
-        "--batch-check=%(objectname) %(objecttype)".to_owned(),
-    ];
-    let verification = process.isolated_git_with_input(repo_root, &verify_args, &specs)?;
-    if !verification.success
-        || String::from_utf8_lossy(&verification.stdout)
-            .lines()
-            .any(|line| line.ends_with(" missing"))
-    {
+
+    let verification = process.execute(
+        "git",
+        &[
+            "--no-pager".to_owned(),
+            "--no-replace-objects".to_owned(),
+            "--no-lazy-fetch".to_owned(),
+            "-C".to_owned(),
+            repository.clone(),
+            "cat-file".to_owned(),
+            "--batch-check=%(objectname) %(objecttype)".to_owned(),
+        ],
+        &missing_specs,
+    )?;
+    if !verification.success {
         return Err(fail(
             ss_ai_runtime::ErrorKind::Io,
             format!(
-                "Repository is a partial clone with unfetched blobs for {old_commit}..{new_commit}; re-clone without --filter=blob:none or prefetch the blobs with valid credentials"
+                "Unable to verify prefetched partial-clone blobs for {old_commit}..{new_commit} in \"{repository}\": {}",
+                String::from_utf8_lossy(&verification.stderr)
             ),
+        ));
+    }
+    let still_missing = missing_batch_objects(&missing, &verification.stdout)?;
+    if !still_missing.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Git left partial-clone blobs {} unavailable in \"{repository}\" for {old_commit}..{new_commit}. Run `git -C \"{repository}\" fetch origin {new_commit}` with valid credentials, or provide a complete clone.",
+                still_missing.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Extracts missing object IDs from one checked batch response.
+fn missing_batch_objects(expected: &[String], output: &[u8]) -> Result<Vec<String>, AppError> {
+    let text = String::from_utf8(output.to_vec())?;
+    let lines = text.lines().collect::<Vec<_>>();
+    if lines.len() != expected.len() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Io,
+            "Git object-availability batch returned an unexpected record count",
+        ));
+    }
+    let mut missing = Vec::new();
+    for (expected, line) in expected.iter().zip(lines) {
+        if line.ends_with(" missing") {
+            if line.strip_suffix(" missing") != Some(expected.as_str()) {
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::Io,
+                    "Git object-availability batch returned an unexpected missing object",
+                ));
+            }
+            missing.push(expected.clone());
+        } else if !line.starts_with(expected.as_str())
+            || !line
+                .strip_prefix(expected)
+                .is_some_and(|suffix| suffix.starts_with(' '))
+        {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Io,
+                "Git object-availability batch returned an unexpected object",
+            ));
+        }
+    }
+    Ok(missing)
+}
+
+/// Verifies that one successful object-type probe returned a commit.
+fn verify_commit_type(output: &[u8], commit: &str) -> Result<(), AppError> {
+    if String::from_utf8(output.to_vec())?.trim() != "commit" {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            format!("Object {commit} is not a Git commit"),
         ));
     }
     Ok(())
@@ -1365,6 +1507,7 @@ mod tests {
     use std::io;
 
     use crate::ProcessOutput;
+    use ss_ai_runtime::classification;
 
     use super::*;
 
@@ -1395,6 +1538,31 @@ mod tests {
                 .borrow_mut()
                 .pop_front()
                 .expect("every Git call has a scripted output"))
+        }
+    }
+
+    /// Records batched Git input as well as scripted process results.
+    struct ScriptedBatchGit {
+        calls: RefCell<Vec<(Vec<String>, Vec<u8>)>>,
+        outputs: RefCell<VecDeque<ProcessOutput>>,
+    }
+
+    impl Process for ScriptedBatchGit {
+        fn execute(
+            &self,
+            program: &str,
+            arguments: &[String],
+            input: &[u8],
+        ) -> io::Result<ProcessOutput> {
+            assert_eq!(program, "git");
+            self.calls
+                .borrow_mut()
+                .push((arguments.to_vec(), input.to_vec()));
+            Ok(self
+                .outputs
+                .borrow_mut()
+                .pop_front()
+                .expect("every Git batch call has a scripted output"))
         }
     }
 
@@ -1513,11 +1681,10 @@ mod tests {
         worktree_checkout_detached(&process, Path::new("checkout"), &commit).unwrap();
         worktree_remove(&process, Path::new("repo"), Path::new("checkout")).unwrap();
         let calls = process.calls.borrow();
-        assert!(calls.iter().all(|call| call.starts_with(&[
-            "--no-pager".to_owned(),
-            "--no-replace-objects".to_owned(),
-            "-C".to_owned()
-        ])));
+        assert!(calls.iter().all(|call| {
+            call.starts_with(&["--no-pager".to_owned(), "--no-replace-objects".to_owned()])
+                && call.contains(&"-C".to_owned())
+        }));
         assert_eq!(
             calls[5],
             [
@@ -1545,6 +1712,141 @@ mod tests {
             ]
         );
         assert!(calls.iter().flatten().all(|argument| argument != "--force"));
+    }
+
+    #[test]
+    fn verify_commit_probes_locally_without_lazy_fetch() {
+        let commit = "a".repeat(40);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([ProcessOutput::new(
+                true,
+                b"commit\n".to_vec(),
+                Vec::new(),
+            )])),
+        };
+
+        verify_commit_exists(&process, Path::new("repo"), &commit).unwrap();
+
+        let calls = process.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        let arguments = &calls[0];
+        let no_lazy = arguments
+            .iter()
+            .position(|argument| argument == "--no-lazy-fetch")
+            .expect("local probe disables lazy fetch");
+        let cat_file = arguments
+            .iter()
+            .position(|argument| argument == "cat-file")
+            .expect("local probe runs cat-file");
+        assert!(no_lazy < cat_file);
+    }
+
+    #[test]
+    fn partial_clone_detection_recognizes_all_git_config_markers() {
+        for marker in [
+            "remote.origin.promisor true\n",
+            "remote.origin.partialclonefilter blob:none\n",
+            "extensions.partialclone origin\n",
+        ] {
+            let process = ScriptedGit {
+                calls: RefCell::default(),
+                outputs: RefCell::new(VecDeque::from([ProcessOutput::new(
+                    true,
+                    marker.as_bytes().to_vec(),
+                    Vec::new(),
+                )])),
+            };
+
+            assert!(is_partial_clone(&process, Path::new("repo")).unwrap());
+        }
+    }
+
+    #[test]
+    fn missing_commit_reports_partial_clone_fetch_remediation() {
+        let commit = "a".repeat(40);
+        let process = ScriptedGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(false, Vec::new(), b"local missing".to_vec()),
+                ProcessOutput::new(
+                    true,
+                    b"remote.origin.partialclonefilter blob:none\n".to_vec(),
+                    Vec::new(),
+                ),
+                ProcessOutput::new(false, Vec::new(), b"fetch failed".to_vec()),
+            ])),
+        };
+
+        let error = verify_commit_exists(&process, Path::new("repo"), &commit).unwrap_err();
+        let message = error.to_string();
+
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
+        assert!(message.contains(&commit));
+        assert!(message.contains("repo"));
+        assert!(message.contains("partial clone: true"));
+        assert!(message.contains("fetch failed"));
+        assert!(message.contains("fetch origin"));
+    }
+
+    #[test]
+    fn diff_blob_prefetch_returns_when_every_object_is_local() {
+        let old_commit = "a".repeat(40);
+        let new_commit = "b".repeat(40);
+        let old_blob = "c".repeat(40);
+        let new_blob = "d".repeat(40);
+        let raw = format!(":100644 100644 {old_blob} {new_blob} M\0tracked.txt\0");
+        let process = ScriptedBatchGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(true, raw.into_bytes(), Vec::new()),
+                ProcessOutput::new(
+                    true,
+                    format!("{old_blob} blob\n{new_blob} blob\n").into_bytes(),
+                    Vec::new(),
+                ),
+            ])),
+        };
+
+        prefetch_diff_blobs(&process, Path::new("repo"), &old_commit, &new_commit).unwrap();
+
+        let calls = process.calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.contains(&"--no-lazy-fetch".to_owned()));
+    }
+
+    #[test]
+    fn diff_blob_prefetch_fetches_only_missing_objects() {
+        let old_commit = "a".repeat(40);
+        let new_commit = "b".repeat(40);
+        let old_blob = "c".repeat(40);
+        let new_blob = "d".repeat(40);
+        let raw = format!(":100644 100644 {old_blob} {new_blob} M\0tracked.txt\0");
+        let process = ScriptedBatchGit {
+            calls: RefCell::default(),
+            outputs: RefCell::new(VecDeque::from([
+                ProcessOutput::new(true, raw.into_bytes(), Vec::new()),
+                ProcessOutput::new(
+                    true,
+                    format!("{old_blob} blob\n{new_blob} missing\n").into_bytes(),
+                    Vec::new(),
+                ),
+                ProcessOutput::new(true, format!("{new_blob}\n").into_bytes(), Vec::new()),
+                ProcessOutput::new(true, format!("{new_blob} blob\n").into_bytes(), Vec::new()),
+            ])),
+        };
+
+        prefetch_diff_blobs(&process, Path::new("repo"), &old_commit, &new_commit).unwrap();
+
+        let calls = process.calls.borrow();
+        assert_eq!(
+            String::from_utf8(calls[2].1.clone()).unwrap(),
+            format!("{new_blob}\n")
+        );
+        assert_eq!(
+            String::from_utf8(calls[3].1.clone()).unwrap(),
+            format!("{new_blob}\n")
+        );
     }
 
     #[test]

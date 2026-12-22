@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use ohno::AppError;
 use serde_json::Value;
 use ss_ai_review_context::powershell_json;
-use ss_ai_runtime::{Clock, FileTransaction};
+use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock};
 
 /// Describes one private attempt discovered while aggregating a phase.
 #[derive(Clone, Debug)]
@@ -152,6 +152,61 @@ pub fn reserve_attempt(output_directory: &Path, item_id: &str) -> Result<(u64, P
             Err(error) => return Err(io_error(error)),
         }
     }
+}
+
+/// Runs one complete item-refill decision while excluding other coordinators.
+///
+/// The retained sibling lock protects attempt enumeration, open-assignment
+/// detection, ordinal reservation, and assignment publication. Those operations
+/// must not interleave for one item, otherwise overlapping coordinators can
+/// reserve different ordinals after observing the same dispatch-ready state.
+///
+/// # Errors
+///
+/// Returns an error when the item lock cannot be acquired or the refill fails.
+pub fn with_assignment_refill<T>(
+    output_directory: &Path,
+    clock: &dyn Clock,
+    operation: impl FnOnce(&ResourceLock) -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let lock = ResourceLock::open(output_directory, LockMode::Exclusive, clock)?;
+    operation(&lock)
+}
+
+/// Reports whether the latest reservation still owns unfinished worker input.
+///
+/// # Errors
+///
+/// Returns an error when the item directory cannot be enumerated or inspected.
+pub fn has_open_assignment(item_output_directory: &Path) -> Result<bool, AppError> {
+    if !item_output_directory.exists() {
+        return Ok(false);
+    }
+    let mut reservations = fs::read_dir(item_output_directory)
+        .map_err(io_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io_error)?
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let number = name
+                .to_str()?
+                .strip_prefix(".attempt-")?
+                .strip_suffix("-assignment")?
+                .parse::<u64>()
+                .ok()?;
+            Some((number, entry.path()))
+        })
+        .collect::<Vec<_>>();
+    reservations.sort_by_key(|(number, _)| *number);
+    let Some((number, directory)) = reservations.last() else {
+        return Ok(false);
+    };
+    Ok(directory.join("assignment.json").is_file()
+        && !item_output_directory
+            .join(format!("attempt-{number}.json"))
+            .try_exists()
+            .map_err(io_error)?)
 }
 
 /// Returns every valid attempt in ordinal order and reports invalid files.

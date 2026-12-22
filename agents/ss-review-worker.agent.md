@@ -9,8 +9,10 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 When this assigned task reads repository source files, read them exclusively
 from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
 `git checkout`, and never mutate checkout state. If this source-reading task
-has a missing `SOURCE_ROOT` or one that disagrees with `scope.md`, stop and
-report the blocker to the orchestrator.
+has a missing `SOURCE_ROOT` or one that disagrees with the task's active scope
+snapshot (`scope.md` or `scope-refresh-*.md`), stop and report the blocker to
+the orchestrator. A `scope-refresh-*.md` supersedes the retained historical
+`scope.md` during PR freshness transitions.
 
 Execute only the assigned bounded `review` phase. Do not invoke `ss-review`,
 advance the overall workflow, create an app project or chat session, or spawn
@@ -42,15 +44,21 @@ file I/O or inline JSON escaping.
 If an `ss-ai` command returns `{"delivery":"file","path":...}`, read short lines
 in bounded `view_range` chunks. For an oversized single line, invoke the
 resolved executable with `read-spill --path <descriptor.path> --offset <offset>`
-starting at `0`; continue until `complete` is `true`. Never rerun the original
-command or shell-read the spill file.
+starting at `0`; then execute the exact `nextCommand` returned by `read-spill`
+until `complete` is `true`. Never rerun the original command or shell-read the
+spill file.
 
 Use `workflow worker-document --all` for the initial assignment read and
-compaction reloads. Continue with `--all --document-id '<nextDocumentId>' --offset
-<nextOffset>` until `complete` is `true`. Retry a truncated page at the same
-cursor with a smaller `--max-bytes` in the supported 4096-65536 range. Never
-summarize unread pages or read pull-request captures with this reader. Retain
-the reader command and recovery rules in compaction notes.
+compaction reloads. Execute the exact `nextCommand` returned by
+`worker-document` until `complete` is `true` instead of hand-assembling
+continuation flags. Retry a truncated page at the same cursor with a smaller
+`--max-bytes` in the supported 4096-65536 range. Never summarize unread pages
+or read pull-request captures with this reader. Retain the reader command and
+recovery rules in compaction notes.
+
+Do not use fixed or reused `shellId` values across `powershell` tool calls. Do
+not parse `workflow-data.schema.json` with ad hoc PowerShell
+`ConvertFrom-Json` or Python.
 
 Apply worker-only error recovery:
 

@@ -30,13 +30,13 @@ fn inline_output_is_exact_compact_json() {
 }
 
 #[test]
-fn output_over_budget_only_after_platform_newline_uses_spill() {
+fn budget_too_small_for_a_spill_descriptor_fails_boundedly() {
     let value = json!({"text": "boundary"});
     let compact = serde_json::to_string(&value).unwrap();
     let directory = tempdir().unwrap();
     let newline_bytes = if cfg!(windows) { 2 } else { 1 };
 
-    let output = emit_bounded_json(
+    let result = emit_bounded_json(
         &value,
         directory.path(),
         "newline-boundary",
@@ -45,20 +45,24 @@ fn output_over_budget_only_after_platform_newline_uses_spill() {
             .saturating_add(newline_bytes)
             .saturating_sub(1),
     )
-    .unwrap();
-    let output: serde_json::Value = serde_json::from_str(&output).unwrap();
-
-    assert_eq!(output["delivery"], "file");
+    .unwrap_err();
+    assert!(result.to_string().contains("exceeds the output budget"));
 }
 
 #[test]
 fn oversized_output_uses_pretty_atomic_spill() {
-    let value = json!({"text": "line ' \" $var \\\\ \n C:\\a\\b 🦀"});
+    let value = json!({"text": "line ' \" $var \\\\ \n C:\\a\\b 🦀".repeat(2048)});
     let pretty = serde_json::to_string_pretty(&value).unwrap();
     let directory = tempdir().unwrap();
     let digest = format!("{:x}", Sha256::digest(pretty.as_bytes()));
 
-    let output = emit_bounded_json(&value, directory.path(), "oversized-test", 1).unwrap();
+    let output = emit_bounded_json(
+        &value,
+        directory.path(),
+        "oversized-test",
+        DEFAULT_OUTPUT_BUDGET_BYTES,
+    )
+    .unwrap();
     let output: serde_json::Value = serde_json::from_str(&output).unwrap();
     let spill = std::path::Path::new(output["path"].as_str().unwrap());
     let bytes = std::fs::read(spill).unwrap();
@@ -70,10 +74,9 @@ fn oversized_output_uses_pretty_atomic_spill() {
         output["maxLineBytes"],
         pretty.lines().map(str::len).max().unwrap()
     );
-    assert_eq!(
-        output["readCommand"],
-        "ss-ai read-spill --path <path> --offset 0"
-    );
+    let read_command = output["readCommand"].as_str().unwrap();
+    assert!(read_command.contains(spill.to_str().unwrap()));
+    assert!(!read_command.contains("<path>"));
     assert_eq!(bytes, pretty.as_bytes());
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
@@ -86,12 +89,18 @@ fn spill_envelope_preserves_claim_batch_identity() {
     let value = json!({
         "claimBatchId": "batch-0042",
         "receiptSha256": "0".repeat(64),
-        "items": vec!["x"; 100]
+        "items": vec!["x".repeat(512); 100]
     });
     let directory = tempdir().unwrap();
 
     let envelope: serde_json::Value = serde_json::from_str(
-        &emit_bounded_json(&value, directory.path(), "prepare-review-workers", 1).unwrap(),
+        &emit_bounded_json(
+            &value,
+            directory.path(),
+            "prepare-review-workers",
+            DEFAULT_OUTPUT_BUDGET_BYTES,
+        )
+        .unwrap(),
     )
     .unwrap();
 
@@ -143,4 +152,21 @@ fn read_spill_rejects_truncated_utf8_at_eof() {
     let result = read_spill(&path, 0, ss_ai_runtime::MIN_SPILL_READ_BYTES);
 
     _ = result.unwrap_err();
+}
+
+#[test]
+fn read_spill_incomplete_pages_expose_progressing_commands() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("paged.json");
+    std::fs::write(&path, "🦀".repeat(4096)).unwrap();
+
+    let page: serde_json::Value =
+        serde_json::from_str(&read_spill(&path, 0, ss_ai_runtime::MIN_SPILL_READ_BYTES).unwrap())
+            .unwrap();
+    assert_eq!(page["complete"], false);
+    assert!(!page["content"].as_str().unwrap().is_empty());
+    assert!(page["nextOffset"].as_u64().unwrap() > page["offset"].as_u64().unwrap());
+    let command = page["nextCommand"].as_str().unwrap();
+    assert!(command.contains(path.to_str().unwrap()));
+    assert!(command.contains("--max-bytes 1024"));
 }

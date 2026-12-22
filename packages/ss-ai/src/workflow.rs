@@ -660,6 +660,8 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         count: Option<NonZeroUsize>,
         #[arg(long)]
+        include_open_assignments: bool,
+        #[arg(long)]
         context_path: Option<PathBuf>,
         #[arg(long)]
         expected_commit: Option<String>,
@@ -677,6 +679,8 @@ enum WorkerPreparationCommand {
         #[arg(long)]
         count: NonZeroUsize,
         #[arg(long)]
+        include_open_assignments: bool,
+        #[arg(long)]
         context_path: Option<PathBuf>,
         #[arg(long)]
         expected_commit: Option<String>,
@@ -693,6 +697,8 @@ enum WorkerPreparationCommand {
         skill_root: PathBuf,
         #[arg(long)]
         count: NonZeroUsize,
+        #[arg(long)]
+        include_open_assignments: bool,
         #[arg(long)]
         context_path: Option<PathBuf>,
         #[arg(long)]
@@ -1769,6 +1775,7 @@ enum ReviewStatusPhase {
     /// Inspect reviewer detection completion.
     Detection,
     /// Inspect writeup materialization.
+    #[value(alias = "writeup")]
     Writeups,
     /// Inspect Phase 5 policy classification.
     Classification,
@@ -2699,7 +2706,18 @@ fn run_review_preparation(
                     classification_shards::aggregate(&manifest_path, clock)?
                 }
             };
-            Ok(serde_json::to_string(&result)?)
+            let spill_directory = manifest_path.parent().ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidInput,
+                    "Manifest path requires a parent",
+                )
+            })?;
+            emit_bounded_json(
+                &result,
+                spill_directory,
+                "aggregate-review-phase",
+                DEFAULT_OUTPUT_BUDGET_BYTES,
+            )
         }
         ReviewPreparationCommand::SetReviewInput {
             kind,
@@ -2914,6 +2932,7 @@ fn run_worker_preparation(
             skill_root,
             count,
             context_path,
+            include_open_assignments,
             expected_commit,
             expected_generation,
         } => {
@@ -2926,6 +2945,7 @@ fn run_worker_preparation(
                     skill_root: &absolute(skill_root)?,
                     executable: &absolute(std::env::current_exe()?)?,
                     count,
+                    include_open_assignments,
                     context_path: context_path.as_deref(),
                     max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),
@@ -2941,6 +2961,7 @@ fn run_worker_preparation(
             skill_root,
             count,
             context_path,
+            include_open_assignments,
             expected_commit,
             expected_generation,
         } => {
@@ -2953,6 +2974,7 @@ fn run_worker_preparation(
                     skill_root: &absolute(skill_root)?,
                     executable: &absolute(std::env::current_exe()?)?,
                     count,
+                    include_open_assignments,
                     context_path: context_path.as_deref(),
                     max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),
@@ -2968,6 +2990,7 @@ fn run_worker_preparation(
             skill_root,
             count,
             context_path,
+            include_open_assignments,
             expected_commit,
             expected_generation,
         } => {
@@ -2980,6 +3003,7 @@ fn run_worker_preparation(
                     skill_root: &absolute(skill_root)?,
                     executable: &absolute(std::env::current_exe()?)?,
                     count,
+                    include_open_assignments,
                     context_path: context_path.as_deref(),
                     max_bytes: worker_input::OUTPUT_LIMIT,
                     expected_commit: expected_commit.as_deref(),

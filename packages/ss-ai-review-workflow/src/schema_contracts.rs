@@ -151,6 +151,9 @@ enum ReviewAssignmentDispatch {
 /// Defines one reviewer shard retained in the review-work manifest.
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+// Align nested $defs key with the top-level `reviewAssignment` selector
+// to prevent PowerShell `ConvertFrom-Json` case-insensitive key collisions.
+#[schemars(rename = "reviewAssignment")]
 struct ReviewAssignment {
     #[schemars(length(min = 1), pattern(r"\S"))]
     reviewer_id: String,

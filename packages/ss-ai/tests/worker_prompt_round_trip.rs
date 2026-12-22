@@ -44,6 +44,7 @@ use ss_ai_review_workflow::instruction_sources::{
     snapshot_instruction_sources_with_digest,
 };
 use ss_ai_review_workflow::learning;
+use ss_ai_review_workflow::learning_summary::{LearningSummaryOptions, build_learning_summary};
 use ss_ai_review_workflow::private_outputs;
 use ss_ai_review_workflow::review_filter;
 use ss_ai_review_workflow::review_work;
@@ -766,7 +767,7 @@ fn prepare_focus(workspace: &Workspace, label: &str, repository_backed: bool) ->
         &FixedClock,
     )
     .expect("index focus sources");
-    let generation_path = Path::new(&generation.session_state);
+    let generation_path = Path::new(&generation.preparation_state);
     let index_path = generation_path.join("instruction-set-source/focus-area-index.json");
     let index = FocusAreaIndex::parse(&fs::read(&index_path).expect("focus index"))
         .expect("strict focus index");
@@ -985,6 +986,7 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
             skill_root: &skill_root(),
             executable: &executable(),
             count: NonZeroUsize::new(3).expect("three assignments"),
+            include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(source.generation),
@@ -1281,6 +1283,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
             skill_root: &skill_root(),
             executable: &executable(),
             count: None,
+            include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(filter.source.generation),
@@ -1379,6 +1382,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
             skill_root: &skill_root(),
             executable: &executable(),
             count: NonZeroUsize::new(2).expect("two writeups"),
+            include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(filter.source.generation),
@@ -1387,6 +1391,48 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         &FixedClock,
     )
     .expect("real writeup assignments");
+    let refill = prepare_writeup_workers(
+        &PrepareWriteupWorkersOptions {
+            manifest_path: &review_manifest_path,
+            session_state: &filter.preparation.session,
+            output_directory: &review_root.join("writeup-outputs"),
+            skill_root: &skill_root(),
+            executable: &executable(),
+            count: NonZeroUsize::new(2).expect("two writeups"),
+            include_open_assignments: false,
+            max_bytes: 65536,
+            expected_commit: None,
+            expected_generation: Some(filter.source.generation),
+            context_path: None,
+        },
+        &FixedClock,
+    )
+    .expect("sliding-window refill");
+    assert!(refill["items"].as_array().expect("refill items").is_empty());
+    let recovery = prepare_writeup_workers(
+        &PrepareWriteupWorkersOptions {
+            manifest_path: &review_manifest_path,
+            session_state: &filter.preparation.session,
+            output_directory: &review_root.join("writeup-outputs"),
+            skill_root: &skill_root(),
+            executable: &executable(),
+            count: NonZeroUsize::new(2).expect("two writeups"),
+            include_open_assignments: true,
+            max_bytes: 65536,
+            expected_commit: None,
+            expected_generation: Some(filter.source.generation),
+            context_path: None,
+        },
+        &FixedClock,
+    )
+    .expect("open assignment recovery");
+    assert_eq!(
+        recovery["items"].as_array().expect("recovered items").len(),
+        prepared_writeups["items"]
+            .as_array()
+            .expect("prepared items")
+            .len()
+    );
     assert_producer_artifacts_unchanged(&producer_hashes, "Phase 2C dispatch");
     for (index, item) in prepared_writeups["items"]
         .as_array()
@@ -1397,6 +1443,14 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         let assignment = read_json(Path::new(
             item["assignmentPath"].as_str().expect("writeup assignment"),
         ));
+        let prompt = fs::read_to_string(
+            Path::new(item["assignmentPath"].as_str().expect("writeup assignment"))
+                .parent()
+                .expect("writeup assignment directory")
+                .join("prompt.md"),
+        )
+        .expect("writeup prompt");
+        assert!(!prompt.contains("ARTIFACT_PATH"));
         assert_schema(
             &workflow_validator("workerAssignment"),
             &assignment,
@@ -1711,6 +1765,86 @@ fn manifest_field_path(manifest: &Value, field: &str) -> PathBuf {
             .as_str()
             .unwrap_or_else(|| panic!("manifest field {field}")),
     )
+}
+
+/// A review-filter publication retains the structured focus catalog for Phase 9.
+#[test]
+fn learning_summary_projects_catalog_snapshot_preserved_by_review_filter() {
+    let workspace = Workspace::new("learning catalog handoff");
+    let filter = prepare_filter(&workspace);
+    let catalog_path = filter.session.join("review-filter/catalog.json");
+    let source_catalog_path = filter
+        .preparation
+        .published_focus_directory
+        .parent()
+        .expect("published focus-area parent")
+        .join("catalog.json");
+    assert_eq!(
+        fs::read(&catalog_path).expect("preserved filter catalog"),
+        fs::read(source_catalog_path).expect("published source catalog")
+    );
+
+    let review_root = filter.session.join("review-work");
+    let artifacts = filter.session.join("artifacts");
+    fs::create_dir_all(&artifacts).expect("artifact directory");
+    _ = review_work::create_from_filter(
+        &filter.manifest_path,
+        &artifacts,
+        &review_root,
+        NonZeroUsize::new(2).expect("two groups per reviewer"),
+        &FixedClock,
+    )
+    .expect("review work from sealed filter");
+    let review_manifest = read_json(&review_root.join("manifest.json"));
+    let expected_catalog_path = Path::new(
+        review_manifest["reviewers"][0]["focusArea"]
+            .as_str()
+            .expect("reviewer focus area path"),
+    )
+    .parent()
+    .and_then(Path::parent)
+    .expect("reviewer focus area publication parent")
+    .join("catalog.json");
+    let output_path = filter.session.join("learning-summary.json");
+
+    let options = LearningSummaryOptions {
+        session_state: &filter.session,
+        manifest_path: None,
+        audit_decisions_path: None,
+        audit_feedback_path: None,
+        findings_path: None,
+        output_path: Some(&output_path),
+    };
+    let summary =
+        build_learning_summary(&options, &FixedClock).expect("Phase 9 catalog projection");
+    let reviewers = summary.manifest_mapping["reviewers"]
+        .as_array()
+        .expect("projected reviewers");
+    assert!(!reviewers.is_empty());
+    assert!(
+        reviewers
+            .iter()
+            .all(|reviewer| reviewer["structuredMetadataPresent"].as_bool() == Some(true))
+    );
+    assert!(reviewers.iter().all(|reviewer| {
+        !reviewer["sources"]
+            .as_array()
+            .expect("projected reviewer sources")
+            .is_empty()
+    }));
+
+    fs::remove_file(&catalog_path).expect("remove preserved catalog");
+    let error = build_learning_summary(&options, &FixedClock).expect_err("missing catalog");
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(&expected_catalog_path.display().to_string()),
+        "error must identify the attempted catalog path: {error}"
+    );
 }
 
 /// Drives native phase boundaries without changing any producer-owned review artifact.
@@ -2093,36 +2227,36 @@ fn cli_review_workflow_round_trips_unaltered_artifacts_across_all_phases() {
         "JSON",
     );
 
-    let mut next_document = None;
-    let mut next_offset = 0_u64;
+    let mut page = run_cli_workflow_owned(&[
+        "worker-document".into(),
+        "--assignment-path".into(),
+        direct_review_path.as_os_str().into(),
+        "--all".into(),
+        "--max-bytes".into(),
+        "4096".into(),
+    ]);
     loop {
-        let mut arguments = vec![
-            OsString::from("worker-document"),
-            OsString::from("--assignment-path"),
-            direct_review_path.as_os_str().into(),
-            OsString::from("--all"),
-            OsString::from("--max-bytes"),
-            OsString::from("4096"),
-        ];
-        if let Some(document) = next_document {
-            arguments.extend([
-                OsString::from("--document-id"),
-                document,
-                OsString::from("--offset"),
-                next_offset.to_string().into(),
-            ]);
-        }
-        let page = run_cli_workflow_owned(&arguments);
         if page["complete"] == true {
             break;
         }
-        next_document = Some(
-            page["nextDocumentId"]
-                .as_str()
-                .expect("next document id")
-                .into(),
+        let command = page["nextCommand"].as_str().expect("next command");
+        let output = if cfg!(windows) {
+            Command::new("pwsh")
+                .args(["-NoProfile", "-NonInteractive", "-Command", command])
+                .output()
+                .expect("execute packed next command")
+        } else {
+            Command::new("sh")
+                .args(["-c", command])
+                .output()
+                .expect("execute packed next command")
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        next_offset = page["nextOffset"].as_u64().expect("next document offset");
+        page = serde_json::from_slice(&output.stdout).expect("next packed page");
     }
 
     for (index, item) in prepared_review["items"]
@@ -2633,6 +2767,7 @@ fn empty_review_results_round_trip_without_worker_attempts() {
             skill_root: &skill_root(),
             executable: &executable(),
             count: None,
+            include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(filter.source.generation),

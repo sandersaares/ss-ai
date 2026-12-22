@@ -58,8 +58,14 @@ impl OperationLock {
         if !session.is_absolute() {
             return Err(fail(
                 ss_ai_runtime::ErrorKind::InvalidInput,
-                "Session path must be absolute",
+                format!(
+                    "--session-state must name an absolute directory: {}",
+                    session.display()
+                ),
             ));
+        }
+        if !session.exists() {
+            return Err(missing_session_state_error(session));
         }
         require_existing_directory(session)?;
         let session = fs::canonicalize(session)?;
@@ -81,6 +87,17 @@ impl OperationLock {
     }
 }
 
+/// Identifies the invalid review root named by a missing-directory diagnostic.
+fn missing_session_state_error(session: &Path) -> AppError {
+    fail(
+        ss_ai_runtime::ErrorKind::InvalidInput,
+        format!(
+            "--session-state directory does not exist: {}",
+            session.display()
+        ),
+    )
+}
+
 /// Private directory assigned to one focus-area generation.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,8 +105,10 @@ impl OperationLock {
 pub struct Generation {
     /// Opaque generation identifier.
     pub generation_id: String,
-    /// Absolute private preparation directory.
+    /// Absolute canonical parent review session directory.
     pub session_state: String,
+    /// Absolute private generation directory below the review session.
+    pub preparation_state: String,
 }
 
 /// Persisted cache configuration bound to one restore operation.
@@ -664,7 +683,8 @@ pub fn begin(
     write_active(session, &next, clock)?;
     Ok(Generation {
         generation_id,
-        session_state: path_text(&generation)?.to_owned(),
+        session_state: path_text(session)?.to_owned(),
+        preparation_state: path_text(&generation)?.to_owned(),
     })
 }
 
@@ -1034,12 +1054,40 @@ fn parse_active(bytes: &[u8]) -> Result<ActiveRecord, AppError> {
 
 /// Requires and returns the active state record.
 fn required_active(session: &Path, clock: &dyn Clock) -> Result<ActiveRecord, AppError> {
-    read_active(session, clock)?.ok_or_else(|| {
-        fail(
+    if let Some(active) = read_active(session, clock)? {
+        return Ok(active);
+    }
+    let review_active = session
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(|review_session| review_session.join(ACTIVE_FILE).is_file());
+    Err(inactive_preparation_error(session, review_active))
+}
+
+/// Describes an absent active preparation and distinguishes revision-path misuse.
+fn inactive_preparation_error(session: &Path, review_active: bool) -> AppError {
+    if review_active
+        && session
+            .parent()
+            .is_some_and(|parent| parent.file_name().is_some_and(|name| name == "fa"))
+        && let Some(review_session) = session.parent().and_then(Path::parent)
+    {
+        return fail(
             ss_ai_runtime::ErrorKind::InvalidState,
-            "Focus-area preparation is not active",
-        )
-    })
+            format!(
+                "Pass the parent review --session-state \"{}\", not the focus-area preparation directory \"{}\"",
+                review_session.display(),
+                session.display()
+            ),
+        );
+    }
+    fail(
+        ss_ai_runtime::ErrorKind::InvalidState,
+        format!(
+            "Focus-area preparation is not active at the checked --session-state path \"{}\"",
+            session.display()
+        ),
+    )
 }
 
 /// Publishes one strict active state record atomically.
@@ -1407,9 +1455,80 @@ fn path_text(path: &Path) -> Result<&str, AppError> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use serde_json::json;
+    use std::path::Path;
 
-    use super::{ACTIVE_SCHEMA_VERSION, ActiveRecord, ActiveWork, Publication};
+    use serde_json::json;
+    use ss_ai_runtime::classification;
+
+    use super::{
+        ACTIVE_SCHEMA_VERSION, ActiveRecord, ActiveWork, Generation, Publication,
+        inactive_preparation_error, missing_session_state_error,
+    };
+
+    #[test]
+    fn generation_serializes_review_and_preparation_states_separately() {
+        let serialized = serde_json::to_value(Generation {
+            generation_id: "g-11223344".into(),
+            session_state: "review-root".into(),
+            preparation_state: "review-root/fa/g-11223344".into(),
+        })
+        .unwrap();
+
+        assert_eq!(
+            serialized
+                .get("generationId")
+                .and_then(serde_json::Value::as_str),
+            Some("g-11223344")
+        );
+        assert_eq!(
+            serialized
+                .get("sessionState")
+                .and_then(serde_json::Value::as_str),
+            Some("review-root")
+        );
+        assert_eq!(
+            serialized
+                .get("preparationState")
+                .and_then(serde_json::Value::as_str),
+            Some("review-root/fa/g-11223344")
+        );
+    }
+
+    #[test]
+    fn inactive_generation_directory_points_to_parent_session_state() {
+        let preparation = Path::new("review").join("fa").join("g-11223344");
+        let error = inactive_preparation_error(&preparation, true);
+        let message = error.to_string();
+
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::InvalidState
+        );
+        assert!(message.contains("--session-state"));
+        assert!(message.contains("review"));
+        assert!(message.contains("g-11223344"));
+    }
+
+    #[test]
+    fn inactive_session_reports_the_checked_path() {
+        let session = Path::new("review");
+        let error = inactive_preparation_error(session, false);
+        let message = error.to_string();
+
+        assert!(message.contains("Focus-area preparation is not active"));
+        assert!(message.contains("--session-state"));
+        assert!(message.contains("review"));
+    }
+
+    #[test]
+    fn operation_lock_missing_directory_names_session_state() {
+        let missing = Path::new("focus-area-missing-session-state");
+        let error = missing_session_state_error(missing);
+        let message = error.to_string();
+
+        assert!(message.contains("--session-state"));
+        assert!(message.contains("focus-area-missing-session-state"));
+    }
 
     #[test]
     fn generation_work_serializes_generation_id_in_camel_case() {

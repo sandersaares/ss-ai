@@ -114,6 +114,11 @@ grouping record. It never dispatches a verification worker.
 
 Schema version 5 `focus-area-generation.json` commits a preparation, source
 identity, restore lookup key, active generation, and final publication pointer.
+The generated `sessionState` identifies the canonical review root, while
+`preparationState` identifies its `fa/g-...` generation directory. Consumers
+use `preparationState` for direct generation artifacts and continue to pass
+`sessionState` to commands that accept `--session-state`. The consolidated
+`pwsh-calls/prepare-focus-areas.md` recipe is part of the generation bundle.
 Writers hold the session `focus-area-cache-operation` lock and publish complete
 `p-<8-hex>` or `c-<8-hex>` directories before changing that pointer. The
 publication receipt hashes the immutable index, resolved target bytes,
@@ -164,7 +169,13 @@ present source record remains mandatory authority and is verified before
 publication. Compact dispatch construction is shared by every phase. The packed
 reader validates immutable document metadata, includes
 manifest metadata only on the initial page, and accounts for that envelope when
-selecting the largest UTF-16-safe slice.
+selecting the largest UTF-16-safe slice. Every incomplete packed or
+single-document page includes a `nextCommand` built from the resolved executable
+and the assignment path. The command selects the next document and UTF-16
+offset. Page sizing includes that continuation command and falls back to a
+bounded spill without emitting an empty advance. Spill descriptors therefore
+carry a concrete `readCommand`, while incomplete spill pages carry their own
+advancing `nextCommand`.
 Source-dependent preparation retains the verified shared source lock while it
 validates each manifest and publishes immutable phase inputs. Native code never
 reads shared runtime state. Workers write exclusive attempt files
@@ -172,10 +183,19 @@ inside their manifest-owned output directory.
 
 The reusable `private_outputs` module parses attempt files in deterministic
 ordinal order, ignores unrelated temporary files, and supports create-new worker
-publication plus coordinator-owned write-once aggregation. A phase status call
-returns bounded completed, missing, and invalid item identifiers. An aggregate
-publication reads an existing output as authority and writes no competing bytes.
-Interrupted aggregation resumes from the same valid attempts.
+publication plus coordinator-owned write-once aggregation. Sliding-window
+preparation checks the latest reserved assignment and skips an open assignment
+unless `--include-open-assignments` explicitly requests crash recovery.
+`prepare-writeup-assignments` requires a prior attempt and therefore prepares
+retries only. A phase status call inspects every attempt, returns bounded
+completed, missing, and invalid identifiers, and retains all invalid-attempt
+diagnostics even when another attempt completes the item. `allComplete` reflects
+complete item coverage; `invalidAttemptCount` counts inspection failures rather
+than items withheld. The canonical writeup phase is `writeups`, with `writeup`
+as an accepted alias. An aggregate publication reads an existing output as
+authority and writes no competing bytes. Status and aggregate results use the
+bounded JSON spill path; interrupted aggregation resumes from the same valid
+attempts.
 
 Autoreapproval focus-area workers follow the same boundary. The run stores
 only immutable batch inputs; each attempt owns one write-once assignment and
@@ -298,7 +318,12 @@ Each owner marker binds its UTC allocation `createdAt` to the injected clock
 and must be read from the exact `<worktreeId>.owner.json` filename.
 Git repository selection always uses `-C`; commit identities accept only full
 SHA-1 or SHA-256 hexadecimal object IDs and source records retain lowercase
-identities. Checkout cleanliness checks both ordinary and hidden index state,
+identities. Source verification and partial-clone blob inspection first probe
+locally with global `git --no-lazy-fetch`. A pinned source verifies both head
+and supplied base commits locally before it allows authenticated promisor
+fetches. Diff blob prefetch inspects missing object IDs in one batch, fetches
+only that set, and verifies the result again without lazy fetching. Checkout
+cleanliness checks both ordinary and hidden index state,
 then inspect staged gitlinks to require initialized submodule repositories at
 their recorded commits and recurse through their cleanliness checks. Before creating or moving a managed worktree, source preparation rejects target commits
 containing gitlinks because managed worktrees do not initialize submodules.

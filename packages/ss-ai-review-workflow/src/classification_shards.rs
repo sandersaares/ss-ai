@@ -55,7 +55,9 @@ pub(crate) struct ClassificationInputs {
 /// Binds a classification pass to the active review source generation.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(transform = ClassificationSourceBindingSchema)]
+// Align nested $defs key with the top-level `classificationSourceBinding` selector
+// to prevent PowerShell `ConvertFrom-Json` case-insensitive key collisions.
+#[schemars(rename = "classificationSourceBinding", transform = ClassificationSourceBindingSchema)]
 pub(crate) struct ClassificationSourceBinding {
     /// Checkout kind that produced the immutable source.
     pub(crate) kind: SourceCheckoutKind,
@@ -74,6 +76,9 @@ pub(crate) struct ClassificationSourceBinding {
 /// Describes one prepared classification work item.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+// Align nested $defs key with the top-level `classificationShard` selector
+// to prevent PowerShell `ConvertFrom-Json` case-insensitive key collisions.
+#[schemars(rename = "classificationShard")]
 pub(crate) struct ClassificationShard {
     /// Stable identifier within the pass.
     #[schemars(pattern("^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"))]

@@ -25,13 +25,25 @@ fn read_spill_reconstructs_a_large_string_across_bounded_utf8_pages() {
 
     let mut reconstructed = Vec::new();
     let mut offset = 0;
+    let mut next_command: Option<String> = None;
     loop {
-        let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-            .args(["read-spill", "--path"])
-            .arg(&spill)
-            .args(["--offset", &offset.to_string()])
-            .output()
-            .unwrap();
+        let output = if let Some(command) = next_command {
+            if cfg!(windows) {
+                Command::new("pwsh")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+                    .output()
+                    .unwrap()
+            } else {
+                Command::new("sh").args(["-c", &command]).output().unwrap()
+            }
+        } else {
+            Command::new(env!("CARGO_BIN_EXE_ss-ai"))
+                .args(["read-spill", "--path"])
+                .arg(&spill)
+                .args(["--offset", &offset.to_string()])
+                .output()
+                .unwrap()
+        };
         assert!(
             output.status.success(),
             "{}",
@@ -49,6 +61,12 @@ fn read_spill_reconstructs_a_large_string_across_bounded_utf8_pages() {
         if page["complete"].as_bool().unwrap() {
             break;
         }
+        next_command = page["nextCommand"].as_str().map(str::to_owned);
+        assert!(
+            next_command
+                .as_deref()
+                .is_some_and(|command| command.contains(spill.to_str().unwrap()))
+        );
     }
 
     assert_eq!(reconstructed, expected.as_bytes());

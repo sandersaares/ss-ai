@@ -254,7 +254,7 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     let inventory = crate::file_inventory::validate_external_inventory(inventory, &groups)?;
     validate_inventory_paths_within_source(&inventory, &groups, &repository_root)?;
 
-    let mut focus_areas = read_focus_area_sources(&focus_snapshot, clock)?;
+    let (mut focus_areas, catalog_bytes) = read_focus_area_sources(&focus_snapshot, clock)?;
     if focus_areas.is_empty() {
         return Err(invalid("No focus areas found"));
     }
@@ -288,6 +288,11 @@ pub fn create(options: &CreateOptions<'_>, clock: &dyn Clock) -> Result<Value, A
     )?;
     write_new_bytes(&inventory_path, &inventory_bytes, clock)?;
     write_new_bytes(&groups_path, &groups_bytes, clock)?;
+    if let Some(bytes) = catalog_bytes {
+        // Later workflow phases derive catalog.json from the focus-area snapshot
+        // parent, so the structured publication data must travel with the Markdown.
+        write_new_bytes(&output.join("catalog.json"), &bytes, clock)?;
+    }
 
     let mut focus_records = Vec::with_capacity(focus_areas.len());
     for (index, focus) in focus_areas.iter_mut().enumerate() {
@@ -1027,13 +1032,15 @@ fn render_catalog(records: &[Value], focus_areas: &[FocusAreaSource]) -> Result<
 fn read_focus_area_sources(
     path: &Path,
     clock: &dyn Clock,
-) -> Result<Vec<FocusAreaSource>, AppError> {
+) -> Result<(Vec<FocusAreaSource>, Option<Vec<u8>>), AppError> {
     let catalog_path = path
         .parent()
         .ok_or_else(|| invalid("Focus-area directory has no publication parent"))?
         .join("catalog.json");
-    let catalog = read_bytes(&catalog_path, clock)?
-        .map(|bytes| FocusAreaCatalog::parse(&bytes))
+    let catalog_bytes = read_bytes(&catalog_path, clock)?;
+    let catalog = catalog_bytes
+        .as_deref()
+        .map(FocusAreaCatalog::parse)
         .transpose()?;
     let mut result = Vec::new();
     for entry in fs::read_dir(path).map_err(io_error)? {
@@ -1093,7 +1100,7 @@ fn read_focus_area_sources(
             });
         }
     }
-    Ok(result)
+    Ok((result, catalog_bytes))
 }
 
 fn receipt(

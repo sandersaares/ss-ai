@@ -716,7 +716,7 @@ function Publish-FocusSession {
         '--generation-id', [string]$generation.generationId
     )
     $index = Read-StageJson -Path (
-        Join-Path $generation.sessionState 'instruction-set-source\focus-area-index.json'
+        Join-Path $generation.preparationState 'instruction-set-source\focus-area-index.json'
     )
     $areas = @()
     $excluded = @()
@@ -731,7 +731,7 @@ function Publish-FocusSession {
             }
         )
     }
-    Write-StageJson -Path (Join-Path $generation.sessionState 'focus-area-groups.json') -Value @{
+    Write-StageJson -Path (Join-Path $generation.preparationState 'focus-area-groups.json') -Value @{
         schemaVersion = 1; normativeLinks = @()
         unresolvedNormativeImports = @()
         excludedSectionIds = $excluded; focusAreas = $areas

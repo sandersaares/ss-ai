@@ -44,6 +44,16 @@ fn generated_schemas_match_every_checked_in_artifact() {
 }
 
 #[test]
+fn generated_schema_definition_keys_are_unique_without_case_folding() {
+    for artifact in generated_schema_artifacts().values() {
+        let rendered = render_schema(&artifact.schema);
+        let schema =
+            serde_json::from_str(&rendered).expect("rendered generated schema remains valid JSON");
+        collect_definition_keys(&schema, artifact.path);
+    }
+}
+
+#[test]
 fn worker_assignment_schema_and_parser_reject_the_same_invalid_payloads() {
     let schema = workflow_definition_schema("workerAssignment");
     let validator =
@@ -461,6 +471,27 @@ fn workflow_definition_schema(definition: &str) -> Value {
         .expect("workflow schema is an object")
         .insert("$ref".to_owned(), json!(format!("#/$defs/{definition}")));
     schema
+}
+
+fn collect_definition_keys(schema: &Value, artifact_path: &str) {
+    if let Some(object) = schema.get("$defs").and_then(Value::as_object) {
+        let mut definitions = BTreeSet::new();
+        for name in object.keys() {
+            assert!(
+                definitions.insert(name.to_lowercase()),
+                "schema {artifact_path} contains case-insensitive duplicate definition {name}"
+            );
+        }
+    }
+    if let Some(object) = schema.as_object() {
+        for child in object.values() {
+            collect_definition_keys(child, artifact_path);
+        }
+    } else if let Some(array) = schema.as_array() {
+        for child in array {
+            collect_definition_keys(child, artifact_path);
+        }
+    }
 }
 
 fn schema_for(path: &str) -> Value {

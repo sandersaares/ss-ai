@@ -38,8 +38,8 @@ pub use worker_assignment::{
 #[must_use]
 pub fn generated_contract_schemas() -> std::collections::BTreeMap<&'static str, serde_json::Value> {
     use schema_contracts::{
-        InputDiagnostics, PullRequestIdentity, QueryOptions, QueryPage, QueryRequest,
-        SharedReadPackedPage, SharedReadPage,
+        InputDiagnostics, PullRequestIdentity, QueryPage, QueryRequest, SharedReadPackedPage,
+        SharedReadPage,
     };
 
     [
@@ -58,10 +58,6 @@ pub fn generated_contract_schemas() -> std::collections::BTreeMap<&'static str, 
         (
             "sharedReadPackedPage",
             schemars::schema_for!(SharedReadPackedPage).to_value(),
-        ),
-        (
-            "queryOptions",
-            schemars::schema_for!(QueryOptions).to_value(),
         ),
         ("queryPage", schemars::schema_for!(QueryPage).to_value()),
         (
