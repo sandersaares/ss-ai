@@ -7,7 +7,7 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
-| `PLAN_PATH` | Versioned `updates` plan built with `write-workflow-data.md`; each item names `findingId` and a rewritten `findingPath`. |
+| `PLAN_PATH` | Versioned `updates` plan built with [`write-workflow-data.md`](write-workflow-data.md); each item names `findingId` and a rewritten `findingPath`. |
 
 Each `findingPath` names a complete UTF-8 JSON file containing the bare authored
 finding object. Do not use the Phase 2C `writeupAttempt` envelope, and omit

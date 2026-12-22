@@ -40,7 +40,7 @@ and installation in one container, distribution, or user account does not provis
 
 # Step 1: obtain permission for the applicable setup
 
-Check `hostSupported` from `pwsh-calls/check-report-tools.md` before asking for
+Check `hostSupported` from [`pwsh-calls/check-report-tools.md`](pwsh-calls/check-report-tools.md) before asking for
 installation permission. If it is false, do not prompt for installation;
 record the host limitation and continue with the canonical Markdown document.
 
@@ -50,7 +50,7 @@ The review orchestrator must receive the user's direct answer before running ins
 
 Run the applicable platform procedure below. Commands without placeholders are literal.
 For all skill commands, replace `SKILL_ROOT` with the absolute directory containing the active
-`SKILL.md`; replace `TOOLS_DIRECTORY` with the shared absolute directory identified above. Check native exit codes;
+[`SKILL.md`](SKILL.md); replace `TOOLS_DIRECTORY` with the shared absolute directory identified above. Check native exit codes;
 stop the setup procedure at any failure rather than executing later steps as if it succeeded.
 
 ## Windows setup
@@ -259,7 +259,7 @@ AppArmor, or change system-wide namespace restrictions as an automatic repair.
 
 # Step 2: verify in the rendering environment
 
-Execute `pwsh-calls/check-report-tools.md` again from the same environment and working directory
+Execute [`pwsh-calls/check-report-tools.md`](pwsh-calls/check-report-tools.md) again from the same environment and working directory
 that will generate the report. Both installation and this check must succeed, with empty
 `missing` and `diagnostics` arrays. The probe exercises Pandoc's actual options, Mermaid CLI,
 Chrome startup, SVG generation, and self-contained HTML embedding. Do not substitute

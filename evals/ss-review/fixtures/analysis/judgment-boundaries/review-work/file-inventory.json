@@ -1,0 +1,17 @@
+[
+  {
+    "path": "__CANONICAL_WORKSPACE__\\subject\\src\\cases.rs",
+    "sizeBytes": 3200,
+    "change": "modified"
+  },
+  {
+    "path": "__CANONICAL_WORKSPACE__\\subject\\src\\disconfirming-cases.rs",
+    "sizeBytes": 180,
+    "change": "modified"
+  },
+  {
+    "path": "__CANONICAL_WORKSPACE__\\subject\\src\\invariant.rs",
+    "sizeBytes": 220,
+    "change": "modified"
+  }
+]

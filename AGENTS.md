@@ -181,6 +181,8 @@ Follow the [evaluation design principles](docs/waza-graders.md#evaluation-design
 - Worker evaluations must dispatch the real managed agent profile under its
   declared model. Do not simulate the profile by disabling delegation or by
   substituting an ad-hoc worker configuration.
+- Keep task prompts blinded: never expose expected case identifiers, verdict
+  counts, accept/reject lists, or pre-authored answer JSON artifacts.
 
 ## Workflow contract integrity
 
@@ -198,6 +200,17 @@ parser, checks that Markdown and generated-prompt paths exist, parses CLI recipe
 with the production `clap` command tree, exercises semantic handler requirements,
 and round-trips worker prompts through the real assignment contracts. Do not
 weaken these gates with prose matching or test-only parser variants.
+
+Cross-file references to checked-in skill or agent Markdown files use Markdown
+links rather than bare inline-code filename tokens. A reference to a specific
+rule, policy, or field set includes its `#<heading-slug>` fragment. Each
+referenced slug exists exactly once in the target document and its section
+contains substantive content before the next heading of equal or higher level.
+Every checked-in authority document whose rules a worker phase is instructed to
+apply is delivered through that phase's `worker-assignment` document bundle or
+dispatch contract. Runtime-generated Markdown files such as `scope.md` are not
+checked-in paths under `skills/` or `agents/`, so they remain ordinary inline
+path values rather than checked-in authority links.
 
 ## Evaluation accuracy and pre-PR execution
 

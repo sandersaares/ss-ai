@@ -13,7 +13,7 @@ If status reports missing or invalid shards, reserve fresh retry outputs and do
 not commit individual shard decisions.
 
 For a Phase 7 revalidation of materially revised findings, create a new
-`decisions` plan with `write-workflow-data.md` and use the direct, non-shard
+`decisions` plan with [`write-workflow-data.md`](write-workflow-data.md) and use the direct, non-shard
 form:
 
 ```text

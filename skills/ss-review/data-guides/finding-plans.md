@@ -15,7 +15,7 @@ reviewer artifacts. The standalone schema remains unchanged.
 Phase 3 consolidation also supplies the manifest path, so both entry commands
 reject incomplete Phase 2C materialization before reading reviewer sources.
 
-Use `pwsh-calls/write-workflow-data.md` to write complete multi-item drafts with
+Use [`pwsh-calls/write-workflow-data.md`](../pwsh-calls/write-workflow-data.md) to write complete multi-item drafts with
 `plan-write`, or to initialize and append incremental records:
 
 | Kind | Array field | Item definition |
@@ -71,7 +71,7 @@ reruns aggregation.
 Finding paths resolve relative to the item draft during append and remain
 absolute in the plan. Update, removal, and decision consumers require a
 nonempty plan. Before adjudication, execute
-`pwsh-calls/validate-finding-candidates.md` to check candidate IDs against the
+[`pwsh-calls/validate-finding-candidates.md`](../pwsh-calls/validate-finding-candidates.md) to check candidate IDs against the
 generated index.
 
 `plan-write` supports every kind above. It validates the complete envelope,
@@ -90,5 +90,6 @@ records atomically. Exact append retries do not duplicate records; conflicting
 repeated finding IDs are rejected. A plan belongs to one orchestrator; workers
 submit typed item drafts, not edits to the shared file. Correct accepted items
 with the writer's explicit `--replace-index`; it preserves array order and
-validates the whole resulting document. Finding content follows `review.md`
+validates the whole resulting document. Finding content follows
+[finding-writeup.md#authored-finding-content](../finding-writeup.md#authored-finding-content)
 and uses the existing finding commands for persistence.

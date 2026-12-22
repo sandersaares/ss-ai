@@ -1,6 +1,6 @@
 # Stage 1: record and inspect measured input costs
 
-Prepared assignment, shared-read, and query commands update each worker attempt's private `input-diagnostics.json` atomically. Its record contract is in `data-guides/worker-inputs.md`. Do not share one counter file across concurrent workers. Record a viewer or shell-parser failure that occurred outside those commands explicitly; do not double-count a failure already recorded by a command.
+Prepared assignment, shared-read, and query commands update each worker attempt's private `input-diagnostics.json` atomically. Its record contract is in [`data-guides/worker-inputs.md`](../data-guides/worker-inputs.md). Do not share one counter file across concurrent workers. Record a viewer or shell-parser failure that occurred outside those commands explicitly; do not double-count a failure already recorded by a command.
 
 ```text
 ss-ai context diagnostics --path "{{DIAGNOSTICS_PATH}}"

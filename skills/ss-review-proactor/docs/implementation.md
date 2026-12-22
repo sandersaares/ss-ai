@@ -167,7 +167,7 @@ provide GitHub CLI execution, Azure OAuth acquisition, UTF-8 REST, structured
 errors, and bounded read retries. Claim creation and deletion disable retries.
 Azure DevOps comment deletion explicitly permits an empty successful response.
 
-The primary agent applies `../ss-review/error-recovery.md` to command failures.
+The primary agent applies [`../ss-review/error-recovery.md`](../../ss-review/error-recovery.md) to command failures.
 It corrects invocation and checkout mistakes and uses bounded retries for safe
 transient operations. Restarting selection or confirmation requires evidence
 that no remote write was attempted and that the journal lifecycle permits

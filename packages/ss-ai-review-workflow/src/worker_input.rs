@@ -1278,13 +1278,7 @@ fn create_assignment_inner(
                 )?,
         );
     }
-    if phase == "autoApprove" {
-        documents.push(document(
-            "rules",
-            &skill.join("auto-approval-rules.md"),
-            clock,
-        )?);
-    }
+    append_phase_skill_documents(&mut documents, &skill, phase, clock)?;
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
         phase: WorkerPhase::try_from(phase).map_err(invalid)?,
@@ -1664,6 +1658,7 @@ fn create_filter_assignment(
                 )?,
         );
     }
+    append_phase_skill_documents(&mut documents, &skill, "filter", clock)?;
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
         phase: WorkerPhase::Filter,
@@ -1908,6 +1903,7 @@ fn materialize_writeup_assignment(
             clock,
         )?);
     }
+    append_phase_skill_documents(&mut documents, &skill, "writeup", clock)?;
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
         phase: WorkerPhase::Writeup,
@@ -2356,6 +2352,7 @@ fn materialize_adjudicate_assignment(
             clock,
         )?);
     }
+    append_phase_skill_documents(&mut documents, &skill, "adjudicate", clock)?;
     let assignment = Assignment {
         schema_version: ASSIGNMENT_SCHEMA_VERSION,
         phase: WorkerPhase::Adjudicate,
@@ -4175,20 +4172,143 @@ fn canonical_phase(phase: &str) -> Result<&'static str, AppError> {
 
 /// Selects only the canonical phase template and structured-data guide.
 fn phase_files(phase: &str) -> Result<(&'static str, Option<&'static str>), AppError> {
-    match phase {
-        "references" => Ok(("prepare-references.md", None)),
-        "focusAreas" => Ok(("prepare-focus-areas.md", Some("data-guides/focus-areas.md"))),
-        "overview" => Ok(("prepare-content-overview.md", None)),
-        "filter" => Ok(("", None)),
-        "review" => Ok(("review.md", Some("data-guides/review-coverage.md"))),
-        "autoApprove" => Ok(("auto-approve.md", Some("data-guides/audit.md"))),
-        "writeup" => Ok(("finding-writeup.md", None)),
-        "adjudicate" => Ok((
-            "adjudicate-cluster.md",
-            Some("data-guides/finding-plans.md"),
-        )),
-        _ => Err(invalid("Invalid worker phase")),
+    let documents = phase_skill_document_contract(phase)?;
+    Ok((documents.template, documents.data_guide))
+}
+
+/// Lists checked-in authority documents reachable from one worker phase.
+///
+/// The result is the union of documents embedded in generated assignment
+/// documents and documents appended separately. Each authority appears once.
+pub fn phase_skill_documents(phase: &str) -> Result<Vec<&'static str>, AppError> {
+    let contract = phase_skill_document_contract(phase)?;
+    Ok(contract
+        .embedded
+        .iter()
+        .chain(contract.separate)
+        .copied()
+        .collect())
+}
+
+/// Adds phase authorities not already embedded in generated assignment documents.
+///
+/// Authorities embedded in the prompt or workflow-data document remain reachable
+/// through those generated documents without duplicating their bytes.
+fn append_phase_skill_documents(
+    documents: &mut Vec<Document>,
+    skill_root: &Path,
+    phase: &str,
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    for (index, path) in phase_skill_document_contract(phase)?
+        .separate
+        .iter()
+        .enumerate()
+    {
+        documents.push(document(
+            &format!("skill-authority-{index:02}"),
+            &skill_root.join(path),
+            clock,
+        )?);
     }
+    Ok(())
+}
+
+/// Records the checked-in prompt, guide, and authority sources for one phase.
+struct PhaseSkillDocumentContract {
+    /// Phase template embedded verbatim in the generated prompt.
+    template: &'static str,
+    /// Structured-data guide embedded in the generated workflow-data document.
+    data_guide: Option<&'static str>,
+    /// Authorities already represented by generated prompt or workflow-data bytes.
+    embedded: &'static [&'static str],
+    /// Authorities that the assignment must deliver as standalone documents.
+    separate: &'static [&'static str],
+}
+
+/// Resolves one authoritative phase contract shared by preparation and tests.
+fn phase_skill_document_contract(phase: &str) -> Result<PhaseSkillDocumentContract, AppError> {
+    let contract = match phase {
+        "references" => PhaseSkillDocumentContract {
+            template: "prepare-references.md",
+            data_guide: None,
+            embedded: &["prepare-references.md", "error-recovery.md"],
+            separate: &[],
+        },
+        "focusAreas" => PhaseSkillDocumentContract {
+            template: "prepare-focus-areas.md",
+            data_guide: Some("data-guides/focus-areas.md"),
+            embedded: &[
+                "prepare-focus-areas.md",
+                "workflow-data.md",
+                "data-guides/focus-areas.md",
+                "error-recovery.md",
+            ],
+            separate: &[],
+        },
+        "overview" => PhaseSkillDocumentContract {
+            template: "prepare-content-overview.md",
+            data_guide: None,
+            embedded: &["prepare-content-overview.md", "error-recovery.md"],
+            separate: &[],
+        },
+        "filter" => PhaseSkillDocumentContract {
+            template: "",
+            data_guide: None,
+            embedded: &[
+                "filter-focus-areas.md",
+                "workflow-data.md",
+                "data-guides/review-filter.md",
+                "error-recovery.md",
+            ],
+            separate: &[],
+        },
+        "review" => PhaseSkillDocumentContract {
+            template: "review.md",
+            data_guide: Some("data-guides/review-coverage.md"),
+            embedded: &[
+                "review.md",
+                "workflow-data.md",
+                "data-guides/review-coverage.md",
+                "error-recovery.md",
+            ],
+            separate: &[],
+        },
+        "autoApprove" => PhaseSkillDocumentContract {
+            template: "auto-approve.md",
+            data_guide: Some("data-guides/audit.md"),
+            embedded: &[
+                "auto-approve.md",
+                "workflow-data.md",
+                "data-guides/audit.md",
+                "error-recovery.md",
+            ],
+            separate: &["auto-approval-rules.md"],
+        },
+        "writeup" => PhaseSkillDocumentContract {
+            template: "finding-writeup.md",
+            data_guide: None,
+            embedded: &[
+                "finding-writeup.md",
+                "workflow-data.md",
+                "error-recovery.md",
+            ],
+            separate: &[],
+        },
+        "adjudicate" => PhaseSkillDocumentContract {
+            template: "adjudicate-cluster.md",
+            data_guide: Some("data-guides/finding-plans.md"),
+            embedded: &[
+                "adjudicate-cluster.md",
+                "workflow-data.md",
+                "data-guides/finding-plans.md",
+                "error-recovery.md",
+            ],
+            separate: &["finding-writeup.md"],
+        },
+        _ => return Err(invalid("Invalid worker phase")),
+    };
+    Ok(contract)
 }
 
 /// Rejects incompatible assignments and carries positive pagination counts.
@@ -4483,9 +4603,69 @@ mod tests {
 
     use super::{
         BootstrapShell, OUTPUT_LIMIT, compact_dispatch_prompt_for_target,
-        filter_record_decision_command, line_count, reader_bootstrap_command, render,
-        resolve_bound_context, resolve_manifest_authorization, resolve_manifest_bool, select_page,
+        filter_record_decision_command, line_count, phase_skill_document_contract,
+        phase_skill_documents, reader_bootstrap_command, render, resolve_bound_context,
+        resolve_manifest_authorization, resolve_manifest_bool, select_page,
     };
+
+    /// Keeps the exported authority union and standalone delivery bundle distinct.
+    #[test]
+    fn phase_authorities_are_embedded_or_delivered_once() {
+        for phase in [
+            "references",
+            "focusAreas",
+            "overview",
+            "filter",
+            "review",
+            "autoApprove",
+            "writeup",
+            "adjudicate",
+        ] {
+            let contract = phase_skill_document_contract(phase).expect("valid phase");
+            let authorities = phase_skill_documents(phase).expect("phase authority union");
+            let unique = authorities
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(unique.len(), authorities.len(), "{phase}");
+            assert!(
+                contract
+                    .embedded
+                    .iter()
+                    .all(|path| !contract.separate.contains(path)),
+                "{phase}"
+            );
+            assert_eq!(
+                authorities,
+                contract
+                    .embedded
+                    .iter()
+                    .chain(contract.separate)
+                    .copied()
+                    .collect::<Vec<_>>(),
+                "{phase}"
+            );
+        }
+
+        assert_eq!(
+            phase_skill_document_contract("autoApprove")
+                .expect("auto-approve contract")
+                .separate,
+            ["auto-approval-rules.md"]
+        );
+        assert!(
+            phase_skill_document_contract("writeup")
+                .expect("writeup contract")
+                .separate
+                .is_empty()
+        );
+        assert_eq!(
+            phase_skill_document_contract("adjudicate")
+                .expect("adjudication contract")
+                .separate,
+            ["finding-writeup.md"]
+        );
+    }
 
     #[test]
     fn manifest_authorization_defaults_and_conflicts_are_explicit() {

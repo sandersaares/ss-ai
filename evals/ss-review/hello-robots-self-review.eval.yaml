@@ -1,4 +1,5 @@
-# Opt in by naming this file explicitly; this synthetic-instruction E2E lane is not part of eval-all.
+# The workflow task carries the heavy tag; the dedicated recipe stages its
+# synthetic user instruction.
 name: ss-review-hello-robots-self-review
 description: >
   Opt-in end-to-end local self-review of a tiny JavaScript sample against one

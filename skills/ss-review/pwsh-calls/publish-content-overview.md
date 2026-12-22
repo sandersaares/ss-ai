@@ -13,7 +13,7 @@ ss-ai review publish-overview --context-path "{{SESSION_STATE}}/pr-context.json"
 
 For Azure DevOps, append `--tenant "{{TENANT}}"` when a tenant was supplied.
 
-The command consumes the full initial capture programmatically. Any agent lookup of its URL or commit metadata must use `query-pr-context.md`; do not open the capture or replace this input with a projection.
+The command consumes the full initial capture programmatically. Any agent lookup of its URL or commit metadata must use [`query-pr-context.md`](query-pr-context.md); do not open the capture or replace this input with a projection.
 
 Run this once immediately after initial overview generation and validation, before review workers.
 It freezes the overview and inspected commits, then posts the Markdown directly as GitHub

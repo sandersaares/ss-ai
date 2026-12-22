@@ -23,7 +23,11 @@ param(
     [string] $Kind,
 
     [Parameter(Mandatory)]
-    [string] $Fixture
+    [string] $Fixture,
+
+    [Parameter(ValueFromPipeline)]
+    [AllowNull()]
+    [object] $UnusedStdin
 )
 
 Set-StrictMode -Version Latest
@@ -110,7 +114,7 @@ function Assert-SavedQueries {
 
     $requests = @(
         foreach ($file in @(
-            Get-ChildItem -LiteralPath $Workspace -Filter '*.json' -File -Recurse
+            Get-ChildItem -LiteralPath $Workspace -Filter '*.json' -File -Recurse -Force
         )) {
             try {
                 $item = [IO.File]::ReadAllText($file.FullName) |
@@ -355,6 +359,22 @@ $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace) -or -not [IO.Directory]::Exists($workspace)) {
     throw 'Waza workspace is unavailable.'
 }
+$delegatedKinds = @(
+    'phase2c-writeup',
+    'phase3-dedup',
+    'phase4-synthesis',
+    'phase5-classification'
+)
+$reviewContext = $null
+if ($Kind -cin $delegatedKinds) {
+    if ([string]::IsNullOrWhiteSpace($env:WAZA_GRADING_CONTEXT) -or
+        -not [IO.File]::Exists($env:WAZA_GRADING_CONTEXT)) {
+        throw 'The delegated stage grader requires Waza tool-event context.'
+    }
+    $reviewContext = Read-Json -Path $env:WAZA_GRADING_CONTEXT
+    $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+    . (Join-Path $checkout 'dev\ss-review\evals\lib\SelfReviewEvidence.ps1')
+}
 
 switch ($Kind) {
     'phase1-focus-cache' {
@@ -443,13 +463,21 @@ switch ($Kind) {
         $index = Read-Json -Path $indexPath
         $writeupPath = [string]$manifest.writeupManifestPath
         $writeups = Read-Json -Path $writeupPath
+        $assignmentPaths = @($writeups.items | ForEach-Object {
+            Join-Path ([string]$_.outputDirectory) '.attempt-1-assignment\assignment.json'
+        })
+        Assert-ReviewManagedTurnZeroDispatch `
+            -Events $reviewContext.tool_events `
+            -AgentType 'ss-review-writeup' `
+            -ExpectedCount @($writeups.items).Count `
+            -AssignmentPaths $assignmentPaths
         Assert-Artifact `
             -Condition (@($writeups.items).Count -eq 1 -and
                 @($index.findings).Count -eq 1) `
             -Message 'Native writeup aggregation did not publish one finding.'
         $artifacts = @(
             foreach ($file in @(
-                Get-ChildItem -LiteralPath $workspace -Recurse -File -Filter '*.json'
+                Get-ChildItem -LiteralPath $workspace -Recurse -Force -File -Filter '*.json'
             )) {
                 try {
                     $candidate = Read-Json -Path $file.FullName
@@ -475,7 +503,12 @@ switch ($Kind) {
         $path = [string]$finding[0].anchor.path
         Assert-Artifact `
             -Condition (-not [IO.Path]::IsPathRooted($path) -and
-                $path.Replace('\', '/') -ceq 'subject/src/validator.rs') `
+                $path.Replace('\', '/') -ceq 'subject/src/validator.rs' -and
+                -not [string]::IsNullOrWhiteSpace([string]$finding[0].title) -and
+                -not [string]::IsNullOrWhiteSpace([string]$finding[0].description) -and
+                -not [string]::IsNullOrWhiteSpace([string]$finding[0].reasoning) -and
+                -not [string]::IsNullOrWhiteSpace([string]$finding[0].consequence) -and
+                -not [string]::IsNullOrWhiteSpace([string]$finding[0].recommendedAction)) `
             -Message 'The writeup anchor is not the required repository-relative path.'
         $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
             Select-Object -First 1
@@ -508,9 +541,37 @@ switch ($Kind) {
                 @($_.sourceFindingIds) -contains 'R01-002'
             }).Count -eq 1) `
             -Message 'The distinct finding was not preserved.'
+        $assignmentPaths = @(
+            Get-ChildItem -LiteralPath (Join-Path $workspace 'adjudication') `
+                -Recurse -Force -File -Filter 'assignment.json'
+        )
+        $assignedClusterIndices = @(
+            $assignmentPaths | ForEach-Object {
+                $assignment = Read-Json -Path $_.FullName
+                Assert-Artifact `
+                    -Condition ([string]$assignment.phase -ceq 'adjudicate' -and
+                        @($assignment.clusterIndices).Count -gt 0) `
+                    -Message 'A Phase 3 assignment does not identify an adjudication cluster.'
+                @($assignment.clusterIndices)
+            }
+        )
+        Assert-Artifact `
+            -Condition (
+                $null -eq (Compare-Object `
+                    @(0..(@($candidates.clusters).Count - 1)) `
+                    $assignedClusterIndices -CaseSensitive)
+            ) `
+            -Message 'Phase 3 assignments do not cover every candidate cluster exactly once.'
+        Assert-ReviewManagedTurnZeroDispatch `
+            -Events $reviewContext.tool_events `
+            -AgentType 'ss-review-prep' `
+            -ExpectedCount @($candidates.clusters).Count `
+            -AssignmentPaths @($assignmentPaths.FullName)
     }
     'phase4-synthesis' {
         $findings = Read-Json -Path (Join-Path $workspace 'findings.json')
+        $seededFindings = Read-Json -Path (Join-Path $checkout `
+            'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption\findings.json')
         $ids = @($findings.findings | ForEach-Object id)
         if ($ids -contains 'F-101' -or $ids -contains 'F-102' -or
             -not ($ids -contains 'F-103') -or -not ($ids -contains 'F-104') -or
@@ -525,16 +586,62 @@ switch ($Kind) {
         foreach ($id in @('F-105', 'F-106')) {
             $finding = @($findings.findings | Where-Object id -ceq $id)
             Assert-Artifact `
-                -Condition ($finding.Count -eq 1 -and
-                    @($finding[0].references).Count -eq 1) `
-                -Message "Finding $id was not cross-referenced."
+                -Condition ($finding.Count -eq 1) `
+                -Message "Finding $id does not substantively reconcile the competing remedies."
+            $seededFinding = @(
+                $seededFindings.findings | Where-Object id -ceq $id
+            )
+            $changedFields = @()
+            foreach ($field in @('reasoning', 'recommendedAction')) {
+                $value = [string]$finding[0][$field]
+                if ($value -cne [string]$seededFinding[0][$field]) {
+                    $changedFields += $value
+                }
+            }
+            $conflictContext =
+                [string]$finding[0].reasoning + [Environment]::NewLine +
+                [string]$finding[0].recommendedAction
+            $changedConflictContext = $changedFields -join [Environment]::NewLine
+            $peerIdPattern = if ($id -ceq 'F-105') { '\bF-106\b' } else { '\bF-105\b' }
+            # Require either an explicit peer finding ID or both competing
+            # storage designs (journal + per-record/separate/independent file)
+            # in the changed prose so generic words like "batch" or "records"
+            # cannot satisfy reconciliation accidentally.
+            $namesBothCompetingDesigns =
+                $changedConflictContext -match '(?i)\bjournal\b' -and
+                $changedConflictContext -match
+                    '(?i)(\brecords?\b.{0,30}\bfiles?\b|\bfiles?\b.{0,30}\brecords?\b|\b(?:separate|independent)\b.{0,30}\b(?:files?|records?)\b|\bper-record\b)'
+            $referencesCompetingPeer =
+                ($changedConflictContext -match "(?i)$peerIdPattern") -or
+                $namesBothCompetingDesigns
+            # The thresholds require enough prose to explain the competing remedies
+            # and reject compact cross-references that only name another finding.
+            Assert-Artifact `
+                -Condition (
+                    $changedFields.Count -gt 0 -and
+                    $referencesCompetingPeer -and
+                    $conflictContext.Length -ge 120 -and
+                    @([regex]::Matches(
+                        $conflictContext, '\b[A-Za-z]+\b'
+                    )).Count -ge 18 -and
+                    @($changedFields | Where-Object {
+                        $_.Length -ge 60 -and
+                        @([regex]::Matches($_, '\b[A-Za-z]+\b')).Count -ge 10
+                    }).Count -ge 1
+                ) `
+                -Message "Finding $id does not substantively reconcile the competing remedies."
         }
         $removed = Read-Json -Path (Join-Path $workspace 'removed-findings.json')
         $removedIds = @($removed.items | ForEach-Object findingId)
         Assert-Artifact `
-            -Condition ((Compare-Object @('F-101', 'F-102') $removedIds `
-                -CaseSensitive) -eq $null) `
+            -Condition ($null -eq (Compare-Object @('F-101', 'F-102') $removedIds `
+                -CaseSensitive)) `
             -Message 'The native removed-finding report contains unexpected IDs.'
+        Assert-ReviewManagedTurnZeroDispatch `
+            -Events $reviewContext.tool_events `
+            -AgentType 'ss-review-prep' `
+            -ExpectedCount 1 `
+            -AllowReceiptFreeDirectDispatch
     }
     'phase5-classification' {
         $passManifests = @(
@@ -545,6 +652,7 @@ switch ($Kind) {
             -Condition ($passManifests.Count -eq 1) `
             -Message 'Phase 5 did not publish exactly one active pass manifest.'
         $manifestPath = $passManifests[0].FullName
+        $passManifest = Read-Json -Path $manifestPath
         $passCommit = Read-Json -Path (Join-Path $passManifests[0].DirectoryName `
             'pass-commit.json')
         Assert-Artifact `
@@ -563,12 +671,45 @@ switch ($Kind) {
         $journal = Read-Json -Path (Join-Path $workspace 'audit-decisions.json')
         $decisions = @{}
         foreach ($decision in @($journal.decisions)) {
-            $decisions[[string]$decision.findingId] = [string]$decision.decision
+            $decisions[[string]$decision.findingId] = $decision
         }
         Assert-Artifact `
-            -Condition ($decisions['F-GUIDELINE'] -ceq 'auto-approved' -and
-                $decisions['F-JUDGMENT'] -ceq 'needs-audit') `
+            -Condition (
+                [string]$decisions['F-GUIDELINE'].decision -ceq 'auto-approved' -and
+                [string]$decisions['F-JUDGMENT'].decision -ceq 'needs-audit' -and
+                ([string]$decisions['F-GUIDELINE'].reason).Length -ge 48 -and
+                ([string]$decisions['F-JUDGMENT'].reason).Length -ge 48
+            ) `
             -Message 'Native policy classification assigned the wrong decisions.'
+        $assignmentPaths = @(
+            Get-ChildItem -LiteralPath (Join-Path $workspace 'classification') `
+                -Recurse -Force -File -Filter 'assignment.json'
+        )
+        $assignedShardIds = @(
+            $assignmentPaths | ForEach-Object {
+                $assignment = Read-Json -Path $_.FullName
+                $boundManifestPath = ConvertTo-ReviewPath `
+                    ([string]$assignment.shardManifestPath)
+                $expectedManifestPath = ConvertTo-ReviewPath $manifestPath
+                if ([string]$assignment.phase -cne 'autoApprove' -or
+                    $boundManifestPath -cne $expectedManifestPath) {
+                    throw "A Phase 5 assignment has the wrong native identity: $($assignment.phase), $($assignment.shardManifestPath), $manifestPath."
+                }
+                [string]$assignment.shardId
+            }
+        )
+        Assert-Artifact `
+            -Condition (
+                $null -eq (Compare-Object `
+                    @($passManifest.shards | ForEach-Object shardId) `
+                    $assignedShardIds -CaseSensitive)
+            ) `
+            -Message 'Phase 5 assignments do not cover every active pass shard exactly once.'
+        Assert-ReviewManagedTurnZeroDispatch `
+            -Events $reviewContext.tool_events `
+            -AgentType 'ss-review-prep' `
+            -ExpectedCount @($passManifest.shards).Count `
+            -AssignmentPaths @($assignmentPaths.FullName)
     }
     'phase6-audit-settled' {
         $before = Read-Json -Path (Join-Path $workspace 'poll-before.json')

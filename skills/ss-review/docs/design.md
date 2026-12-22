@@ -54,6 +54,12 @@ phase-owned write-once aggregate. Existing aggregates make later attempts
 irrelevant. Workers do not hand work to a nested coordinator or produce
 `NESTED_TASK_DISPATCH_REQUIRED` envelopes.
 
+Review-rule headings are stable authority anchors. A worker phase can apply a
+checked-in rule document only when its dispatch delivers that authority or a
+prepared document containing it. Every cross-file reference to a specific rule
+names an existing, unique, substantive section, so preparation and dispatch
+cannot silently separate a worker from the authority it must apply.
+
 ## Findings and publication
 
 Reviewers emit `excludedFiles` and evidence-backed `assessments`. Writeup

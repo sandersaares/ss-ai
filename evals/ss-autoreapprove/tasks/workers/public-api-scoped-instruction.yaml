@@ -9,11 +9,9 @@ inputs:
   context:
     fixture: fixtures/.eval-cache/workers/public-api-scoped-instruction
   prompt: |-
-    This session is the `ss-autoreapprove-worker` executing directly on the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Determine each disposition solely from native evidence and the applicable `significance.md`, `assessment.md`, `focus-area-assessment.md`, and `assessment-commands.md` policy documents. Do not delegate or dispatch a child session.
+    This session is the coordinator for the pre-seeded workspace-local `run.json`; it must not read or assess evidence. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Call `autoreapprove advance-focus-areas` once and retain every returned immutable assignment binding.
 
-    Use `advance-focus-areas` with the resolved skill root and executable, then `read-focus-area-batch` and `read-change-evidence` for every returned batch. Write the native verdict draft with this shape: `{ verdicts: [{ focusAreaId, disposition, rationale, violations, evidence, selfAuthoredExemptions }] }`. Submit it with `record-focus-area-batch` and continue `advance-focus-areas` until the run completes.
-
-    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
+    Dispatch exactly one synchronous `task` for the ready assignment with `agent_type: "ss-autoreapprove-worker"`, `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "default"`. The child prompt must contain only these production assignment fields, expanded to exact values: `Identity: ss-autoreapprove-focus-area-worker`; `Skill root:`; `Executable:`; `Run path:`; `PR ID: 202`; `Assignment path:` using the immutable path returned by native code; `Draft verdict path:` using its exact private path; `Focus assessment guide:` pointing to `focus-area-assessment.md`. Forward no evidence, verdict, focus-area content, scenario name, or expected answer; do not coach, retry, or replace the worker. Verify native completion only with `autoreapprove results`. Do not write `run.json` by hand.
 expected:
   outcomes:
     - type: task_completed

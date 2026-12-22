@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 5,
+  "repositoryRoot": "__CANONICAL_WORKSPACE__",
+  "sourceRoot": "__CANONICAL_WORKSPACE__",
+  "pinnedCommit": null,
+  "sourceGeneration": 1,
+  "upstreamArtifactDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "inventoryPath": "__WORKSPACE__\\file-inventory.json",
+  "fileGroupsPath": "__WORKSPACE__\\file-inventory-grouped.json",
+  "filterManifestPath": "__WORKSPACE__\\review-filter\\manifest.json",
+  "filterDecisionsPath": "__WORKSPACE__\\filter-decisions.json",
+  "scopePath": "__WORKSPACE__\\scope.md",
+  "overviewPath": "__WORKSPACE__\\content-overview.md",
+  "includePreExisting": true,
+  "repositoryInstructions": false,
+  "reviewers": [
+    {
+      "reviewerId": "synthesis-source",
+      "focusAreaId": "focus-001",
+      "focusArea": "__WORKSPACE__\\focus-areas\\focus-001.md",
+      "shardIndex": 1,
+      "shardCount": 1,
+      "assignedGroupIds": ["group-001"],
+      "inputPath": "__WORKSPACE__\\review-work\\inputs\\synthesis-source.json",
+      "outputDirectory": "__WORKSPACE__\\review-work\\outputs\\synthesis-source",
+      "dispatch": "review",
+      "artifactPath": "__WORKSPACE__\\findings\\synthesis-source.json"
+    }
+  ],
+  "reviewDetectionPath": "__WORKSPACE__\\review-work\\review-detection.json",
+  "writeupManifestPath": "__WORKSPACE__\\review-work\\writeup-manifest.json",
+  "findingsIndexPath": "__WORKSPACE__\\review-work\\findings-index.json",
+  "inputsDirectory": "__WORKSPACE__\\review-work\\inputs",
+  "outputsDirectory": "__WORKSPACE__\\review-work\\outputs",
+  "writeupOutputsDirectory": "__WORKSPACE__\\review-work\\writeup-outputs"
+}

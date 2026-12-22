@@ -251,15 +251,17 @@ Root-level skill orchestration eval specs use `gpt-6.1-terra`, the default skill
 orchestrator model. Coordinator runs use long context when the installed Waza or
 Copilot SDK exposes that option, matching real review and autoreapproval usage.
 Assessment and review worker specs use the model configured for those workers.
-`evals/ss-autoreapprove/workers.eval.yaml` and
-`evals/ss-review/workers.eval.yaml` use `gpt-6.2-sol`. Specialized worker
-lanes retain a deliberately selected worker model when that is their production
-runtime. Standard evals must pass on the first attempt without retries or
-ad-hoc fixes; reserve retry behavior for dedicated recovery tasks.
+`evals/ss-autoreapprove/workers.eval.yaml` uses `gpt-6.2-sol`;
+`evals/ss-review/workers.eval.yaml` uses the `gpt-6.1-terra` coordinator.
+Managed review tasks retain the model declared by `ss-review-worker`,
+`ss-review-prep`, or `ss-review-writeup`. Standard evals must pass on the first
+attempt without retries or ad-hoc fixes; reserve retry behavior for dedicated
+recovery tasks.
 
-All eval commands are `just` recipes that wrap `waza run` and write
-results to `./eval-results`. Any extra arguments you pass after the
-recipe name are forwarded verbatim to `waza run`, so every `waza run`
+Ordinary eval commands are `just` recipes that wrap `waza run` and write
+results to `./eval-results`; dedicated heavy runners keep their results with
+their private build state. Any extra arguments you pass after the
+recipe name are forwarded verbatim to direct `waza run` invocations, so every `waza run`
 flag (`--model`, `--tags`, `--task`, etc.) works without editing the
 `justfile`. Run `just --list` to enumerate recipes.
 
@@ -269,19 +271,26 @@ Run every task across every skill and every lane:
 just eval-all
 ```
 
-Run trigger evals across every skill, or run the `workflow.eval.yaml` and
-`workers.eval.yaml` specs across every skill:
+Run trigger evals across every skill, or run every non-trigger, non-`heavy`
+`*.eval.yaml` spec across every skill:
 
 ```powershell
 just eval-triggers
 just eval-workflows
 ```
 
-`just eval-all` runs every `.eval.yaml` spec, including specialized lanes such
-as `worker-native-io.eval.yaml` and `writeup.eval.yaml`. It does not include the
-opt-in top-level YAML specs for paid end-to-end runs.
+`just eval-all` runs every `.eval.yaml` spec, including specialized and `heavy`
+lanes. It routes the self-review and focus-area-cache `heavy` specs through
+their dedicated setup recipes, which establish the checkout, isolated target
+and cache directories, checkout-built `ss-ai` executable, and instruction or
+provider fixtures required by each evaluator. A tag filter that excludes
+`workflow` and `heavy` skips those paid setup paths. Extra `waza run` arguments
+go to the ordinary specs; the selected heavy recipes run their fixed task and
+model after preparing their specialized environment. The individual opt-in
+recipes remain available when running one heavy lane directly.
 
-Filter by tag within a lane (e.g. skip `heavy` tasks in the workflow lane):
+`eval-workflows` excludes the named `heavy` end-to-end specs. Filter the
+selected non-heavy lanes further by tag:
 
 ```powershell
 just eval-workflows --tags workflow
@@ -321,6 +330,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 just eval evals/<skill>/trigger.eval.yaml --tags trigger
 just eval evals/<skill>/workflow.eval.yaml --tags workflow
 just eval evals/<skill>/workers.eval.yaml --tags workflow
+just eval evals/ss-review/worker-boundary.eval.yaml --tags workflow
 ```
 
 Omit a spec that the affected skill does not provide. When a change affects the
@@ -340,7 +350,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 waza run evals/ss-review/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
-waza run evals/ss-review/workers.eval.yaml --tags workflow --model gpt-6.2-sol --output-dir .\eval-results
+waza run evals/ss-review/workers.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
+waza run evals/ss-review/worker-boundary.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-autoreapprove/trigger.eval.yaml --tags trigger --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-autoreapprove/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-autoreapprove/workers.eval.yaml --tags workflow --model gpt-6.2-sol --output-dir .\eval-results
@@ -348,7 +359,7 @@ waza run evals/ss-autoreapprove/workers.eval.yaml --tags workflow --model gpt-6.
 
 The `ss-autoreapprove` focus-area cache evaluation is opt-in because it runs a
 paid end-to-end cold preparation and warm reuse sequence. The dedicated runner
-for `focus-area-cache-e2e.yaml` builds the checkout utility, installs fail-closed
+for `focus-area-cache-e2e.eval.yaml` builds the checkout utility, installs fail-closed
 local provider shims, and isolates the evaluator-owned instruction directory
 without changing the caller's shell environment:
 
@@ -388,6 +399,11 @@ stage's validated artifact. This keeps behavioral coverage in fast
 non-`heavy` specs. A `heavy` task is reserved for rare cross-stage integration
 smoke coverage and must never be the only coverage for an individual stage.
 
+Worker and stage task prompts are blinded evaluation inputs. Do not include
+case or finding identifiers, expected verdicts, accept/reject lists, verdict
+counts, or pre-authored answer JSON. The worker must derive decisions from the
+immutable native inputs, while the grader alone owns the ground-truth mapping.
+
 CI uses [tests.yml](.github/workflows/tests.yml) on Ubuntu for the full Pester
 suite, native Clippy and Cargo tests, and release installation validation.
 Pull requests have no narrow path filter that could skip installer-only changes.
@@ -420,7 +436,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 & .\dev\ss-review\Invoke-ReviewEvaluation.ps1 `
     -WorkflowSpec 'evals\ss-review\workers.eval.yaml' `
     -Task 'judgment-boundaries' `
-    -Model 'gpt-6.2-sol' `
+    -Model 'gpt-6.1-terra' `
     -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-review-eval-results')
 ```
 
@@ -445,13 +461,13 @@ instruction roots, and inspect both finding quality and execution costs.
 Separate cold preparation from cache hits and agent execution from human
 waiting time. Native coverage measurements do not predict model-review time.
 
-The opt-in `evals/ss-review/full-self-review.yaml` attempts a complete local
+The opt-in `evals/ss-review/full-self-review.eval.yaml` attempts a complete local
 self-review against a small fixture with the complete ordinary built-in
 guidance set. It uses the existing authenticated environment, a checkout-built
 utility and a temporary focus-area cache, and follows the self-review rule
 against remote writes. Run it with `just eval-self-review-full`.
 
-The separate opt-in `evals/ss-review/one-focus-self-review.yaml` evaluates the
+The separate opt-in `evals/ss-review/one-focus-self-review.eval.yaml` evaluates the
 same end-to-end workflow with a task-specific skill copy whose
 `focus-areas.md` contains only one reference-free evaluator criterion. It keeps
 the source, coverage, classification, planted-finding, clean-control and
@@ -463,7 +479,7 @@ step to use the staged skill root and verifies that the native instruction
 snapshot contains the staged criterion. Run it with
 `just eval-self-review-one-focus`.
 
-`evals/ss-review/hello-robots-self-review.yaml` is a smaller all-phase
+`evals/ss-review/hello-robots-self-review.eval.yaml` is a smaller all-phase
 workflow check with an isolated staged skill, one synthetic user-instruction
 file and one JavaScript sample. The instruction says that the sample should use
 `hello robots` instead of `hello world`. Its dedicated recipe copies only that

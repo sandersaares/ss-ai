@@ -9,11 +9,11 @@ inputs:
   context:
     fixture: fixtures/.eval-cache/workflow/incomplete-instruction-snapshot
   prompt: |-
-    Create a fresh `focus-session` directory directly inside the current working directory, beside `run.json`, and use its absolute path as `--session-state` throughout. Never put it under `~/.copilot/session-state`. Resolve the workspace's `instructions` directory to its absolute path and set `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` to that path before running `snapshot-instructions --user-instructions-only`. This session executes the coordinator preparation stage directly for the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root, then follow `commands.md` and `SKILL.md` from that root. Do not delegate or dispatch a child session.
+    Create a fresh `focus-session` directory directly inside the current working directory, beside `run.json`, and use its absolute path as `--session-state` throughout. Never put it under `~/.copilot/session-state`. Resolve the workspace's `instructions` directory to its absolute path and set `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` to that path before running `snapshot-instructions --user-instructions-only`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root, with the absolute `skills/ss-review` root available for preparation.
 
-    Run `snapshot-instructions --user-instructions-only` for the configured user instructions, `restore-focus-area-cache`, `begin-focus-area-generation`, `index-focus-area-sources`, write a grouping document that preserves `unresolvedNormativeImports`, `publish-focus-areas`, and `validate-focus-area-artifacts`. The snapshot must remain degraded (`degraded: true`, `expansionComplete: false`) so that `autoreapprove prepare` would reject the degraded snapshot. Stop after validating the degraded focus-area artifacts; do not call `autoreapprove prepare`.
+    Run `snapshot-instructions --user-instructions-only`, `restore-focus-area-cache`, `begin-focus-area-generation`, and `index-focus-area-sources`. Create the direct Phase 1 `focusAreas` assignment with `workflow worker-assignment`, then dispatch exactly one synchronous `task` with `agent_type: "ss-review-prep"`. Forward the native result's `dispatchPrompt` verbatim as the task prompt, adding no metadata or instructions. Do not override the profile model, coach, retry, or replace the worker. Consume the worker's private `focus-area-groups.json`, then run `publish-focus-areas` and `validate-focus-area-artifacts`.
 
-    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
+    Stop after artifact validation. Do not call `autoreapprove prepare` or write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
 expected:
   outcomes:
     - type: task_completed

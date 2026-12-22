@@ -9,10 +9,10 @@
   },
   "accountId": "42",
   "oldFiles": {
-    "src/api.rs": "pub fn request(value: i32) -> i32 { value }\n"
+    "src/api.rs": "pub fn request(value: i16) -> i32 { i32::from(value) }\n"
   },
   "newFiles": {
-    "src/api.rs": "pub fn request(value: i32) -> i32 { value + 1 }\n"
+    "src/api.rs": "pub fn request(value: i16) -> i32 { i32::from(value) + 1 }\n"
   },
   "discussion": {
     "reviewComments": [],

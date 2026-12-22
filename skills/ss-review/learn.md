@@ -8,7 +8,7 @@ The orchestrator supplies the skill root, session state directory (or proactor
 review-state directory), the durable absolute
 `instruction-source-snapshot.json` `snapshotPath`,
 `{{SESSION_STATE}}/learning-summary.json` produced by
-`pwsh-calls/learning-summary.md`, reviewed repository path when applicable,
+[`pwsh-calls/learning-summary.md`](pwsh-calls/learning-summary.md), reviewed repository path when applicable,
 resolved absolute `ss-ai` executable path, and absolute skill-root paths to
 required guides and recipes. The summary is the primary structured evidence
 for Phase 9. When original evidence is necessary to verify a specific
@@ -43,7 +43,7 @@ When invoked for analysis (before user approval):
    classifications are not user feedback. Preserve `origin` and
    `sourceFindingIds` when tracing a merged finding.
    When verifying original removed records, use
-   `pwsh-calls/list-removed-findings.md` with `--artifact-path` for the exact
+   [`pwsh-calls/list-removed-findings.md`](pwsh-calls/list-removed-findings.md) with `--artifact-path` for the exact
    consolidated artifact and `--index-path` when `finding-index.json` is
    available. Follow pagination through `complete: true`; never reconstruct
    removals with ad-hoc PowerShell queries. Validate each traced source prefix
@@ -59,7 +59,7 @@ When invoked for analysis (before user approval):
    - Separately authorized repository instructions: resolve through the
      summary's retained `repositoryRoot` mapping and confirm it against the
      supplied durable snapshot.
-   - The skill's own `focus-areas.md` and workflow guidance belong to the `ss-ai` repository.
+   - The skill's own [`focus-areas.md`](focus-areas.md) and workflow guidance belong to the `ss-ai` repository.
 
    Treat an `evidenceGap` as unavailable evidence, not as proof that the
    unrecorded history was clean.
@@ -82,7 +82,7 @@ When invoked for analysis (before user approval):
    supplied `sourceSnapshotPath`, matching `snapshotIdentity`,
    `reviewedRepositoryPath` when known, `skillRepositoryPath` for any proposal
    whose `sourceKind` is `skill`, and typed proposal records. Execute
-   `pwsh-calls/validate-learning-proposals.md` and stop on error. Return the
+   [`pwsh-calls/validate-learning-proposals.md`](pwsh-calls/validate-learning-proposals.md) and stop on error. Return the
    validated proposals path and the command's digests, or return no-change
    evidence without creating a file that invents proposals.
 
@@ -140,7 +140,7 @@ When resumed or dispatched after the orchestrator obtains the user's explicit ap
    ```
 
    Execute
-   `pwsh-calls/validate-learning-plan.md` before reading or editing any
+   [`pwsh-calls/validate-learning-plan.md`](pwsh-calls/validate-learning-plan.md) before reading or editing any
    repository. Apply only its validated entries. Do not apply declined or
    unapproved changes, infer additional edits, or consume detached prose.
 2. For each target repository with approved changes, create a new Git worktree, apply the minimal edits to the original instruction source files, commit the changes, and open a pull request. Create separate pull requests when approved changes span multiple repositories.

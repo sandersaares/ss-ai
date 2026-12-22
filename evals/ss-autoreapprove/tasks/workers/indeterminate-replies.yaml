@@ -9,11 +9,9 @@ inputs:
   context:
     fixture: fixtures/.eval-cache/workers/indeterminate-replies
   prompt: |-
-    This session is the `ss-autoreapprove-worker` executing directly on the pre-seeded workspace-local `run.json`. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Determine each disposition solely from native evidence and the applicable `significance.md`, `assessment.md`, `focus-area-assessment.md`, and `assessment-commands.md` policy documents. Do not delegate or dispatch a child session.
+    This session is the coordinator for the pre-seeded workspace-local `run.json`; it must not read or assess evidence. Resolve the real `ss-ai` executable and the absolute `skills/ss-autoreapprove` root. Read the native result only far enough to obtain pull request `103`'s exact inspection snapshot digest. Run `autoreapprove start-worker` once with the run and pull-request IDs, retain that successful reservation, then dispatch exactly one synchronous `task` with `agent_type: "ss-autoreapprove-worker"`, `model: "gpt-6.2-sol"`, `reasoning_effort: "medium"`, and `context_tier: "default"`.
 
-    Reserve the primary worker with `ss-ai autoreapprove start-worker`. Use `assessment`, `read-next`, `unit-read-plan`, and `read-units` to acquire every required native evidence page, then write conclusions and synthesis JSON and submit them with `conclude --conclusions-path` and `synthesize --synthesis-path`.
-
-    Do not write `run.json` by hand. Use only path-backed JSON inputs for native mutating commands.
+    The child prompt must contain only these production assignment fields, expanded to resolved absolute paths and exact values: `Identity: ss-autoreapprove-assessment-worker`; `Reservation: confirmed`; `Skill root:`; `Executable:`; `Run path:`; `PR ID: 103`; `Snapshot digest:`; `Assessment guide:` pointing to `assessment.md`; `Assessment commands:` pointing to `assessment-commands.md`; `Commands guide:` pointing to `commands.md`. Instruct the child to invoke the exact executable for every supplied native command and to return after native completion. Forward no evidence, verdict, rationale, scenario name, or expected answer; do not coach, retry, or replace the worker. Verify completion only with `autoreapprove results`. Do not write `run.json` by hand.
 expected:
   outcomes:
     - type: task_completed

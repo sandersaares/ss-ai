@@ -6,30 +6,45 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/workers/phase4-synthesis-and-subsumption
 inputs:
   prompt: |-
-    This isolated stage evaluation runs directly in the current session; do not
-    delegate subagents. Keep every `--session-state`, `--state-directory`,
-    `--output-directory`, and `--cache-directory` path inside the current
-    working directory (the Waza workspace root), never under
-    `~/.copilot/session-state` or another temporary directory. Persist the
-    grader-visible results as `findings.json` and `removed-findings.json` in
-    the workspace root.
+    Keep all generated state inside the current workspace. Resolve the
+    installed `ss-review` root and `ss-ai`, then run Phase 4 synthesis through
+    exactly one `agent_type: "ss-review-prep"` task. First resolve the seeded
+    `__WORKSPACE__` and `__CANONICAL_WORKSPACE__` tokens in
+    `review-source.json` and `review-work/manifest.json` with host-native
+    absolute paths. Obtain the exact `sourceRoot` string from
+    `ss-ai workflow prepare-source` (or the native canonicalizer), preserve its
+    Windows `\\?\` prefix and spelling, and copy that string verbatim into both
+    records. Before dispatch, call `ss-ai workflow verify-source` and preserve
+    the exact returned `sourceRoot` spelling; do not rebuild or normalize it.
+    Supply that verified source root to the worker. The dispatch must include
+    the absolute skill and executable roots plus the exact workspace paths for
+    `findings.json`, `scope.md`, `content-overview.md`, `references.md`,
+    `review-work/manifest.json`, and `focus-areas/focus-001.md`. Also supply the
+    authoritative Phase 4 recipe and guide paths from the skill root, including
+    `review.md`, `finding-writeup.md`, `workflow-data.md`,
+    `data-guides/finding-plans.md`, `error-recovery.md`, and the synthesis,
+    rewrite, list-used-focus-areas, and remove-subsumed command recipes.
 
-    Use the real `ss-ai workflow` finding commands on `findings.json`. Add
-    `seed/synthesis-finding.json` with origin `synthesis` and source IDs
-    `F-101` and `F-102`. Retire only those subsumed findings with
-    `remove-finding --require-subsumed`. Retain `F-103` because it conflicts
-    with the active guidance, and retain `F-104`.
-
-    Update `F-105` and `F-106` from their two seed finding documents so their
-    cross-referenced prose is retained. Finish by running
-    `list-removed-findings`. Persist that output as `removed-findings.json`.
+    The worker must follow the Phase 4 contract from `skills/ss-review/SKILL.md`
+    and make every judgment from the supplied findings and immutable guidance.
+    Do not include pre-authored answers, expected dispositions, or inline
+    replacement artifacts. Do not override the profile model, coach the worker,
+    retry, or dispatch a second task. After the clean turn-zero result, verify
+    the native outputs and persist `removed-findings.json` with
+    `list-removed-findings`.
   files:
     - path: findings.json
     - path: scope.md
+    - path: content-overview.md
+    - path: references.md
     - path: focus-areas/focus-001.md
-    - path: seed/synthesis-finding.json
-    - path: seed/F-105.json
-    - path: seed/F-106.json
+    - path: review-source.json
+    - path: review-work/manifest.json
+    - path: filter-decisions.json
+    - path: subject/src/state.rs
+    - path: subject/src/batch.rs
+    - path: subject/src/conflict.rs
+    - path: subject/docs/guide.md
 graders:
   - name: native-phase4-synthesis
     type: program

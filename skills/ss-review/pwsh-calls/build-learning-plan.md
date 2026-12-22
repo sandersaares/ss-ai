@@ -17,5 +17,5 @@ selected target fields into a hand-written plan. Use `--replace` only to
 materialize an explicitly refreshed approval.
 
 Require the receipt's `proposalsPath` and `planPath`, then continue with
-`pwsh-calls/validate-learning-plan.md`. Any error leaves the learning phase
+[`pwsh-calls/validate-learning-plan.md`](validate-learning-plan.md). Any error leaves the learning phase
 blocked; it does not authorize a partially hand-authored plan.

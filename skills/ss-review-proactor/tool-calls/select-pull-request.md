@@ -31,7 +31,7 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `REPOSITORY_SCHEDULE_PATH` | Absolute output path of the optional strict v1 multi-repository `repository-schedule-plan`. |
-| `REPOSITORY_URL` | Active GitHub or Azure DevOps repository browser URL resolved in stage 1 of `SKILL.md`: an entry from the explicit invocation/schedule list, or the invocation's Git repository by default. Not a clone or pull request URL. Required only for `review select`. |
+| `REPOSITORY_URL` | Active GitHub or Azure DevOps repository browser URL resolved in stage 1 of [`SKILL.md`](../SKILL.md): an entry from the explicit invocation/schedule list, or the invocation's Git repository by default. Not a clone or pull request URL. Required only for `review select`. |
 | `SESSION_ID` | Identifier of the primary user-facing session executing this invocation. Required only for `review select`. |
 | `STATE_PATH` | Fresh absolute path to a JSON journal in the current cycle's session-state subdirectory. Reuse this exact path for confirmation, check, and completion, never for a new cycle or selection run. |
 | `CLAIM_MESSAGE_PATH` | Absolute path of a text file written with whichever native file-writing tool is available (`create` or `apply_patch`, using `*** Add File` for a new file), containing the stage 2 announcement adapted to the current user's communication policy, without protocol markers. Required only for `review select`. |
@@ -68,7 +68,7 @@ read-only check before resuming any retained review artifact or dispatching a
 review worker. First require the checked `target.webUrl` to match the
 active-cycle checkpoint; a mismatch is not a resumption or abandonment signal.
 For a matching `targetClosed` result, follow the stage-4 and stage-5 closeout
-gates in `SKILL.md` to decide whether to keep an unanswered user question or
+gates in [`SKILL.md`](../SKILL.md) to decide whether to keep an unanswered user question or
 active worker paused, resume phase 8's destination choice or publication
 recovery, or hand the confirmed cycle to stage 5 for abandonment. Otherwise
 require `confirmed`.
@@ -114,7 +114,7 @@ active marker to `completed` and returns `completed`. Do not select another
 pull request until this command succeeds.
 
 The command writes the journal and emits one JSON object. Read `status`,
-`target`, and `diagnostics` as described in `SKILL.md`. On a nonzero exit or error,
+`target`, and `diagnostics` as described in [`SKILL.md`](../SKILL.md). On a nonzero exit or error,
 apply the shared [error-recovery policy](../../ss-review/error-recovery.md).
 Correct invocation mistakes and retry safe transient failures only when no
 remote write was attempted and the journal lifecycle permits re-entry.

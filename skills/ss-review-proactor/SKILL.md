@@ -238,7 +238,7 @@ for a new file) and pass its file as `--claim-message-path`. The helper appends
 the skill and session tokens; do
 not include those protocol markers yourself.
 
-Execute the selection command in `tool-calls/select-pull-request.md` using
+Execute the selection command in [`tool-calls/select-pull-request.md`](tool-calls/select-pull-request.md) using
 the installed `ss-ai` executable (on `PATH` or in Cargo's bin directory as
 described there); never reproduce selection logic with ad hoc
 provider CLI calls.
@@ -315,7 +315,7 @@ interaction. If preparation takes longer, finish it before checking the claim;
 do not renew the claim or wait an additional 60 seconds.
 
 Immediately before invoking `ss-review`, run `ss-ai review confirm --state-path "{{STATE_PATH}}"`
-from `tool-calls/select-pull-request.md`. The command infers the repository URL,
+from [`tool-calls/select-pull-request.md`](tool-calls/select-pull-request.md). The command infers the repository URL,
 session ID, selection mode, claim announcement, and optional tenant from
 `STATE_PATH`, waits only any remaining portion of the interval, and refreshes
 the PR and discussion once. If this cycle's claim is missing, expired, contested,
@@ -460,7 +460,7 @@ review outcome or unanswered question, and the helper's diagnostics (identity,
 considered and discarded candidates, contention and expiration decisions, and journal path)
 from every repository processed so far.
 For a completed review, run the stage-5 completion command in
-`tool-calls/select-pull-request.md` before considering the next cycle. It
+[`tool-calls/select-pull-request.md`](tool-calls/select-pull-request.md) before considering the next cycle. It
 changes the owned active marker to observable completion evidence bound to the
 exact final revision retained by `ss-review`'s maintained artifacts. Never
 derive that revision from the pull request's live head. If this command fails
@@ -472,7 +472,7 @@ or after the user chooses to abandon the closed pull request in phase 8),
 verify that no unanswered user question remains and that all cycle-owned
 background and nested tasks are inactive (pausing if inactivity cannot be
 established), then run the `review abandon` command in
-`tool-calls/select-pull-request.md` once instead of `review complete`. It
+[`tool-calls/select-pull-request.md`](tool-calls/select-pull-request.md) once instead of `review complete`. It
 deletes the owned active claim comment if still present and transitions the
 journal to `abandoned` without leaving a completion marker. Completed reviews
 (including tracker and nothing-to-publish outcomes) still use `review complete`,

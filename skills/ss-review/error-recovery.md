@@ -19,7 +19,7 @@ absolute paths, phase, journal, receipt, and cycle identity.
 # Stage 2: prove that retry is safe
 
 Retry corrected local reads and PR-context queries. For context errors, keep all
-access inside `pwsh-calls/query-pr-context.md`; never read the raw capture,
+access inside [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md); never read the raw capture,
 fetch alternate provider data, or accumulate pages unboundedly. Resume its saved
 reader or restart only under the documented cursor rules.
 
@@ -115,7 +115,7 @@ turning an overview-publication or rendering fallback into false failure.
 
 # Stage 4: recover local worker phases
 
-Run `pwsh-calls/review-status.md` for the matching `filter`, `detection`,
+Run [`pwsh-calls/review-status.md`](pwsh-calls/review-status.md) for the matching `filter`, `detection`,
 `writeups`, or `classification` phase. Missing or invalid private attempts are
 the only recoverable local failures. Allocate the next ordinal after every
 existing `attempt-*.json` filename, including malformed files, and dispatch a
@@ -123,7 +123,7 @@ fresh assignment in a distinct assignment directory.
 
 A valid attempt completes an item even when peer attempts are malformed. The
 coordinator never replaces or deletes an accepted attempt. After every item has
-a valid attempt, run `pwsh-calls/aggregate-review-phase.md`. An existing
+a valid attempt, run [`pwsh-calls/aggregate-review-phase.md`](pwsh-calls/aggregate-review-phase.md). An existing
 aggregate is authoritative; later attempts and failed publication candidates
 cannot change it.
 
@@ -148,4 +148,5 @@ For structured LLM outputs outside the Phase 2/5 attempt directories — Phase 1
 decision plans — native validation fails closed without committing partial
 state. Repair the invalid artifact or re-dispatch a fresh attempt (re-running
 `publish-focus-areas`, `prepare-adjudicator-assignments` + `consolidate-findings`,
-or `record-auto-approval-decision.md`) rather than aborting the review.
+or [`pwsh-calls/record-auto-approval-decision.md`](pwsh-calls/record-auto-approval-decision.md))
+rather than aborting the review.

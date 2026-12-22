@@ -175,7 +175,7 @@ lists in the prompt.
 Supply the authoritative absolute skill root, resolved absolute `ss-ai`
 executable path, absolute state directory, and absolute skill-root paths to
 every required guide, recipe, and schema, including
-`evidence-and-classification.md`, `commands.md`, and
+[`evidence-and-classification.md`](evidence-and-classification.md), [`commands.md`](commands.md), and
 `schemas/compact-submission.schema.json`; do not send bare relative filenames.
 
 Run [Export the next assertion batch](commands.md#export-the-next-assertion-batch), keeping count 25. Read `displayPath` with `view` or `view_range`. Retain `batchPath` unchanged; never project or reinterpret it with PowerShell scripts.

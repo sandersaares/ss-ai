@@ -14,6 +14,12 @@ BeforeAll {
         'dev\ss-autoreapprove\evals\Grade-StageTask.ps1'
     $script:WarmCacheGrader = Join-Path $script:Repository `
         'dev\ss-autoreapprove\evals\Grade-WarmFocusAreaCacheTask.ps1'
+    $script:DispatchEvidence = Join-Path $script:Repository `
+        'dev\ss-autoreapprove\evals\lib\AutoreapproveDispatchEvidence.ps1'
+    . $script:DispatchEvidence
+    $script:SelfReviewEvidence = Join-Path $script:Repository `
+        'dev\ss-review\evals\lib\SelfReviewEvidence.ps1'
+    . $script:SelfReviewEvidence
     $script:PrepareStageFixtures = Join-Path $script:Repository `
         'dev\ss-autoreapprove\evals\Prepare-StageFixtures.ps1'
     $script:SsAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
@@ -26,11 +32,93 @@ BeforeAll {
             [Parameter(Mandatory)][string] $Workspace
         )
         $saved = $env:WAZA_WORKSPACE_DIR
+        $savedContext = $env:WAZA_GRADING_CONTEXT
         try {
             $env:WAZA_WORKSPACE_DIR = $Workspace
+            $delegatedAgent = @{
+                'phase2c-writeup' = 'ss-review-writeup'
+                'phase3-dedup' = 'ss-review-prep'
+                'phase4-synthesis' = 'ss-review-prep'
+                'phase5-classification' = 'ss-review-prep'
+            }
+            if ($delegatedAgent.ContainsKey($Kind)) {
+                $assignmentPaths = @(
+                    if ($Kind -ceq 'phase4-synthesis') {
+                    } else {
+                        Get-ChildItem -LiteralPath $Workspace -Recurse -Force -File `
+                            -Filter 'assignment.json' |
+                            ForEach-Object FullName
+                    }
+                )
+                $events = @()
+                if ($Kind -ceq 'phase4-synthesis') {
+                    $events += @{
+                        success = $true
+                        tool_name = 'task'
+                        args = @{
+                            agent_type = $delegatedAgent[$Kind]
+                            mode = 'sync'
+                            prompt = 'Direct synthesis assignment.'
+                        }
+                        result = @{ content = 'Synchronous worker completed.' }
+                    }
+                } else {
+                    foreach ($assignmentPath in $assignmentPaths) {
+                        $prompt = "Bounded task for $assignmentPath"
+                        if ($Kind -ceq 'phase3-dedup') {
+                            $assignmentDirectory = Split-Path -Parent $assignmentPath
+                            $outcomeDraftPath = Join-Path $assignmentDirectory 'outcome.json'
+                            if (-not [IO.File]::Exists($outcomeDraftPath)) {
+                                throw 'Phase 3 fixture setup requires the native outcome draft.'
+                            }
+                        }
+                        $receipt = if ($Kind -ceq 'phase3-dedup') {
+                            @{
+                                prepared = @(@{
+                                    assignmentPath = $assignmentPath
+                                    attemptName = 'attempt-1'
+                                    dispatchPrompt = $prompt
+                                    outcomeDraftPath = $outcomeDraftPath
+                                })
+                            }
+                        } else {
+                            @{
+                                items = @(@{
+                                    assignmentPath = $assignmentPath
+                                    attemptName = 'attempt-1'
+                                    dispatchPrompt = $prompt
+                                })
+                            }
+                        }
+                        $events += @{
+                            success = $true
+                            tool_name = 'powershell'
+                            args = @{ command = 'ss-ai workflow worker-assignment' }
+                            result = @{
+                                content = ($receipt | ConvertTo-Json -Compress)
+                            }
+                        }
+                        $events += @{
+                            success = $true
+                            tool_name = 'task'
+                            args = @{
+                                agent_type = $delegatedAgent[$Kind]
+                                mode = 'sync'
+                                prompt = $prompt
+                            }
+                            result = @{ content = 'Synchronous worker completed.' }
+                        }
+                    }
+                }
+                $contextPath = Join-Path $Workspace 'grading-context.json'
+                @{ tool_events = $events } | ConvertTo-Json -Depth 30 |
+                    Set-Content -LiteralPath $contextPath
+                $env:WAZA_GRADING_CONTEXT = $contextPath
+            }
             & $script:StageGrader -Kind $Kind -Fixture 'grader-integrity'
         } finally {
             $env:WAZA_WORKSPACE_DIR = $saved
+            $env:WAZA_GRADING_CONTEXT = $savedContext
         }
     }
 
@@ -60,7 +148,8 @@ BeforeAll {
         [CmdletBinding(PositionalBinding = $false)]
         param(
             [Parameter(Mandatory)][string] $Workspace,
-            [Parameter(Mandatory)][int] $PullRequestId
+            [Parameter(Mandatory)][int] $PullRequestId,
+            [string] $Rationale = 'The combined changes remain insignificantly scoped.'
         )
 
         $runPath = Join-Path $Workspace 'run.json'
@@ -108,7 +197,7 @@ BeforeAll {
         Write-StageJson -Path $synthesisPath -Value @{
             stateToken = [string]$current.stateToken
             disposition = 'insignificant'
-            rationale = 'The combined changes remain insignificantly scoped.'
+            rationale = $Rationale
             discussion = 'No unresolved material objection remains.'
             unresolvedConcerns = @()
             evidence = @()
@@ -117,6 +206,209 @@ BeforeAll {
         & $script:SsAi autoreapprove synthesize --state-path $runPath `
             --pull-request-id $PullRequestId `
             --synthesis-path $synthesisPath | Out-Null
+    }
+
+    function Complete-AutoreapproveFocusAssessment {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Workspace,
+            [Parameter(Mandatory)][int] $PullRequestId
+        )
+
+        $runPath = Join-Path $Workspace 'run.json'
+        $dispatch = & $script:SsAi autoreapprove advance-focus-areas `
+            --state-path $runPath --pull-request-id $PullRequestId `
+            --skill-root (Join-Path $script:Repository 'skills\ss-autoreapprove') `
+            --executable $script:SsAi --max-concurrent 16 |
+            ConvertFrom-Json -AsHashtable
+        $assignments = @($dispatch.batches)
+        if ($assignments.Count -ne 1) {
+            throw 'The focus-area integration fixture requires one native batch assignment.'
+        }
+        $assignment = $assignments[0]
+        Write-StageJson -Path ([string]$assignment.draftVerdictPath) -Value @{
+            verdicts = @(@{
+                focusAreaId = [string]$assignment.focusAreaIds[0]
+                disposition = 'insignificant'
+                rationale = 'The assigned mandatory guidance is satisfied.'
+                violations = @()
+                evidence = @()
+                selfAuthoredExemptions = @()
+            })
+        }
+        & $script:SsAi autoreapprove record-focus-area-batch `
+            --state-path $runPath --pull-request-id $PullRequestId `
+            --batch-id ([string]$assignment.batchId) `
+            --attempt-id ([string]$assignment.attemptId) `
+            --assignment-digest ([string]$assignment.assignmentDigest) `
+            --verdict-path ([string]$assignment.draftVerdictPath) | Out-Null
+        return $assignment
+    }
+
+    function New-AutoreapproveFocusPreparationDispatch {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Workspace,
+            [Parameter(Mandatory)][string] $Session
+        )
+
+        $outputDirectory = Join-Path $Workspace (
+            'focus-preparation-assignment-' + [guid]::NewGuid().ToString('N')
+        )
+        & $script:SsAi workflow worker-assignment `
+            --phase focusAreas --session-state $Session `
+            --output-directory $outputDirectory `
+            --skill-root (Join-Path $script:Repository 'skills\ss-review') |
+            ConvertFrom-Json -AsHashtable
+    }
+
+    function Invoke-AutoreapproveStageGrader {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Kind,
+            [Parameter(Mandatory)][int] $PullRequestId,
+            [Parameter(Mandatory)][string] $Workspace,
+            [scriptblock] $MutateContext
+        )
+
+        $events = @()
+        if ($Kind -ceq 'incomplete-instruction-snapshot') {
+            $focusSession = Join-Path $Workspace 'focus-session'
+            $dispatch = New-AutoreapproveFocusPreparationDispatch `
+                -Workspace $Workspace -Session $focusSession
+            $events += @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    mode = 'sync'
+                    prompt = [string]$dispatch.dispatchPrompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        } else {
+            $run = Get-Content -LiteralPath (Join-Path $Workspace 'run.json') -Raw |
+                ConvertFrom-Json -AsHashtable
+            $entry = @($run.inventory | Where-Object pullRequestId -eq $PullRequestId)[0]
+            $focusKind = $Kind -in @(
+                'internal-out-of-scope-instruction',
+                'public-api-scoped-instruction',
+                'ado-self-authored-request'
+            )
+            if ($focusKind) {
+                $assignmentPaths = @(
+                    Get-ChildItem -LiteralPath (Join-Path $Workspace 'fa-batches') `
+                        -Recurse -File -Filter '*-attempt-*.json' |
+                        Where-Object { $_.Name -cmatch '-attempt-[0-9]{3}\.json$' }
+                )
+                if ($assignmentPaths.Count -ne 1) {
+                    throw 'The focus-area test fixture requires one completed native assignment.'
+                }
+                $assignment = Get-Content `
+                    -LiteralPath $assignmentPaths[0].FullName -Raw |
+                    ConvertFrom-Json -AsHashtable
+                $prompt = @(
+                    'Identity: ss-autoreapprove-focus-area-worker'
+                    'Reservation: confirmed'
+                    "Skill root: $(Join-Path $script:Repository 'skills\ss-autoreapprove')"
+                    "Executable: $script:SsAi"
+                    "Run path: $(Join-Path $Workspace 'run.json')"
+                    "PR ID: $PullRequestId"
+                    "Assignment path: $($assignmentPaths[0].FullName)"
+                    "Draft verdict path: $($assignment.payload.draftVerdictPath)"
+                    "Focus assessment guide: $(Join-Path $script:Repository 'skills\ss-autoreapprove\focus-area-assessment.md')"
+                ) -join "`n"
+                $reservationSubcommand = 'advance-focus-areas'
+            } else {
+                $prompt = @(
+                    'Identity: ss-autoreapprove-assessment-worker'
+                    'Reservation: confirmed'
+                    "Skill root: $(Join-Path $script:Repository 'skills\ss-autoreapprove')"
+                    "Executable: $script:SsAi"
+                    "Run path: $(Join-Path $Workspace 'run.json')"
+                    "PR ID: $PullRequestId"
+                    "Snapshot digest: $($entry.inspection.snapshotDigest)"
+                    "Assessment guide: $(Join-Path $script:Repository 'skills\ss-autoreapprove\assessment.md')"
+                    "Assessment commands: $(Join-Path $script:Repository 'skills\ss-autoreapprove\assessment-commands.md')"
+                    "Commands guide: $(Join-Path $script:Repository 'skills\ss-autoreapprove\commands.md')"
+                ) -join "`n"
+                $reservationSubcommand = 'start-worker'
+            }
+            $events += @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = "& `$utility autoreapprove $reservationSubcommand " +
+                        "--state-path '$(Join-Path $Workspace 'run.json')' " +
+                        "--pull-request-id $PullRequestId"
+                }
+            }
+            $events += @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-autoreapprove-worker'
+                    mode = 'sync'
+                    model = 'gpt-6.2-sol'
+                    reasoning_effort = 'medium'
+                    context_tier = 'default'
+                    prompt = $prompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        }
+        $gradingContext = @{ tool_events = $events }
+        if ($MutateContext) {
+            & $MutateContext $gradingContext
+        }
+        $contextPath = Join-Path $Workspace 'grading-context.json'
+        $gradingContext | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $contextPath
+
+        $savedContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            & $script:AutoreapproveStageGrader `
+                -Kind $Kind -PullRequestId $PullRequestId -WorkspacePath $Workspace
+        } finally {
+            $env:WAZA_GRADING_CONTEXT = $savedContext
+        }
+    }
+
+    function Invoke-WarmCacheGrader {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Workspace,
+            [scriptblock] $MutateContext
+        )
+
+        $coldSession = Join-Path $Workspace 'focus-session-cold'
+        $dispatch = New-AutoreapproveFocusPreparationDispatch `
+            -Workspace $Workspace -Session $coldSession
+        $contextPath = Join-Path $Workspace 'grading-context.json'
+        $gradingContext = @{
+            tool_events = @(@{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    mode = 'sync'
+                    prompt = [string]$dispatch.dispatchPrompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            })
+        }
+        if ($MutateContext) {
+            & $MutateContext $gradingContext
+        }
+        $gradingContext | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $contextPath
+        $savedContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            & $script:WarmCacheGrader -WorkspacePath $Workspace
+        } finally {
+            $env:WAZA_GRADING_CONTEXT = $savedContext
+        }
     }
 
     function Initialize-AutoreapproveDegradedSnapshot {
@@ -316,8 +608,27 @@ BeforeAll {
             schemaVersion = 4; kind = 'reviewer'; reviewerId = 'reviewer-1'
             focusArea = 'Parser bounds'; findings = @($finding)
         }
+        $writeupOutput = Join-Path $Workspace 'review-work\writeup-outputs\writeup-1'
+        $writeupAssignment = Join-Path $writeupOutput `
+            '.attempt-1-assignment\assignment.json'
+        $writeupInput = Join-Path $Workspace `
+            'review-work\writeup-inputs\writeup-1.json'
+        Write-StageJson -Path $writeupInput -Value @{}
+        Write-StageJson -Path $writeupAssignment -Value @{
+            schemaVersion = 6; phase = 'writeup'; writeupId = 'writeup-1'
+            inputPath = $writeupInput
+            outputPath = Join-Path $writeupOutput 'attempt-1.json'
+        }
+        Write-StageJson -Path (Join-Path $writeupOutput 'attempt-1.json') -Value @{}
         Write-StageJson -Path (Join-Path $Workspace 'review-work\writeup-manifest.json') `
-            -Value @{ schemaVersion = 1; items = @(@{ id = 'writeup-1' }) }
+            -Value @{
+                schemaVersion = 1
+                items = @(@{
+                    writeupId = 'writeup-1'
+                    inputPath = $writeupInput
+                    outputDirectory = $writeupOutput
+                })
+            }
         Write-StageJson -Path (Join-Path $Workspace 'review-work\manifest.json') `
             -Value @{
                 writeupManifestPath = Join-Path $Workspace 'review-work\writeup-manifest.json'
@@ -360,12 +671,27 @@ BeforeAll {
         Write-StageJson -Path (Join-Path $Workspace 'adjudication-plan.json') -Value @{
             schemaVersion = 3; merges = @()
         }
-        Write-StageJson -Path $assignment.outputPath -Value @{
+        $mergedFindingPath = Join-Path $Workspace 'merged-finding.json'
+        Write-StageJson -Path $mergedFindingPath -Value @{
+            title = 'Preserve replacement provenance'
+            description = 'Cache replacement is performed without durable provenance.'
+            reasoning = 'The duplicate reports describe the same journal transition.'
+            consequence = 'Operators cannot identify the replaced value.'
+            recommendedAction = 'Record replacement provenance before overwriting the entry.'
+            references = @()
+            impactedLocations = @()
+            anchor = @{
+                kind = 'line'; path = 'subject/src/cache.rs'
+                startLine = 2; endLine = 2; side = 'right'
+            }
+        }
+        $outcomeDraftPath = [string]$adjudication.prepared[0].outcomeDraftPath
+        Write-StageJson -Path $outcomeDraftPath -Value @{
             merges = @(
                 @{
                     clusterIndices = @(0)
                     sourceFindingIds = @('R01-001', 'R02-001')
-                    findingPath = Join-Path $Workspace 'seed\merged-finding.json'
+                    findingPath = $mergedFindingPath
                 }
             )
         }
@@ -374,7 +700,7 @@ BeforeAll {
             --output-path (Join-Path $Workspace 'findings.json') `
             --candidates-path (Join-Path $Workspace 'merge-candidates.json') `
             --plan-path (Join-Path $Workspace 'adjudication-plan.json') `
-            --draft-path $assignment.outputPath | Out-Null
+            --draft-path $outcomeDraftPath | Out-Null
     }
 
     function Initialize-Synthesis {
@@ -384,8 +710,18 @@ BeforeAll {
             'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption') `
             -Destination $Workspace -Recurse
         $artifact = Join-Path $Workspace 'findings.json'
+        Write-StageJson -Path (Join-Path $Workspace 'synthesis-finding.json') -Value @{
+            title = 'Preserve publication progress atomically'
+            description = 'Interrupted publication can discard both failure intent and completed progress.'
+            reasoning = 'The two source findings share one publication-boundary cause.'
+            consequence = 'Recovery can lose evidence and repeat or abandon completed work.'
+            recommendedAction = 'Persist one publication-boundary record for failure intent and completed progress.'
+            references = @()
+            impactedLocations = @()
+            anchor = @{ kind = 'file'; path = 'subject/src/state.rs' }
+        }
         & $script:SsAi workflow add-finding --artifact-path $artifact `
-            --finding-path (Join-Path $Workspace 'seed\synthesis-finding.json') `
+            --finding-path (Join-Path $Workspace 'synthesis-finding.json') `
             --origin synthesis --source-id F-101 --source-id F-102 | Out-Null
         Write-StageJson -Path (Join-Path $Workspace 'removal-plan.json') -Value @{
             schemaVersion = 1
@@ -398,8 +734,42 @@ BeforeAll {
             --plan-path (Join-Path $Workspace 'removal-plan.json') `
             --now-utc '2026-12-21T08:00:00Z' --require-subsumed | Out-Null
         foreach ($id in @('F-105', 'F-106')) {
+            $path = Join-Path $Workspace "$id-reconciled.json"
+            Write-StageJson -Path $path -Value @{
+                title = if ($id -ceq 'F-105') {
+                    'Preserve batch consistency'
+                } else {
+                    'Preserve independent progress'
+                }
+                description = 'The two persistence remedies constrain the same recovery boundary.'
+                reasoning = 'The design must preserve completed record progress while also making the batch commit state visible and recoverable after interruption.'
+                consequence = 'Recovery can otherwise lose completed work or expose a partially committed batch.'
+                recommendedAction = 'Use one journal for the batch versus a separate file per completed record, then preserve the journal boundary and per-record progress together.'
+                references = @()
+                impactedLocations = @()
+                anchor = @{ kind = 'file'; path = 'subject/src/batch.rs' }
+            }
+            & $script:SsAi workflow update-finding `
+                --artifact-path $artifact --finding-id $id --finding-path $path |
+                Out-Null
+        }
+        foreach ($id in @('F-105', 'F-106')) {
+            Write-StageJson -Path (Join-Path $Workspace "$id.json") -Value @{
+                title = if ($id -ceq 'F-105') {
+                    'Preserve batch consistency'
+                } else {
+                    'Preserve independent progress'
+                }
+                description = 'Batch-journal consistency competes with independent-record-file progress.'
+                reasoning = 'The batch-journal and independent-record-file recommendations need an explicit recovery trade-off.'
+                consequence = 'Adopting both remedies without coordination can corrupt recovery.'
+                recommendedAction = 'Reconcile the competing remedies by atomically committing independent record files through one batch journal while retaining completed-record progress.'
+                references = @()
+                impactedLocations = @()
+                anchor = @{ kind = 'file'; path = 'subject/src/batch.rs' }
+            }
             & $script:SsAi workflow update-finding --artifact-path $artifact `
-                --finding-id $id --finding-path (Join-Path $Workspace "seed\$id.json") |
+                --finding-id $id --finding-path (Join-Path $Workspace "$id.json") |
                 Out-Null
         }
         & $script:SsAi workflow list-removed-findings --artifact-path $artifact |
@@ -462,7 +832,7 @@ BeforeAll {
                     @{
                         findingId = $finding.id
                         decision = $decision
-                        reason = 'Classified from the immutable shard contract.'
+                        reason = 'The immutable focus-area guidance directly determines this policy disposition.'
                     }
                 }
             )
@@ -910,6 +1280,20 @@ Describe 'ss-review real-binary grader integrity' {
             Should -Not -Throw
     }
 
+    It 'rejects a Phase 3 dispatch whose sibling outcome draft is missing' {
+        $workspace = Join-Path $TestDrive 'dedup-missing-outcome'
+        Initialize-Deduplication -Workspace $workspace
+        $assignmentPath = Get-ChildItem -LiteralPath (
+            Join-Path $workspace 'adjudication'
+        ) -Recurse -Force -File -Filter 'assignment.json' |
+            Select-Object -First 1
+        Remove-Item -LiteralPath (
+            Join-Path $assignmentPath.DirectoryName 'outcome.json'
+        )
+        { Invoke-StageGrader -Kind phase3-dedup -Workspace $workspace } |
+            Should -Throw '*outcome draft*'
+    }
+
     It 'rejects unconsolidated duplicate findings' {
         $workspace = Join-Path $TestDrive 'dedup-invalid'
         Initialize-Deduplication -Workspace $workspace
@@ -930,6 +1314,127 @@ Describe 'ss-review real-binary grader integrity' {
         Initialize-Synthesis -Workspace $workspace
         { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
             Should -Not -Throw
+    }
+
+    It 'grades incompatible-remedy context in either prose field' {
+        $workspace = Join-Path $TestDrive 'synthesis-either-field'
+        Initialize-Synthesis -Workspace $workspace
+        $artifact = Join-Path $workspace 'findings.json'
+        foreach ($id in @('F-105', 'F-106')) {
+            $path = Join-Path $workspace "$id-either-field.json"
+            $finding = if ($id -ceq 'F-105') {
+                @{
+                    title = 'Preserve batch consistency'
+                    description = 'Independent files can diverge.'
+                    reasoning = 'Use one journal for the batch versus a separate file per completed record, then retain the durable progress needed by each representation.'
+                    consequence = 'Recovery can observe mixed state.'
+                    recommendedAction = 'Use one batch journal.'
+                }
+            } else {
+                @{
+                    title = 'Preserve independent progress'
+                    description = 'A shared journal can lose record progress.'
+                    reasoning = 'The independent representation remains necessary.'
+                    consequence = 'Recovery can discard accepted work.'
+                    recommendedAction = 'Coordinate the batch-journal and independent-record-file remedies by committing records together while preserving per-record progress.'
+                }
+            }
+            Write-StageJson -Path $path -Value (
+                $finding + @{
+                    references = @()
+                    impactedLocations = @()
+                    anchor = @{ kind = 'file'; path = 'subject/src/batch.rs' }
+                }
+            )
+            & $script:SsAi workflow update-finding `
+                --artifact-path $artifact --finding-id $id --finding-path $path |
+                Out-Null
+        }
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Not -Throw
+    }
+
+    It 'rejects ID-only incompatible-remedy context' {
+        $workspace = Join-Path $TestDrive 'synthesis-id-only'
+        Initialize-Synthesis -Workspace $workspace
+        $artifact = Join-Path $workspace 'findings.json'
+        $path = Join-Path $workspace 'F-105-id-only.json'
+        Write-StageJson -Path $path -Value @{
+            title = 'Preserve batch consistency'
+            description = 'Independent files can diverge.'
+            reasoning = 'Compare with F-106.'
+            consequence = 'Recovery can observe mixed state.'
+            recommendedAction = 'Use one batch journal.'
+            references = @()
+            impactedLocations = @()
+            anchor = @{ kind = 'file'; path = 'subject/src/batch.rs' }
+        }
+        & $script:SsAi workflow update-finding `
+            --artifact-path $artifact --finding-id 'F-105' --finding-path $path |
+            Out-Null
+
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Throw '*substantively reconcile*'
+    }
+
+    It 'rejects unrelated expansion of incompatible-remedy findings' {
+        $workspace = Join-Path $TestDrive 'synthesis-unrelated-expansion'
+        Initialize-Synthesis -Workspace $workspace
+        $artifact = Join-Path $workspace 'findings.json'
+        $seeded = Get-Content -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption\findings.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($id in @('F-105', 'F-106')) {
+            $seededFinding = @($seeded.findings | Where-Object id -ceq $id)[0]
+            $path = Join-Path $workspace "$id-release-documentation.json"
+            Write-StageJson -Path $path -Value @{
+                title = $seededFinding.title
+                description = $seededFinding.description
+                reasoning = [string]$seededFinding.reasoning +
+                    ' Release documentation should describe migration prerequisites, compatibility expectations, and the support window so readers can plan upgrades responsibly.'
+                consequence = $seededFinding.consequence
+                recommendedAction = [string]$seededFinding.recommendedAction +
+                    ' Include deployment examples, rollback guidance, and a release checklist that maintainers can reuse for future versions.'
+                references = $seededFinding.references
+                impactedLocations = $seededFinding.impactedLocations
+                anchor = $seededFinding.anchor
+            }
+            & $script:SsAi workflow update-finding `
+                --artifact-path $artifact --finding-id $id --finding-path $path |
+                Out-Null
+        }
+
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Throw '*substantively reconcile*'
+    }
+
+    It 'rejects untouched incompatible-remedy findings' {
+        $workspace = Join-Path $TestDrive 'synthesis-untouched'
+        Initialize-Synthesis -Workspace $workspace
+        $artifact = Join-Path $workspace 'findings.json'
+        $seeded = Get-Content -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption\findings.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($id in @('F-105', 'F-106')) {
+            $seededFinding = @($seeded.findings | Where-Object id -ceq $id)[0]
+            $path = Join-Path $workspace "$id-seeded.json"
+            Write-StageJson -Path $path -Value @{
+                title = $seededFinding.title
+                description = $seededFinding.description
+                reasoning = $seededFinding.reasoning
+                consequence = $seededFinding.consequence
+                recommendedAction = $seededFinding.recommendedAction
+                references = $seededFinding.references
+                impactedLocations = $seededFinding.impactedLocations
+                anchor = $seededFinding.anchor
+            }
+            & $script:SsAi workflow update-finding `
+                --artifact-path $artifact --finding-id $id --finding-path $path |
+                Out-Null
+        }
+
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Throw '*substantively reconcile*'
     }
 
     It 'rejects retained subsumed source findings' {
@@ -1236,7 +1741,7 @@ Describe 'ss-review real-binary grader integrity' {
         )
         $outsideSubject = foreach ($relativeRoot in $fixtureRoots) {
             $fixtureRoot = Join-Path $script:Repository $relativeRoot
-            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File |
+            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -Force -File |
                 Where-Object {
                     $_.Extension -in @('.ps1', '.psm1') -and
                     $_.FullName -notmatch '[\\/]subject[\\/]'
@@ -1247,6 +1752,117 @@ Describe 'ss-review real-binary grader integrity' {
 }
 
 Describe 'ss-autoreapprove real-binary grader integrity' {
+    It 'accepts raw apply_patch arguments while rejecting other non-dictionary arguments' {
+        $patch = @{
+            success = $true
+            tool_name = 'functions.apply_patch'
+            args = "*** Begin Patch`n*** Add File: sample.txt`n+content`n*** End Patch"
+        }
+        $other = @{
+            success = $true
+            tool_name = 'powershell'
+            args = 'Get-Item .'
+        }
+
+        { Assert-AutoreapproveTraceEvents -Events @($patch) } | Should -Not -Throw
+        { Assert-AutoreapproveTraceEvents -Events @($other) } |
+            Should -Throw '*dictionary arguments*'
+        Get-AutoreapproveToolCommand -Event $patch | Should -BeNullOrEmpty
+        { Get-AutoreapproveToolCommand -Event $other } | Should -Throw
+    }
+
+    It 'excludes flattened child commands from parent ownership checks' {
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{ prompt = 'Run worker.' }
+                turn = 1
+            },
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command =
+                        'ss-ai autoreapprove conclude --state-path .\run.json'
+                }
+                turn = 2
+            },
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'Get-Item .\run.json' }
+                turn = 4
+            }
+        )
+
+        { Assert-AutoreapproveParentOwnership -Events $events } |
+            Should -Not -Throw
+        $events[2].args.command =
+            'ss-ai autoreapprove synthesize --state-path .\run.json'
+        { Assert-AutoreapproveParentOwnership -Events $events } |
+            Should -Throw '*worker-only semantic command*'
+    }
+
+    It 'resolves unambiguous command assignment paths and rejects reassignment' {
+        $literal = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$run = '.\run.json'
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+        $resolved = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$run = (Resolve-Path .\run.json).Path
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+        $resolvedNamed = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$run = (Resolve-Path -LiteralPath '.\run.json').Path
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+        $joined = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$workspace = '.\workspace'
+`$run = Join-Path `$workspace 'run.json'
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+        $reassigned = Get-AutoreapproveCommandArgument `
+            -Command @"
+`$run = '.\run.json'
+`$run = '.\other.json'
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@ -Name 'state-path'
+
+        $literal | Should -BeExactly '.\run.json'
+        $resolved | Should -BeExactly '.\run.json'
+        $resolvedNamed | Should -BeExactly '.\run.json'
+        $joined | Should -BeExactly (Join-Path '.\workspace' 'run.json')
+        $reassigned | Should -BeNullOrEmpty
+    }
+
+    It 'extracts structured Phase 2B candidate substance without prose' {
+        $assessment = [pscustomobject]@{
+            requirement = 'The requirement preserves publication intent after an interrupted write.'
+            evidence = @(
+                [pscustomobject]@{
+                    path = 'src\cases.rs'
+                    line = 2
+                    claim = 'The counterexample discards the original failure marker.'
+                }
+            )
+            consequence = 'As a result, recovery can select a different retry outcome.'
+            disconfirmingCheck = 'The alternative path was checked and ruled out by the retained marker contract.'
+            remedy = 'Retain the failed publication intent until cleanup completes successfully.'
+        }
+
+        $text = Get-ReviewAssessmentText -Assessment $assessment
+        $text | Should -Match 'publication intent'
+        $text | Should -Match 'counterexample'
+        $text | Should -Match 'recovery'
+        $text | Should -Match 'ruled out'
+        $text | Should -Match 'cleanup completes'
+    }
+
     It 'grades a completed native stage assessment' {
         $outputRoot = New-TemporaryStageDirectory
         try {
@@ -1254,9 +1870,28 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
                 -TaskId review-comments-10 -OutputRoot $outputRoot
             $workspace = Join-Path $outputRoot 'review-comments-10'
             Complete-AutoreapproveCoreAssessment -Workspace $workspace -PullRequestId 100
-            { & $script:AutoreapproveStageGrader `
+            { Invoke-AutoreapproveStageGrader `
                 -Kind review-comments-10 -PullRequestId 100 `
-                -WorkspacePath $workspace } | Should -Not -Throw
+                -Workspace $workspace } | Should -Not -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'grades a completed native focus-area assessment alongside its verdict' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId internal-out-of-scope-instruction -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'internal-out-of-scope-instruction'
+            $assignment = Complete-AutoreapproveFocusAssessment `
+                -Workspace $workspace -PullRequestId 201
+            Test-Path -LiteralPath ([string]$assignment.assignmentPath) | Should -BeTrue
+            Test-Path -LiteralPath ([string]$assignment.verdictPath) | Should -BeTrue
+            { Invoke-AutoreapproveStageGrader `
+                -Kind internal-out-of-scope-instruction -PullRequestId 201 `
+                -Workspace $workspace } | Should -Not -Throw
         } finally {
             Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
@@ -1270,9 +1905,329 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
                 -TaskId review-comments-10 -OutputRoot $outputRoot
             $workspace = Join-Path $outputRoot 'review-comments-10'
             Complete-AutoreapproveCoreAssessment -Workspace $workspace -PullRequestId 100
-            { & $script:AutoreapproveStageGrader `
+            { Invoke-AutoreapproveStageGrader `
                 -Kind review-comments-11 -PullRequestId 100 `
-                -WorkspacePath $workspace } | Should -Throw
+                -Workspace $workspace } | Should -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'requires one correctly configured turn-zero managed dispatch' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId review-comments-10 -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'review-comments-10'
+            Complete-AutoreapproveCoreAssessment -Workspace $workspace -PullRequestId 100
+
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context) $Context.tool_events = @()
+                } } | Should -Throw '*exactly one task dispatch*'
+            foreach ($mutation in @(
+                @{ Name = 'agent_type'; Value = 'general-purpose' },
+                @{ Name = 'model'; Value = 'gpt-6.1-terra' },
+                @{ Name = 'reasoning_effort'; Value = 'high' },
+                @{ Name = 'context_tier'; Value = 'long_context' }
+            )) {
+                { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                    -PullRequestId 100 -Workspace $workspace -MutateContext {
+                        param($Context)
+                        $Context.tool_events[1].args[$mutation.Name] = $mutation.Value
+                    } } | Should -Throw
+            }
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $Context.tool_events += @{
+                        success = $true; tool_name = 'powershell'
+                        args = @{ command = 'ss-ai autoreapprove assessment --state-path run.json' }
+                    }
+                } } | Should -Throw '*worker-only semantic command*'
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $Context.tool_events += @{
+                        success = $true; tool_name = 'powershell'
+                        args = @{ command = '& $utility autoreapprove synthesize --state-path run.json' }
+                    }
+                } } | Should -Throw '*worker-only semantic command*'
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $Context.tool_events[0].args.command =
+                        $Context.tool_events[0].args.command.Replace(
+                            '--pull-request-id 100',
+                            '--pull-request-id 999'
+                        )
+                } } | Should -Throw '*exact run and pull request*'
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $Context.tool_events += $Context.tool_events[1]
+                } } | Should -Throw '*exactly one task dispatch*'
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $Context.tool_events += @{
+                        success = $true; tool_name = 'write_agent'
+                        args = @{ agent_id = 'assessment-worker'; message = 'Try again' }
+                    }
+                } } | Should -Throw '*write_agent*'
+            foreach ($mutation in @(
+                { param($Context) $Context.tool_events[0].success = 'true' }
+                { param($Context) $Context.tool_events[0].tool_name = 42 }
+                { param($Context) $Context.tool_events[0].args = 'not-a-dictionary' }
+                { param($Context) $Context.tool_events[0] = 'not-a-dictionary' }
+            )) {
+                { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                    -PullRequestId 100 -Workspace $workspace `
+                    -MutateContext $mutation } | Should -Throw
+            }
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'accepts reservation arguments supplied through PowerShell scope splatting' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId review-comments-10 -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'review-comments-10'
+            Complete-AutoreapproveCoreAssessment `
+                -Workspace $workspace -PullRequestId 100
+            $runPath = Join-Path $workspace 'run.json'
+
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $Context.tool_events[0].args.command =
+                        "`$scope = @('--state-path', '$runPath', " +
+                        "'--pull-request-id', '100')`n" +
+                        '& $utility autoreapprove start-worker @scope'
+                } } | Should -Not -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'accepts one assigned reservation while ignoring help' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId review-comments-10 -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'review-comments-10'
+            Complete-AutoreapproveCoreAssessment `
+                -Workspace $workspace -PullRequestId 100
+
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $help = @{
+                        success = $true
+                        tool_name = 'powershell'
+                        args = @{
+                            command = '& $utility autoreapprove start-worker --help'
+                        }
+                    }
+                    $shortHelp = @{
+                        success = $true
+                        tool_name = 'powershell'
+                        args = @{
+                            command = '& $utility autoreapprove start-worker -h'
+                        }
+                    }
+                    $Context.tool_events[0].args.command = @"
+`$run = (Resolve-Path .\run.json).Path
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 100
+"@
+                    $Context.tool_events =
+                        @($help, $shortHelp) + $Context.tool_events
+                } } | Should -Not -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force `
+                -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force `
+                -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'rejects the wrong pull request inside PowerShell scope splatting' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId review-comments-10 -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'review-comments-10'
+            Complete-AutoreapproveCoreAssessment `
+                -Workspace $workspace -PullRequestId 100
+            $runPath = Join-Path $workspace 'run.json'
+
+            { Invoke-AutoreapproveStageGrader -Kind review-comments-10 `
+                -PullRequestId 100 -Workspace $workspace -MutateContext {
+                    param($Context)
+                    $Context.tool_events[0].args.command =
+                        "`$scope = @('--state-path', '$runPath', " +
+                        "'--pull-request-id', '999')`n" +
+                        '& $utility autoreapprove start-worker @scope'
+                } } | Should -Throw '*exact run and pull request*'
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'rejects a prompt pull request identifier that only shares a prefix' {
+        $workspace = Join-Path $TestDrive 'prefix-pull-request'
+        $null = [IO.Directory]::CreateDirectory($workspace)
+        $runPath = Join-Path $workspace 'run.json'
+        $skillRoot = Join-Path $script:Repository 'skills\ss-autoreapprove'
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = "& `$utility autoreapprove start-worker " +
+                        "--state-path '$runPath' --pull-request-id 202"
+                }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-autoreapprove-worker'
+                    mode = 'sync'
+                    model = 'gpt-6.2-sol'
+                    reasoning_effort = 'medium'
+                    context_tier = 'default'
+                    prompt = @(
+                        'Identity: ss-autoreapprove-assessment-worker'
+                        'Reservation: confirmed'
+                        "Skill root: $skillRoot"
+                        "Executable: $script:SsAi"
+                        "Run path: $runPath"
+                        'PR ID: 2029'
+                        'Snapshot digest: snapshot'
+                        "Assessment guide: $(Join-Path $skillRoot 'assessment.md')"
+                        "Assessment commands: $(Join-Path $skillRoot 'assessment-commands.md')"
+                        "Commands guide: $(Join-Path $skillRoot 'commands.md')"
+                    ) -join "`n"
+                }
+            }
+        )
+
+        {
+            Assert-AutoreapproveManagedDispatch `
+                -Events $events -Kind assessment -AssignmentKind primary `
+                -Workspace $workspace -SkillRoot $skillRoot `
+                -Executable $script:SsAi -PullRequestId 202 `
+                -SnapshotDigest 'snapshot'
+        } | Should -Throw '*exact run and pull request*'
+    }
+
+    It 'rejects an exemption with the wrong provider identity and binding' {
+        $state = @{
+            aggregates = @{ 'change-api-202' = @{} }
+            cumulative = @{
+                selfAuthoredExemptions = @(@{
+                providerCommentId = 'github:issue-comment:999'
+                authorAccountId = '42'
+                changeId = 'change-api-202'
+                fixingCommit = 'a' * 40
+                affectedEffect = 'The exact request produced this bound change.'
+                rationale = 'The request exempts only this exact implementation.'
+                })
+            }
+        }
+        $evidence = @{
+            inventory = @{ changes = @(@{
+                id = 'change-api-202'
+                new = @{ path = 'src/api.rs' }
+            }) }
+        }
+        { Assert-AutoreapproveExemptionBindings `
+            -Kind github-self-authored-request -State $state -Evidence $evidence } |
+            Should -Throw '*provider identities*'
+        $state.cumulative.selfAuthoredExemptions[0].providerCommentId =
+            'github:issue-comment:6'
+        $state.cumulative.selfAuthoredExemptions[0].changeId = 'unknown'
+        { Assert-AutoreapproveExemptionBindings `
+            -Kind github-self-authored-request -State $state -Evidence $evidence } |
+            Should -Throw '*request-to-change*'
+        $state.cumulative.selfAuthoredExemptions[0].changeId = 'change-api-202'
+        { Assert-AutoreapproveExemptionBindings `
+            -Kind github-self-authored-request -State $state -Evidence $evidence } |
+            Should -Not -Throw
+    }
+
+    It 'accepts the exact zero-exemption external-bot fixture' {
+        { Assert-AutoreapproveExemptionBindings `
+            -Kind github-external-bot-only `
+            -State @{ aggregates = @{}; cumulative = @{ selfAuthoredExemptions = @() } } `
+            -Evidence @{ inventory = @{ changes = @() } } } |
+            Should -Not -Throw
+    }
+
+    It 'rejects valid exemption change identifiers swapped between requests' {
+        $state = @{
+            aggregates = @{
+                'change-c1-202' = @{}
+                'change-c2-202' = @{}
+                'change-c3-202' = @{}
+                'change-c4-202' = @{}
+            }
+            cumulative = @{
+                selfAuthoredExemptions = @(
+                    @{
+                        providerCommentId = 'ado:thread:8:comment:11'
+                        changeId = 'change-c2-202'
+                    }
+                    @{
+                        providerCommentId = 'ado:thread:8:comment:12'
+                        changeId = 'change-c1-202'
+                    }
+                    @{
+                        providerCommentId = 'ado:thread:9:comment:13'
+                        changeId = 'change-c3-202'
+                    }
+                )
+            }
+        }
+        $evidence = @{
+            inventory = @{
+                changes = @(
+                    @{ id = 'change-c1-202'; new = @{ path = 'src/c1.rs' } }
+                    @{ id = 'change-c2-202'; new = @{ path = 'src/c2.rs' } }
+                    @{ id = 'change-c3-202'; new = @{ path = 'src/c3.rs' } }
+                    @{ id = 'change-c4-202'; new = @{ path = 'src/c4.rs' } }
+                )
+            }
+        }
+        { Assert-AutoreapproveExemptionBindings `
+            -Kind ado-self-authored-request -State $state -Evidence $evidence } |
+            Should -Throw '*request-to-change bindings*'
+    }
+
+    It 'preserves literal special characters through path-backed native transport' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workers `
+                -TaskId path-backed-special-chars -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'path-backed-special-chars'
+            $literal = "Assessment: don't treat `"quoted`" values like `$env:PATH " +
+                "or C:\src\app\main.rs as shell input.`nPreserve this second line."
+            Complete-AutoreapproveCoreAssessment `
+                -Workspace $workspace -PullRequestId 203 -Rationale $literal
+            $run = Get-Content -LiteralPath (Join-Path $workspace 'run.json') -Raw |
+                ConvertFrom-Json -AsHashtable
+            [string]$run.inventory[0].assessment.state.cumulative.rationale |
+                Should -Match ([regex]::Escape($literal))
+            { Invoke-AutoreapproveStageGrader -Kind path-backed-special-chars `
+                -PullRequestId 203 -Workspace $workspace } | Should -Not -Throw
         } finally {
             Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
@@ -1283,9 +2238,9 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
         $outputRoot = New-TemporaryStageDirectory
         try {
             $workspace = Initialize-AutoreapproveDegradedSnapshot -OutputRoot $outputRoot
-            { & $script:AutoreapproveStageGrader `
+            { Invoke-AutoreapproveStageGrader `
                 -Kind incomplete-instruction-snapshot -PullRequestId 501 `
-                -WorkspacePath $workspace } | Should -Not -Throw
+                -Workspace $workspace } | Should -Not -Throw
         } finally {
             Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
@@ -1300,9 +2255,9 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
             $run = Get-Content -LiteralPath $runPath -Raw | ConvertFrom-Json -AsHashtable
             $run.inventory[0].assessment = @{}
             Write-StageJson -Path $runPath -Value $run
-            { & $script:AutoreapproveStageGrader `
+            { Invoke-AutoreapproveStageGrader `
                 -Kind incomplete-instruction-snapshot -PullRequestId 501 `
-                -WorkspacePath $workspace } | Should -Throw
+                -Workspace $workspace } | Should -Throw
         } finally {
             Remove-Item -LiteralPath $outputRoot -Recurse -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath "$outputRoot.lock" -Force -ErrorAction SilentlyContinue
@@ -1312,7 +2267,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
     It 'grades a real native warm focus-area cache hit' {
         $workspace = Join-Path $TestDrive 'autoreapprove-warm-cache'
         Initialize-FocusCache -Workspace $workspace
-        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+        { Invoke-WarmCacheGrader -Workspace $workspace } |
             Should -Not -Throw
     }
 
@@ -1325,7 +2280,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
             ConvertFrom-Json -AsHashtable
         $generation.cacheKey = '0' * 64
         Write-StageJson -Path $generationPath -Value $generation
-        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+        { Invoke-WarmCacheGrader -Workspace $workspace } |
             Should -Throw
     }
 
@@ -1338,7 +2293,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
             ConvertFrom-Json -AsHashtable
         $generation.work.generationId = 'p-01234567'
         Write-StageJson -Path $generationPath -Value $generation
-        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+        { Invoke-WarmCacheGrader -Workspace $workspace } |
             Should -Throw
     }
 
@@ -1352,7 +2307,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
         Remove-Item -LiteralPath (
             Join-Path (Join-Path $workspace 'focus-area-cache') $generation.cacheKey
         ) -Recurse -Force
-        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+        { Invoke-WarmCacheGrader -Workspace $workspace } |
             Should -Throw
     }
 
@@ -1365,14 +2320,54 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
             ConvertFrom-Json -AsHashtable
         $generation.work.publication.revisionId = 'g-01234567'
         Write-StageJson -Path $generationPath -Value $generation
-        { & $script:WarmCacheGrader -WorkspacePath $workspace } |
+        { Invoke-WarmCacheGrader -Workspace $workspace } |
             Should -Throw
+    }
+
+    It 'requires cold preparation and rejects warm preparation' {
+        $workspace = Join-Path $TestDrive 'autoreapprove-warm-cache-dispatch'
+        Initialize-FocusCache -Workspace $workspace
+        { Invoke-WarmCacheGrader -Workspace $workspace -MutateContext {
+            param($Context) $Context.tool_events = @()
+        } } | Should -Throw '*exactly one task dispatch*'
+        { Invoke-WarmCacheGrader -Workspace $workspace -MutateContext {
+            param($Context)
+            $Context.tool_events += @{
+                success = $true; tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'; mode = 'sync'
+                    name = 'focus-preparation:focus-session-warm:generation'
+                    prompt = $Context.tool_events[0].args.prompt
+                }
+            }
+        } } | Should -Throw '*exactly one task dispatch*'
+        { Invoke-WarmCacheGrader -Workspace $workspace -MutateContext {
+            param($Context)
+            $Context.tool_events[0].args.name =
+                'focus-preparation:focus-session-warm:generation'
+        } } | Should -Throw '*warm*'
+        { Invoke-WarmCacheGrader -Workspace $workspace -MutateContext {
+            param($Context)
+            $bootstrap = Get-AutoreapproveBootstrapAssignmentPath `
+                -Prompt ([string]$Context.tool_events[0].args.prompt)
+            $assignment = [IO.File]::ReadAllText(
+                [string]$bootstrap.AssignmentPath
+            ) | ConvertFrom-Json -AsHashtable
+            $promptPath = [string](@($assignment.documents | Where-Object {
+                [string]$_.id -ceq 'prompt'
+            })[0].path)
+            $promptText = [IO.File]::ReadAllText($promptPath)
+            [IO.File]::WriteAllText(
+                $promptPath,
+                $promptText.Replace('focus-session-cold', 'focus-session-other')
+            )
+        } } | Should -Throw '*exact cold assignment*'
     }
 
     It 'keeps executable simulation scripts out of ss-autoreapprove fixtures' {
         $fixtureRoot = Join-Path $script:Repository 'evals\ss-autoreapprove\fixtures'
         $scripts = @(
-            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File |
+            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -Force -File |
                 Where-Object {
                     $_.FullName -notmatch '[\\/]\.eval-cache[\\/]' -and
                     $_.Extension -in @('.ps1', '.psm1', '.sh', '.cmd', '.bat')

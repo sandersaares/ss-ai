@@ -1,7 +1,7 @@
 # Stage 1: adjudicate the assigned clusters
 
 Adjudicate exactly the cluster indices named by `CLUSTER_INDICES`. Read their
-complete records through the supplied `pwsh-calls/read-cluster-findings.md`
+complete records through the supplied [`pwsh-calls/read-cluster-findings.md`](pwsh-calls/read-cluster-findings.md)
 recipe. Do not enumerate or grep reviewer artifacts.
 
 Treat findings as duplicates only when they share the same root cause and

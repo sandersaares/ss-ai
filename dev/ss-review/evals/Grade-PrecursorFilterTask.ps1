@@ -72,6 +72,14 @@ if ([string]::IsNullOrWhiteSpace($workspace) -or -not [IO.Directory]::Exists($wo
 if (-not [IO.Directory]::Exists((Join-Path $repository $Fixture))) {
     throw "Evaluator fixture is missing: $Fixture"
 }
+if ($Kind -cin @('path-pruning', 'content-pruning', 'content-inclusion')) {
+    if ([string]::IsNullOrWhiteSpace($env:WAZA_GRADING_CONTEXT) -or
+        -not [IO.File]::Exists($env:WAZA_GRADING_CONTEXT)) {
+        throw 'The delegated filter grader requires Waza tool-event context.'
+    }
+    $context = Read-Json -Path $env:WAZA_GRADING_CONTEXT
+    . (Join-Path $repository 'dev\ss-review\evals\lib\SelfReviewEvidence.ps1')
+}
 
 switch ($Kind) {
     'path-pruning' {
@@ -116,6 +124,22 @@ switch ($Kind) {
             }
         }
     }
+}
+
+if ($Kind -cin @('path-pruning', 'content-pruning', 'content-inclusion')) {
+    $filterManifest = Read-Json -Path (Join-Path $workspace 'review-filter\manifest.json')
+    $assignmentPaths = @($filterManifest.groups | ForEach-Object {
+        $assignments = @(Get-ChildItem -LiteralPath ([string]$_.outputDirectory) `
+            -Directory -Force -Filter '.attempt-*-assignment')
+        $assignments | ForEach-Object {
+            Join-Path $_.FullName 'assignment.json'
+        }
+    })
+    Assert-ReviewManagedTurnZeroDispatch `
+        -Events $context.tool_events `
+        -AgentType 'ss-review-prep' `
+        -ExpectedCount @($filterManifest.groups).Count `
+        -AssignmentPaths $assignmentPaths
 }
 
 Write-Output "$Kind grading passed."

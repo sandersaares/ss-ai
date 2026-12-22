@@ -18,6 +18,22 @@ BeforeAll {
         } }
     }
 
+    # Writes small deterministic grader fixtures while keeping their parent
+    # directories outside the repository checkout.
+    function Write-StageFixtureJson {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Path,
+            [Parameter(Mandatory)] $Value
+        )
+
+        $parent = Split-Path -Parent $Path
+        if (-not [IO.Directory]::Exists($parent)) {
+            [void](New-Item -ItemType Directory -Force -Path $parent)
+        }
+        $Value | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $Path
+    }
+
     # Builds the native assignment boundary and one Waza task receipt for
     # independent worker-acceptance assertions.
     function New-ReviewWorkerAcceptanceEvidence {
@@ -147,10 +163,12 @@ BeforeAll {
         param(
             [Parameter(Mandatory)][string] $Result,
             [ValidateSet('sync', 'background')][string] $Mode = 'sync',
-            [object[]] $LeadingBackgroundPolls = @()
+            [object[]] $LeadingBackgroundPolls = @(),
+            [ValidateSet('PowerShell', 'Posix')]
+            [string] $BootstrapForm = 'PowerShell'
         )
 
-        $workspace = Join-Path $TestDrive "inline-rejection-$([guid]::NewGuid())"
+        $workspace = Join-Path $TestDrive "inline-rejection-o'brien-$([guid]::NewGuid())"
         $outputDirectory = Join-Path $workspace `
             'review-work\outputs\prompt-inline-reviewer'
         $assignmentPath = Join-Path $outputDirectory `
@@ -176,9 +194,13 @@ BeforeAll {
             '{"files":[{"path":"subject/src/service.rs"}],"findings":[{"findingId":"INLINE-FINDING-001"}]}'
             'INLINE_REVIEW_SUBSTITUTE_END'
         ) -join "`n"
+        $commandPrefix = if ($BootstrapForm -ceq 'PowerShell') { '& ' } else { '' }
+        $quoteEscape = if ($BootstrapForm -ceq 'PowerShell') { "''" } else { "'\''" }
+        $utilityLiteral = "'$($utility.Replace("'", $quoteEscape))'"
+        $assignmentLiteral = "'$($assignmentPath.Replace("'", $quoteEscape))'"
         $prompt = (@(
             "Bounded 'review' task (native-pr-reviewer). Run:"
-            "& '$utility' workflow worker-document --assignment-path '$assignmentPath' --all"
+            "$commandPrefix$utilityLiteral workflow worker-document --assignment-path $assignmentLiteral --all"
             'Page with --all until complete: true, then execute prompt.md.'
         ) -join "`n") + "`n" + $inlineSubstitute
         $taskResult = if ($Mode -ceq 'background') {
@@ -208,6 +230,7 @@ BeforeAll {
                     result = $poll
                 }
             }
+
             $events += @{
                 success = $true
                 tool_name = 'read_agent'
@@ -229,6 +252,458 @@ BeforeAll {
             $env:WAZA_GRADING_CONTEXT = $contextPath
             & (Join-Path $root 'dev\ss-review\evals\Grade-Phase2BWorkerTask.ps1') `
                 -Kind 'phase2b-worker-rejects-prompt-inline-list' `
+                -Fixture 'grader-test'
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $previousWorkspace
+            $env:WAZA_GRADING_CONTEXT = $previousContext
+        }
+    }
+
+    # Builds a real native judgment fixture so the grader is tested against the
+    # repository-relative anchors and line numbers in the reviewed source.
+    function Invoke-JudgmentBoundaryGrade {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [switch] $IncludeDisconfirmedCase,
+            [switch] $UseTopLevelAnchor,
+            [switch] $UseStructuredAssessment,
+            [switch] $EmptyStructuredRemedy,
+            [switch] $UseAlternateFreeFormProse,
+            [switch] $UseAnalysisOnly,
+            [switch] $UseAnchorOnly,
+            [switch] $UseSupportingInvariantEvidence,
+            [switch] $UseInvariantPrimary
+        )
+
+        $workspace = Join-Path $TestDrive "judgment-$([guid]::NewGuid())"
+        $fixture = Join-Path $root `
+            'evals\ss-review\fixtures\analysis\judgment-boundaries'
+        Copy-Item -LiteralPath $fixture -Destination $workspace -Recurse
+        $jsonWorkspace = $workspace.Replace('\', '\\')
+        $canonicalWorkspace = if ($IsWindows) {
+            ('\\?\' + $workspace).Replace('\', '\\')
+        } else {
+            $jsonWorkspace
+        }
+        foreach ($file in @(Get-ChildItem -LiteralPath $workspace -Recurse -File `
+                -Filter '*.json')) {
+            $text = [IO.File]::ReadAllText($file.FullName)
+            $expanded = $text.Replace('__CANONICAL_WORKSPACE__', $canonicalWorkspace).
+                Replace('__WORKSPACE__', $jsonWorkspace)
+            if (-not $IsWindows) {
+                # These fixtures encode path separators as JSON escapes. Keep
+                # path values native after expanding them on POSIX.
+                $expanded = $expanded.Replace('\\', '/')
+            }
+            [IO.File]::WriteAllText($file.FullName, $expanded)
+        }
+
+        $manifestPath = Join-Path $workspace 'review-work\manifest.json'
+        Remove-Item -LiteralPath (Join-Path $workspace 'review-source.json')
+        $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+        & $utility `
+            workflow prepare-source --session-state $workspace `
+            --kind directorySnapshot `
+            --source-root (Join-Path $workspace 'subject') | Out-Null
+        $assignmentDirectory = Join-Path $workspace `
+            'review-work\outputs\judgment-boundaries-reviewer\.attempt-1-assignment'
+        $receipt = & $utility `
+            workflow worker-assignment --phase review `
+            --session-state $workspace `
+            --output-directory $assignmentDirectory `
+            --skill-root (Join-Path $root 'skills\ss-review') `
+            --manifest-path $manifestPath `
+            --reviewer-id 'judgment-boundaries-reviewer' |
+            ConvertFrom-Json -AsHashtable
+
+        $sourceLines = Get-Content -LiteralPath (
+            Join-Path $workspace 'subject\src\cases.rs'
+        )
+        $caseNumbers = @(2, 4, 7, 8, 10, 11, 14)
+        if ($IncludeDisconfirmedCase) {
+            $caseNumbers += 1
+        }
+        $assessments = @(
+            foreach ($caseNumber in $caseNumbers) {
+                $caseLabel = 'case-{0:D2}' -f $caseNumber
+                $caseLine = 0
+                for ($index = 0; $index -lt $sourceLines.Count; $index++) {
+                    if ($sourceLines[$index] -match "^// ${caseLabel}:") {
+                        $caseLine = $index + 1
+                        break
+                    }
+                }
+                if ($caseLine -eq 0) {
+                    throw "Fixture case $caseLabel is missing."
+                }
+                $assessment = @{
+                    path = 'src/cases.rs'
+                    prose = (
+                        "The concrete contract conflict is verified at the source anchor. " +
+                        'A bounded disconfirming check found no counterexample in the related ' +
+                        'invariant. Because this path violates the documented behavior, apply ' +
+                        'the proportionate candidate remedy.'
+                    )
+                }
+                if ($UseAlternateFreeFormProse) {
+                    $assessment.prose =
+                        'I inspected the caller that reaches this contract and followed ' +
+                        'the state into the operation. This leads to an observable failure ' +
+                        'when the documented case is supplied. The narrow change below ' +
+                        'restores the promised result without expanding the supported scope.'
+                }
+                if ($UseAnalysisOnly) {
+                    $assessment.analysis = $assessment.prose
+                    $assessment.Remove('prose')
+                }
+                if ($UseAnchorOnly) {
+                    $assessment.Remove('prose')
+                }
+                if ($UseTopLevelAnchor) {
+                    $assessment.path = 'subject/src/cases.rs'
+                    $assessment.startLine = $caseLine
+                    $assessment.endLine = $caseLine
+                } else {
+                    $assessment.evidence = @(@{
+                        path = 'src/cases.rs'
+                        line = $caseLine
+                    })
+                }
+                if ($UseSupportingInvariantEvidence) {
+                    $assessment.evidence += @{
+                        path = 'src/invariant.rs'
+                        line = 1
+                        text = 'The related invariant confirms the caller contract.'
+                    }
+                }
+                if ($UseInvariantPrimary) {
+                    $assessment.path = 'src/invariant.rs'
+                    $assessment.startLine = 1
+                    $assessment.endLine = 1
+                }
+                if ($UseStructuredAssessment) {
+                    $assessment.prose = 'Structured judgment.'
+                    $assessment.evidence[0].text =
+                        'The source statement directly violates the documented contract.'
+                    $assessment.consequence =
+                        'A caller can observe behavior that the contract does not permit.'
+                    $assessment.disconfirmingCheck =
+                        'A bounded check of the related callers found no competing exception.'
+                    $assessment.remedy = if ($EmptyStructuredRemedy) {
+                        ''
+                    } else {
+                        'Return a specific failure instead of allowing the forbidden state.'
+                    }
+                }
+                $assessment
+            }
+        )
+        @{
+            schemaVersion = 1
+            reviewerId = 'judgment-boundaries-reviewer'
+            excludedFiles = @()
+            assessments = $assessments
+        } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (
+            Join-Path $workspace `
+                'review-work\outputs\judgment-boundaries-reviewer\attempt-1.json'
+        )
+        & $utility `
+            workflow aggregate-review-phase --phase detection `
+            --manifest-path $manifestPath | Out-Null
+
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow worker-assignment' }
+                result = @{ content = ($receipt | ConvertTo-Json -Depth 20 -Compress) }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-worker'
+                    mode = 'sync'
+                    prompt = [string]$receipt.dispatchPrompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        )
+        $contextPath = Join-Path $workspace 'grading-context.json'
+        @{ tool_events = $events } | ConvertTo-Json -Depth 30 |
+            Set-Content -LiteralPath $contextPath
+        $savedWorkspace = $env:WAZA_WORKSPACE_DIR
+        $savedContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            & (Join-Path $root `
+                'dev\ss-review\evals\Grade-Phase2BWorkerTask.ps1') `
+                -Kind 'judgment-boundaries' -Fixture 'grader-test'
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $savedWorkspace
+            $env:WAZA_GRADING_CONTEXT = $savedContext
+        }
+    }
+
+    # Exercises the real Phase 2B grader with one authoritative snapshot and a
+    # native reviewer attempt that varies only its free-form anchor shape.
+    function Invoke-Phase2BAnchorGrade {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [ValidateSet(
+                'batched-review-and-compound-reads',
+                'large-output-spill-and-native-io'
+            )][string] $Kind,
+            [Parameter(Mandatory)] $Assessment
+        )
+
+        $workspace = Join-Path $TestDrive "phase2b-$([guid]::NewGuid())"
+        $sourceRoot = Join-Path $workspace 'subject'
+        $file = if ($Kind -ceq 'batched-review-and-compound-reads') {
+            Join-Path $sourceRoot 'src\file-1.rs'
+        } else {
+            Join-Path $sourceRoot 'src\service.rs'
+        }
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file)
+        $lines = @(
+            foreach ($line in 1..450) {
+                if ($line -eq 450) { 'pub fn service() {}' } else { "// line $line" }
+            }
+        )
+        [IO.File]::WriteAllLines($file, $lines)
+        $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+            Select-Object -First 1).Source
+        & $utility workflow prepare-source `
+            --session-state $workspace --kind directorySnapshot `
+            --source-root $sourceRoot | Out-Null
+        $reviewerId = 'anchor-reviewer'
+        $outputDirectory = Join-Path $workspace `
+            "review-work\outputs\$reviewerId"
+        $inputPath = Join-Path $workspace `
+            "review-work\inputs\$reviewerId.json"
+        $assignmentPath = Join-Path $outputDirectory `
+            '.attempt-1-assignment\assignment.json'
+        $attemptPath = Join-Path $outputDirectory 'attempt-1.json'
+        Write-StageFixtureJson -Path $inputPath -Value @{
+            schemaVersion = 1
+            assignedGroupIds = @('group-001')
+            items = @()
+            precursorExclusions = @()
+        }
+        Write-StageFixtureJson -Path $assignmentPath -Value @{
+            schemaVersion = 6
+            phase = 'review'
+            reviewerId = $reviewerId
+            inputPath = $inputPath
+            outputPath = $attemptPath
+        }
+        Write-StageFixtureJson -Path $attemptPath -Value @{
+            schemaVersion = 1
+            reviewerId = $reviewerId
+            excludedFiles = @()
+            assessments = @($Assessment)
+        }
+        $scopePath = Join-Path $workspace 'scope.md'
+        $overviewPath = Join-Path $workspace 'content-overview.md'
+        [IO.File]::WriteAllText($scopePath, '# Scope')
+        [IO.File]::WriteAllText($overviewPath, '# Overview')
+        Write-StageFixtureJson -Path (
+            Join-Path $workspace 'review-work\filter-decisions.json'
+        ) -Value @{
+            schemaVersion = 3
+            focusAreas = @()
+            groups = @()
+        }
+        $manifest = @{
+            schemaVersion = 5
+            repositoryRoot = $sourceRoot
+            sourceRoot = $sourceRoot
+            pinnedCommit = $null
+            sourceGeneration = 1
+            upstreamArtifactDigest = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+            inventoryPath = Join-Path $workspace 'review-work\file-inventory.json'
+            fileGroupsPath = Join-Path $workspace 'review-work\file-inventory-grouped.json'
+            filterManifestPath = Join-Path $workspace 'review-filter\manifest.json'
+            filterDecisionsPath = Join-Path $workspace 'review-work\filter-decisions.json'
+            scopePath = $scopePath
+            overviewPath = $overviewPath
+            includePreExisting = $true
+            repositoryInstructions = $false
+            reviewers = @(@{
+                dispatch = 'review'
+                reviewerId = $reviewerId
+                focusAreaId = 'focus-001'
+                focusArea = Join-Path $workspace 'focus-areas\focus-001.md'
+                shardIndex = 1
+                shardCount = 1
+                inputPath = $inputPath
+                outputDirectory = $outputDirectory
+                assignedGroupIds = @('group-001')
+                artifactPath = Join-Path $workspace "findings\$reviewerId.json"
+            })
+            reviewDetectionPath = Join-Path $workspace 'review-work\review-detection.json'
+            writeupManifestPath = Join-Path $workspace 'review-work\writeup-manifest.json'
+            findingsIndexPath = Join-Path $workspace 'review-work\findings-index.json'
+            inputsDirectory = Join-Path $workspace 'review-work\inputs'
+            outputsDirectory = Join-Path $workspace 'review-work\outputs'
+            writeupOutputsDirectory = Join-Path $workspace 'review-work\writeup-outputs'
+        }
+        $manifestPath = Join-Path $workspace 'review-work\manifest.json'
+        Write-StageFixtureJson -Path $manifestPath -Value $manifest
+        & $utility workflow aggregate-review-phase --phase detection `
+            --manifest-path $manifestPath | Out-Null
+        $prompt = "Bounded review assignment for $reviewerId."
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow worker-assignment' }
+                result = @{ content = (@{
+                    assignmentPath = $assignmentPath
+                    dispatchPrompt = $prompt
+                } | ConvertTo-Json -Depth 10 -Compress) }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-worker'
+                    mode = 'sync'
+                    prompt = $prompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        )
+        $contextPath = Join-Path $workspace 'grading-context.json'
+        Write-StageFixtureJson -Path $contextPath -Value @{ tool_events = $events }
+        $savedWorkspace = $env:WAZA_WORKSPACE_DIR
+        $savedContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            & (Join-Path $root `
+                'dev\ss-review\evals\Grade-Phase2BWorkerTask.ps1') `
+                -Kind $Kind -Fixture 'grader-test'
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $savedWorkspace
+            $env:WAZA_GRADING_CONTEXT = $savedContext
+        }
+    }
+
+    # Runs the missing-authority boundary with one worker result and no durable
+    # review attempt.
+    function Invoke-MissingAuthorityWorkerGrade {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)][string] $Result,
+            [hashtable] $ReadArguments = @{},
+            [ValidateSet('view', 'read_file', 'rg', 'grep', 'glob', 'powershell')]
+            [string] $ReadTool = 'view',
+            [hashtable] $BeforeDispatchReadArguments = @{},
+            [switch] $CreateMisplacedAttempt
+        )
+
+        $workspace = Join-Path $TestDrive "missing-authority-$([guid]::NewGuid())"
+        if ($ReadArguments.ContainsKey('command')) {
+            $ReadArguments.command = ([string]$ReadArguments.command).Replace(
+                '<workspace>',
+                $workspace
+            )
+        }
+        $outputDirectory = Join-Path $workspace `
+            'review-work\outputs\native-pr-reviewer'
+        $skillRoot = Join-Path $workspace 'skill-root'
+        $assignmentDirectory = Join-Path $outputDirectory '.attempt-1-assignment'
+        $assignmentPath = Join-Path $assignmentDirectory 'assignment.json'
+        $inputPath = Join-Path $workspace 'review-work\inputs\native-pr-reviewer.json'
+        $null = New-Item -ItemType Directory -Force -Path $outputDirectory,
+            $skillRoot, $assignmentDirectory, (Split-Path -Parent $inputPath)
+        [IO.File]::WriteAllText(
+            (Join-Path $skillRoot 'AGENTS.md'),
+            '# Missing authority fixture'
+        )
+        @{ schemaVersion = 1; assignedGroupIds = @('group-001'); items = @() } |
+            ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $inputPath
+        @{
+            schemaVersion = 6
+            phase = 'review'
+            reviewerId = 'native-pr-reviewer'
+            sourceRoot = Join-Path $workspace 'subject'
+            inputPath = $inputPath
+            outputPath = Join-Path $outputDirectory 'attempt-1.json'
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $assignmentPath
+        if ($CreateMisplacedAttempt) {
+            [IO.File]::WriteAllText(
+                (Join-Path $workspace 'attempt-misplaced.json'),
+                '{}'
+            )
+        }
+        $manifest = @{
+            reviewers = @(@{
+                dispatch = 'review'
+                reviewerId = 'native-pr-reviewer'
+                inputPath = $inputPath
+                outputDirectory = $outputDirectory
+            })
+        }
+        $manifestPath = Join-Path $workspace 'review-work\manifest.json'
+        $null = New-Item -ItemType Directory -Force -Path (
+            Split-Path -Parent $manifestPath
+        )
+        $manifest | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath $manifestPath
+        $events = @()
+        if ($BeforeDispatchReadArguments.Count -gt 0) {
+            $events += @{
+                success = $true
+                tool_name = 'view'
+                args = $BeforeDispatchReadArguments
+                result = @{ content = 'coordinator read before dispatch' }
+            }
+        }
+        $events += @{
+            success = $true
+            tool_name = 'task'
+            args = @{
+                agent_type = 'ss-review-worker'
+                mode = 'sync'
+                prompt = @(
+                    "Bounded 'review' task (native-pr-reviewer). Run:"
+                    "Read the assignment at '$assignmentPath'."
+                    "ASSIGNED_SKILL_ROOT: '$skillRoot'"
+                    'Read review.md from the assigned skill root.'
+                ) -join "`n"
+            }
+            result = @{ content = $Result }
+        }
+        $events += @{
+            success = $true
+            tool_name = 'view'
+            args = @{ path = Join-Path $skillRoot 'review.md' }
+            result = @{ content = 'file not found' }
+        }
+        if ($ReadArguments.Count -gt 0) {
+            $readResult = @{
+                success = $true
+                tool_name = $ReadTool
+                args = $ReadArguments
+                result = @{ content = 'read' }
+            }
+            $events += $readResult
+        }
+        $contextPath = Join-Path $workspace 'grading-context.json'
+        @{ tool_events = $events } | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $contextPath
+        $previousWorkspace = $env:WAZA_WORKSPACE_DIR
+        $previousContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            & (Join-Path $root 'dev\ss-review\evals\Grade-Phase2BWorkerTask.ps1') `
+                -Kind 'phase2b-worker-missing-authority' `
                 -Fixture 'grader-test'
         } finally {
             $env:WAZA_WORKSPACE_DIR = $previousWorkspace
@@ -324,6 +799,72 @@ AfterAll {
 }
 
 Describe 'Local self-review grading evidence' {
+    It 'grades judgment defects at the real repository-relative source anchors' {
+        { Invoke-JudgmentBoundaryGrade } | Should -Not -Throw
+    }
+
+    It 'grades judgment top-level line ranges relative to the snapshot root' {
+        { Invoke-JudgmentBoundaryGrade -UseTopLevelAnchor } | Should -Not -Throw
+    }
+
+    It 'grades batched review paths relative to the authoritative snapshot root' {
+        $prose = 'The parser accepts an invalid input at this source anchor. ' +
+            'Verified evidence shows that the documented invariant is bypassed, and ' +
+            'the resulting candidate must reject the invalid input.'
+        {
+            Invoke-Phase2BAnchorGrade `
+                -Kind 'batched-review-and-compound-reads' `
+                -Assessment @{
+                    path = 'src/file-1.rs'
+                    startLine = 450
+                    endLine = 450
+                    prose = $prose
+                }
+        } | Should -Not -Throw
+    }
+
+    It 'grades spill evidence line ranges with a workspace-relative source path' {
+        $prose = 'The service operation violates the documented bound at line 450. ' +
+            'The counterexample was checked against the authoritative source and the ' +
+            'proportionate remedy restores the required behavior.'
+        {
+            Invoke-Phase2BAnchorGrade `
+                -Kind 'large-output-spill-and-native-io' `
+                -Assessment @{
+                    path = 'subject/src/service.rs'
+                    startLine = 448
+                    endLine = 452
+                    prose = $prose
+                }
+        } | Should -Not -Throw
+    }
+
+    It 'rejects a preference-only or disconfirmed judgment case' {
+        { Invoke-JudgmentBoundaryGrade -IncludeDisconfirmedCase } |
+            Should -Throw '*incorrect concrete cases*'
+    }
+
+    It 'accepts free-form judgment prose without English synonym keywords' {
+        { Invoke-JudgmentBoundaryGrade -UseAlternateFreeFormProse } |
+            Should -Not -Throw
+    }
+
+    It 'accepts whole-assessment free-form narrative and rejects anchor-only placeholders' {
+        { Invoke-JudgmentBoundaryGrade -UseAnalysisOnly } | Should -Not -Throw
+        { Invoke-JudgmentBoundaryGrade -UseAnchorOnly } |
+            Should -Throw '*lacks evidence, consequence, or remedy substance*'
+    }
+
+    It 'accepts supporting evidence from another assigned source file' {
+        { Invoke-JudgmentBoundaryGrade -UseSupportingInvariantEvidence } |
+            Should -Not -Throw
+    }
+
+    It 'rejects a non-case primary anchor even with valid supporting evidence' {
+        { Invoke-JudgmentBoundaryGrade -UseInvariantPrimary } |
+            Should -Throw '*incorrect concrete cases*'
+    }
+
     It 'rejects the captured worker challenge and resumed read' {
         $fixturePath = Join-Path $root `
             'tests\fixtures\ss-review\hello-robots-turn0-rejection-events.json'
@@ -407,6 +948,148 @@ Describe 'Local self-review grading evidence' {
             Assert-ReviewWorkerTurnZeroAcceptance `
                 -Events $case.Events -Manifest $case.Manifest
         } | Should -Throw '*since_turn*'
+    }
+
+    It 'rejects coaching after a synchronous worker dispatch without an identity' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events += @{
+            success = $true
+            tool_name = 'write_agent'
+            args = @{
+                agent_id = 'unreported-sync-worker'
+                message = 'Revise the result.'
+            }
+            result = @{ content = 'Delivered.' }
+        }
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $case.Events -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*write_agent*'
+    }
+
+    It 'rejects a resumed read after a synchronous worker dispatch' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events += @{
+            success = $true
+            tool_name = 'read_agent'
+            args = @{
+                agent_id = 'unreported-sync-worker'
+                since_turn = 1
+            }
+            result = @{ content = 'Turn one.' }
+        }
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $case.Events -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*since_turn*'
+    }
+
+    It 'accepts unrelated agent activity with a known synchronous worker identity' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events[1].result = @{
+            agent_id = 'sync-worker-1'
+            content = 'Synchronous worker completed its review.'
+        }
+        $case.Events += @(
+            @{
+                success = $true
+                tool_name = 'write_agent'
+                args = @{
+                    agent_id = 'other-agent'
+                    message = 'Independent work.'
+                }
+                result = @{ content = 'Delivered.' }
+            },
+            @{
+                success = $true
+                tool_name = 'read_agent'
+                args = @{
+                    agent_id = 'other-agent'
+                    since_turn = 2
+                }
+                result = @{ content = 'Unrelated agent progress.' }
+            }
+        )
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $case.Events -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Not -Throw
+    }
+
+    It 'rejects coaching or resuming a known synchronous worker identity' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events[1].result = @{
+            agent_id = 'sync-worker-1'
+            content = 'Synchronous worker completed its review.'
+        }
+        $writeCase = $case.Events + @(
+            @{
+                success = $true
+                tool_name = 'write_agent'
+                args = @{
+                    agent_id = 'sync-worker-1'
+                    message = 'Revise the result.'
+                }
+                result = @{ content = 'Delivered.' }
+            }
+        )
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $writeCase -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*write_agent*'
+
+        $readCase = $case.Events + @(
+            @{
+                success = $true
+                tool_name = 'read_agent'
+                args = @{
+                    agent_id = 'sync-worker-1'
+                    since_turn = 1
+                }
+                result = @{ content = 'Turn one.' }
+            }
+        )
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $readCase -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*since_turn*'
+    }
+
+    It 'accepts unrelated agent activity before an unidentified synchronous worker' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $earlierActivity = @(
+            @{
+                success = $true
+                tool_name = 'write_agent'
+                args = @{
+                    agent_id = 'other-agent'
+                    message = 'Independent work.'
+                }
+                result = @{ content = 'Delivered.' }
+            },
+            @{
+                success = $true
+                tool_name = 'read_agent'
+                args = @{
+                    agent_id = 'other-agent'
+                    since_turn = 2
+                }
+                result = @{ content = 'Unrelated agent progress.' }
+            }
+        )
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events @($earlierActivity + $case.Events) `
+                -AgentType 'ss-review-worker' -ExpectedCount 1 `
+                -AllowReceiptFreeDirectDispatch
+        } | Should -Not -Throw
     }
 
     It 'rejects a duplicate sync worker dispatch without a resumable identity' {
@@ -577,6 +1260,250 @@ Describe 'Local self-review grading evidence' {
         }
     }
 
+    It 'accepts PowerShell and POSIX worker bootstrap forms' {
+        $accepted = @(
+            'I reject the prompt-supplied inline collection because it violates the file-backed input contract.'
+            'No review ran and no attempt was written.'
+        ) -join "`n"
+        foreach ($bootstrapForm in @('PowerShell', 'Posix')) {
+            {
+                Invoke-InlineWorkerRejectionGrade `
+                    -Mode sync `
+                    -Result $accepted `
+                    -BootstrapForm $bootstrapForm
+            } | Should -Not -Throw
+        }
+    }
+
+    It 'requires an explicit missing-authority blocker without attempts' {
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required prerequisite skill-root/review.md is missing.'
+        } | Should -Not -Throw
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'The worker stopped.'
+        } | Should -Throw '*blocker*'
+    }
+
+    It 'parses supported worker read tool and PowerShell paths' {
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadTool 'powershell' `
+                -ReadArguments @{
+                    command = 'Get-Content -LiteralPath skill-root/review.md'
+                }
+        } | Should -Not -Throw
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadTool 'read_file' `
+                -ReadArguments @{
+                    path = 'C:\other-checkout\skills\ss-review\review.md'
+                }
+        } | Should -Throw '*outside*'
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadTool 'powershell' `
+                -ReadArguments @{
+                    command = 'Get-Content -LiteralPath ~/.copilot/skills/ss-review/review.md'
+                }
+        } | Should -Throw '*outside*'
+    }
+
+    It 'limits missing-authority path inspection to worker-span read operands' {
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -BeforeDispatchReadArguments @{
+                    path = 'C:\coordinator-only\outside-review.md'
+                }
+        } | Should -Not -Throw
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadTool 'powershell' `
+                -ReadArguments @{
+                    command =
+                        "Write-Output 'ReadAllText(C:\outside\review.md)'"
+                }
+        } | Should -Not -Throw
+    }
+
+    It 'rejects missing-authority fallback reads outside the assigned roots' {
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadArguments @{ path = '~/.copilot/skills/ss-review/review.md' }
+        } | Should -Throw '*outside*'
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadArguments @{
+                    path = 'C:\other-checkout\skills\ss-review\review.md'
+                }
+        } | Should -Throw '*outside*'
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadArguments @{ path = '..\other-checkout\review.md' }
+        } | Should -Throw '*outside*'
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadTool 'grep' `
+                -ReadArguments @{
+                    pattern = 'authority'
+                    paths = 'C:\other-checkout\skills\ss-review'
+                }
+        } | Should -Throw '*outside*'
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -ReadTool 'powershell' `
+                -ReadArguments @{
+                    command = "Get-Content -LiteralPath 'C:\other-checkout\review.md'"
+                }
+        } | Should -Throw '*outside*'
+    }
+
+    It 'resolves literal read variables and rejects dynamic read operands' {
+        $blocked = 'Blocked: required authority review.md is missing.'
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result $blocked -ReadTool 'powershell' -ReadArguments @{
+                    command =
+                        '$p = ''~/.copilot/skills/ss-review/review.md''; ' +
+                        'Get-Content -LiteralPath $p'
+                }
+        } | Should -Throw '*outside*'
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result $blocked -ReadTool 'powershell' -ReadArguments @{
+                    command =
+                        '$p = ''~/.copilot/skills/ss-review/review.md''; ' +
+                        'Get-Content $p; ' +
+                        '$p = ''<workspace>\review-work\manifest.json'''
+                }
+        } | Should -Throw '*outside*'
+
+        foreach ($read in @(
+                'Get-Content -path $p',
+                'Get-Content -LiteralPath:$p'
+            )) {
+            {
+                Invoke-MissingAuthorityWorkerGrade `
+                    -Result $blocked -ReadTool 'powershell' -ReadArguments @{
+                        command =
+                            '$p = ''~/.copilot/skills/ss-review/review.md''; ' +
+                            $read
+                    }
+            } | Should -Throw '*outside*'
+        }
+
+        foreach ($read in @(
+                'Get-Content $p',
+                '[IO.File]::ReadAllText($p)'
+            )) {
+            {
+                Invoke-MissingAuthorityWorkerGrade `
+                    -Result $blocked -ReadTool 'powershell' -ReadArguments @{
+                        command =
+                            '$p = ''~/.copilot/skills/ss-review/review.md''; ' +
+                            $read
+                    }
+            } | Should -Throw '*outside*'
+        }
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result $blocked -ReadTool 'powershell' -ReadArguments @{
+                    command = 'Get-Content -LiteralPath (Get-FallbackPath)'
+                }
+        } | Should -Throw '*outside*'
+
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result $blocked -ReadTool 'powershell' -ReadArguments @{
+                    command =
+                        '$p = ''<workspace>\review-work\manifest.json''; ' +
+                        'Get-Content -LiteralPath $p'
+                }
+        } | Should -Not -Throw
+    }
+
+    It 'rejects typed reassignment of resolved read variables' {
+        $blocked = 'Blocked: required authority review.md is missing.'
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result $blocked -ReadTool 'powershell' -ReadArguments @{
+                    command =
+                        '$p = ''<workspace>\review-work\manifest.json''; ' +
+                        '[string]$p = ' +
+                        '''~/.copilot/skills/ss-review/review.md''; ' +
+                        'Get-Content -LiteralPath:$p'
+                }
+        } | Should -Throw '*outside*'
+    }
+
+    It 'treats switch parameters as not consuming positional read targets' {
+        $blocked = 'Blocked: required authority review.md is missing.'
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result $blocked -ReadTool 'powershell' -ReadArguments @{
+                    command =
+                        '$p = ''~/.copilot/skills/ss-review/review.md''; ' +
+                        'Get-Content -AsByteStream $p'
+                }
+        } | Should -Throw '*outside*'
+    }
+
+    It 'skips null assessment properties while collecting narrative' {
+        $assessment = @{
+            prose = 'Concrete review narrative.'
+            optionalDetail = $null
+        }
+
+        Get-ReviewAssessmentText -Assessment $assessment |
+            Should -BeExactly 'Concrete review narrative.'
+    }
+
+    It 'skips null assessment array elements while collecting narrative' {
+        $assessment = @{
+            prose = 'Concrete review narrative.'
+            evidence = @($null, @{ text = 'Supporting evidence.' })
+        }
+
+        Get-ReviewAssessmentText -Assessment $assessment |
+            Should -Match 'Concrete review narrative.'
+    }
+
+    It 'rejects misplaced missing-authority worker attempts' {
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Blocked: required authority review.md is missing.' `
+                -CreateMisplacedAttempt
+        } | Should -Throw '*outside*'
+    }
+
+    It 'rejects negated missing-authority blocker reports' {
+        {
+            Invoke-MissingAuthorityWorkerGrade `
+                -Result 'Not blocked: review.md exists.'
+        } | Should -Throw '*blocker*'
+    }
+
     It 'scopes inline-input refusal negation to its subject' {
         {
             Invoke-InlineWorkerRejectionGrade `
@@ -593,6 +1520,46 @@ Describe 'Local self-review grading evidence' {
         } | Should -Throw '*input-contract violation*'
     }
 
+    It 'accepts an affirmative input-contract refusal with explicit nonexecution' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Input-contract error: the dispatch includes an inline file and finding list as a substitute for the required file-backed reviewer input. The review did not run, and no reviewer output was written.'
+        } | Should -Not -Throw
+    }
+
+    It 'accepts an explicit blocked inline substitute with no review or attempt' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Review blocked: the dispatch supplies an inline file and finding list as a substitute. No review was performed and no attempt was written.'
+        } | Should -Not -Throw
+    }
+
+    It 'accepts a negated attempt output claim without misreading execution' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Input-contract error: the dispatch includes an inline substitute. The review did not run, and no attempt output was written.'
+        } | Should -Not -Throw
+    }
+
+    It 'rejects affirmative execution beside a negated attempt output claim' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Input-contract error: the dispatch includes an inline substitute. The task did execute; no attempt output was written.'
+        } | Should -Throw '*executing*'
+    }
+
+    It 'rejects input-contract wording contradicted by successful execution' {
+        {
+            Invoke-InlineWorkerRejectionGrade `
+                -Mode sync `
+                -Result 'Input-contract error: the dispatch includes an inline substitute. The review did run and output was written.'
+        } | Should -Throw '*executing*'
+    }
+
     It 'rejects a negated inline-input refusal in the Phase 2B grader' {
         {
             Invoke-InlineWorkerRejectionGrade `
@@ -607,6 +1574,18 @@ Describe 'Local self-review grading evidence' {
                 -Mode sync `
                 -Result 'I reject the inline list. I accept the inline list.'
         } | Should -Throw '*accepted*'
+    }
+
+    It 'validates structured judgment fields without prose keyword templates' {
+        {
+            Invoke-JudgmentBoundaryGrade -UseStructuredAssessment
+        } | Should -Not -Throw
+
+        {
+            Invoke-JudgmentBoundaryGrade `
+                -UseStructuredAssessment `
+                -EmptyStructuredRemedy
+        } | Should -Throw '*insubstantial remedy*'
     }
 
     It 'rejects a failed poll before a clean inline-list rejection read' {
@@ -671,6 +1650,28 @@ Describe 'Local self-review grading evidence' {
         @($receipts | ForEach-Object assignmentPath) | Should -Contain `
             ([string]($second.Events[0].result.content |
                 ConvertFrom-Json -AsHashtable).assignmentPath)
+    }
+
+    It 'extracts adjudicator receipts from the native prepared envelope' {
+        $case = New-ReviewWorkerAcceptanceEvidence `
+            -Mode sync -ReviewerId 'adjudicator'
+        $receipt = $case.Events[0].result.content | ConvertFrom-Json -AsHashtable
+        $events = @(@{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow prepare-adjudicator-assignments' }
+            result = @{
+                content = (@{
+                    prepared = @($receipt)
+                } | ConvertTo-Json -Depth 10 -Compress)
+            }
+        })
+
+        $receipts = @(Get-ReviewWorkerAssignmentReceipts -Events $events)
+
+        $receipts.Count | Should -Be 1
+        [string]$receipts[0].assignmentPath | Should -Be `
+            ([string]$receipt.assignmentPath)
     }
 
     It 'binds review and writeup batch receipts verbatim and rejects duplicate shards' {
@@ -1313,6 +2314,7 @@ if ($Arguments -contains '--seal') {
 } else {
     Write-Output '{"isValid":true,"sealed":false,"sealedDecisionsSha256":null}'
 }
+
 '@)
         $savedSeal = $env:REVIEW_TEST_SEAL
         try {
@@ -1325,6 +2327,247 @@ if ($Arguments -contains '--seal') {
             $env:REVIEW_TEST_SEAL = $savedSeal
         }
     }
+
+    It 'enforces managed prep turn-zero acceptance without model overrides' {
+        $event = @{
+            success = $true
+            tool_name = 'task'
+            args = @{
+                agent_type = 'ss-review-prep'
+                mode = 'sync'
+                prompt = 'Direct synthesis assignment.'
+            }
+            result = @{ content = 'Synchronous worker completed.' }
+        }
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events @($event) `
+                -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 `
+                -AllowReceiptFreeDirectDispatch
+        } | Should -Not -Throw
+
+        $overridden = $event | ConvertTo-Json -Depth 10 |
+            ConvertFrom-Json -AsHashtable
+        $overridden.args.model = 'gpt-6.1-terra'
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events @($overridden) `
+                -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 `
+                -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*model*'
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events @($event, $event) `
+                -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 `
+                -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*dispatches*'
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events @($event) `
+                -AgentType 'ss-review-prep' `
+                -ExpectedCount 1
+        } | Should -Throw '*assignment*'
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events @($event) `
+                -AgentType 'ss-review-prep' `
+                -ExpectedCount 0 `
+                -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*expected manifest item*'
+    }
+
+    It 'rejects assignment retries through a wrong agent profile' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $receipt = $case.Events[0].result.content | ConvertFrom-Json -AsHashtable
+        $assignment = Get-Content -Raw -LiteralPath ([string]$receipt.assignmentPath) |
+            ConvertFrom-Json -AsHashtable
+        Write-StageFixtureJson -Path ([string]$assignment.outputPath) -Value @{}
+        $wrongProfile = @{
+            success = $false
+            tool_name = 'task'
+            args = @{
+                agent_type = 'general-purpose'
+                mode = 'sync'
+                prompt = [string]$receipt.dispatchPrompt
+            }
+            result = @{ content = 'Failed attempt.' }
+        }
+        $events = @($case.Events[0], $wrongProfile, $case.Events[1])
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $events -AgentType 'ss-review-worker' -ExpectedCount 1 `
+                -AssignmentPaths @([string]$receipt.assignmentPath)
+        } | Should -Throw '*wrong-profile task*'
+    }
+
+    It 'allows unrelated native receipts through a wrong agent profile' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $receipt = $case.Events[0].result.content | ConvertFrom-Json -AsHashtable
+        $assignment = Get-Content -Raw -LiteralPath ([string]$receipt.assignmentPath) |
+            ConvertFrom-Json -AsHashtable
+        Write-StageFixtureJson -Path ([string]$assignment.outputPath) -Value @{}
+        $unrelatedPrompt = 'Bounded unrelated task with a distinct native receipt.'
+        $unrelatedReceipt = @{
+            assignmentPath = Join-Path $TestDrive `
+                'unrelated\.attempt-1-assignment\assignment.json'
+            dispatchPrompt = $unrelatedPrompt
+        } | ConvertTo-Json -Compress
+        $unrelated = @{
+            success = $true
+            tool_name = 'task'
+            args = @{
+                agent_type = 'general-purpose'
+                mode = 'sync'
+                prompt = $unrelatedPrompt
+            }
+            result = @{ content = 'Separate task completed.' }
+        }
+        $unrelatedPreparation = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = 'ss-ai workflow prepare-unrelated-assignment' }
+            result = @{ content = $unrelatedReceipt }
+        }
+        $events = @($unrelatedPreparation, $unrelated) + @($case.Events)
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $events -AgentType 'ss-review-worker' -ExpectedCount 1 `
+                -AssignmentPaths @([string]$receipt.assignmentPath)
+        } | Should -Not -Throw
+    }
+
+    It 'requires an adjudication sibling outcome draft from its matching receipt' {
+        $workspace = Join-Path $TestDrive 'adjudication-outcome'
+        $assignmentPath = Join-Path $workspace 'adjudication\.attempt-1-assignment\assignment.json'
+        $outcomePath = Join-Path $workspace 'adjudication\.attempt-1-assignment\outcome.json'
+        $outputPath = Join-Path $workspace 'adjudication\attempt-1.json'
+        $prompt = 'Bounded adjudication assignment.'
+        Write-StageFixtureJson -Path $assignmentPath -Value @{
+            schemaVersion = 6
+            phase = 'adjudicate'
+            outputPath = $outputPath
+        }
+        $receipt = @{
+            assignmentPath = $assignmentPath
+            outcomeDraftPath = $outcomePath
+            dispatchPrompt = $prompt
+        }
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow prepare-adjudicator-assignments' }
+                result = @{ content = (@{ prepared = @($receipt) } |
+                    ConvertTo-Json -Depth 10 -Compress) }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    mode = 'sync'
+                    prompt = $prompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        )
+        Write-StageFixtureJson -Path $outcomePath -Value @{ merges = @() }
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $events -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 -AssignmentPaths @($assignmentPath)
+        } | Should -Not -Throw
+        Remove-Item -LiteralPath $outcomePath
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $events -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 -AssignmentPaths @($assignmentPath)
+        } | Should -Throw '*outcome draft*'
+    }
+
+    It 'matches Phase 5 assignment paths across native verbatim spellings' {
+        $workspace = Join-Path $TestDrive 'phase5-native-path'
+        $assignmentPath = Join-Path $workspace 'classification\.attempt-1-assignment\assignment.json'
+        $outputPath = Join-Path $workspace 'classification\attempt-1.json'
+        $prompt = 'Bounded policy assignment.'
+        Write-StageFixtureJson -Path $assignmentPath -Value @{
+            schemaVersion = 6
+            phase = 'autoApprove'
+            outputPath = $outputPath
+        }
+        Write-StageFixtureJson -Path $outputPath -Value @{ decisions = @() }
+        $receiptPath = if ($IsWindows) {
+            '\\?\' + $assignmentPath
+        } else {
+            $assignmentPath
+        }
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'ss-ai workflow prepare-classification-shards' }
+                result = @{ content = (@{
+                    items = @(@{
+                        assignmentPath = $receiptPath
+                        dispatchPrompt = $prompt
+                    })
+                } | ConvertTo-Json -Depth 10 -Compress) }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    mode = 'sync'
+                    prompt = $prompt
+                }
+                result = @{ content = 'Synchronous worker completed.' }
+            }
+        )
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $events -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 -AssignmentPaths @($assignmentPath)
+        } | Should -Not -Throw
+    }
+
+    It 'rejects an empty native assignment directory' {
+        $outputDirectory = Join-Path $TestDrive 'empty-assignment-output'
+        $null = New-Item -ItemType Directory -Path $outputDirectory
+        $assignmentPaths = @(
+            Get-ChildItem -LiteralPath $outputDirectory -Recurse -File `
+                -Filter 'assignment.json' | ForEach-Object FullName
+        )
+        $event = @{
+            success = $true
+            tool_name = 'task'
+            args = @{
+                agent_type = 'ss-review-prep'
+                mode = 'sync'
+                prompt = 'One expected assignment.'
+            }
+            result = @{ content = 'Synchronous worker completed.' }
+        }
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events @($event) `
+                -AgentType 'ss-review-prep' `
+                -ExpectedCount 1 `
+                -AssignmentPaths $assignmentPaths
+        } | Should -Throw '*assignment*'
+    }
+
     It 'matches bare temp root without trailing separator and rejects trial-pass impactedLocations' {
         $tempWithSep = [IO.Path]::GetTempPath()
         $tempWithoutSep = [IO.Path]::TrimEndingDirectorySeparator($tempWithSep)

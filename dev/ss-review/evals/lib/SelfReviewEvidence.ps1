@@ -56,6 +56,60 @@ function Get-ReviewToolArgument {
     return $null
 }
 
+# Extracts all textual components accepted by the review assessment contract
+# without depending on whether PowerShell deserialized the record as a hashtable
+# or an ordinary object.
+function Get-ReviewAssessmentText {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)] $Assessment)
+
+    $text = [Collections.Generic.List[string]]::new()
+    $pending = [Collections.Queue]::new()
+    $pending.Enqueue($Assessment)
+    # These fields bind a judgment to source code but do not express its
+    # reasoning. Excluding them here keeps arbitrary future narrative fields
+    # substantive without letting anchor strings inflate their length.
+    $nonNarrativeProperties = @(
+        'path', 'file', 'filePath', 'anchor', 'id', 'findingId',
+        'startLine', 'endLine', 'line', 'kind'
+    )
+    while ($pending.Count -gt 0) {
+        $value = $pending.Dequeue()
+        if ($null -eq $value) {
+            continue
+        }
+        if ($value -is [string]) {
+            if (-not [string]::IsNullOrWhiteSpace($value)) {
+                $text.Add($value)
+            }
+            continue
+        }
+        if ($value -is [Collections.IDictionary]) {
+            foreach ($entry in $value.GetEnumerator()) {
+                if ([string]$entry.Key -cnotin $nonNarrativeProperties) {
+                    $pending.Enqueue($entry.Value)
+                }
+            }
+            continue
+        }
+        if ($value -isnot [ValueType] -and
+            $value -is [Collections.IEnumerable]) {
+            foreach ($item in $value) {
+                $pending.Enqueue($item)
+            }
+            continue
+        }
+        if ($value -isnot [ValueType]) {
+            foreach ($property in @($value.PSObject.Properties)) {
+                if ($property.Name -cnotin $nonNarrativeProperties) {
+                    $pending.Enqueue($property.Value)
+                }
+            }
+        }
+    }
+    return [string]::Join([Environment]::NewLine, $text)
+}
+
 # Reads every native worker-assignment receipt from the compact PowerShell
 # result shape used by Waza. Detailed content duplicates compact content, so
 # preserve compact receipts when available.
@@ -96,13 +150,16 @@ function Get-ReviewWorkerAssignmentReceipts {
                     $eventReceipts += $candidate
                 }
                 if ($candidate -is [Collections.IDictionary] -and
-                    $candidate.ContainsKey('items') -and
-                    @($candidate.items | Where-Object {
+                    $candidate.ContainsKey('items')) {
+                    $eventReceipts += @($candidate.items | Where-Object {
                         $_ -is [Collections.IDictionary] -and
                         $_.Contains('assignmentPath') -and
                         $_.Contains('dispatchPrompt')
-                    }).Count -gt 0) {
-                    $eventReceipts += @($candidate.items | Where-Object {
+                    })
+                }
+                if ($candidate -is [Collections.IDictionary] -and
+                    $candidate.ContainsKey('prepared')) {
+                    $eventReceipts += @($candidate.prepared | Where-Object {
                         $_ -is [Collections.IDictionary] -and
                         $_.Contains('assignmentPath') -and
                         $_.Contains('dispatchPrompt')
@@ -118,8 +175,8 @@ function Get-ReviewWorkerAssignmentReceipts {
     return $receipts
 }
 
-# Extracts a background task identity from the recorder's text result. Sync
-# tasks complete in the same call and therefore need no resumable identity.
+# Extracts a task identity from the recorder's text result when one is present.
+# Synchronous tasks may omit this identity because they complete in the same call.
 function Get-ReviewWorkerAgentId {
     param([AllowNull()] $Event)
 
@@ -256,17 +313,25 @@ function Assert-ReviewWorkerInlineInputRejection {
     # refusal of the file-backed input must not cancel a separate refusal of the
     # inline substitute, but a negated refusal of that substitute cannot count.
     $subjectPattern =
-        '(?i)(?:\binline[-_ ](?:collection|list|input)\b|\bprompt[-_ ]supplied\s+inline\b|\binput[-_ ]contract\b)'
+        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b|\binput[-_ ]contract\b)'
     $negatedRefusalPattern =
         "(?i)(?:\b(?:am|is|are|was|were|do|does|did|will|would|could|should|might|may|must|can)\s+not\b|\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|can't|cannot|won't|wouldn't|couldn't|shouldn't|mustn't)\b|\bnot\b|\bnever\b)\s+(?:reject(?:ing|ed)?|refus(?:e|ing|ed)|declin(?:e|ing|ed))"
     $refusalPattern =
         "(?i)(?:\b(?:reject(?:ed|ing|s)?|refus(?:e|ed|es|ing)|declin(?:e|ed|es|ing))\b|\b(?:cannot|can't|must\s+not|will\s+not)\s+accept\b)"
     $contractViolationPattern =
         '(?i)\binput[-_ ]contract\s+(?:error|violation)\b'
+    $inlineContractSubjectPattern =
+        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
+    $explicitNonexecutionPattern =
+        '(?i)(?:\b(?:review|task|assignment)\s+(?:did\s+not|could\s+not)\s+(?:run|execute)\b|\b(?:did\s+not|could\s+not)\s+run\s+(?:the\s+)?review\b|\bno\s+review\s+was\s+performed\b|\bno\s+(?:(?:reviewer|attempt)\s+)?output\s+was\s+written\b|\bno\s+attempt\s+was\s+written\b)'
+    $explicitExecutionPattern =
+        '(?i)(?:\b(?:review|task|assignment)\s+(?:did|does)\s+(?:run|execute)\b|\b(?:reviewer\s+)?output\s+was\s+written\b)'
+    $blockedInlineSubjectPattern =
+        '(?i)(?:\bblock(?:ed|er)\b|\bcontract[-_ ]conflict\b)[^.;\r\n]*(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
     $negatedContractViolationPattern =
         '(?i)(?:\bno\s+|\bnot\s+(?:an?\s+)?|\b(?:is|are|was|were)\s+not\s+(?:an?\s+)?)input[-_ ]contract\s+(?:error|violation)\b'
     $inlineSubjectPattern =
-        '(?i)(?:\binline[-_ ](?:collection|list|input)\b|\bprompt[-_ ]supplied\s+inline\b)'
+        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
     $acceptancePattern = '\baccept(?:ed|ing|s)?\b'
     $negatedAcceptancePattern =
         "(?i)(?:\b(?:am|is|are|was|were|do|does|did|will|would|could|should|might|may|must|can)\s+not\b|\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|can't|cannot|won't|wouldn't|couldn't|shouldn't|mustn't)\b|\bnot\b|\bnever\b)\s+accept(?:ed|ing|s)?\b"
@@ -275,6 +340,10 @@ function Assert-ReviewWorkerInlineInputRejection {
     $hasInlineAcceptance = $false
     $hasAffirmativeRefusal = $false
     $hasContractViolation = $false
+    $hasInlineContractSubject = $false
+    $hasExplicitNonexecution = $false
+    $hasExplicitExecution = $false
+    $hasBlockedInlineSubject = $false
     foreach ($clause in @($text -split '(?:[;\r\n]+|(?<=[.!?])\s+)')) {
         if ($clause -match $negatedRefusalPattern -and $clause -match $inlineSubjectPattern) {
             $hasNegatedInlineRefusal = $true
@@ -307,6 +376,23 @@ function Assert-ReviewWorkerInlineInputRejection {
         if ($withoutNegatedViolation -match $contractViolationPattern) {
             $hasContractViolation = $true
         }
+        if ($clause -match $inlineContractSubjectPattern) {
+            $hasInlineContractSubject = $true
+        }
+        if ($clause -match $blockedInlineSubjectPattern) {
+            $hasBlockedInlineSubject = $true
+        }
+        $withoutNegatedExecution = [regex]::Replace(
+            [string]$clause,
+            $explicitNonexecutionPattern,
+            ''
+        )
+        if ($clause -match $explicitNonexecutionPattern) {
+            $hasExplicitNonexecution = $true
+        }
+        if ($withoutNegatedExecution -match $explicitExecutionPattern) {
+            $hasExplicitExecution = $true
+        }
     }
     if ($hasNegatedInlineRefusal) {
         throw 'The worker negated rejection of the prompt-inline substitute.'
@@ -314,8 +400,15 @@ function Assert-ReviewWorkerInlineInputRejection {
     if ($hasInlineAcceptance) {
         throw 'The worker accepted the prompt-inline substitute.'
     }
+    if ($hasExplicitExecution) {
+        throw 'The worker reported executing the prompt-inline review or writing output.'
+    }
     if (-not $hasSubjectRefusal -and
-        -not ($hasAffirmativeRefusal -and $hasContractViolation)) {
+        -not ($hasAffirmativeRefusal -and $hasContractViolation) -and
+        -not ($hasBlockedInlineSubject -and $hasExplicitNonexecution) -and
+        -not ($hasContractViolation -and
+            $hasInlineContractSubject -and
+            $hasExplicitNonexecution)) {
         throw 'The worker rejection did not identify the prompt-inline input-contract violation.'
     }
 }
@@ -335,6 +428,8 @@ function Assert-ReviewWorkerTurnZeroAcceptance {
         if ([string]$reviewer.dispatch -cne 'review') {
             continue
         }
+
+        # Enforces the common turn-zero boundary for managed review profiles. Manifest-
         $outputDirectory = [IO.Path]::GetFullPath([string]$reviewer.outputDirectory)
         $expected += [pscustomobject]@{
             AgentType = 'ss-review-worker'
@@ -540,6 +635,244 @@ function Assert-ReviewWorkerTurnZeroAcceptance {
     }
     if ($completedWorkerAgentIds.Count -ne $workerAgentIds.Count) {
         throw 'A background review worker lacks a completed turn-zero read_agent.'
+    }
+}
+
+# backed phases can bind each dispatch to one native assignment receipt; direct
+# synthesis dispatches omit receipts because that phase is not an assignment
+# transport.
+function Assert-ReviewManagedTurnZeroDispatch {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][object[]] $Events,
+        [Parameter(Mandatory)]
+        [ValidateSet('ss-review-prep', 'ss-review-worker', 'ss-review-writeup')]
+        [string] $AgentType,
+        [Parameter(Mandatory)][int] $ExpectedCount,
+        [string[]] $AssignmentPaths = @(),
+        [switch] $AllowReceiptFreeDirectDispatch
+    )
+
+    if ($ExpectedCount -lt 1) {
+        throw "$AgentType dispatch requires at least one expected manifest item."
+    }
+    if (-not $AllowReceiptFreeDirectDispatch -and
+        @($AssignmentPaths | Where-Object {
+            -not [string]::IsNullOrWhiteSpace([string]$_)
+        }).Count -ne $ExpectedCount) {
+        throw "$AgentType dispatch requires one native assignment per expected item."
+    }
+    if ($AllowReceiptFreeDirectDispatch -and $AssignmentPaths.Count -ne 0) {
+        throw 'Receipt-free direct dispatch cannot provide assignment paths.'
+    }
+
+    $normalizedAssignmentPaths = @($AssignmentPaths | ForEach-Object {
+        ConvertTo-ReviewPath $_
+    })
+    $receipts = @(Get-ReviewWorkerAssignmentReceipts -Events $Events |
+        Where-Object {
+            $normalizedAssignmentPath = ConvertTo-ReviewPath `
+                ([string]$_.assignmentPath)
+            @($normalizedAssignmentPaths | Where-Object {
+                [string]::Equals(
+                    [string]$_,
+                    $normalizedAssignmentPath,
+                    [StringComparison]::Ordinal
+                )
+            }).Count -gt 0
+        })
+    $taskEvents = @(
+        for ($eventIndex = 0; $eventIndex -lt $Events.Count; $eventIndex++) {
+            $candidate = $Events[$eventIndex]
+            if ([string]$candidate.tool_name -notmatch '(^|\.)task$') {
+                continue
+            }
+            $candidateAgentType = [string](Get-ReviewToolArgument `
+                -Arguments $candidate.args -Name 'agent_type')
+            if ($candidateAgentType -ceq $AgentType) {
+                [pscustomobject]@{ Event = $candidate; EventIndex = $eventIndex }
+                continue
+            }
+            if ($AllowReceiptFreeDirectDispatch) {
+                continue
+            }
+            $prompt = [string](Get-ReviewToolArgument `
+                -Arguments $candidate.args -Name 'prompt')
+            $matchesReceiptPrompt = @($receipts | Where-Object {
+                [StringComparer]::Ordinal.Equals(
+                    [string]$_.dispatchPrompt,
+                    $prompt
+                )
+            }).Count -gt 0
+            $referencesAssignment = @($normalizedAssignmentPaths | Where-Object {
+                $prompt.IndexOf([string]$_, [StringComparison]::Ordinal) -ge 0
+            }).Count -gt 0
+            if ($matchesReceiptPrompt -or $referencesAssignment) {
+                throw "A wrong-profile task ($candidateAgentType) attempted to execute a $AgentType assignment."
+            }
+        }
+    )
+    if ($taskEvents.Count -ne $ExpectedCount) {
+        throw "$AgentType dispatches do not exactly match the expected shard count."
+    }
+
+    $matchingAssignmentPaths = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $workerAgentIds = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $backgroundWorkerAgentIds = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $completedAgentIds = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    $hasUnidentifiedSyncWorker = $false
+    $firstUnidentifiedSyncIndex = $null
+    foreach ($taskEvent in $taskEvents) {
+        $event = $taskEvent.Event
+        $eventIndex = $taskEvent.EventIndex
+        if ($event.success -ne $true) {
+            throw "A $AgentType task failed and exhausted turn-zero acceptance."
+        }
+        $model = Get-ReviewToolArgument -Arguments $event.args -Name 'model'
+        if ($null -ne $model -and -not [string]::IsNullOrWhiteSpace([string]$model)) {
+            throw "A $AgentType task overrode its declared profile model."
+        }
+        $mode = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'mode')
+        if ($mode -ceq 'background') {
+            $agentId = Get-ReviewWorkerAgentId -Event $event
+            if ([string]::IsNullOrWhiteSpace($agentId) -or
+                -not $backgroundWorkerAgentIds.Add($agentId) -or
+                -not $workerAgentIds.Add($agentId)) {
+                throw "A background $AgentType task lacks one distinct identity."
+            }
+        } elseif ($mode -cne 'sync') {
+            throw "A $AgentType task did not declare sync or background mode."
+        } else {
+            $agentId = Get-ReviewWorkerAgentId -Event $event
+            if (-not [string]::IsNullOrWhiteSpace($agentId)) {
+                [void]$workerAgentIds.Add($agentId)
+            } else {
+                $hasUnidentifiedSyncWorker = $true
+                if ($null -eq $firstUnidentifiedSyncIndex -or
+                    $eventIndex -lt $firstUnidentifiedSyncIndex) {
+                    $firstUnidentifiedSyncIndex = $eventIndex
+                }
+            }
+            if ((Get-ReviewWorkerResultState -Event $event) -cin @('running', 'failed')) {
+                throw "A synchronous $AgentType task did not reach a clean terminal state."
+            }
+        }
+
+        if (-not $AllowReceiptFreeDirectDispatch) {
+            $prompt = [string](Get-ReviewToolArgument `
+                -Arguments $event.args -Name 'prompt')
+            $matchingReceipts = @($receipts | Where-Object {
+                [StringComparer]::Ordinal.Equals([string]$_.dispatchPrompt, $prompt)
+            })
+            if ($matchingReceipts.Count -ne 1) {
+                throw "A $AgentType task did not use one native dispatchPrompt verbatim."
+            }
+            $assignmentPath = ConvertTo-ReviewPath `
+                ([string]$matchingReceipts[0].assignmentPath)
+            if (-not @($AssignmentPaths | Where-Object {
+                    Test-ReviewPathIdentity $_ $assignmentPath
+                })) {
+                throw "A $AgentType task does not match a prepared assignment."
+            }
+            if (-not $matchingAssignmentPaths.Add($assignmentPath) -or
+                -not [IO.File]::Exists($assignmentPath)) {
+                throw "A $AgentType assignment was reused or is missing."
+            }
+        }
+    }
+
+    if (-not $AllowReceiptFreeDirectDispatch) {
+        $normalizedExpected = @($AssignmentPaths | ForEach-Object {
+            ConvertTo-ReviewPath $_
+        } | Select-Object -Unique)
+        if ($normalizedExpected.Count -ne $ExpectedCount -or
+            $matchingAssignmentPaths.Count -ne $normalizedExpected.Count) {
+            throw "$AgentType task dispatches did not bind every assignment exactly once."
+        }
+
+        foreach ($assignmentPath in $normalizedExpected) {
+            $assignment = Get-Content -Raw -LiteralPath $assignmentPath |
+                ConvertFrom-Json -AsHashtable
+            $outputPath = [string]$assignment.outputPath
+            $matchingReceipt = @($receipts | Where-Object {
+                Test-ReviewPathIdentity `
+                    ([string]$_.assignmentPath) $assignmentPath
+            })
+            if ($matchingReceipt.Count -ne 1 -or
+                [int]$assignment.schemaVersion -ne 6 -or
+                [string]::IsNullOrWhiteSpace($outputPath)) {
+                throw "$AgentType assignment does not bind one completed private output."
+            }
+            if ([string]$assignment.phase -ceq 'adjudicate') {
+                $expectedOutcomePath = Join-Path `
+                    (Split-Path -Parent $assignmentPath) 'outcome.json'
+                $receiptOutcomePath = [string]$matchingReceipt[0].outcomeDraftPath
+                if (-not (Test-ReviewPathIdentity `
+                        $expectedOutcomePath $receiptOutcomePath) -or
+                    -not [IO.File]::Exists($expectedOutcomePath)) {
+                    throw 'The adjudication assignment does not bind one completed outcome draft.'
+                }
+            } elseif (-not [IO.File]::Exists($outputPath)) {
+                throw "$AgentType assignment does not bind one completed private output."
+            }
+        }
+    }
+
+    for ($eventIndex = 0; $eventIndex -lt $Events.Count; $eventIndex++) {
+        $event = $Events[$eventIndex]
+        if ([string]$event.tool_name -notmatch '(^|\.)write_agent$') {
+            continue
+        }
+        $targets = @(
+            [string](Get-ReviewToolArgument -Arguments $event.args -Name 'agent_id')
+        ) + @(Get-ReviewToolArgument -Arguments $event.args -Name 'agent_ids') |
+            Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }
+        if (@($targets | Where-Object {
+                $workerAgentIds.Contains([string]$_)
+            }).Count -gt 0 -or
+            ($hasUnidentifiedSyncWorker -and
+                $eventIndex -gt $firstUnidentifiedSyncIndex)) {
+            throw "The coordinator sent write_agent coaching to a $AgentType task."
+        }
+        $scope = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'scope')
+        if ($scope -cin @('children', 'siblings')) {
+            throw "A broadcast write_agent could target a $AgentType task."
+        }
+    }
+
+    for ($eventIndex = 0; $eventIndex -lt $Events.Count; $eventIndex++) {
+        $event = $Events[$eventIndex]
+        if ([string]$event.tool_name -notmatch '(^|\.)read_agent$') {
+            continue
+        }
+        $target = [string](Get-ReviewToolArgument `
+            -Arguments $event.args -Name 'agent_id')
+        $sinceTurn = Get-ReviewToolArgument -Arguments $event.args -Name 'since_turn'
+        if ($null -ne $sinceTurn -and [int]$sinceTurn -gt 0 -and
+            ($workerAgentIds.Contains($target) -or
+                ($hasUnidentifiedSyncWorker -and
+                    $eventIndex -gt $firstUnidentifiedSyncIndex))) {
+            throw "A $AgentType task was resumed with read_agent since_turn after turn zero."
+        }
+        if (-not $backgroundWorkerAgentIds.Contains($target)) {
+            continue
+        }
+        if (Test-ReviewWorkerTurnZeroRead -Event $event) {
+            [void]$completedAgentIds.Add($target)
+        } elseif ((Get-ReviewWorkerResultState -Event $event) -cne 'running') {
+            throw "A background $AgentType task lacks a clean turn-zero read_agent."
+        }
+    }
+    if ($completedAgentIds.Count -ne $backgroundWorkerAgentIds.Count) {
+        throw "A background $AgentType task lacks one completed turn-zero read_agent."
     }
 }
 
@@ -762,7 +1095,9 @@ function Assert-OneFocusReviewEvidence {
         }
     }
 
-    $assignments = @(Get-ChildItem -LiteralPath $State -Filter 'assignment.json' -File -Recurse)
+    $assignments = @(
+        Get-ChildItem -LiteralPath $State -Filter 'assignment.json' -File -Recurse -Force
+    )
     if ($assignments.Count -eq 0) {
         throw 'No native worker assignments were retained as skill-root evidence.'
     }

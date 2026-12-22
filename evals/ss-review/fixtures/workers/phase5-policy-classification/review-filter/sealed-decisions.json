@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 3,
+  "focusAreas": [
+    {
+      "focusAreaId": "focus-001",
+      "fileName": "focus-001.md"
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "group-001",
+      "files": [
+        {
+          "path": "__CANONICAL_WORKSPACE__\\subject\\src\\parser.rs",
+          "sizeBytes": 68,
+          "change": "modified"
+        }
+      ],
+      "inspectedFileContents": true,
+      "decisions": [
+        {
+          "focusAreaId": "focus-001",
+          "relevant": true,
+          "reason": "The source parser behavior falls within the supplied error-handling focus."
+        }
+      ]
+    }
+  ]
+}

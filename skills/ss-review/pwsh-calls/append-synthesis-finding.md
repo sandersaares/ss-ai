@@ -7,7 +7,7 @@ Placeholders to replace:
 | Placeholder | Description |
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
-| `FINDING_PATH` | Absolute path of the UTF-8 JSON file holding the bare authored finding object to append. Write it under `{{SESSION_STATE}}/staging/synthesis/` using the authored-content fields in `review.md` and multiline Markdown escaping rules. Do not wrap it in `finding`, or supply tool-owned `schemaVersion`, `id`, `sourceFindingIds`, or `origin` fields. |
+| `FINDING_PATH` | Absolute path of the UTF-8 JSON file holding the bare authored finding object to append. Write it under `{{SESSION_STATE}}/staging/synthesis/` using the authored-content fields in [finding-writeup.md#authored-finding-content](../finding-writeup.md#authored-finding-content) and multiline Markdown escaping rules. Do not wrap it in `finding`, or supply tool-owned `schemaVersion`, `id`, `sourceFindingIds`, or `origin` fields. |
 | `CONTEXT_PATH` | Absolute capture path. Supply `--context-path` for a PR review; omit it when the review has no pull request. |
 | `SOURCE_FINDING_ID` | Identifier of a finding this one generalizes. Repeat `--source-id` for each source, or omit it when there are none. |
 

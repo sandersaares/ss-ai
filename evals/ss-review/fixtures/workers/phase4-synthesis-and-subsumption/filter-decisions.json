@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 3,
+  "focusAreas": [
+    {
+      "focusAreaId": "focus-001",
+      "fileName": "focus-001.md"
+    }
+  ],
+  "groups": [
+    {
+      "groupId": "group-001",
+      "files": [],
+      "inspectedFileContents": true,
+      "decisions": [
+        {
+          "focusAreaId": "focus-001",
+          "relevant": true,
+          "reason": "Publication-boundary findings use this active focus."
+        }
+      ]
+    }
+  ]
+}

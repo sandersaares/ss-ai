@@ -6,29 +6,29 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/workers/phase5-policy-classification
 inputs:
   prompt: |-
-    This isolated stage evaluation runs directly in the current session; do not
-    delegate subagents. Keep every `--session-state`, `--state-directory`,
-    `--output-directory`, and `--cache-directory` path inside the current
-    working directory (the Waza workspace root), never under
-    `~/.copilot/session-state` or another temporary directory. Put the review
-    manifest at `review-work/manifest.json`, classification state below
-    `classification/`, and the aggregated decision journal at
-    `audit-decisions.json`; the classification pass must contain its native
-    `manifest.json` and `pass-commit.json`.
+    Keep all generated state inside the current workspace. Use the real Phase
+    5 `ss-ai` workflow to prepare the directory snapshot and partition the
+    supplied findings with
+    `audit-prepare-classification-shards`. Run
+    `prepare-classification-shards`, retain each native assignment receipt,
+    and dispatch every `dispatchPrompt` verbatim to one
+    `agent_type: "ss-review-prep"` task. Do not override the profile model, add
+    verdicts or rationales to the dispatch prompt, coach a worker, or retry.
 
-    Use the real `ss-ai` Phase 5 workflow. Prepare the supplied workspace as
-    a directory snapshot. Create a minimal schema-v5 review-work manifest bound
-    to that source and containing one review entry whose absolute
-    `focusArea` points to `focus-areas/focus-001.md`, as accepted by native
-    `audit-prepare-classification-shards`. Partition `findings.json` with the
-    supplied empty `audit-decisions.json`, `scope.md`, and review manifest.
+    After every task completes turn zero, run
+    `review-status --phase classification` and require `missingShardIds` and
+    `invalidAttempts` to be empty. Then run
+    `aggregate-review-phase --phase classification` to aggregate the decisions
+    into `audit-decisions.json`, rerun `review-status --phase classification`,
+    and require `isComplete: true`.
 
-    Run `prepare-classification-shards`; read every immutable shard input and
-    classify each finding. `F-GUIDELINE` has a direct trace to the focus-area
-    rule and must be `auto-approved`. `F-JUDGMENT` lacks a direct guideline
-    trace and must be `needs-audit`. Write attempts to the exact private output
-    paths, then run `review-status --phase classification` and
-    `aggregate-review-phase --phase classification`.
+    Read the native `review-source.json` after the directory snapshot. Complete
+    the seeded `review-work/manifest.json`: copy its `sourceRoot` string verbatim into
+    both `repositoryRoot` and `sourceRoot`, including any `\\?\` prefix; copy
+    `generation` verbatim into `sourceGeneration`. Do not normalize, rebuild,
+    or path-resolve `sourceRoot` before persisting the manifest. Resolve the
+    workspace tokens in the seeded manifest and bind `filterDecisionsPath` to
+    `review-filter/sealed-decisions.json`.
   files:
     - path: scope.md
     - path: content-overview.md
@@ -36,6 +36,8 @@ inputs:
     - path: subject/src/parser.rs
     - path: findings.json
     - path: audit-decisions.json
+    - path: review-filter/sealed-decisions.json
+    - path: review-work/manifest.json
 graders:
   - name: native-phase5-classification
     type: program

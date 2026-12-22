@@ -14,9 +14,12 @@ BeforeAll {
     $script:Runner = Join-Path $script:Checkout 'dev\ss-autoreapprove\Invoke-AutoreapproveEvaluation.ps1'
     $script:Prepare = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\Prepare-FocusAreaCacheE2e.ps1'
     $script:Evidence = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\lib\FocusAreaCacheEvidence.ps1'
+    $script:DispatchEvidence = Join-Path $script:Checkout `
+        'dev\ss-autoreapprove\evals\lib\AutoreapproveDispatchEvidence.ps1'
     $script:Grader = Join-Path $script:Checkout 'dev\ss-autoreapprove\evals\Grade-FocusAreaCacheE2e.ps1'
     $script:Instructions = Join-Path $script:Checkout 'evals\ss-autoreapprove\fixtures\e2e\user-instructions'
     . $script:Evidence
+    . $script:DispatchEvidence
 
     # Serializes mutable test state through the same JSON boundary as retained native records.
     function Write-TestJson {
@@ -520,6 +523,50 @@ AfterAll {
     }
 }
 
+Describe 'Autoreapprove dispatch grader evidence' {
+    It 'resolves Resolve-Path with a named literal path parameter' {
+        $resolved = Get-AutoreapproveCommandArgument -Command @"
+`$run = (Resolve-Path -LiteralPath '.\run.json').Path
+& `$utility autoreapprove start-worker --state-path `$run --pull-request-id 301
+"@ -Name 'state-path'
+
+        $resolved | Should -BeExactly '.\run.json'
+    }
+
+    It 'binds exemptions to persisted native change IDs' {
+        $changeId = 'change-native-9d218a'
+        $state = @{
+            aggregates = @{ $changeId = @{} }
+            cumulative = @{
+                selfAuthoredExemptions = @(@{
+                    providerCommentId = 'github:issue-comment:6'
+                    changeId = $changeId
+                })
+            }
+        }
+        $evidence = @{
+            inventory = @{
+                changes = @(@{
+                    id = $changeId
+                    new = @{ path = 'src/api.rs' }
+                })
+            }
+        }
+
+        {
+            Assert-AutoreapproveExemptionBindings `
+                -Kind github-self-authored-request `
+                -State $state -Evidence $evidence
+        } | Should -Not -Throw
+        $state.cumulative.selfAuthoredExemptions[0].changeId = 'c1'
+        {
+            Assert-AutoreapproveExemptionBindings `
+                -Kind github-self-authored-request `
+                -State $state -Evidence $evidence
+        } | Should -Throw '*request-to-change bindings*'
+    }
+}
+
 Describe 'Autoreapprove evaluation runner' {
     It 'exports the complete shim environment and restores present and absent variables' {
         $capturePath = Join-Path $TestDrive 'runner-environment.json'
@@ -636,7 +683,7 @@ $ErrorActionPreference = 'Stop'
             $cargoCapture.workingDirectory | Should -BeExactly ([IO.Path]::GetFullPath($script:Checkout))
             @($capture.arguments) | Should -BeExactly @(
                 'run',
-                (Join-Path $script:Checkout 'evals\ss-autoreapprove\focus-area-cache-e2e.yaml'),
+                (Join-Path $script:Checkout 'evals\ss-autoreapprove\focus-area-cache-e2e.eval.yaml'),
                 '--task', 'focus-area-cache-reuse',
                 '--model', 'explicit-model',
                 '--output-dir', (Join-Path $TestDrive 'evaluation-output')
@@ -991,6 +1038,91 @@ Describe 'Autoreapprove focus-area evidence grader' {
                 -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
                 -Events $artifacts.Events
         } | Should -Throw '*focus-batch-001*'
+    }
+
+    It 'rejects failed attempts hidden outside successful trace filtering' {
+        $artifacts = New-ArtifactWorkspace
+        $failed = @($artifacts.Events | Where-Object {
+            [string]$_.args['name'] -ceq
+                'autoreapprove-worker:run-cold:focus-batch-001'
+        })[0].Clone()
+        $failed.args = $failed.args.Clone()
+        $failed.success = $false
+        $artifacts.Events += $failed
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*failed task attempt*'
+    }
+
+    It 'requires exactly one cold preparation owner' {
+        $artifacts = New-ArtifactWorkspace
+        $coldOwner = @($artifacts.Events | Where-Object {
+            [string]$_.args['agent_type'] -ceq 'ss-review-prep'
+        })[0]
+        $duplicate = $coldOwner.Clone()
+        $duplicate.args = $coldOwner.args.Clone()
+        $artifacts.Events += $duplicate
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*one directly dispatched ss-review-prep worker*'
+    }
+
+    It 'rejects write_agent coaching in the end-to-end trace' {
+        $artifacts = New-ArtifactWorkspace
+        $artifacts.Events += @{
+            success = $true
+            tool_name = 'write_agent'
+            args = @{ agent_id = 'focus-worker'; message = 'Retry with a different verdict.' }
+        }
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*write_agent*'
+    }
+
+    It 'rejects variable-based parent execution of worker-only semantics' {
+        $artifacts = New-ArtifactWorkspace
+        $artifacts.Events += @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{ command = '& $exe autoreapprove synthesize --state-path run-cold.json' }
+        }
+
+        {
+            Assert-AutoreapproveFocusAreaEvidence `
+                -Workspace $artifacts.Workspace -InstructionRoot $script:Instructions `
+                -Events $artifacts.Events
+        } | Should -Throw '*worker-only semantic command*'
+    }
+
+    It 'rejects assessment worker profile configuration drift' {
+        foreach ($mutation in @(
+            @{ Name = 'agent_type'; Value = 'general-purpose' }
+            @{ Name = 'model'; Value = 'gpt-6.1-terra' }
+            @{ Name = 'reasoning_effort'; Value = 'high' }
+            @{ Name = 'context_tier'; Value = 'long_context' }
+        )) {
+            $artifacts = New-ArtifactWorkspace
+            $primary = @($artifacts.Events | Where-Object {
+                [string]$_.args['name'] -ceq
+                    'autoreapprove-worker:run-cold:primary'
+            })[0]
+            $primary.args[$mutation.Name] = $mutation.Value
+            {
+                Assert-AutoreapproveFocusAreaEvidence `
+                    -Workspace $artifacts.Workspace `
+                    -InstructionRoot $script:Instructions `
+                    -Events $artifacts.Events
+            } | Should -Throw '*structured worker dispatch count*'
+        }
     }
 
     It 'rejects a receipt after catalog identity changes' {

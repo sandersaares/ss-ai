@@ -20,7 +20,7 @@ ss-ai workflow verify-complete --session-state "{{SESSION_STATE}}" --mode self-r
 | `COMBINED_REPORT_PATH` | Required absolute report path for self-review completion or Markdown delivery. |
 | `PAUSE_REASON` | Required nonblank reason for `paused` or `escalated`; omit for completion. |
 
-Run this after `cleanup-source-checkout.md` at the applicable terminal point.
+Run this after [`cleanup-source-checkout.md`](cleanup-source-checkout.md) at the applicable terminal point.
 Claim completion only when it returns `verified: true`, `state:
 "completed"`, and no `incompletePhases`. For a documented human gate, use the
 matching paused state and reason instead of pretending the run completed.

@@ -31,7 +31,7 @@ ss-ai review publish-final-review --approved-findings-path "{{SESSION_STATE}}/ap
 
 Replace the placeholders from the table above and inspect standard output before
 continuing. On success, continue with the phase-8 status; on failure, apply
-`error-recovery.md` without starting an ordinary replay. The native command
+[`error-recovery.md`](../error-recovery.md) without starting an ordinary replay. The native command
 reports `recoveryArchivePath` for the timestamped archive of the prior journal.
 
 `--resume-pending-publication` applies only to an existing output directory and
@@ -58,7 +58,7 @@ partial finding writes. Preserve `publication-result.json` and guide the user to
 inspect and submit or discard the pending review in the GitHub UI, or reconcile
 an already submitted review manually.
 
-The command consumes the full refreshed capture programmatically. Any agent inspection of its metadata or discussion uses `query-pr-context.md`; do not open the capture or substitute query results for `--context-path`. Handle the publication status and errors as phase 8 describes, without blindly replaying a write.
+The command consumes the full refreshed capture programmatically. Any agent inspection of its metadata or discussion uses [`query-pr-context.md`](query-pr-context.md); do not open the capture or substitute query results for `--context-path`. Handle the publication status and errors as phase 8 describes, without blindly replaying a write.
 For GitHub, `MAX_GITHUB_COMMENTS_PER_REVIEW` is 50; reviews above that limit
 publish in sequential batches.
 Earlier batches submit as `COMMENT`; the final batch carries the remaining

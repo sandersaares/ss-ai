@@ -4,6 +4,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+. (Join-Path $PSScriptRoot 'AutoreapproveDispatchEvidence.ps1')
+
 # Produces one stable spelling for Windows native paths and their equivalent
 # extended-length forms.
 function ConvertTo-AutoreapprovePath {
@@ -860,47 +862,6 @@ function Assert-AutoreapproveWarmVerdicts {
     }
 }
 
-# Extracts a tool argument as a dictionary so native Waza and synthetic test
-# events use the same matching boundary.
-function ConvertTo-AutoreapproveToolArguments {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [object] $Arguments
-    )
-
-    if ($Arguments -is [Collections.IDictionary]) {
-        return $Arguments
-    }
-    if ($Arguments -is [psobject]) {
-        $table = @{}
-        foreach ($property in $Arguments.PSObject.Properties) {
-            $table[$property.Name] = $property.Value
-        }
-        return $table
-    }
-    throw 'Tool event arguments are not an object.'
-}
-
-# Returns successful task events for the exact production worker profile.
-function Get-AutoreapproveTaskEvents {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)]
-        [object[]] $Events
-    )
-
-    $Events | Where-Object {
-        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
-    } | Where-Object {
-        $arguments = ConvertTo-AutoreapproveToolArguments -Arguments $_.args
-        [string]$arguments['agent_type'] -ceq 'ss-autoreapprove-worker' -and
-        [string]$arguments['model'] -ceq 'gpt-6.2-sol' -and
-        [string]$arguments['reasoning_effort'] -ceq 'medium' -and
-        [string]$arguments['context_tier'] -ceq 'default'
-    }
-}
-
 # Maps every persisted batch assignment revision to the worker dispatch count
 # that must exist in the tool trace. Verdict records omit short-circuited
 # batches, so immutable attempt files are the dispatch authority.
@@ -1018,15 +979,20 @@ function Assert-AutoreapproveToolEvents {
         [object] $ColdGeneration
     )
 
+    Assert-AutoreapproveTraceEvents -Events $Events
+    Assert-AutoreapproveParentOwnership -Events $Events
     $allTask = @($Events | Where-Object {
-        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
+        [string]$_.tool_name -match '(^|\.)task$'
     })
+    Assert-Autoreapprove -Condition (
+        @($allTask | Where-Object { -not $_.success }).Count -eq 0
+    ) -Message 'the complete dispatch inventory contains a failed task attempt'
     $allPrep = @($allTask | Where-Object {
-        [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -in
+        [string](ConvertTo-AutoreapproveDispatchArguments -Arguments $_.args)['agent_type'] -in
             @('ss-review-prep')
     })
     $prepOwners = @($allTask | Where-Object {
-        [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['agent_type'] -ceq
+        [string](ConvertTo-AutoreapproveDispatchArguments -Arguments $_.args)['agent_type'] -ceq
             'ss-review-prep'
     })
     $coldPreparationNames = @(
@@ -1034,21 +1000,21 @@ function Assert-AutoreapproveToolEvents {
         [string]$ColdGeneration.preparationIdentity
     ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
     $boundOwners = @($prepOwners | Where-Object {
-        [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -cin
+        [string](ConvertTo-AutoreapproveDispatchArguments -Arguments $_.args)['name'] -cin
             $coldPreparationNames
     })
     Assert-Autoreapprove -Condition (
-        $prepOwners.Count -ge 1 -and $boundOwners.Count -eq $prepOwners.Count
+        $prepOwners.Count -eq 1 -and $boundOwners.Count -eq $prepOwners.Count
     ) -Message 'cold cache miss requires one directly dispatched ss-review-prep worker bound to the cold preparation'
     Assert-Autoreapprove -Condition (
-        $allPrep.Count -gt 0 -and
+        $allPrep.Count -eq 1 -and
         $boundOwners.Count -eq $allPrep.Count
     ) -Message 'cold cache preparation allows only the cold-bound direct worker'
     $warmPreparationPrefix = 'focus-preparation:{0}:' -f `
         [IO.Path]::GetFileName($WarmSession.TrimEnd('\', '/'))
     Assert-Autoreapprove -Condition (
         -not ($allPrep | Where-Object {
-            [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -clike
+            [string](ConvertTo-AutoreapproveDispatchArguments -Arguments $_.args)['name'] -clike
                 "$warmPreparationPrefix*"
         })
     ) -Message 'warm cache reuse must not dispatch preparation work'
@@ -1067,10 +1033,12 @@ function Assert-AutoreapproveToolEvents {
             Verdicts = $WarmVerdicts
         }
     )
+    $expectedTaskCount = 1
     foreach ($run in $expected) {
+        $expectedTaskCount++
         $primaryName = "autoreapprove-worker:$($run.Run):primary"
         $primaryWorkers = @($workers | Where-Object {
-            [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -ceq
+            [string](ConvertTo-AutoreapproveDispatchArguments -Arguments $_.args)['name'] -ceq
                 $primaryName
         })
         Assert-Autoreapprove -Condition ($primaryWorkers.Count -eq 1) `
@@ -1079,9 +1047,10 @@ function Assert-AutoreapproveToolEvents {
         $attempts = Get-DispatchedFocusAreaBatchAttempts `
             -Workspace $workspace -Entry $run.Entry -Verdicts $run.Verdicts
         foreach ($batchId in $attempts.Keys) {
+            $expectedTaskCount += $attempts[$batchId]
             $workerName = "autoreapprove-worker:$($run.Run):focus-$batchId"
             $matchingWorkers = @($workers | Where-Object {
-                [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name'] -ceq
+                [string](ConvertTo-AutoreapproveDispatchArguments -Arguments $_.args)['name'] -ceq
                     $workerName
             })
             Assert-Autoreapprove -Condition (
@@ -1089,7 +1058,7 @@ function Assert-AutoreapproveToolEvents {
             ) -Message "durable assessment structured worker dispatch count is invalid: $workerName"
         }
         $unexpected = @($workers | Where-Object {
-            $name = [string](ConvertTo-AutoreapproveToolArguments -Arguments $_.args)['name']
+            $name = [string](ConvertTo-AutoreapproveDispatchArguments -Arguments $_.args)['name']
             $name.StartsWith(
                 "autoreapprove-worker:$($run.Run):focus-",
                 [StringComparison]::Ordinal
@@ -1100,6 +1069,13 @@ function Assert-AutoreapproveToolEvents {
         Assert-Autoreapprove -Condition ($unexpected.Count -eq 0) `
             -Message "durable assessment contains an unknown $($run.Run) focus-area dispatch"
     }
+    $unexpectedAgents = @($allTask | Where-Object {
+        [string](ConvertTo-AutoreapproveDispatchArguments -Arguments $_.args)['agent_type'] -notin
+            @('ss-review-prep', 'ss-autoreapprove-worker')
+    })
+    Assert-Autoreapprove -Condition (
+        $allTask.Count -eq $expectedTaskCount -and $unexpectedAgents.Count -eq 0
+    ) -Message 'the complete dispatch inventory contains extra or misconfigured task attempts'
 }
 
 # Performs the artifact-only grader checks. Native results and focus-area

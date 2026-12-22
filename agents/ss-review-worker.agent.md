@@ -61,8 +61,9 @@ Apply worker-only error recovery:
   directly.
 - For safe transient lock contention or I/O failures, use command-specific
   guidance and allow at most three total attempts.
-- Keep pull-request access inside `query-pr-context.md`; never read raw
-  captures or fetch alternate provider data.
+- Keep pull-request access inside
+  [`../skills/ss-review/pwsh-calls/query-pr-context.md`](../skills/ss-review/pwsh-calls/query-pr-context.md);
+  never read raw captures or fetch alternate provider data.
 - Never delete or move journals or artifacts to enable retry. If an error is
   unrecoverable or requires a human decision, preserve state and report the
   exact failed command, absolute paths, diagnostics, and unresolved work to

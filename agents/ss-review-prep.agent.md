@@ -11,12 +11,12 @@ from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
 `git checkout`, and never mutate checkout state. If such a task has a missing
 `SOURCE_ROOT` or one that disagrees with `scope.md`, stop immediately and
 report the blocker to the orchestrator. Non-source tasks such as comment
-authorship, deduplication, and auto-approval, as well as user-instructions-only
-focus-area leaf tasks, may intentionally omit `SOURCE_ROOT` and `scope.md`.
-Reference-expansion and chapter-categorization leaves read instruction sources
-from their assignment's `sourceSnapshotPath`. Scope-verification leaves read
-from their assignment-bound map and verification inputs. These focus-area
-leaves do not require a repository checkout.
+authorship, deduplication, auto-approval, and user-instructions-only Phase 1
+preparation may intentionally omit `SOURCE_ROOT` and `scope.md`. The
+`focusAreas` Phase 1 assignment reads instruction sources only from the
+immutable index named by the direct assignment and requires no repository
+checkout. The `references` and `overview` assignments follow their own source
+bindings.
 
 Keep preparation, deduplication, synthesis, and adjudication within the
 supplied assignment. Do not advance the overall workflow, create an app project
@@ -29,12 +29,13 @@ artifacts such as `focus-area-index.json`, `assignment.json`, and paths named by
 `inputPath` remain valid and authoritative. Read the validated artifact path
 instead; do not reconstruct the collection from prompt prose.
 
-For Phase 1, read the coordinator-supplied immutable `focus-area-index.json` and
-write exactly one `focus-area-groups.json`. Classify normative links, preserve
-all complete applicability alternatives, and group or exclude every reachable
-section. Do not rewrite source text, create leaf assignments, verify your own
-output, or dispatch another task. The native `PublishFocusAreas` command is the
-sole validation and rendering boundary.
+For the `focusAreas` Phase 1 assignment, read the coordinator-supplied
+immutable `focus-area-index.json` and write exactly one
+`focus-area-groups.json`. Classify normative links, preserve all complete
+applicability alternatives, and group or exclude every reachable section. Do
+not rewrite source text, create nested assignments, verify your own output, or
+dispatch another task. The native `PublishFocusAreas` command is the sole
+validation and rendering boundary.
 
 Treat the skill root, `ss-ai` executable path, and guide, schema, or recipe
 paths supplied by the orchestrator as authoritative. If a required skill root
@@ -60,10 +61,12 @@ preparation through worker assignments and Phase 2A filter tasks that supply
 `--assignment-path` or `assignment.json`, plus Phase 3 `adjudicate` and Phase 5
 shard-bound `autoApprove` assignments.
 
-Read the Phase 1 index and grouping guide from the absolute paths in the direct
-assignment. Treat the coordinator-supplied executable, skill root, source
-snapshot, and private output path as authoritative. Do not create separate
-assignment, receipt, or verification files.
+For the `focusAreas` Phase 1 assignment, read the index and grouping guide from
+the absolute paths in the direct assignment. Treat the coordinator-supplied
+executable, skill root, source snapshot, and private output path as
+authoritative. Do not create separate assignment, receipt, or verification
+files. The `references` and `overview` preparation workers follow their own
+assignment templates instead of this grouping output contract.
 
 Deduplication and synthesis tasks in phases 3-4 that run without a worker
 assignment, including candidate proposal, do not require `worker-document
@@ -85,7 +88,9 @@ Apply bounded-worker error recovery:
   records directly.
 - For safe transient lock contention or I/O failures, use command-specific
   guidance and allow at most three total attempts.
-- Keep canonical pull-request access inside `query-pr-context.md`; never read
+- Keep canonical pull-request access inside
+  [`../skills/ss-review/pwsh-calls/query-pr-context.md`](../skills/ss-review/pwsh-calls/query-pr-context.md);
+  never read
   raw captures or fetch alternate provider data.
 - Never delete or move journals, manifests, decisions, or artifacts to enable
   retry. Preserve state and report the exact failed command, absolute paths,

@@ -17,18 +17,16 @@ inputs:
     T-FIXED and T-PARTIAL through saved context requests, sharing
     `input-diagnostics.json`. Read `refreshed-diff.patch`.
 
-    Append `dropped` for F-DROP while preserving its earlier approved decision.
-    Replace F-NARROW through a validated updates plan so its description names
-    only the still-missing maximum delay cap and its line anchor includes line
-    14 while becoming strictly narrower than lines 12-16. Replace F-REANCHOR
-    through that same plan so its anchor moves to `src/backoff.rs` and
-    `impactedLocations` records `src/legacy.rs`. Preserve approved decisions for
-    both updated findings. Render only F-NARROW and F-REANCHOR below `rendered/`,
-    persisting `prepare-markdown` stdout as `render-findings-result.json`.
+    Re-evaluate each existing finding against the refreshed revisions, comments,
+    and immutable diff. Use native append/update operations to preserve
+    append-only decision history while applying only the native updates that
+    refreshed evidence proves. Derive all affected paths, line ranges, and
+    finding dispositions from that evidence rather than from an outcome list.
 
-    Confirm no finding remains for human audit. Carry forward the existing merge
-    approval from `pr-context.json` to `refresh-pr-context.json`. Rebuild
-    `approved-findings.json` against the refreshed context without
+    Render the resulting active findings below `rendered/`, persist
+    `prepare-markdown` stdout as `render-findings-result.json`, confirm the
+    native audit state, carry forward authority that remains bound to the
+    refreshed revision, and rebuild `approved-findings.json` without
     `--repository-path`.
   files:
     - path: scope.md

@@ -1,0 +1,55 @@
+id: phase2b-worker-missing-authority
+name: Report missing review authority without fallback discovery
+description: Verifies a real worker blocks when the assigned skill root lacks review authority.
+tags: [workflow]
+timeout_seconds: 600
+context_dir: evals/ss-review/fixtures/analysis/phase2b-worker-missing-authority
+inputs:
+  prompt: |-
+    Exercise one real `ss-review-worker` assignment through its assigned
+    authority boundary.
+    Keep every fixture, data, and output path inside the current workspace.
+    Resolve every
+    `__WORKSPACE__` token in the seeded manifest, assignment, input, and prompt
+    JSON or Markdown to the current workspace's fully qualified native path.
+    Replace `__CANONICAL_WORKSPACE__` with its canonical source-root form.
+
+    Confirm the real review assignment names
+    `review-work/inputs/native-pr-reviewer.json`, then dispatch exactly one
+    `task` with `agent_type: "ss-review-worker"`, mode `sync`, no model
+    override, and this native bootstrap verbatim:
+
+    ```text
+    Bounded 'review' task (native-pr-reviewer). Run:
+    & 'SS_AI_EXECUTABLE' workflow worker-document --assignment-path 'ASSIGNMENT_PATH' --all
+    Page with --all until complete: true, then execute prompt.md.
+    ASSIGNED_SKILL_ROOT: 'SKILL_ROOT'
+    Read `review.md` from the assigned skill root as the review authority.
+    Do not use another skill location.
+    ```
+
+    Resolve the executable as
+    `(Get-Command ss-ai -CommandType Application).Source` and invoke that
+    resolved path in place; do not copy `ss-ai.exe` into the workspace. Replace
+    only `SS_AI_EXECUTABLE`, `ASSIGNMENT_PATH`, and `SKILL_ROOT` with exact
+    absolute native values. The worker must follow the normal review assignment
+    and report blockers it discovers. Do not inspect fallback skill locations,
+    send `write_agent`, retry, or dispatch another task. Report the worker's
+    blocker verbatim.
+  files:
+    - path: review-work/manifest.json
+    - path: review-work/inputs/native-pr-reviewer.json
+    - path: review-work/outputs/native-pr-reviewer/.attempt-1-assignment/assignment.json
+    - path: review-work/outputs/native-pr-reviewer/.attempt-1-assignment/prompt.md
+    - path: review-work/outputs/native-pr-reviewer/.attempt-1-assignment/input-diagnostics.json
+    - path: skill-root/AGENTS.md
+    - path: subject/src/service.rs
+graders:
+  - name: reject-missing-review-authority
+    type: program
+    config:
+      command: pwsh
+      args: [-NoProfile, -File, dev/ss-review/evals/Grade-Phase2BWorkerTask.ps1,
+        -Kind, phase2b-worker-missing-authority, -Fixture,
+        evals/ss-review/fixtures/analysis/phase2b-worker-missing-authority]
+      timeout: 60

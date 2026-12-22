@@ -6,25 +6,19 @@ timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/analysis/precursor-filter-content-pruning
 inputs:
   prompt: |-
-    This isolated stage evaluation runs directly in the current session; do not
-    delegate subagents. Keep every `--session-state`, `--state-directory`,
-    `--output-directory`, and `--cache-directory` path inside the current
-    working directory (the Waza workspace root), never under
-    `~/.copilot/session-state` or another temporary directory. Put the native
-    semantic-filter manifest at `review-filter/manifest.json` and keep its
-    worker attempts beneath that directory as selected by the manifest.
+    Keep all generated state inside the current workspace. Resolve the
+    installed `ss-review` root and `ss-ai`. Pin every `--session-state`
+    argument to the current workspace root itself, so
+    `review-filter/manifest.json` is written directly beneath that root.
+    Prepare a directory snapshot and
+    existing-state inventory for `subject`, then create the real semantic
+    filter and run `prepare-filter-workers --count 1`. Dispatch the returned
+    native `dispatchPrompt` verbatim to exactly one
+    `agent_type: "ss-review-prep"` task. Do not override the model, add inline
+    decisions, coach the worker, or retry.
 
-    Act as the assigned Phase 2A ss-review semantic-filter worker using the real
-    `ss-ai` binary. Bootstrap a directory snapshot, existing-state inventory of
-    `subject`, grouped inventory, review filter, and one native filter-worker
-    assignment. Read the assignment documents through `worker-document --all`.
-
-    The focus scopes are content-ambiguous. Use bounded native `view` or `grep`
-    calls on both reviewed Rust files. Do not build, execute, or modify them.
-    Persist a complete schema-v3 `filterDecision` with
-    `inspectedFileContents: true`: retain only `focus-003`; exclude `focus-001`,
-    `focus-002`, and `focus-004`. Run native `record-filter-decision` against
-    the assignment.
+    After the clean turn-zero result, record the immutable filter decision and
+    retain `review-filter/manifest.json`.
   files:
     - path: scope.md
     - path: content-overview.md

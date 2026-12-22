@@ -1,4 +1,4 @@
-Read `workflow-data.md` for the common rules and `data-guides/finding-plans.md`
+Read [`workflow-data.md`](../workflow-data.md) for the common rules and [`data-guides/finding-plans.md`](../data-guides/finding-plans.md)
 for the selected plan contract.
 
 For a complete multi-item draft, prefer one validate-before-publish call:
@@ -21,7 +21,7 @@ Placeholders to replace:
 
 | Placeholder | Description |
 | --- | --- |
-| `KIND` | Plan kind from `data-guides/finding-plans.md`. Use `decisions` for Phase 5. |
+| `KIND` | Plan kind from [`data-guides/finding-plans.md`](../data-guides/finding-plans.md). Use `decisions` for Phase 5. |
 | `PLAN_PATH` | Absolute destination of the validated plan. For Phase 5, use the assignment's exact `outputPath`. |
 | `DRAFT_PATH` | Absolute sibling path containing the complete draft envelope. It must differ from `PLAN_PATH`. |
 | `SHARD_MANIFEST_PATH` | Absolute Phase 5 shard manifest path; omit for non-shard plans. |
@@ -41,7 +41,7 @@ ss-ai workflow plan-append --kind "{{KIND}}" --path "{{PLAN_PATH}}" --item-path 
 
 | Placeholder | Value |
 | --- | --- |
-| `KIND` | Plan kind from `data-guides/finding-plans.md`, such as `mergePlan`, `mergeCandidates`, `updates`, or `removals`. |
+| `KIND` | Plan kind from [`data-guides/finding-plans.md`](../data-guides/finding-plans.md), such as `mergePlan`, `mergeCandidates`, `updates`, or `removals`. |
 | `PLAN_PATH` | Absolute path to the persisted plan. |
 | `ITEM_PATH` | Absolute path to one item draft following the kind's schema. |
 
@@ -51,7 +51,7 @@ in the named array. This validates the replacement and preserves all other items
 
 | Placeholder | Description |
 | --- | --- |
-| `KIND` | Plan kind from `data-guides/finding-plans.md`. |
+| `KIND` | Plan kind from [`data-guides/finding-plans.md`](../data-guides/finding-plans.md). |
 | `PLAN_PATH` | Absolute path to the persisted plan. |
 | `ITEM_PATH` | Absolute path to one item draft following the kind's schema. |
 | `ITEM_INDEX` | Zero-based index to replace when correcting an accepted incremental item. |

@@ -21,7 +21,7 @@ Phase 2B uses the named `reviewerInput` and `reviewerAttempt` contracts from
 Plain-text feedback, reference documents, overview prose, and personal compaction
 notes remain text. Mechanical state does not live in those notes.
 
-`pwsh-calls/write-workflow-data.md` uses `plan-write` for complete multi-item
+[`pwsh-calls/write-workflow-data.md`](pwsh-calls/write-workflow-data.md) uses `plan-write` for complete multi-item
 drafts and retains `plan-initialize` plus `plan-append` for incremental plans.
 `plan-write` validates the complete envelope before publishing the destination.
 During Phase 5, shard-bound `plan-write` additionally validates exact assigned

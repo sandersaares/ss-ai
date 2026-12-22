@@ -1,4 +1,4 @@
-Create a new `decisions` plan with `write-workflow-data.md` containing only the
+Create a new `decisions` plan with [`write-workflow-data.md`](write-workflow-data.md) containing only the
 human decision and no inline feedback, then run:
 
 ```text
@@ -27,7 +27,7 @@ Placeholders to replace:
 |-------------|-------------|
 | `SESSION_STATE` | Session state directory for this review. |
 | `FINDING_ID` | Identifier of the finding the user decided on. |
-| `DECISION` | One of `approved`, `rejected` or `dropped`. Policy classification uses `record-auto-approval-decision.md` instead. |
+| `DECISION` | One of `approved`, `rejected` or `dropped`. Policy classification uses [`record-auto-approval-decision.md`](record-auto-approval-decision.md) instead. |
 | `FEEDBACK_PATH` | Absolute `audit-feedback.json` path. Omit the argument only if no feedback log exists. |
 | `PLAN_PATH` | Absolute path to the schema-validated decisions plan. |
 | `ITEM_PATH` | Absolute path to the individual decision JSON object, without inline feedback. |
