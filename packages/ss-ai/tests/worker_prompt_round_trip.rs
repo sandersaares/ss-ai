@@ -44,6 +44,7 @@ use ss_ai_review_workflow::instruction_sources::{
     snapshot_instruction_sources_with_digest,
 };
 use ss_ai_review_workflow::learning;
+use ss_ai_review_workflow::learning_summary::{LearningSummaryOptions, build_learning_summary};
 use ss_ai_review_workflow::private_outputs;
 use ss_ai_review_workflow::review_filter;
 use ss_ai_review_workflow::review_work;
@@ -1764,6 +1765,86 @@ fn manifest_field_path(manifest: &Value, field: &str) -> PathBuf {
             .as_str()
             .unwrap_or_else(|| panic!("manifest field {field}")),
     )
+}
+
+/// A review-filter publication retains the structured focus catalog for Phase 9.
+#[test]
+fn learning_summary_projects_catalog_snapshot_preserved_by_review_filter() {
+    let workspace = Workspace::new("learning catalog handoff");
+    let filter = prepare_filter(&workspace);
+    let catalog_path = filter.session.join("review-filter/catalog.json");
+    let source_catalog_path = filter
+        .preparation
+        .published_focus_directory
+        .parent()
+        .expect("published focus-area parent")
+        .join("catalog.json");
+    assert_eq!(
+        fs::read(&catalog_path).expect("preserved filter catalog"),
+        fs::read(source_catalog_path).expect("published source catalog")
+    );
+
+    let review_root = filter.session.join("review-work");
+    let artifacts = filter.session.join("artifacts");
+    fs::create_dir_all(&artifacts).expect("artifact directory");
+    _ = review_work::create_from_filter(
+        &filter.manifest_path,
+        &artifacts,
+        &review_root,
+        NonZeroUsize::new(2).expect("two groups per reviewer"),
+        &FixedClock,
+    )
+    .expect("review work from sealed filter");
+    let review_manifest = read_json(&review_root.join("manifest.json"));
+    let expected_catalog_path = Path::new(
+        review_manifest["reviewers"][0]["focusArea"]
+            .as_str()
+            .expect("reviewer focus area path"),
+    )
+    .parent()
+    .and_then(Path::parent)
+    .expect("reviewer focus area publication parent")
+    .join("catalog.json");
+    let output_path = filter.session.join("learning-summary.json");
+
+    let options = LearningSummaryOptions {
+        session_state: &filter.session,
+        manifest_path: None,
+        audit_decisions_path: None,
+        audit_feedback_path: None,
+        findings_path: None,
+        output_path: Some(&output_path),
+    };
+    let summary =
+        build_learning_summary(&options, &FixedClock).expect("Phase 9 catalog projection");
+    let reviewers = summary.manifest_mapping["reviewers"]
+        .as_array()
+        .expect("projected reviewers");
+    assert!(!reviewers.is_empty());
+    assert!(
+        reviewers
+            .iter()
+            .all(|reviewer| reviewer["structuredMetadataPresent"].as_bool() == Some(true))
+    );
+    assert!(reviewers.iter().all(|reviewer| {
+        !reviewer["sources"]
+            .as_array()
+            .expect("projected reviewer sources")
+            .is_empty()
+    }));
+
+    fs::remove_file(&catalog_path).expect("remove preserved catalog");
+    let error = build_learning_summary(&options, &FixedClock).expect_err("missing catalog");
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(&expected_catalog_path.display().to_string()),
+        "error must identify the attempted catalog path: {error}"
+    );
 }
 
 /// Drives native phase boundaries without changing any producer-owned review artifact.

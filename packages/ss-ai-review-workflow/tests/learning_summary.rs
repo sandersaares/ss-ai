@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::json;
 use ss_ai_review_workflow::learning_summary::{LearningSummaryOptions, build_learning_summary};
-use ss_ai_runtime::SystemClock;
+use ss_ai_runtime::{ErrorKind, SystemClock, classification};
 use tempfile::tempdir;
 
 /// Commits the explicit assignment authority used by a session diagnostic fixture.
@@ -480,9 +480,42 @@ fn learning_output_cannot_replace_findings_evidence() {
             &SystemClock::default(),
         );
 
-        result.unwrap_err();
+        let error = result.unwrap_err();
+        assert_eq!(classification(&error), ErrorKind::InvalidInput);
         assert_eq!(fs::read(&findings_path).unwrap(), original);
     }
+}
+
+/// Alias inspection failures retain path context and an I/O classification.
+#[test]
+fn learning_output_alias_inspection_errors_are_classified_as_io() {
+    let session = tempdir().unwrap();
+    let output = session.path().join("invalid\0output.json");
+    let expected_input = session.path().join("review-work/manifest.json");
+
+    let error = build_learning_summary(
+        &LearningSummaryOptions {
+            session_state: session.path(),
+            manifest_path: None,
+            audit_decisions_path: None,
+            audit_feedback_path: None,
+            findings_path: None,
+            output_path: Some(&output),
+        },
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+
+    assert_eq!(classification(&error), ErrorKind::Io);
+    let diagnostic = error.to_string();
+    assert!(
+        diagnostic.contains(&output.display().to_string()),
+        "error must identify the attempted output path: {error}"
+    );
+    assert!(
+        diagnostic.contains(&expected_input.display().to_string()),
+        "error must identify the alias-check input path: {error}"
+    );
 }
 
 /// Publication rejects an output that names a selected audit decision journal.

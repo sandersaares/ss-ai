@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use ss_ai_review_context::{
     committed_diagnostics_paths, parse_workflow_json, read_diagnostics_summary,
 };
-use ss_ai_runtime::{Clock, FileTransaction, fail, read_bytes};
+use ss_ai_runtime::{Clock, FileTransaction, caused_by, fail, read_bytes};
 
 use crate::audit;
 use crate::findings;
@@ -297,6 +297,19 @@ fn manifest_evidence_paths(manifest: &Value) -> Vec<PathBuf> {
                     .map(PathBuf::from)
             }),
     );
+    paths.extend(
+        manifest["reviewers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|reviewer| reviewer["focusArea"].as_str())
+            .filter_map(|focus| {
+                Path::new(focus)
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|parent| parent.join("catalog.json"))
+            }),
+    );
     paths
 }
 
@@ -336,17 +349,53 @@ fn reject_output_in_tree(output: &Path, tree: &Path) -> Result<(), AppError> {
     if normalized_output.starts_with(&normalized_tree) {
         return Err(output_overwrites_input());
     }
-    if !tree.try_exists()? {
+    let tree_exists = tree.try_exists().map_err(|error| {
+        caused_by(
+            ss_ai_runtime::ErrorKind::Io,
+            format!(
+                "Cannot inspect learning evidence directory {}",
+                tree.display()
+            ),
+            error,
+        )
+    })?;
+    if !tree_exists {
         return Ok(());
     }
 
     let mut pending = vec![tree.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
+        let entries = fs::read_dir(&directory).map_err(|error| {
+            caused_by(
+                ss_ai_runtime::ErrorKind::Io,
+                format!(
+                    "Cannot inspect learning evidence directory {}",
+                    directory.display()
+                ),
+                error,
+            )
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    format!(
+                        "Cannot inspect an entry in learning evidence directory {}",
+                        directory.display()
+                    ),
+                    error,
+                )
+            })?;
             let path = entry.path();
             audit::reject_same_file(output, &path)?;
-            if entry.file_type()?.is_dir() {
+            let file_type = entry.file_type().map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    format!("Cannot inspect learning evidence entry {}", path.display()),
+                    error,
+                )
+            })?;
+            if file_type.is_dir() {
                 pending.push(path);
             }
         }
@@ -486,7 +535,24 @@ fn project_manifest(
             .and_then(Path::parent)
             .ok_or_else(|| invalid("Focus area lacks a publication parent"))?
             .join("catalog.json");
-        let catalog = FocusAreaCatalog::parse(&fs::read(&catalog_path)?)?;
+        let catalog_bytes = read_bytes(&catalog_path, clock)
+            .map_err(|error| {
+                caused_by(
+                    ss_ai_runtime::ErrorKind::Io,
+                    format!(
+                        "Cannot read focus-area catalog at {}",
+                        catalog_path.display()
+                    ),
+                    error,
+                )
+            })?
+            .ok_or_else(|| {
+                fail(
+                    ss_ai_runtime::ErrorKind::InvalidState,
+                    format!("Missing focus-area catalog at {}", catalog_path.display()),
+                )
+            })?;
+        let catalog = FocusAreaCatalog::parse(&catalog_bytes)?;
         let id = focus
             .file_stem()
             .and_then(|stem| stem.to_str())
