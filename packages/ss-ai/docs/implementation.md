@@ -266,24 +266,27 @@ waits 60 seconds between batches or 120 seconds after throttling.
 
 The transport distinguishes explicit GraphQL rate-limit refusals from
 ambiguous writes, including secondary-throttle errors that use a null mutation
-field. Transaction-managed publication retries remain bounded without further
-preflight. A
-missing receipt for review creation or a finding write invokes read-only live
-reconciliation, then a cooldown and immediate recheck before replay. A matching
-receipt is recorded in the schema-4 journal and valid draft findings remain
-intact. Submission responses that may have reached the service are reconciled with
-bounded review-state reads before publication can continue; reconciliation
-never resends an accepted submission.
+field. GitHub staging retries rate-limit refusals in place and, for ambiguous
+or transient start and finding failures, can perform at most two clean
+rebuilds. A rebuild lists pending reviews scoped to the authenticated login,
+deletes each pending review, and stages the approved batch again. The batch
+record therefore remains self-contained and the schema-v5 journal does not
+need draft-discard fields. GitHub performs no `verify_findings` operation
+before submission. Submission responses that may have reached the service use
+bounded review-state reads; once submission begins, the current run never
+deletes the draft or resends an accepted submission.
 
-Pending-publication recovery accepts a schema-4 journal at clean interruption
-boundaries. It supports an ambiguous `startReview` with no review ID, or a
-partial finding prefix with at most one ambiguous or in-flight next finding,
-after live draft binding and receipt verification. Multiple ambiguous writes or
-contradictory state remain blocked. An explicit retry accepts a failed GitHub
-journal whose draft deletion succeeded and whose operations cannot have escaped
-the draft. Each retry copies the original journal to a collision-checked
-sibling before a new transaction can replace it; attempted replies, uncertain
-discard, and uncertain completion remain blocked.
+Ordinary re-entry reconciles a compatible schema-v5 GitHub journal without
+manual flags. The publisher classifies batches as submitted, possibly
+submitted, or unsubmitted. It verifies submitted batches, polls possibly
+submitted batches, and rebuilds only batches confirmed unsubmitted. Proven
+self-contributions are removed from the live evidence before the freshness
+comparison. The exact prior journal is copied to a collision-checked recovery
+sibling only after preflight and recovery validation succeed. Different intent
+requires every prior batch to be unsubmitted and every follow-up to remain
+pending. Azure DevOps permits fresh start only when no remote write was
+attempted; any partial publication fails closed because comments and votes are
+immediately visible.
 Tracker publication combines the native renderer with provider-specific
 preflight and per-item journaled creation and verification. Its typed plan
 items preserve the ordered finding, title, and body used by continuation hashes.

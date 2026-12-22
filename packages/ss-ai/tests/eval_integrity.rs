@@ -342,11 +342,6 @@ fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
             "tasks/workers/*.yaml",
         ),
         (
-            "evals/ss-review/tasks/analysis/publication-recovery.yaml",
-            "evals/ss-review/workflow.eval.yaml",
-            "tasks/analysis/*.yaml",
-        ),
-        (
             "evals/ss-review/tasks/analysis/self-review-delivery.yaml",
             "evals/ss-review/workflow.eval.yaml",
             "tasks/analysis/*.yaml",

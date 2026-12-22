@@ -33,53 +33,51 @@ but never blindly replay reviewer registration, claims, overview publication,
 review submission, replies, or tracker creation. Do not delete or move journals
 and publication records to enable retry.
 
-For final GitHub publication, a compatible schema-v4
-`publication-result.json` can authorize safe continuation. When it records an
-ambiguous `startReview` with no review ID and all findings pending, a clean
-partial finding prefix with at most one ambiguous or in-flight next finding, an
-unsubmitted pending draft with `draftDiscarded: false`, a verification-only
-failure after an accepted submit, or a stalled multi-batch publication, invoke
-`--resume-pending-publication` with the exact same approved inputs. The native
-publisher recomputes `publicationIntentDigest`, verifies the live pull request,
-draft, receipts, and completed earlier batches, then reconciles an
-ambiguous start or finding before replay. It waits for a cooldown and repeats
-the read-only check immediately before replay so a delayed receipt is adopted
-without discarding valid draft findings. It archives the prior journal to
-`publication-result-recovered-<timestamp>.json` and reports that path as
-`recoveryArchivePath`. Do not refuse a user-confirmed pending draft solely
-because an earlier submit response was ambiguous.
+For final GitHub publication, rerun the ordinary
+`ss-ai review publish-final-review` command with the exact approved inputs. No
+recovery switch exists. A compatible schema-v5 `publication-result.json`
+authorizes automatic recovery. The native publisher classifies each prior
+batch as follows:
 
-`--resume-pending-publication` is mutually exclusive with
-`--discard-pending-review` and `--resume-discarded-publication`, and it requires
-an existing output directory. Use at most two invocations for one stalled batch
-without forward progress and at most `K + 2` invocations across a `K`-batch
-review. Stop and escalate when either cap is exhausted.
+| Prior state | Automatic recovery |
+| --- | --- |
+| Submitted | Read and verify the completed review, record the proven result, and skip resubmission. |
+| Possibly submitted | Poll the review state. A non-pending review becomes submitted and is verified. A confirmed pending review becomes unsubmitted. An unknown state fails closed. |
+| Unsubmitted | Discard pending reviews authored by the authenticated user, stage the batch again, and submit the clean rebuild. |
 
-Batch-local `--resume-discarded-publication` applies only when the journal proves
-that the affected draft was deleted and no state escaped that draft. It
-preserves completed earlier batches and restarts only the discarded batch.
-GraphQL submit recovery uses one `REVIEW_STATE` read per delayed-commit poll,
-retries submission on the same review without re-verifying the staged draft,
-keeps ambiguity sticky, and never submits again after an
-accepted receipt. Batched `nodes(ids:)` reads verify the thread receipts.
-GitHub batches contain at most 20 comments. Mutations wait two seconds by
-default; throttling adaptively doubles that delay to at most 30 seconds. A
-60-second pause separates batches, or 120 seconds after throttling. Explicit
-GraphQL rate-limit
-refusals, including the secondary throttle message `was submitted too
-quickly`, are slowed down and retried automatically. Missing receipts for a
-start or finding operation use read-only live reconciliation and a post-wait
-recheck before replay. Reopen reconciliation runs only after the final batch
-and does not reopen a thread when external comments follow our reply.
+The same-intent check and live evidence check happen before the publisher
+replaces the journal. Submitted work contributes only verified self-owned
+reviews, threads, and comments to the live-capture filter. After these checks
+pass, the publisher archives the prior journal as
+`publication-result-recovered-<timestamp>.json` and reports
+`recoveryArchivePath`.
 
-For a legacy, incompatible, or genuinely non-resumable journal, including
-schema v3, multiple ambiguous finding writes in one batch, contradictory
-receipts, or conflicting live state, never edit, move, delete, or replay
-`publication-result.json`. Guide the user to inspect and submit or discard the
-pending review in the GitHub UI, or to reconcile a review that is already
-submitted. Ambiguous state outside a supported native resume path remains a
-manual-reconciliation outcome. Never replay success to repair later cleanup
-failure.
+Use at most two ordinary re-runs for one stalled batch without forward progress
+and at most `K + 2` re-runs across a `K`-batch review. Stop and escalate when a
+limit is exhausted. In a proactor handoff, repeat the destination-specific
+`review check` ownership check before every re-run and continue only on an
+accepted result.
+
+GitHub staging may cleanly rebuild an unsubmitted batch at most twice after its
+initial attempt. A rebuild discards only pending reviews authored by the
+authenticated account. It never happens after submission begins. Explicit
+rate-limit refusals remain bounded and retryable in process. Submit recovery
+uses one `REVIEW_STATE` read per delayed-commit poll, retries submission on the
+same review, keeps ambiguity sticky, and never submits again after an accepted
+receipt. GitHub verifies a completed review after submission; it performs no
+pre-submit finding verification. Batched `nodes(ids:)` reads verify thread
+receipts. Follow-up reconciliation runs after the final batch and does not
+reopen a thread when external comments follow the owned reply.
+
+For an incompatible journal, a terminal prior result, a different intent after
+any submission or possible submission, contradictory live state, or an
+Azure DevOps journal with any attempted remote write, preserve
+`publication-result.json` and require manual reconciliation. Azure DevOps
+comments and votes publish immediately and have no disposable draft boundary.
+An Azure DevOps journal with no attempted remote writes and a compatible target
+may start fresh. A different GitHub intent may start fresh only when every
+prior batch is unsubmitted and every follow-up operation remains pending.
+Never edit, move, delete, or replay the journal to bypass these checks.
 
 # Stage 3: resume the affected work
 

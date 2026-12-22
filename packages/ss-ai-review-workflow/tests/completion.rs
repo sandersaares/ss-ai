@@ -44,7 +44,7 @@ fn write_empty_approved(session: &Path) {
     .unwrap();
 }
 
-/// Builds the required v4 top-level pull-request publication projection.
+/// Builds the required top-level pull-request publication projection.
 fn pull_request_publication(schema_version: u32, status: &str) -> Value {
     json!({
         "schemaVersion": schema_version,
@@ -66,9 +66,6 @@ fn pull_request_publication(schema_version: u32, status: &str) -> Value {
         "inFlight": null,
         "reviewId": "review",
         "reviewUrl": "https://example.invalid/review",
-        "draftDiscarded": false,
-        "draftDiscardKind": null,
-        "draftDiscardMessage": null,
         "message": null,
         "preCompletionVerification": null,
         "verification": null
@@ -140,7 +137,7 @@ fn ordinary_pull_request_and_tracker_publications_complete() {
             "pull-request",
             CompletionDestination::PullRequest,
             "publication-result.json",
-            pull_request_publication(4, "succeeded"),
+            pull_request_publication(5, "succeeded"),
         ),
         (
             "tracker",
@@ -301,14 +298,14 @@ fn completion_rejects_incompatible_and_malformed_terminal_records() {
             true,
         ),
         (
-            pull_request_publication(4, "succeeded"),
+            pull_request_publication(5, "succeeded"),
             "publication-result.json",
             CompletionDestination::PullRequest,
             true,
             false,
         ),
         (
-            pull_request_publication(4, "succeeded"),
+            pull_request_publication(5, "succeeded"),
             "publication-result.json",
             CompletionDestination::PullRequest,
             false,

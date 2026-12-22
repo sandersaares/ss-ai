@@ -18,7 +18,7 @@ use crate::workflow_plan::parse_json;
 
 const APPROVED_FINDINGS_SCHEMA_VERSION: u32 = 2;
 const MERGE_DECISION_SCHEMA_VERSION: u32 = 1;
-const PULL_REQUEST_PUBLICATION_SCHEMA_VERSION: u32 = 4;
+const PULL_REQUEST_PUBLICATION_SCHEMA_VERSION: u32 = 5;
 const TRACKER_PUBLICATION_SCHEMA_VERSION: u32 = 2;
 
 /// Projects the approved-finding authority needed by completion verification.
@@ -102,14 +102,6 @@ struct PullRequestPublicationProjection {
     /// Published review URL.
     #[serde(deserialize_with = "required_optional")]
     review_url: Option<String>,
-    /// Whether the publisher discarded a provider draft.
-    draft_discarded: bool,
-    /// Classified cause of any draft discard.
-    #[serde(deserialize_with = "required_optional")]
-    draft_discard_kind: Option<String>,
-    /// Diagnostic text for a draft discard.
-    #[serde(deserialize_with = "required_optional")]
-    draft_discard_message: Option<String>,
     /// Terminal or progress diagnostic.
     #[serde(deserialize_with = "required_optional")]
     message: Option<String>,
@@ -878,14 +870,6 @@ fn validate_pull_request_publication(
             .as_deref()
             .is_some_and(|value| value.trim().is_empty())
         || projection
-            .draft_discard_kind
-            .as_deref()
-            .is_some_and(|value| value.trim().is_empty())
-        || projection
-            .draft_discard_message
-            .as_deref()
-            .is_some_and(|value| value.trim().is_empty())
-        || projection
             .message
             .as_deref()
             .is_some_and(|value| value.trim().is_empty())
@@ -902,12 +886,6 @@ fn validate_pull_request_publication(
             .as_ref()
             .is_some_and(|value| !value.is_object())
         || !projection.follow_up_operations.iter().all(Value::is_object)
-        || projection.draft_discarded
-            && (projection.draft_discard_kind.is_some()
-                || projection.draft_discard_message.is_some())
-        || !projection.draft_discarded
-            && (projection.draft_discard_kind.is_none()
-                != projection.draft_discard_message.is_none())
     {
         return Err(fail(
             ss_ai_runtime::ErrorKind::InvalidState,

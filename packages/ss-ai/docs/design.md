@@ -751,32 +751,37 @@ doubles to at most 30 seconds after throttling. Batches pause for 60 seconds, or
 120 seconds after throttling. Explicit GraphQL rate-limit refusals, including
 secondary throttles, slow and retry in process.
 
-Submission uses GraphQL and bounded read-only state polling. A missing receipt
-for `startReview` or a finding write is reconciled against the live pending
-review before any replay. The publisher waits through a cooldown and repeats
-the read-only reconciliation, adopting a delayed receipt while preserving all
-proven draft findings. An uncertain accepted submit is never sent a second time
-merely because its final readback failed. Recovery binds the exact publication
-intent and verifies completed batches before filtering only their proven
-self-contributions from the live evidence comparison.
+Submission uses GraphQL and bounded read-only state polling. Before submission,
+GitHub treats pending reviews owned by the authenticated account as
+disposable. An ambiguous or transient staging failure may discard those drafts
+and rebuild a batch at most twice after the initial attempt. The publisher
+performs no separate pre-submit finding verification. Once submission begins,
+the current run does not discard the draft. An uncertain accepted submit is
+never sent a second time merely because its final readback failed.
 
-Schema-version compatibility remains strict. Pending-publication recovery
-accepts clean supported in-progress boundaries: an ambiguous `startReview`
-with no review ID and all findings pending, a clean partial finding prefix with
-at most one ambiguous or in-flight next finding, and the existing submit,
-verification, and multi-batch boundaries. It reconciles the existing batch
-without discarding a possible submission or valid draft findings. Genuinely
-conflicting state, including multiple ambiguous finding writes in one batch,
-requires manual reconciliation. A definite start refusal can resume when no
-draft or other provider effect was created. Discarded-draft recovery preserves
-verified completed batches and restarts only a failed local batch whose
-pending-draft evidence remains internally consistent. Both recovery modes
-archive the prior journal before changing it. The journal schema remains
-version 4; an intent created for a different batch limit is rejected without
-mutation. Recovery also restores only proven self-reopen state when the
-journaled reply is otherwise the sole change. Thread follow-up runs after every
-batch succeeds and allows other owned replies before refusing a reopen when
-later human interaction appears.
+An ordinary re-run automatically recovers compatible nonterminal GitHub
+publication journals. A batch is submitted, possibly submitted, or unsubmitted.
+Submitted batches are verified and skipped. A possibly submitted batch is
+polled: a confirmed submitted state becomes submitted and is verified, while a
+confirmed pending state becomes unsubmitted and is rebuilt. An unknown state
+fails closed. Unsubmitted batches are cleanly rebuilt after deletion of
+authenticated pending drafts. Recovery binds the exact publication intent and
+filters only proven self-owned reviews, threads, and comments from the live
+evidence comparison. The prior schema-v5 journal is archived only after
+preflight, intent, and freshness checks pass. Draft discard details are not
+journal state.
+
+Schema-version compatibility remains strict. Different intent may continue
+only when every prior GitHub batch is unsubmitted and all follow-up operations
+are pending. A prior submission or possible submission with different intent,
+contradictory live state, and every terminal result requires manual
+reconciliation. Azure DevOps also fails closed after any attempted remote
+write because its comments and votes publish immediately without a disposable
+draft boundary. Azure DevOps can start fresh after a compatible pre-write
+failure. Recovery restores only proven self-reopen state when the journaled
+reply is otherwise the sole change. Thread follow-up runs after every batch
+succeeds and allows other owned replies before refusing a reopen when later
+human interaction appears.
 
 ## Tracker publication
 
