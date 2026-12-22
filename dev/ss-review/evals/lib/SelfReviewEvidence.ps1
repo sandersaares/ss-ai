@@ -65,17 +65,19 @@ function Get-ReviewAssessmentText {
 
     $text = [Collections.Generic.List[string]]::new()
     $pending = [Collections.Queue]::new()
-    foreach ($name in @(
-            'prose', 'requirement', 'evidence', 'consequence',
-            'disconfirmingCheck', 'remedy'
-        )) {
-        $value = Get-ReviewToolArgument -Arguments $Assessment -Name $name
-        if ($null -ne $value) {
-            $pending.Enqueue($value)
-        }
-    }
+    $pending.Enqueue($Assessment)
+    # These fields bind a judgment to source code but do not express its
+    # reasoning. Excluding them here keeps arbitrary future narrative fields
+    # substantive without letting anchor strings inflate their length.
+    $nonNarrativeProperties = @(
+        'path', 'file', 'filePath', 'anchor', 'id', 'findingId',
+        'startLine', 'endLine', 'line', 'kind'
+    )
     while ($pending.Count -gt 0) {
         $value = $pending.Dequeue()
+        if ($null -eq $value) {
+            continue
+        }
         if ($value -is [string]) {
             if (-not [string]::IsNullOrWhiteSpace($value)) {
                 $text.Add($value)
@@ -83,8 +85,10 @@ function Get-ReviewAssessmentText {
             continue
         }
         if ($value -is [Collections.IDictionary]) {
-            foreach ($entry in $value.Values) {
-                $pending.Enqueue($entry)
+            foreach ($entry in $value.GetEnumerator()) {
+                if ([string]$entry.Key -cnotin $nonNarrativeProperties) {
+                    $pending.Enqueue($entry.Value)
+                }
             }
             continue
         }
@@ -97,7 +101,9 @@ function Get-ReviewAssessmentText {
         }
         if ($value -isnot [ValueType]) {
             foreach ($property in @($value.PSObject.Properties)) {
-                $pending.Enqueue($property.Value)
+                if ($property.Name -cnotin $nonNarrativeProperties) {
+                    $pending.Enqueue($property.Value)
+                }
             }
         }
     }
@@ -660,13 +666,49 @@ function Assert-ReviewManagedTurnZeroDispatch {
         throw 'Receipt-free direct dispatch cannot provide assignment paths.'
     }
 
+    $normalizedAssignmentPaths = @($AssignmentPaths | ForEach-Object {
+        ConvertTo-ReviewPath $_
+    })
+    $receipts = @(Get-ReviewWorkerAssignmentReceipts -Events $Events |
+        Where-Object {
+            $normalizedAssignmentPath = ConvertTo-ReviewPath `
+                ([string]$_.assignmentPath)
+            @($normalizedAssignmentPaths | Where-Object {
+                [string]::Equals(
+                    [string]$_,
+                    $normalizedAssignmentPath,
+                    [StringComparison]::Ordinal
+                )
+            }).Count -gt 0
+        })
     $taskEvents = @(
         for ($eventIndex = 0; $eventIndex -lt $Events.Count; $eventIndex++) {
             $candidate = $Events[$eventIndex]
-            if ([string]$candidate.tool_name -match '(^|\.)task$' -and
-                [string](Get-ReviewToolArgument `
-                    -Arguments $candidate.args -Name 'agent_type') -ceq $AgentType) {
+            if ([string]$candidate.tool_name -notmatch '(^|\.)task$') {
+                continue
+            }
+            $candidateAgentType = [string](Get-ReviewToolArgument `
+                -Arguments $candidate.args -Name 'agent_type')
+            if ($candidateAgentType -ceq $AgentType) {
                 [pscustomobject]@{ Event = $candidate; EventIndex = $eventIndex }
+                continue
+            }
+            if ($AllowReceiptFreeDirectDispatch) {
+                continue
+            }
+            $prompt = [string](Get-ReviewToolArgument `
+                -Arguments $candidate.args -Name 'prompt')
+            $matchesReceiptPrompt = @($receipts | Where-Object {
+                [StringComparer]::Ordinal.Equals(
+                    [string]$_.dispatchPrompt,
+                    $prompt
+                )
+            }).Count -gt 0
+            $referencesAssignment = @($normalizedAssignmentPaths | Where-Object {
+                $prompt.IndexOf([string]$_, [StringComparison]::Ordinal) -ge 0
+            }).Count -gt 0
+            if ($matchesReceiptPrompt -or $referencesAssignment) {
+                throw "A wrong-profile task ($candidateAgentType) attempted to execute a $AgentType assignment."
             }
         }
     )
@@ -674,7 +716,6 @@ function Assert-ReviewManagedTurnZeroDispatch {
         throw "$AgentType dispatches do not exactly match the expected shard count."
     }
 
-    $receipts = @(Get-ReviewWorkerAssignmentReceipts -Events $Events)
     $matchingAssignmentPaths = [Collections.Generic.HashSet[string]]::new(
         [StringComparer]::Ordinal
     )

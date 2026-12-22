@@ -209,24 +209,7 @@ function Test-ReviewAssessmentSubstantive {
     [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)] $Assessment)
 
-    $text = @(
-        foreach ($name in @('prose', 'description', 'reasoning',
-                'consequence', 'recommendedAction')) {
-            [string](Get-ReviewAssessmentValue -Assessment $Assessment -Name $name)
-        }
-    ) -join ' '
-    foreach ($evidence in @(
-            Get-ReviewAssessmentValue -Assessment $Assessment -Name 'evidence'
-        )) {
-        if ($null -eq $evidence) {
-            continue
-        }
-        $text += ' ' + (@(
-            foreach ($name in @('text', 'description', 'reasoning', 'consequence')) {
-                [string](Get-ReviewAssessmentValue -Assessment $evidence -Name $name)
-            }
-        ) -join ' ')
-    }
+    $text = Get-ReviewAssessmentText -Assessment $Assessment
     # The minimum rejects anchor-only placeholders while remaining short enough
     # for focused issue records written by the managed review profile.
     return $text.Trim().Length -ge 80 -and
@@ -312,60 +295,217 @@ function Get-WorkerReadTargets {
             'Get-Content', 'Get-Item', 'Get-ChildItem', 'Resolve-Path',
             'Select-String'
         )
+        $resolvedVariables = @{}
+        $assignedVariables = [Collections.Generic.HashSet[string]]::new(
+            [StringComparer]::OrdinalIgnoreCase
+        )
+        $unresolvableVariables = [Collections.Generic.HashSet[string]]::new(
+            [StringComparer]::OrdinalIgnoreCase
+        )
+        # Resolve a variable only when the script assigns it exactly once to a
+        # literal. Otherwise, AST order and control flow cannot establish which
+        # value supplied a read.
+        foreach ($assignment in @($ast.FindAll({
+                param($node)
+                $node -is
+                    [System.Management.Automation.Language.AssignmentStatementAst]
+            }, $true))) {
+            $target = $assignment.Left
+            while ($target -is
+                [System.Management.Automation.Language.ConvertExpressionAst]) {
+                # A type constraint does not change which variable receives the
+                # assignment, so it must still participate in reassignment
+                # detection.
+                $target = $target.Child
+            }
+            if ($target -isnot
+                [System.Management.Automation.Language.VariableExpressionAst]) {
+                continue
+            }
+            $variableName = [string]$target.VariablePath.UserPath
+            if (-not $assignedVariables.Add($variableName)) {
+                [void]$unresolvableVariables.Add($variableName)
+                $resolvedVariables.Remove($variableName)
+                continue
+            }
+            $literal = $null
+            if ($assignment.Right -is
+                    [System.Management.Automation.Language.CommandExpressionAst] -and
+                $assignment.Right.Expression -is
+                    [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                $literal = $assignment.Right.Expression.Value
+            }
+            if ($null -ne $literal -and
+                -not $unresolvableVariables.Contains($variableName)) {
+                $resolvedVariables[$variableName] = $literal
+            } else {
+                [void]$unresolvableVariables.Add($variableName)
+                $resolvedVariables.Remove($variableName)
+            }
+        }
+
+        # Converts only AST operands whose source path can be proven without
+        # executing worker code; dynamic expressions fail closed as outside-root
+        # reads because their assigned-boundary containment is unverifiable.
+        function Resolve-ReadOperand {
+            [CmdletBinding(PositionalBinding = $false)]
+            param([Parameter(Mandatory)] $Operand)
+
+            if ($Operand -is
+                [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                return [string]$Operand.Value
+            }
+            if ($Operand -is
+                [System.Management.Automation.Language.VariableExpressionAst]) {
+                $variableName = [string]$Operand.VariablePath.UserPath
+                if ($resolvedVariables.ContainsKey($variableName)) {
+                    return [string]$resolvedVariables[$variableName]
+                }
+            }
+            throw "The missing-authority worker used an unresolvable read target outside the assigned roots: $($Operand.Extent.Text)"
+        }
+
+        # Resolves aliases to the command that owns the parameter metadata.
+        function Resolve-ReadCommand {
+            [CmdletBinding(PositionalBinding = $false)]
+            param([Parameter(Mandatory)][string] $CommandName)
+
+            $commandInfo = Get-Command -Name $CommandName `
+                -CommandType Alias, Cmdlet, Function `
+                -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+            $resolvedCommandProperty = if ($null -eq $commandInfo) {
+                $null
+            } else {
+                $commandInfo.PSObject.Properties['ResolvedCommand']
+            }
+            if ($null -ne $resolvedCommandProperty -and
+                $null -ne $resolvedCommandProperty.Value) {
+                return $resolvedCommandProperty.Value
+            }
+            return $commandInfo
+        }
+
+        # Resolves command switches from live metadata because hardcoded lists
+        # drift when PowerShell adds parameters.
+        function Get-ReadParameterKind {
+            [CmdletBinding(PositionalBinding = $false)]
+            param(
+                [Parameter(Mandatory)] $Command,
+                [Parameter(Mandatory)][string] $ParameterName
+            )
+
+            if ($null -ne $Command.Parameters) {
+                $matches = @(
+                    $Command.Parameters.GetEnumerator() |
+                        Where-Object {
+                            $_.Key -ieq $ParameterName
+                        }
+                )
+                if ($matches.Count -eq 0) {
+                    $matches = @(
+                        $Command.Parameters.GetEnumerator() |
+                            Where-Object {
+                                $_.Key.StartsWith(
+                                    $ParameterName,
+                                    [StringComparison]::OrdinalIgnoreCase
+                                )
+                            }
+                    )
+                }
+                if ($matches.Count -eq 1) {
+                    if ($matches[0].Value.SwitchParameter) {
+                        'Switch'
+                    } else {
+                        'Value'
+                    }
+                    return
+                }
+            }
+
+            $knownSwitchParameters = @(
+                'AllMatches', 'AsByteStream', 'CaseSensitive', 'Directory',
+                'File', 'Force', 'Hidden', 'List', 'NoNewline', 'NotMatch',
+                'Quiet', 'Raw', 'ReadOnly', 'Recurse', 'SimpleMatch', 'System',
+                'Wait'
+            )
+            $fallbackMatches = @(
+                $knownSwitchParameters |
+                    Where-Object { $_ -ieq $ParameterName }
+            )
+            if ($fallbackMatches.Count -eq 0) {
+                $fallbackMatches = @(
+                    $knownSwitchParameters |
+                        Where-Object {
+                            $_.StartsWith(
+                                $ParameterName,
+                                [StringComparison]::OrdinalIgnoreCase
+                            )
+                        }
+                )
+            }
+            if ($fallbackMatches.Count -eq 1) {
+                return 'Switch'
+            }
+            return 'Unknown'
+        }
+
         foreach ($commandAst in @($ast.FindAll({
                 param($node)
                 $node -is [System.Management.Automation.Language.CommandAst]
             }, $true))) {
             $commandName = $commandAst.GetCommandName()
-            if ($commandName -cnotin $readCommands) {
+            if ([string]::IsNullOrWhiteSpace($commandName)) {
                 continue
             }
+            $resolvedReadCommand = Resolve-ReadCommand -CommandName $commandName
+            if ($null -eq $resolvedReadCommand -or
+                $resolvedReadCommand.Name -cnotin $readCommands) {
+                continue
+            }
+            $commandName = [string]$resolvedReadCommand.Name
 
             $elements = @($commandAst.CommandElements | Select-Object -Skip 1)
-            $positionalStrings = @()
+            $positionalOperands = @()
             $hasPatternParameter = $false
-            $switchParameters = @(
-                'AllMatches', 'CaseSensitive', 'Directory', 'File', 'Force',
-                'Hidden', 'List', 'NoNewline', 'NotMatch', 'Quiet', 'Raw',
-                'ReadOnly', 'Recurse', 'SimpleMatch', 'System', 'Wait'
-            )
             for ($index = 0; $index -lt $elements.Count; $index++) {
                 $element = $elements[$index]
                 if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
                     $parameterName = $element.ParameterName
                     $hasPatternParameter = $hasPatternParameter -or
-                        $parameterName -ceq 'Pattern'
-                    if ($parameterName -cin @('Path', 'LiteralPath') -and
-                        $index + 1 -lt $elements.Count) {
-                        $argument = $elements[$index + 1]
-                        if ($argument -is
-                            [System.Management.Automation.Language.StringConstantExpressionAst]) {
-                            $targets += $argument.Value
+                        $parameterName -ieq 'Pattern'
+                    $argument = $element.Argument
+                    if ($parameterName -in @('Path', 'LiteralPath')) {
+                        if ($null -eq $argument -and
+                            $index + 1 -lt $elements.Count) {
+                            $argument = $elements[$index + 1]
+                            $index++
                         }
-                        $index++
-                    } elseif ($parameterName -cnotin $switchParameters -and
+                        if ($null -ne $argument) {
+                            $targets += Resolve-ReadOperand -Operand $argument
+                        }
+                    } elseif ($null -eq $argument -and
                         $index + 1 -lt $elements.Count -and
-                        $elements[$index + 1] -is
-                            [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                        (Get-ReadParameterKind -Command $resolvedReadCommand `
+                            -ParameterName $parameterName) -ceq 'Value') {
                         # This string configures the read/search command rather
                         # than naming a file read by the worker.
                         $index++
                     }
-                } elseif ($element -is
-                    [System.Management.Automation.Language.StringConstantExpressionAst]) {
-                    $positionalStrings += $element.Value
+                } else {
+                    $positionalOperands += $element
                 }
             }
-            if ($commandName -ceq 'Select-String') {
-                # Without -Pattern, Select-String takes its pattern before any
-                # positional path. With -Pattern, every positional string is a path.
-                $targets += if ($hasPatternParameter) {
-                    $positionalStrings
-                } else {
-                    @($positionalStrings | Select-Object -Skip 1)
-                }
+            $pathOperands = if ($commandName -ceq 'Select-String' -and
+                -not $hasPatternParameter) {
+                # Without -Pattern, the first positional operand configures the
+                # search and cannot be a file read target.
+                @($positionalOperands | Select-Object -Skip 1)
             } else {
-                $targets += $positionalStrings
+                $positionalOperands
+            }
+            foreach ($pathOperand in @($pathOperands)) {
+                $targets += Resolve-ReadOperand -Operand $pathOperand
             }
         }
         foreach ($invocation in @($ast.FindAll({
@@ -380,10 +520,7 @@ function Get-WorkerReadTargets {
                     $member.Value -cin @('ReadAllText', 'ReadAllBytes')
             }, $true))) {
             $firstArgument = @($invocation.Arguments)[0]
-            if ($firstArgument -is
-                [System.Management.Automation.Language.StringConstantExpressionAst]) {
-                $targets += $firstArgument.Value
-            }
+            $targets += Resolve-ReadOperand -Operand $firstArgument
         }
     }
     return $targets
