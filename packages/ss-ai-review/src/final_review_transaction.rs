@@ -662,32 +662,20 @@ pub(crate) fn execute(
     } else {
         None
     };
-    let outcome = (|| {
-        if let Some(recovery) = recovery {
-            for review_id in &recovery.pending_review_ids {
-                discard_review_with_recovery(effects, clock, review_id).map_err(|error| {
-                    fail(
-                        ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                        format!("Cannot confirm deletion of pending review {review_id}: {error}"),
-                    )
-                })?;
-            }
-        }
-        execute_inner_with_recovery(
-            journal,
-            effects,
-            target,
-            state,
-            plan,
-            summary,
-            approve,
-            &clock.now().to_string(),
-            &result_path.to_string_lossy(),
-            clock,
-            publication_intent_digest,
-            recovery,
-        )
-    })();
+    let outcome = execute_inner_with_recovery(
+        journal,
+        effects,
+        target,
+        state,
+        plan,
+        summary,
+        approve,
+        &clock.now().to_string(),
+        &result_path.to_string_lossy(),
+        clock,
+        publication_intent_digest,
+        recovery,
+    );
     match outcome {
         Ok(mut result) => {
             if let Some(path) = archive_path {
@@ -2249,15 +2237,27 @@ fn execute_inner_with_recovery(
     }
     save(journal, &result)?;
 
-    let mut executed_any_batch_in_this_run = false;
+    if let Some(recovery) = recovery {
+        for review_id in &recovery.pending_review_ids {
+            discard_review_with_recovery(effects, clock, review_id).map_err(|error| {
+                fail(
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                    format!("Cannot confirm deletion of pending review {review_id}: {error}"),
+                )
+            })?;
+        }
+    }
+
+    let mut prior_batch_submitted = false;
     for (batch_index, slice) in slices.iter().enumerate() {
         if recovery.is_some_and(|recovery| {
             recovery.same_intent
                 && recovery.batch_states.get(batch_index) == Some(&BatchRecoveryState::Submitted)
         }) {
+            prior_batch_submitted = true;
             continue;
         }
-        if executed_any_batch_in_this_run && target["platform"] == "gitHub" {
+        if prior_batch_submitted && target["platform"] == "gitHub" {
             effects.wait_between_batches()?;
         }
         let expected_batch = fresh["batches"][batch_index].clone();
@@ -2500,7 +2500,7 @@ fn execute_inner_with_recovery(
         result["batches"][batch_index]["status"] = json!("succeeded");
         result["completedBatchCount"] = json!(batch_index + 1);
         save(journal, &result)?;
-        executed_any_batch_in_this_run = true;
+        prior_batch_submitted = true;
     }
     let mut follow_up_results = HashMap::new();
     for operation in result["followUpOperations"]
@@ -3265,6 +3265,7 @@ mod tests {
         reopen_calls: Vec<(String, String, HashSet<String>)>,
         reopen_failure: Option<ss_ai_runtime::ErrorKind>,
         reopen_rate_failures: usize,
+        discard_failure: Option<ss_ai_runtime::ErrorKind>,
         events: Rc<RefCell<Vec<String>>>,
     }
 
@@ -3276,6 +3277,7 @@ mod tests {
             Ok(())
         }
         fn start(&mut self) -> Result<Value, AppError> {
+            self.events.borrow_mut().push("provider:start".to_owned());
             let attempt = self.starts + 1;
             if self
                 .refuse_start
@@ -3390,6 +3392,9 @@ mod tests {
         }
 
         fn discard_review(&mut self, _: &str) -> Result<(), AppError> {
+            if let Some(kind) = self.discard_failure {
+                return Err(fail(kind, "Provider failure"));
+            }
             Ok(())
         }
 
@@ -3415,6 +3420,69 @@ mod tests {
                 "body":self.bodies.last().cloned().unwrap_or_default()
             }))
         }
+    }
+
+    /// Builds recovery evidence for a submitted batch followed by an uncertain submission.
+    fn two_batch_pending_recovery() -> (Vec<PublicationPlanItem>, super::RecoveryPlan) {
+        let plan = (0..=MAX_GITHUB_COMMENTS_PER_REVIEW)
+            .map(|index| {
+                PublicationPlanItem::new_thread(
+                    format!("F{index}"),
+                    format!("finding-{index}"),
+                    ResolvedAnchor::file("src/file", false, None),
+                )
+            })
+            .collect::<Vec<_>>();
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider::default();
+        execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap();
+
+        let mut prior = journal.record.unwrap();
+        let verified_batch = prior["batches"][0]["verification"].clone();
+        prior["status"] = json!("inProgress");
+        prior["message"] = Value::Null;
+        prior["completedBatchCount"] = json!(1);
+        prior["inFlight"] = Value::Null;
+        prior["batches"][1]["status"] = json!("inProgress");
+        prior["batches"][1]["reviewUrl"] = Value::Null;
+        prior["batches"][1]["everAmbiguousSubmit"] = json!(true);
+        prior["batches"][1]["verification"] = Value::Null;
+        let completion_index = prior["batches"][1]["operations"].as_array().unwrap().len() - 1;
+        prior["batches"][1]["operations"][completion_index]["outcome"] = json!("ambiguous");
+        prior["batches"][1]["operations"][completion_index]["receipt"] = Value::Null;
+        super::sync_legacy_batch_operations(&mut prior, 1);
+
+        (
+            plan,
+            super::RecoveryPlan {
+                prior,
+                same_intent: true,
+                batch_states: vec![
+                    super::BatchRecoveryState::Submitted,
+                    super::BatchRecoveryState::Unsubmitted,
+                ],
+                contributions: super::empty_recovery_contributions(),
+                pending_review_ids: vec!["review-1".to_owned()],
+                verified_batches: vec![Some(verified_batch), None],
+            },
+        )
     }
 
     #[test]
@@ -3511,6 +3579,133 @@ mod tests {
                 .any(|event| event == "provider:wait_between_batches")
         );
         assert_eq!(provider.starts, 2);
+    }
+
+    #[test]
+    fn pending_delete_failure_preserves_recoverable_batch_state() {
+        let (plan, recovery) = two_batch_pending_recovery();
+        assert_eq!(
+            super::classify_prior_batch(&recovery.prior, &recovery.prior["batches"][1], 1,)
+                .unwrap(),
+            super::PriorBatchState::PossiblySubmitted
+        );
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider {
+            discard_failure: Some(ss_ai_runtime::ErrorKind::AmbiguousWrite),
+            ..BatchProvider::default()
+        };
+
+        let error = super::execute_inner_with_recovery(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-02T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            Some(&recovery),
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::AmbiguousWrite
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot confirm deletion of pending review review-1:"),
+            "{error}"
+        );
+        let persisted = journal.record.clone().unwrap();
+        assert_eq!(persisted["batches"][0]["status"], "succeeded");
+        assert_eq!(persisted["batches"][0]["reviewId"], "review-0");
+        assert_eq!(persisted["batches"][1]["status"], "pending");
+        assert!(persisted["batches"][1]["reviewId"].is_null());
+        assert_eq!(
+            persisted["batches"][1]["operations"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["outcome"],
+            "pending"
+        );
+        check_prior_inner(&mut journal, &target("gitHub")).unwrap();
+
+        let retry_recovery = super::RecoveryPlan {
+            prior: persisted.clone(),
+            same_intent: true,
+            batch_states: vec![
+                super::BatchRecoveryState::Submitted,
+                super::BatchRecoveryState::Unsubmitted,
+            ],
+            contributions: super::empty_recovery_contributions(),
+            pending_review_ids: Vec::new(),
+            verified_batches: vec![Some(persisted["batches"][0]["verification"].clone()), None],
+        };
+        let mut provider = BatchProvider::default();
+        let result = super::execute_inner_with_recovery(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-03T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            Some(&retry_recovery),
+        )
+        .unwrap();
+        assert_eq!(result["status"], "succeeded");
+        assert_eq!(provider.starts, 1);
+    }
+
+    #[test]
+    fn recovery_waits_before_starting_a_batch_after_a_submitted_batch() {
+        let (plan, recovery) = two_batch_pending_recovery();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider {
+            events: Rc::clone(&events),
+            ..BatchProvider::default()
+        };
+        super::execute_inner_with_recovery(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan,
+            "summary",
+            false,
+            "2026-01-02T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            Some(&recovery),
+        )
+        .unwrap();
+
+        let events = events.borrow();
+        let wait = events
+            .iter()
+            .position(|event| event == "provider:wait_between_batches")
+            .unwrap();
+        let start = events
+            .iter()
+            .position(|event| event == "provider:start")
+            .unwrap();
+        assert!(wait < start);
+        assert_eq!(provider.starts, 1);
     }
 
     #[test]
