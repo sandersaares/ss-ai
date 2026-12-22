@@ -35,14 +35,19 @@ and publication records to enable retry.
 
 For final GitHub publication, a compatible schema-v4
 `publication-result.json` can authorize safe continuation. When it records an
-unsubmitted pending draft with `draftDiscarded: false`, verification-only
+ambiguous `startReview` with no review ID and all findings pending, a clean
+partial finding prefix with at most one ambiguous or in-flight next finding, an
+unsubmitted pending draft with `draftDiscarded: false`, a verification-only
 failure after an accepted submit, or a stalled multi-batch publication, invoke
 `--resume-pending-publication` with the exact same approved inputs. The native
 publisher recomputes `publicationIntentDigest`, verifies the live pull request,
-draft, authority, receipts, and completed earlier batches, archives the prior
-journal to `publication-result-recovered-<timestamp>.json`, and reports that
-path as `recoveryArchivePath`. Do not refuse a user-confirmed pending draft
-solely because an earlier submit response was ambiguous.
+draft, authority, receipts, and completed earlier batches, then reconciles an
+ambiguous start or finding before replay. It waits for a cooldown and repeats
+the read-only check immediately before replay so a delayed receipt is adopted
+without discarding valid draft findings. It archives the prior journal to
+`publication-result-recovered-<timestamp>.json` and reports that path as
+`recoveryArchivePath`. Do not refuse a user-confirmed pending draft solely
+because an earlier submit response was ambiguous.
 
 `--resume-pending-publication` is mutually exclusive with
 `--discard-pending-review` and `--resume-discarded-publication`, and it requires
@@ -57,12 +62,19 @@ GraphQL submit recovery uses one `REVIEW_STATE` read per delayed-commit poll,
 revalidates the staged draft and live authority before submit-only retries on
 the same review, keeps ambiguity sticky, and never submits again after an
 accepted receipt. Batched `nodes(ids:)` reads verify the thread receipts.
-GitHub batches contain at most 50 findings. Reopen reconciliation runs only
-after the final batch and does not reopen a thread when external comments
-follow our reply.
+GitHub batches contain at most 20 comments. Mutations wait two seconds by
+default; throttling adaptively doubles that delay to at most 30 seconds. A
+60-second pause separates batches, or 120 seconds after throttling, and live
+authority is revalidated after the pause. Explicit GraphQL rate-limit
+refusals, including the secondary throttle message `was submitted too
+quickly`, are slowed down and retried automatically. Missing receipts for a
+start or finding operation use read-only live reconciliation and a post-wait
+recheck before replay. Reopen reconciliation runs only after the final batch
+and does not reopen a thread when external comments follow our reply.
 
-For a legacy, incompatible, or non-resumable journal, including schema v3 or
-partial finding writes, never edit, move, delete, or replay
+For a legacy, incompatible, or genuinely non-resumable journal, including
+schema v3, multiple ambiguous finding writes in one batch, contradictory
+receipts, or conflicting live state, never edit, move, delete, or replay
 `publication-result.json`. Guide the user to inspect and submit or discard the
 pending review in the GitHub UI, or to reconcile a review that is already
 submitted. Ambiguous state outside a supported native resume path remains a

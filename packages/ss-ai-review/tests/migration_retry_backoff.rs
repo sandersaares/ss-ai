@@ -104,9 +104,19 @@ fn repeated_provider_rate_refusals_use_bounded_exponential_backoff() {
         };
         let target = capture_target(&json!({"url":url})).unwrap();
         let error = collect_capture(&target, None, &provider, &provider, &provider).unwrap_err();
-        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        assert_eq!(
+            classification(&error),
+            if github {
+                ss_ai_runtime::ErrorKind::ExplicitRateLimited
+            } else {
+                ss_ai_runtime::ErrorKind::Service
+            }
+        );
         let waits = provider.waits.borrow();
-        assert_eq!(waits.len(), provider.refusals.get());
+        assert_eq!(
+            waits.len(),
+            if github { 8 } else { provider.refusals.get() }
+        );
         let cap = *waits.last().unwrap();
         assert!(cap > Duration::ZERO);
         // Each local backoff doubles until reaching the observed cap.
@@ -120,6 +130,7 @@ fn repeated_provider_rate_refusals_use_bounded_exponential_backoff() {
         );
         assert!(waits.iter().rev().take(2).all(|wait| *wait == cap));
         if github {
+            assert_eq!(cap, Duration::from_secs(300));
             assert!(waits.iter().all(|wait| *wait >= Duration::from_secs(60)));
         }
     }

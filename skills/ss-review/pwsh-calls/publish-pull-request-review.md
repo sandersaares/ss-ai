@@ -39,9 +39,14 @@ is mutually exclusive with `--discard-pending-review` and
 `--resume-discarded-publication`. Use the exact approved inputs from the failed
 run. The native publisher accepts a schema-v4 journal, recomputes
 `publicationIntentDigest`, verifies live PR and draft authority, and reconciles
-completed batches before continuing a stalled batch. Invoke it at most twice
-for one stalled batch without forward progress and at most `K + 2` times for a
-`K`-batch review. Stop and escalate when a limit is exhausted.
+completed batches before continuing a stalled batch. It accepts an ambiguous
+`startReview` when the review ID is absent and every finding remains pending,
+or a clean finding prefix with at most one ambiguous or in-flight next finding.
+Read-only live reconciliation adopts a matching receipt, including after a
+cooldown and immediate pre-replay recheck, without discarding valid findings.
+Invoke the resume at most twice for one stalled batch without forward progress
+and at most `K + 2` times for a `K`-batch review. Stop and escalate when a limit
+is exhausted.
 
 Use `--resume-discarded-publication` only when the existing journal records a
 failed GitHub batch whose draft was confirmed deleted and contains no
@@ -52,15 +57,19 @@ condition, saves the exact previous journal to a timestamped sibling, and
 reports its path as `recoveryArchivePath`. Do not move, edit, or delete
 `publication-result.json` manually.
 
-Do not use either resume switch for legacy, incompatible, or otherwise
-non-resumable journals. In particular, never replay schema-v3 journals or
-partial finding writes. Preserve `publication-result.json` and guide the user to
-inspect and submit or discard the pending review in the GitHub UI, or reconcile
-an already submitted review manually.
+Do not use either resume switch for legacy, incompatible, or genuinely
+non-resumable journals. In particular, never replay schema-v3 journals,
+multiple ambiguous finding writes in one batch, contradictory receipts, or
+conflicting live state. Preserve `publication-result.json` and guide the user
+to inspect and submit or discard the pending review in the GitHub UI, or
+reconcile an already submitted review manually.
 
 The command consumes the full refreshed capture programmatically. Any agent inspection of its metadata or discussion uses [`query-pr-context.md`](query-pr-context.md); do not open the capture or substitute query results for `--context-path`. Handle the publication status and errors as phase 8 describes, without blindly replaying a write.
-For GitHub, `MAX_GITHUB_COMMENTS_PER_REVIEW` is 50; reviews above that limit
-publish in sequential batches.
+For GitHub, `MAX_GITHUB_COMMENTS_PER_REVIEW` is 20; reviews above that limit
+publish in sequential batches. GitHub mutations are intentionally paced at two
+seconds, with adaptive doubling to at most 30 seconds after throttling.
+Sequential batches pause for 60 seconds, or 120 seconds after throttling, before
+the command revalidates live PR authority.
 Earlier batches submit as `COMMENT`; the final batch carries the remaining
 findings, summary, and authorized verdict. GraphQL submission uses batched
 `nodes(ids:)` thread readback, bounded delayed-commit polling with one `REVIEW_STATE` read per
@@ -71,6 +80,11 @@ findings, and thread identities, then performs reopen follow-ups after the
 final batch without reopening when external comments follow our reply. Do not
 ask the user to inspect the review or threads unless the command reports that
 all supported recovery and reconciliation failed.
+Explicit GraphQL throttles, including a secondary `was submitted too quickly`
+refusal with a null mutation field, slow down and retry automatically in
+process. Missing receipts for `startReview` or a finding write are reconciled
+read-only against the pending review; after a cooldown, the command checks
+again immediately before deciding whether to replay.
 
 The last preflight read checks both live commits and discussion before any remote write. Changed evidence refuses publication; return to phase 7, revalidate the intervening delta and renew human approval when required. Never replace the checked capture just to satisfy this guard.
 

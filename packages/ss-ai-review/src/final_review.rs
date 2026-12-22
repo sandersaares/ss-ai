@@ -8,6 +8,7 @@ use std::any::type_name;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Debug, Formatter, Result as StdFmtResult};
 use std::path::Path;
+use std::time::Duration;
 
 use ohno::AppError;
 use serde_json::{Value, from_value, json};
@@ -221,6 +222,7 @@ pub fn publish_final_review(
         state: state.clone(),
         review: None,
         approval: None,
+        github_inter_batch_delay: final_review_transaction::GITHUB_INTER_BATCH_DELAY,
         publish_closed: input.publish_closed,
     };
     let own_contributions =
@@ -529,6 +531,8 @@ struct ProviderEffects<'a> {
     state: Value,
     review: Option<Value>,
     approval: Option<Value>,
+    /// Adaptive cooldown for later GitHub batches after any refusal.
+    github_inter_batch_delay: Duration,
     /// Closed pull requests remain valid only after explicit command authorization.
     publish_closed: bool,
 }
@@ -751,14 +755,300 @@ impl Effects for ProviderEffects<'_> {
         }
         Ok(())
     }
+
+    fn wait_between_batches(&mut self) -> Result<(), AppError> {
+        if self.target.platform == Platform::GitHub {
+            self.transport.clock.wait(self.github_inter_batch_delay)?;
+        }
+        Ok(())
+    }
+
+    fn note_rate_limit_slowdown(&mut self) {
+        if self.target.platform == Platform::GitHub {
+            self.transport.note_github_throttle();
+            self.github_inter_batch_delay = self
+                .github_inter_batch_delay
+                .saturating_mul(2)
+                .min(Duration::from_secs(120));
+        }
+    }
+
+    fn take_rate_limit_delay(&mut self, attempt: u32) -> Duration {
+        self.transport
+            .take_github_rate_limit_delay()
+            .unwrap_or_else(|| final_review_transaction::github_retry_delay(attempt))
+    }
+
+    fn reconcile_ambiguous_start(
+        &mut self,
+    ) -> Result<final_review_github::StartReconciliation, AppError> {
+        let mut pre_write_state = self.state.clone();
+        // The accepted journal transition proves that no pending review existed
+        // when this start was dispatched; live state may now expose the write.
+        pre_write_state["pendingReviewId"] = Value::Null;
+        final_review_github::find_pending_review(&self.transport, &self.target, &pre_write_state)
+    }
+
+    fn reconcile_ambiguous_finding(
+        &mut self,
+        prior_comment_ids: &HashSet<String>,
+        operation: &PublicationPlanItem,
+    ) -> Result<final_review_github::FindingReconciliation, AppError> {
+        let review = self.review.as_ref().ok_or_else(|| {
+            fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Review has not started",
+            )
+        })?;
+        final_review_github::reconcile_draft_finding(
+            &self.transport,
+            &self.target,
+            review,
+            prior_comment_ids,
+            operation,
+        )
+    }
+
+    fn adopt_finding_receipt(&mut self, receipt: &Value) {
+        if let Some(published) = self
+            .review
+            .as_mut()
+            .and_then(|review| review.get_mut("published"))
+            .and_then(Value::as_array_mut)
+        {
+            published.push(receipt.clone());
+        }
+    }
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::filter_recovered_github_contributions;
-    use crate::{FinalReviewInput, PublicationPlanItem, ResolvedAnchor};
+    use std::cell::RefCell;
+    use std::collections::{HashSet, VecDeque};
+    use std::io;
+    use std::time::Duration;
+
+    use super::{ProviderEffects, filter_recovered_github_contributions};
+    use crate::final_review_github::FindingReconciliation;
+    use crate::final_review_transaction::Effects;
+    use crate::target::Target;
+    use crate::transport::Transport;
+    use crate::{
+        Clock, FinalReviewInput, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem,
+        ResolvedAnchor,
+    };
+    use jiff::Timestamp;
+    use ohno::AppError;
     use serde_json::{Value, json};
+
+    /// Supplies headerless GraphQL throttle refusals to the real provider adapter.
+    struct HeaderlessThrottle {
+        waits: RefCell<Vec<Duration>>,
+    }
+
+    /// Runs the real adapter against scripted live drafts in request order.
+    struct DraftRecoveryProcess {
+        replies: RefCell<VecDeque<Value>>,
+    }
+
+    impl Process for DraftRecoveryProcess {
+        fn execute(&self, program: &str, _: &[String], _: &[u8]) -> io::Result<ProcessOutput> {
+            assert_eq!(program, "gh");
+            Ok(ProcessOutput::new(
+                true,
+                serde_json::to_vec(
+                    &self
+                        .replies
+                        .borrow_mut()
+                        .pop_front()
+                        .expect("scripted reply"),
+                )
+                .unwrap(),
+                Vec::new(),
+            ))
+        }
+    }
+
+    impl Http for DraftRecoveryProcess {
+        fn send(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&[u8]>,
+        ) -> Result<HttpResponse, crate::HttpError> {
+            unreachable!("GitHub recovery uses the CLI")
+        }
+    }
+
+    #[derive(Default)]
+    struct ImmediateClock;
+
+    impl Clock for ImmediateClock {
+        fn now(&self) -> Timestamp {
+            Timestamp::UNIX_EPOCH
+        }
+
+        fn wait(&self, _: Duration) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    impl Process for HeaderlessThrottle {
+        fn execute(&self, _: &str, _: &[String], _: &[u8]) -> io::Result<ProcessOutput> {
+            Ok(ProcessOutput::new(
+                false,
+                br#"HTTP/2 403
+
+{"data":{"addPullRequestReview":null},"errors":[{"path":["addPullRequestReview"],"type":"UNPROCESSABLE","message":"was submitted too quickly"}]}"#
+                    .to_vec(),
+                Vec::new(),
+            ))
+        }
+    }
+
+    impl Http for HeaderlessThrottle {
+        fn send(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&[u8]>,
+        ) -> Result<HttpResponse, crate::HttpError> {
+            unreachable!("GitHub recovery uses the CLI")
+        }
+    }
+
+    impl Clock for HeaderlessThrottle {
+        fn now(&self) -> Timestamp {
+            Timestamp::UNIX_EPOCH
+        }
+
+        fn wait(&self, duration: Duration) -> Result<(), AppError> {
+            self.waits.borrow_mut().push(duration);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn provider_effects_escalates_headerless_rate_limit_fallbacks() {
+        let fixture = HeaderlessThrottle {
+            waits: RefCell::new(Vec::new()),
+        };
+        let target = Target::pull_request("https://github.com/acme/repo/pull/42", None).unwrap();
+        let transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
+        let mut effects = ProviderEffects {
+            transport,
+            target,
+            state: json!({"pullRequestNodeId":"pr","identity":"reviewer","sourceCommit":"head",
+                "mergeBaseCommit":"base"}),
+            review: None,
+            approval: None,
+            github_inter_batch_delay: Duration::from_secs(60),
+            publish_closed: false,
+        };
+        for (attempt, expected) in [(0, 60), (1, 120), (2, 240), (3, 300), (7, 300)] {
+            let error = effects.start().unwrap_err();
+            assert_eq!(
+                crate::classification(&error),
+                ss_ai_runtime::ErrorKind::ExplicitRateLimited
+            );
+            effects.note_rate_limit_slowdown();
+            assert_eq!(
+                effects.take_rate_limit_delay(attempt),
+                Duration::from_secs(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn provider_effects_reconciles_extra_live_finding_before_strict_readback() {
+        let comment = |id: &str, body: &str| {
+            json!({"id":id,"databaseId":1,"state":"PENDING","path":"src/file",
+                    "line":null,"startLine":null,"subjectType":"FILE","body":body})
+        };
+        let review = |comments: Value| {
+            json!({"data":{"node":{"id":"review","state":"PENDING","url":"url","body":"",
+                    "pullRequest":{"id":"pr","number":42},"author":{"login":"reviewer"},
+                    "commit":{"oid":"head"},"comments":{
+                        "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":comments}}}})
+        };
+        let thread = |id: &str, comment_id: &str| {
+            json!({"id":id,"path":"src/file","line":null,"startLine":null,
+                    "diffSide":null,"startDiffSide":null,"subjectType":"FILE",
+                    "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                        "nodes":[{"id":comment_id}]}})
+        };
+        let process = DraftRecoveryProcess {
+            replies: RefCell::new(VecDeque::from([
+                review(json!([
+                    comment("comment-a", "A"),
+                    comment("comment-b", "B")
+                ])),
+                json!({"data":{"repository":{"pullRequest":{"reviewThreads":{
+                    "pageInfo":{"hasNextPage":false,"endCursor":null},
+                    "nodes":[thread("thread-b","comment-b")]
+                }}}}}),
+                review(json!([
+                    comment("comment-a", "A"),
+                    comment("comment-b", "B")
+                ])),
+                json!({"data":{"nodes":[
+                    thread("thread-a","comment-a"),
+                    thread("thread-b","comment-b")
+                ]}}),
+            ])),
+        };
+        let clock = ImmediateClock;
+        let target = Target::pull_request("https://github.com/acme/repo/pull/42", None).unwrap();
+        let transport = Transport::new(&target, None, &process, &process, &clock);
+        let mut effects = ProviderEffects {
+            transport,
+            target,
+            state: json!({"pullRequestNodeId":"pr","identity":"reviewer","sourceCommit":"head",
+                    "mergeBaseCommit":"base"}),
+            review: Some(json!({"reviewId":"review","state":"PENDING","published":[
+                {"threadId":"thread-a","commentId":"comment-a"}
+            ],"pullRequestNodeId":"pr","identity":"reviewer","sourceCommit":"head"})),
+            approval: None,
+            github_inter_batch_delay: Duration::from_secs(60),
+            publish_closed: false,
+        };
+        let operation = PublicationPlanItem::new_thread(
+            "B",
+            "B",
+            ResolvedAnchor::file("src/file", false, None),
+        );
+        let pending = json!({"operation":"newFileThread","outcome":"pending",
+            "receipt":null,"threadId":null,"commentId":null});
+        let in_flight = json!({"batchIndex":0,"operation":"newFileThread","index":1});
+        assert!(crate::final_review_transaction::uncertain_finding(
+            &pending,
+            Some(&in_flight),
+            0,
+            1,
+        ));
+        let reconciliation = effects
+            .reconcile_ambiguous_finding(&HashSet::from(["comment-a".to_owned()]), &operation)
+            .unwrap();
+        let (thread_id, comment_id) = match reconciliation {
+            FindingReconciliation::Present {
+                thread_id,
+                comment_id,
+            } => (thread_id, comment_id),
+            FindingReconciliation::Absent => panic!("expected recovered finding, got absence"),
+            FindingReconciliation::Conflict(reason) => {
+                panic!("expected recovered finding, got conflict: {reason}")
+            }
+        };
+        effects.adopt_finding_receipt(&json!({
+            "threadId":thread_id,
+            "commentId":comment_id
+        }));
+        let verified = effects.verify_findings().unwrap();
+        assert_eq!(verified["comments"].as_array().unwrap().len(), 2);
+    }
 
     #[test]
     fn final_review_input_debug_formats() {

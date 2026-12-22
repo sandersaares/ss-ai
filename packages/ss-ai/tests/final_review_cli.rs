@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -885,6 +886,7 @@ struct PublicationProvider {
     pull_request_reads: Cell<usize>,
     fail_github_reopen: bool,
     fail_github_submission_with_502: Cell<bool>,
+    fail_github_start_rate_limit_once: Cell<bool>,
     fail_github_finding: bool,
     github_follow_up: Cell<bool>,
     github_thread_resolved: Cell<bool>,
@@ -916,6 +918,7 @@ impl PublicationProvider {
             pull_request_reads: Cell::new(0),
             fail_github_reopen: false,
             fail_github_submission_with_502: Cell::new(false),
+            fail_github_start_rate_limit_once: Cell::new(false),
             fail_github_finding: false,
             github_follow_up: Cell::new(false),
             github_thread_resolved: Cell::new(false),
@@ -1191,6 +1194,23 @@ impl Process for PublicationProvider {
         assert_eq!(program, "gh");
         assert_eq!(arguments[0], "api");
         let response = self.github_response(&arguments[1], input);
+        if self.fail_github_start_rate_limit_once.get() && arguments[1] == "graphql" {
+            let request: Value = from_slice(input).unwrap();
+            if request["query"]
+                .as_str()
+                .is_some_and(|query| query.contains("addPullRequestReview("))
+                && self.fail_github_start_rate_limit_once.replace(false)
+            {
+                return Ok(ProcessOutput::new(
+                    false,
+                    br#"HTTP/2 403
+
+{"data":{"addPullRequestReview":null},"errors":[{"path":["addPullRequestReview"],"type":"UNPROCESSABLE","message":"was submitted too quickly"}]}"#
+                        .to_vec(),
+                    Vec::new(),
+                ));
+            }
+        }
         if self.fail_github_submission_with_502.get() && arguments[1] == "graphql" {
             let request: Value = from_slice(input).unwrap();
             if request["query"]
@@ -1319,7 +1339,25 @@ impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
         "2026-08-04T12:00:00Z".parse().unwrap()
     }
+
     fn wait(&self, _: Duration) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
+/// Records every fake delay while keeping CLI recovery tests instantaneous.
+#[derive(Default)]
+struct RecordingClock {
+    waits: RefCell<Vec<Duration>>,
+}
+
+impl Clock for RecordingClock {
+    fn now(&self) -> Timestamp {
+        "2026-08-04T12:00:00Z".parse().unwrap()
+    }
+
+    fn wait(&self, duration: Duration) -> Result<(), AppError> {
+        self.waits.borrow_mut().push(duration);
         Ok(())
     }
 }
@@ -1437,6 +1475,29 @@ fn github_cli_publishes_and_reads_back_a_draft_finding_and_summary() {
             .contains("# F: Finding 雪")
     );
     assert!(!provider.summary.borrow().as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn github_cli_revalidates_and_retries_an_explicit_graphql_rate_refusal() {
+    let fixture = Fixture::new();
+    let provider = PublicationProvider::new("github", false);
+    provider.fail_github_start_rate_limit_once.set(true);
+    let clock = RecordingClock::default();
+    let args = publication_args(&fixture, "github");
+    let result: Value = from_str(&run(&args, &provider, &provider, &clock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    assert_eq!(
+        provider
+            .writes
+            .borrow()
+            .iter()
+            .filter(|write| write.as_str() == "start")
+            .count(),
+        2
+    );
+    assert_eq!(provider.pull_request_reads.get(), 3);
+    assert!(clock.waits.borrow().contains(&Duration::from_secs(60)));
+    assert!(clock.waits.borrow().contains(&Duration::from_secs(4)));
 }
 
 #[test]
@@ -2195,7 +2256,9 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         ("badAnchorPending", false),
         ("badFindingPending", false),
     ];
-    for (mode, fail_second) in scenarios {
+    thread::scope(|scope| {
+        for (mode, fail_second) in scenarios {
+            scope.spawn(move || {
         let fixture = Fixture::new();
         let output = fixture.path("output");
         let mut provider =
@@ -2274,7 +2337,7 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             .collect();
         for (flag, value) in [
             ("--approved-findings-path", approved_path.clone()),
-            ("--context-path", context_path.clone()),
+            ("--context-path", context_path),
             ("--cache-diagnostics-path", diagnostics_path),
             ("--repository-path", fixture.path("repository")),
             ("--output-directory", output.clone()),
@@ -2637,7 +2700,7 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         if let Some(expected_error_code) = expected_error_code {
             assert!(native.stdout.is_empty(), "{mode}");
             assert_eq!(
-                error_code(&String::from_utf8(native.stderr.clone()).unwrap()),
+                error_code(&String::from_utf8(native.stderr).unwrap()),
                 expected_error_code,
                 "{mode}"
             );
@@ -2732,7 +2795,9 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
                 "{mode}"
             );
         }
-    }
+            });
+        }
+    });
 }
 
 /// Acknowledge and verify a review before the independent reopen fails.

@@ -574,22 +574,36 @@ identity, vote and required status against its receipt. Both read back the
 completed review before reopening follow-up threads. Azure DevOps journals
 finding writes and receipts sequentially; readback verifies each actual comment
 and relative order within a thread, not a global order across independent
-threads. GitHub splits large plans into reviews of at most 50 comments. Intermediate
-reviews use `COMMENT`; the final review carries the full summary and verdict.
-An ambiguous GitHub submission is reconciled through bounded review-state polling
-and completed-review readback. A retry occurs only while the exact pending draft
-remains verified; an accepted receipt always switches to verification-only
-recovery. Follow-up threads are read before
+threads. GitHub splits large plans into reviews of at most 20 comments. It
+paces mutations with a two-second base delay, adaptively doubles that delay to
+at most 30 seconds after throttling, and pauses for 60 seconds between batches
+or 120 seconds after throttling. Authority is revalidated after the inter-batch
+pause. Intermediate reviews use `COMMENT`; the final review carries the full
+summary and verdict. Explicit GraphQL rate-limit refusals, including secondary
+`was submitted too quickly` responses with a null mutation field, slow and retry
+automatically in process with authority revalidation. Missing start or finding
+receipts are reconciled read-only against the live pending review; a cooldown
+is followed by another check immediately before replay. A confirmed receipt is
+adopted without discarding valid draft findings. An ambiguous GitHub submission
+is reconciled through bounded review-state polling and completed-review
+readback. A retry occurs only while the exact pending draft remains verified;
+an accepted receipt always switches to verification-only recovery. Follow-up
+threads are read before
 reopening so an already unresolved thread causes no duplicate mutation; an
 ambiguous reopen response is reconciled through another state read, and later
 external replies prevent automatic reopening.
 When a failed GitHub publication records a confirmed draft deletion and no
 attempted reply or possibly completed submission,
 `--resume-discarded-publication` archives the exact prior journal before
-retrying. The result reports the archive path. `--resume-pending-publication` accepts only the matching schema-4 intent and a
-narrow recoverable interruption boundary. It verifies completed batches,
-filters their proven self-contributions from live evidence, and reconciles the
-stalled batch without replaying an accepted submit. Resume options and
+retrying. The result reports the archive path. `--resume-pending-publication`
+accepts the matching schema-4 intent at clean recoverable interruption
+boundaries, including an ambiguous `startReview` with a null review ID and all
+findings pending, or a clean partial finding prefix with at most one ambiguous
+or in-flight next finding. It verifies completed batches, filters their proven
+self-contributions from live evidence, adopts or safely replays the stalled
+effect, and continues without discarding valid draft findings. Multiple
+ambiguous writes and conflicting live state remain manual-reconciliation
+cases. Resume options and
 `--discard-pending-review` are mutually exclusive. Recovery requires an existing
 output directory. A follow-up failure emits
 `publishedWithFollowUpFailure` and exits nonzero; do not republish the review.

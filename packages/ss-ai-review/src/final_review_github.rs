@@ -9,7 +9,7 @@ use crate::error::fail;
 use crate::identity::Identity;
 use crate::json::{array, boolean, field, nullable_field, text};
 use crate::target::{Platform, Target, escape};
-use crate::transport::Transport;
+use crate::transport::{Transport, diagnostic};
 use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 
 // Use GitHub's maximum unnested connection page size.
@@ -27,6 +27,11 @@ const PENDING_PAGE_SIZE: u32 = 10;
 const PENDING: &str = "query($owner:String!,$repo:String!,$num:Int!,$login:String!,$size:Int!){
  repository(owner:$owner,name:$repo){pullRequest(number:$num){
  reviews(first:$size,states:[PENDING],author:$login){nodes{id state}}}}}";
+const PENDING_RECONCILE: &str =
+    "query($owner:String!,$repo:String!,$num:Int!,$login:String!,$size:Int!){
+ repository(owner:$owner,name:$repo){pullRequest(number:$num){
+ reviews(first:$size,states:[PENDING],author:$login){nodes{id state
+ pullRequest{id number} author{login} commit{oid} comments(first:1){totalCount}}}}}}";
 const START: &str = "mutation($pullRequestId:ID!,$commitOid:GitObjectID!){
  addPullRequestReview(input:{pullRequestId:$pullRequestId,commitOID:$commitOid}){
  pullRequestReview{id state}}}";
@@ -67,12 +72,40 @@ const THREAD_NODES: &str = "query($threadIds:[ID!]!,$size:Int!){
 const REVIEW_STATE: &str = "query($reviewId:ID!){
  node(id:$reviewId){... on PullRequestReview{id state url body
  pullRequest{id number} author{login} commit{oid}}}}";
+const REVIEW_THREADS: &str = "query($owner:String!,$repo:String!,$num:Int!,$cur:String,$size:Int!){
+ repository(owner:$owner,name:$repo){pullRequest(number:$num){
+ reviewThreads(first:$size,after:$cur){pageInfo{hasNextPage endCursor}
+ nodes{id path line startLine diffSide startDiffSide subjectType
+ comments(first:100){nodes{id}}}}}}}";
 
 /// Associates a review comment with the provider's thread anchor.
 struct ThreadEvidence {
     id: String,
     side: String,
     subject_type: String,
+}
+
+/// Describes whether an interrupted review start can be adopted.
+pub(crate) enum StartReconciliation {
+    /// No authenticated pending review exists.
+    Absent,
+    /// One exactly bound empty draft can become the transaction's review.
+    PresentEmpty { review_id: String },
+    /// Existing provider evidence cannot be adopted safely.
+    Conflict(String),
+}
+
+/// Describes whether an interrupted finding write exists in the live draft.
+pub(crate) enum FindingReconciliation {
+    /// The requested extra finding does not exist.
+    Absent,
+    /// One exact extra comment and thread match the interrupted operation.
+    Present {
+        thread_id: String,
+        comment_id: String,
+    },
+    /// Existing provider evidence cannot be interpreted as the requested write.
+    Conflict(String),
 }
 
 /// Rejects routing across providers or repository-wide targets.
@@ -125,10 +158,21 @@ fn receipt<'a>(response: &'a Value, path: &str, id: &str) -> Result<&'a Value, A
         .ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                "GitHub mutation returned no receipt",
+                format!(
+                    "GitHub mutation returned no receipt: {}",
+                    diagnostic(&response.to_string())
+                ),
             )
         })?;
-    required(value, id, ss_ai_runtime::ErrorKind::AmbiguousWrite)?;
+    required(value, id, ss_ai_runtime::ErrorKind::AmbiguousWrite).map_err(|_error| {
+        fail(
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            format!(
+                "GitHub mutation receipt is missing {id}: {}",
+                diagnostic(&response.to_string())
+            ),
+        )
+    })?;
     Ok(value)
 }
 
@@ -167,6 +211,339 @@ pub(crate) fn state(transport: &mut Transport<'_>, target: &Target) -> Result<Va
         "isDraft":boolean(field(&pr,"draft")?)?,"sourceCommit":source,
         "mergeBaseCommit":merge_base.unwrap_or_default(),"identity":login,"pendingReviewId":pending}),
     )
+}
+
+/// Reconciles an uncertain start by reading the authenticated pending draft.
+pub(crate) fn find_pending_review(
+    transport: &Transport<'_>,
+    target: &Target,
+    state: &Value,
+) -> Result<StartReconciliation, AppError> {
+    check(transport, target)?;
+    if !state.get("pendingReviewId").is_some_and(Value::is_null) {
+        return Ok(StartReconciliation::Conflict(
+            "Publication state already contained a pending review".to_owned(),
+        ));
+    }
+    let login = required(state, "identity", ss_ai_runtime::ErrorKind::InvalidState)?;
+    let response = transport.graphql(
+        PENDING_RECONCILE,
+        &json!({"owner":target.organization,"repo":target.repository,
+            "num":target.pull_request_id,"login":login,"size":PENDING_PAGE_SIZE}),
+    )?;
+    let reviews = node(&response, "/data/repository/pullRequest/reviews")?;
+    let reviews = array(field(reviews, "nodes")?)?;
+    match reviews {
+        [] => Ok(StartReconciliation::Absent),
+        [review] => {
+            let review_id = required(review, "id", ss_ai_runtime::ErrorKind::Service)?.to_owned();
+            if verify_review_binding(review, &review_id, target, state).is_err() {
+                return Ok(StartReconciliation::Conflict(
+                    "Pending review binding differs from publication authority".to_owned(),
+                ));
+            }
+            if text(field(review, "state")?)? != "PENDING" {
+                return Ok(StartReconciliation::Conflict(
+                    "Pending review has an unexpected state".to_owned(),
+                ));
+            }
+            let comment_count = field(field(review, "comments")?, "totalCount")?
+                .as_u64()
+                .ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "GitHub omitted the pending review comment count",
+                    )
+                })?;
+            if comment_count == 0 {
+                Ok(StartReconciliation::PresentEmpty { review_id })
+            } else {
+                Ok(StartReconciliation::Conflict(
+                    "Pending review already contains comments".to_owned(),
+                ))
+            }
+        }
+        _ => Ok(StartReconciliation::Conflict(
+            "GitHub returned multiple authenticated pending reviews".to_owned(),
+        )),
+    }
+}
+
+/// Reconciles one uncertain finding against a verified pending draft.
+pub(crate) fn reconcile_draft_finding(
+    transport: &Transport<'_>,
+    target: &Target,
+    review: &Value,
+    prior_comment_ids: &HashSet<String>,
+    operation: &PublicationPlanItem,
+) -> Result<FindingReconciliation, AppError> {
+    check(transport, target)?;
+    let review_id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
+    let (review_node, comments) = draft_comments(transport, review_id)?;
+    if let Err(error) = verify_review_binding(&review_node, review_id, target, review) {
+        return Ok(FindingReconciliation::Conflict(format!(
+            "GitHub pending review binding is not recoverable: {error}"
+        )));
+    }
+    if text(field(&review_node, "state")?)? != "PENDING" {
+        return Ok(FindingReconciliation::Conflict(
+            "Review is no longer pending".to_owned(),
+        ));
+    }
+    let live_ids = comments
+        .iter()
+        .map(|comment| {
+            required(comment, "id", ss_ai_runtime::ErrorKind::Service).map(str::to_owned)
+        })
+        .collect::<Result<HashSet<_>, _>>()?;
+    if !prior_comment_ids.is_subset(&live_ids) {
+        return Ok(FindingReconciliation::Conflict(
+            "A previously verified comment is missing from the draft".to_owned(),
+        ));
+    }
+    let extras = comments
+        .iter()
+        .filter(|comment| {
+            comment
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !prior_comment_ids.contains(id))
+        })
+        .collect::<Vec<_>>();
+    match extras.as_slice() {
+        [] => Ok(FindingReconciliation::Absent),
+        [extra] => reconcile_extra_finding(transport, target, extra, operation),
+        _ => Ok(FindingReconciliation::Conflict(
+            "Draft contains multiple comments beyond the verified prefix".to_owned(),
+        )),
+    }
+}
+
+/// Reads every comment in one pending review while preserving its binding node.
+fn draft_comments(
+    transport: &Transport<'_>,
+    review_id: &str,
+) -> Result<(Value, Vec<Value>), AppError> {
+    let mut cursor: Option<String> = None;
+    let mut seen = HashSet::new();
+    let mut comments = Vec::new();
+    let mut review = None;
+    for _ in 0..MAX_PAGES {
+        let response = transport.graphql(
+            VERIFY,
+            &json!({"reviewId":review_id,"cur":cursor,"size":PAGE_SIZE}),
+        )?;
+        let node = node(&response, "/data/node")?;
+        if required(node, "id", ss_ai_runtime::ErrorKind::Service)? != review_id {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub returned a different review during reconciliation",
+            ));
+        }
+        if review.is_none() {
+            review = Some(node.clone());
+        }
+        let connection = field(node, "comments")?;
+        comments.extend(array(field(connection, "nodes")?)?.iter().cloned());
+        let page = field(connection, "pageInfo")?;
+        if !boolean(field(page, "hasNextPage")?)? {
+            return Ok((
+                review.ok_or_else(|| {
+                    fail(
+                        ss_ai_runtime::ErrorKind::Service,
+                        "GitHub omitted the reconciled review",
+                    )
+                })?,
+                comments,
+            ));
+        }
+        let next = required(page, "endCursor", ss_ai_runtime::ErrorKind::Service)?.to_owned();
+        if !seen.insert(next.clone()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub repeated a reconciliation pagination cursor",
+            ));
+        }
+        cursor = Some(next);
+    }
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Service,
+        "GitHub review reconciliation exceeded the page limit",
+    ))
+}
+
+/// Matches one extra comment to the exact operation shape that attempted it.
+fn reconcile_extra_finding(
+    transport: &Transport<'_>,
+    target: &Target,
+    comment: &Value,
+    operation: &PublicationPlanItem,
+) -> Result<FindingReconciliation, AppError> {
+    let comment_id = required(comment, "id", ss_ai_runtime::ErrorKind::Service)?.to_owned();
+    if text(field(comment, "body")?)? != operation.body {
+        return Ok(FindingReconciliation::Conflict(
+            "Extra draft comment body differs from the operation".to_owned(),
+        ));
+    }
+    match operation.operation {
+        PublicationOperation::Reply => {
+            let Some(thread_id) = operation.thread_id.as_deref() else {
+                return Ok(FindingReconciliation::Conflict(
+                    "Reply operation has no thread identifier".to_owned(),
+                ));
+            };
+            let comments = connection(
+                transport,
+                THREAD_COMMENTS,
+                json!({"threadId":thread_id,"size":THREAD_PAGE_SIZE}),
+                "/data/node/comments",
+                None,
+                Some(thread_id),
+            )?;
+            if comments
+                .iter()
+                .filter_map(|comment| comment.get("id").and_then(Value::as_str))
+                .any(|id| id == comment_id)
+            {
+                Ok(FindingReconciliation::Present {
+                    thread_id: thread_id.to_owned(),
+                    comment_id,
+                })
+            } else {
+                Ok(FindingReconciliation::Conflict(
+                    "Reply comment is not present in its requested thread".to_owned(),
+                ))
+            }
+        }
+        PublicationOperation::NewFileThread | PublicationOperation::NewLineThread => {
+            let Some(anchor) = operation.anchor.as_ref() else {
+                return Ok(FindingReconciliation::Conflict(
+                    "New thread operation has no anchor".to_owned(),
+                ));
+            };
+            let subject_type = text(field(comment, "subjectType")?)?;
+            let expected_subject = match operation.operation {
+                PublicationOperation::NewFileThread => "FILE",
+                PublicationOperation::NewLineThread => "LINE",
+                _ => unreachable!(),
+            };
+            if subject_type != expected_subject || text(field(comment, "path")?)? != anchor.path() {
+                return Ok(FindingReconciliation::Conflict(
+                    "Extra draft comment does not match the requested anchor".to_owned(),
+                ));
+            }
+            let expected_side = match anchor {
+                ResolvedAnchor::Line {
+                    side: AnchorSide::Left,
+                    ..
+                } => Some("LEFT"),
+                ResolvedAnchor::Line { .. } => Some("RIGHT"),
+                _ => None,
+            };
+            let expected_line = match anchor {
+                ResolvedAnchor::Line { end_line, .. } => Some(u64::from(end_line.get())),
+                _ => None,
+            };
+            let expected_start = match anchor {
+                ResolvedAnchor::Line {
+                    start_line,
+                    end_line,
+                    ..
+                } if start_line < end_line => Some(u64::from(start_line.get())),
+                _ => None,
+            };
+            if operation.operation == PublicationOperation::NewFileThread
+                && (!nullable_field(comment, "line")?.is_null()
+                    || !nullable_field(comment, "startLine")?.is_null())
+            {
+                return Ok(FindingReconciliation::Conflict(
+                    "File comment unexpectedly carries a line anchor".to_owned(),
+                ));
+            }
+            if operation.operation == PublicationOperation::NewLineThread
+                && (nullable_field(comment, "line")?.as_u64() != expected_line
+                    || nullable_field(comment, "startLine")?.as_u64() != expected_start)
+            {
+                return Ok(FindingReconciliation::Conflict(
+                    "Line comment coordinates differ from the operation".to_owned(),
+                ));
+            }
+            for thread in review_threads_for_reconciliation(transport, target)? {
+                let contains_comment = thread
+                    .pointer("/comments/nodes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|comments| {
+                        comments.iter().any(|candidate| {
+                            candidate.get("id").and_then(Value::as_str) == Some(&comment_id)
+                        })
+                    });
+                if !contains_comment {
+                    continue;
+                }
+                if text(field(&thread, "subjectType")?)? != expected_subject
+                    || text(field(&thread, "path")?)? != anchor.path()
+                    || thread.get("line").and_then(Value::as_u64) != expected_line
+                    || thread.get("startLine").and_then(Value::as_u64) != expected_start
+                    || expected_side.is_some_and(|side| {
+                        thread.get("diffSide").and_then(Value::as_str) != Some(side)
+                    })
+                    || expected_start.is_some_and(|_| {
+                        thread.get("startDiffSide").and_then(Value::as_str) != expected_side
+                    })
+                {
+                    return Ok(FindingReconciliation::Conflict(
+                        "Pending thread anchor differs from the operation".to_owned(),
+                    ));
+                }
+                return Ok(FindingReconciliation::Present {
+                    thread_id: required(&thread, "id", ss_ai_runtime::ErrorKind::Service)?
+                        .to_owned(),
+                    comment_id,
+                });
+            }
+            Ok(FindingReconciliation::Conflict(
+                "Extra comment has no locatable pending review thread".to_owned(),
+            ))
+        }
+        _ => Ok(FindingReconciliation::Conflict(
+            "Operation cannot be reconciled as a draft finding".to_owned(),
+        )),
+    }
+}
+
+/// Reads every pull-request review thread to locate one extra pending comment.
+fn review_threads_for_reconciliation(
+    transport: &Transport<'_>,
+    target: &Target,
+) -> Result<Vec<Value>, AppError> {
+    let mut cursor: Option<String> = None;
+    let mut seen = HashSet::new();
+    let mut threads = Vec::new();
+    for _ in 0..MAX_PAGES {
+        let response = transport.graphql(
+            REVIEW_THREADS,
+            &json!({"owner":target.organization,"repo":target.repository,
+                "num":target.pull_request_id,"cur":cursor,"size":PAGE_SIZE}),
+        )?;
+        let connection = node(&response, "/data/repository/pullRequest/reviewThreads")?;
+        threads.extend(array(field(connection, "nodes")?)?.iter().cloned());
+        let page = field(connection, "pageInfo")?;
+        if !boolean(field(page, "hasNextPage")?)? {
+            return Ok(threads);
+        }
+        let next = required(page, "endCursor", ss_ai_runtime::ErrorKind::Service)?.to_owned();
+        if !seen.insert(next.clone()) {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub repeated a review-thread pagination cursor",
+            ));
+        }
+        cursor = Some(next);
+    }
+    Err(fail(
+        ss_ai_runtime::ErrorKind::Service,
+        "GitHub review-thread pagination exceeded the page limit",
+    ))
 }
 
 /// Compares fork-qualified commits first, falling back only on an explicit 404.
@@ -228,10 +605,12 @@ pub(crate) fn start(
     state: &Value,
 ) -> Result<Value, AppError> {
     check(transport, target)?;
-    let response = transport.graphql_mutation(
+    transport.pace_github_mutation()?;
+    let response = transport.graphql_mutation_transaction_managed(
         START,
         &json!({"pullRequestId":required(state,"pullRequestNodeId",ss_ai_runtime::ErrorKind::InvalidInput)?,
         "commitOid":required(state,"sourceCommit",ss_ai_runtime::ErrorKind::InvalidInput)?}),
+        "addPullRequestReview",
     )?;
     let review = receipt(
         &response,
@@ -263,7 +642,7 @@ pub(crate) fn add(
         ));
     }
     let body = &operation.body;
-    let (query, variables, reply) = match operation.operation {
+    let (query, variables, reply, mutation_field) = match operation.operation {
         PublicationOperation::Reply => {
             let thread = operation.thread_id.as_deref().ok_or_else(|| {
                 fail(
@@ -275,6 +654,7 @@ pub(crate) fn add(
                 REPLY,
                 json!({"reviewId":review_id,"threadId":thread,"body":body}),
                 Some(thread),
+                "addPullRequestReviewThreadReply",
             )
         }
         PublicationOperation::NewFileThread => {
@@ -288,6 +668,7 @@ pub(crate) fn add(
                 FILE,
                 json!({"reviewId":review_id,"path":anchor.path(),"body":body}),
                 None,
+                "addPullRequestReviewThread",
             )
         }
         PublicationOperation::NewLineThread => {
@@ -325,7 +706,7 @@ pub(crate) fn add(
             } else {
                 LINE
             };
-            (query, vars, None)
+            (query, vars, None, "addPullRequestReviewThread")
         }
         _ => {
             return Err(fail(
@@ -334,7 +715,9 @@ pub(crate) fn add(
             ));
         }
     };
-    let response = transport.graphql_mutation(query, &variables)?;
+    transport.pace_github_mutation()?;
+    let response =
+        transport.graphql_mutation_transaction_managed(query, &variables, mutation_field)?;
     let written = if let Some(thread) = reply {
         let comment = receipt(
             &response,
@@ -347,10 +730,22 @@ pub(crate) fn add(
         let comment = thread.pointer("/comments/nodes/0").ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                "GitHub returned no comment receipt",
+                format!(
+                    "GitHub returned no comment receipt: {}",
+                    diagnostic(&response.to_string())
+                ),
             )
         })?;
-        let comment_id = required(comment, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)?;
+        let comment_id = required(comment, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)
+            .map_err(|_error| {
+                fail(
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                    format!(
+                        "GitHub returned a comment without an identifier: {}",
+                        diagnostic(&response.to_string())
+                    ),
+                )
+            })?;
         json!({"threadId":thread["id"],"commentId":comment_id})
     };
     review
@@ -376,10 +771,12 @@ pub(crate) fn complete(
 ) -> Result<Value, AppError> {
     check(transport, target)?;
     let id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
-    let response = transport.graphql_mutation(
+    transport.pace_github_mutation()?;
+    let response = transport.graphql_mutation_transaction_managed(
         SUBMIT,
         &json!({"reviewId":id,"body":summary,
         "event":if approve {"APPROVE"} else {"COMMENT"}}),
+        "submitPullRequestReview",
     )?;
     let submitted = receipt(
         &response,
@@ -831,6 +1228,9 @@ pub(crate) fn reopen(
             "Thread identifier is required",
         ));
     }
+    // Revalidate after adaptive pacing because throttling can leave a long gap
+    // before this decision must become an external mutation.
+    transport.pace_github_mutation()?;
     let state = thread_state(transport, target, thread_id, None)?;
     if !state.is_resolved {
         return Ok(false);
@@ -846,7 +1246,11 @@ pub(crate) fn reopen(
         )?;
     }
     let written = (|| {
-        let response = transport.graphql_mutation(UNRESOLVE, &json!({"threadId":thread_id}))?;
+        let response = transport.graphql_mutation_transaction_managed(
+            UNRESOLVE,
+            &json!({"threadId":thread_id}),
+            "unresolveReviewThread",
+        )?;
         let thread = receipt(&response, "/data/unresolveReviewThread/thread", "id")?;
         if required(thread, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)? != thread_id
             || thread.get("isResolved") != Some(&json!(false))
@@ -1014,7 +1418,12 @@ pub(crate) fn discard(
 ) -> Result<(), AppError> {
     check(transport, target)?;
     let id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
-    let response = transport.graphql_mutation(DELETE, &json!({"reviewId":id}))?;
+    transport.pace_github_mutation()?;
+    let response = transport.graphql_mutation_transaction_managed(
+        DELETE,
+        &json!({"reviewId":id}),
+        "deletePullRequestReview",
+    )?;
     let deleted = receipt(
         &response,
         "/data/deletePullRequestReview/pullRequestReview",
@@ -1047,8 +1456,10 @@ mod tests {
     use serde_json::{Value, from_slice, json};
 
     use super::{
-        ThreadState, add, complete, connection, discard, file_identity, reopen, review_threads,
-        start, state, verify, verify_findings, verify_owned_reply_tail_with_page_limit,
+        FindingReconciliation, StartReconciliation, ThreadState, add, complete, connection,
+        discard, file_identity, find_pending_review, reconcile_draft_finding, reopen,
+        review_threads, start, state, verify, verify_findings,
+        verify_owned_reply_tail_with_page_limit,
     };
     use crate::error::fail;
     use crate::target::Target;
@@ -1132,7 +1543,7 @@ mod tests {
             Timestamp::UNIX_EPOCH
         }
         fn wait(&self, _: Duration) -> Result<(), AppError> {
-            Err(fail(ss_ai_runtime::ErrorKind::Service, "Unexpected retry"))
+            Ok(())
         }
     }
 
@@ -1327,6 +1738,42 @@ mod tests {
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
         let owned = HashSet::from(["reply".to_owned()]);
         assert!(!reopen(&transport, &target, "old", Some("reply"), &owned).unwrap());
+        script.done();
+    }
+
+    #[test]
+    fn reopen_paces_before_reading_thread_state() {
+        struct RecordingWait {
+            waits: RefCell<Vec<Duration>>,
+        }
+        impl Clock for RecordingWait {
+            fn now(&self) -> Timestamp {
+                Timestamp::UNIX_EPOCH
+            }
+            fn wait(&self, duration: Duration) -> Result<(), AppError> {
+                self.waits.borrow_mut().push(duration);
+                Ok(())
+            }
+        }
+        let script = Script::new(vec![(
+            "graphql",
+            json!({"threadId":"old","cur":null,"size":50}),
+            true,
+            json!({"data":{"node":{"id":"old","isResolved":false,
+                "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                    "nodes":[]}}}}),
+        )]);
+        let clock = RecordingWait {
+            waits: RefCell::new(Vec::new()),
+        };
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &clock);
+        transport.pace_github_mutation().unwrap();
+        for _ in 0..8 {
+            transport.note_github_throttle();
+        }
+        assert!(!reopen(&transport, &target, "old", Some("reply"), &HashSet::new(),).unwrap());
+        assert_eq!(clock.waits.borrow().as_slice(), [Duration::from_secs(30)]);
         script.done();
     }
 
@@ -1548,7 +1995,242 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::AmbiguousWrite
         );
+        assert!(error.to_string().contains("addPullRequestReview"));
         script.done();
+    }
+
+    #[test]
+    fn missing_finding_receipts_preserve_sanitized_response_diagnostics() {
+        for response in [
+            json!({"data":{"addPullRequestReviewThread":null}}),
+            json!({"data":{"addPullRequestReviewThread":{"thread":{"id":"thread",
+                "comments":{"nodes":[]}}}}}),
+            json!({"data":{"addPullRequestReviewThread":{"thread":{"id":"thread",
+                "comments":{"nodes":[{}]}}}}}),
+        ] {
+            let script = Script::new(vec![(
+                "graphql",
+                json!({"reviewId":"r","path":"src/a","body":"body"}),
+                true,
+                response,
+            )]);
+            let target = target();
+            let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+            let error = add(
+                &transport,
+                &target,
+                &mut json!({"reviewId":"r","published":[]}),
+                &PublicationPlanItem::new_thread(
+                    "finding",
+                    "body",
+                    ResolvedAnchor::file("src/a", false, None),
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
+            assert!(
+                error.to_string().contains("addPullRequestReviewThread"),
+                "{error}"
+            );
+            script.done();
+        }
+    }
+
+    #[test]
+    fn pending_review_reconciliation_accepts_only_one_bound_empty_draft() {
+        let response = |count: u64, review_id: &str, commit: &str| {
+            json!({"data":{"repository":{"pullRequest":{"reviews":{"nodes":[{
+                "id":review_id,"state":"PENDING",
+                "pullRequest":{"id":"pr","number":42},
+                "author":{"login":"reviewer"},"commit":{"oid":commit},
+                "comments":{"totalCount":count}
+            }]}}}}})
+        };
+        for (reply, expected) in [
+            (response(0, "draft", "head"), "present"),
+            (response(1, "draft", "head"), "conflict"),
+            (response(0, "draft", "other"), "conflict"),
+        ] {
+            let script = Script::new(vec![(
+                "graphql",
+                json!({"owner":"acme","repo":"repo","num":42,"login":"reviewer","size":10}),
+                true,
+                reply,
+            )]);
+            let target = target();
+            let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+            let reconciliation = find_pending_review(
+                &transport,
+                &target,
+                &json!({"pendingReviewId":null,"pullRequestNodeId":"pr",
+                    "identity":"reviewer","sourceCommit":"head"}),
+            )
+            .unwrap();
+            match (expected, reconciliation) {
+                ("present", StartReconciliation::PresentEmpty { review_id }) => {
+                    assert_eq!(review_id, "draft");
+                }
+                ("conflict", StartReconciliation::Conflict(_)) => {}
+                _ => panic!("unexpected reconciliation"),
+            }
+            script.done();
+        }
+    }
+
+    #[test]
+    fn draft_finding_reconciliation_matches_reply_and_range_threads() {
+        let prior = HashSet::new();
+        for (operation, extra, thread_response) in [
+            (
+                PublicationPlanItem::reply("reply", "body", "thread", "parent", false),
+                json!({"id":"new","state":"PENDING","path":"src/a","line":4,
+                    "startLine":null,"subjectType":"LINE","body":"body"}),
+                json!({"data":{"node":{"id":"thread","diffSide":"RIGHT","subjectType":"LINE",
+                    "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                    "nodes":[{"id":"new"}]}}}}),
+            ),
+            (
+                PublicationPlanItem::new_thread(
+                    "file",
+                    "body",
+                    ResolvedAnchor::file("src/a", false, None),
+                ),
+                json!({"id":"new","state":"PENDING","path":"src/a","line":null,
+                    "startLine":null,"subjectType":"FILE","body":"body"}),
+                json!({"data":{"repository":{"pullRequest":{"reviewThreads":{
+                    "pageInfo":{"hasNextPage":false,"endCursor":null},
+                    "nodes":[{"id":"thread","path":"src/a","line":null,"startLine":null,
+                        "diffSide":null,"startDiffSide":null,"subjectType":"FILE",
+                        "comments":{"nodes":[{"id":"new"}]}}]}}}}}),
+            ),
+            (
+                PublicationPlanItem::new_thread(
+                    "line",
+                    "body",
+                    ResolvedAnchor::line(
+                        "src/a",
+                        NonZeroU32::new(9).unwrap(),
+                        NonZeroU32::new(9).unwrap(),
+                        AnchorSide::Right,
+                    ),
+                ),
+                json!({"id":"new","state":"PENDING","path":"src/a","line":9,
+                    "startLine":null,"subjectType":"LINE","body":"body"}),
+                json!({"data":{"repository":{"pullRequest":{"reviewThreads":{
+                    "pageInfo":{"hasNextPage":false,"endCursor":null},
+                    "nodes":[{"id":"thread","path":"src/a","line":9,"startLine":null,
+                        "diffSide":"RIGHT","startDiffSide":null,"subjectType":"LINE",
+                        "comments":{"nodes":[{"id":"new"}]}}]}}}}}),
+            ),
+            (
+                PublicationPlanItem::new_thread(
+                    "range",
+                    "body",
+                    ResolvedAnchor::line(
+                        "src/a",
+                        NonZeroU32::new(4).unwrap(),
+                        NonZeroU32::new(9).unwrap(),
+                        AnchorSide::Left,
+                    ),
+                ),
+                json!({"id":"new","state":"PENDING","path":"src/a","line":9,
+                    "startLine":4,"subjectType":"LINE","body":"body"}),
+                json!({"data":{"repository":{"pullRequest":{"reviewThreads":{
+                    "pageInfo":{"hasNextPage":false,"endCursor":null},
+                    "nodes":[{"id":"thread","path":"src/a","line":9,"startLine":4,
+                        "diffSide":"LEFT","startDiffSide":"LEFT","subjectType":"LINE",
+                        "comments":{"nodes":[{"id":"new"}]}}]}}}}}),
+            ),
+        ] {
+            let verify_vars = json!({"reviewId":"r","cur":null,"size":100});
+            let verify_response = json!({"data":{"node":{"id":"r","state":"PENDING",
+                "url":"url","body":"","pullRequest":{"id":"pr","number":42},
+                "author":{"login":"reviewer"},"commit":{"oid":"head"},
+                "comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},
+                    "nodes":[extra]}}}});
+            let script = if operation.operation == crate::PublicationOperation::Reply {
+                Script::new(vec![
+                    ("graphql", verify_vars, true, verify_response),
+                    (
+                        "graphql",
+                        json!({"threadId":"thread","cur":null,"size":50}),
+                        true,
+                        thread_response,
+                    ),
+                ])
+            } else {
+                Script::new(vec![
+                    ("graphql", verify_vars, true, verify_response),
+                    (
+                        "graphql",
+                        json!({"owner":"acme","repo":"repo","num":42,"cur":null,"size":100}),
+                        true,
+                        thread_response,
+                    ),
+                ])
+            };
+            let target = target();
+            let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+            let binding = json!({"reviewId":"r","pullRequestNodeId":"pr",
+                "identity":"reviewer","sourceCommit":"head","published":[]});
+            assert!(matches!(
+                reconcile_draft_finding(&transport, &target, &binding, &prior, &operation).unwrap(),
+                FindingReconciliation::Present { .. }
+            ));
+            script.done();
+        }
+    }
+
+    #[test]
+    fn draft_finding_reconciliation_distinguishes_absence_from_unlocatable_extra() {
+        let operation = PublicationPlanItem::new_thread(
+            "file",
+            "body",
+            ResolvedAnchor::file("src/a", false, None),
+        );
+        let review = json!({"reviewId":"r","pullRequestNodeId":"pr",
+            "identity":"reviewer","sourceCommit":"head","published":[]});
+        let extra = json!({"id":"new","state":"PENDING","path":"src/a","line":null,
+            "startLine":null,"subjectType":"FILE","body":"body"});
+        for (comments, replies, expected_conflict) in [
+            (json!([]), Vec::new(), false),
+            (
+                json!([extra]),
+                vec![(
+                    "graphql",
+                    json!({"owner":"acme","repo":"repo","num":42,"cur":null,"size":100}),
+                    true,
+                    json!({"data":{"repository":{"pullRequest":{"reviewThreads":{
+                        "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}),
+                )],
+                true,
+            ),
+        ] {
+            let mut scripted = vec![(
+                "graphql",
+                json!({"reviewId":"r","cur":null,"size":100}),
+                true,
+                json!({"data":{"node":{"id":"r","state":"PENDING","url":"url","body":"",
+                    "pullRequest":{"id":"pr","number":42},"author":{"login":"reviewer"},
+                    "commit":{"oid":"head"},"comments":{
+                        "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":comments}}}}),
+            )];
+            scripted.extend(replies);
+            let script = Script::new(scripted);
+            let target = target();
+            let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+            let reconciliation =
+                reconcile_draft_finding(&transport, &target, &review, &HashSet::new(), &operation)
+                    .unwrap();
+            assert_eq!(
+                matches!(reconciliation, FindingReconciliation::Conflict(_)),
+                expected_conflict
+            );
+            script.done();
+        }
     }
 
     #[test]

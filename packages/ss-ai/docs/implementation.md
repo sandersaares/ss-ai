@@ -259,14 +259,31 @@ exact Git comparison with other review commands. Final review publication
 combines these local operations with provider effects and a retained journal
 lock in `ss-ai-review`. `ss-ai-review-workflow` owns typed resolved anchors and
 publication plans, and downstream provider transactions consume those same
-types rather than unvalidated JSON objects. GitHub submission responses that may have reached the
-service are reconciled with a completed-review readback before publication can
-continue; reconciliation never resends the submission.
-An explicit retry accepts only a failed GitHub journal whose draft deletion
-succeeded and whose operations cannot have escaped the draft. It copies the
-original journal to a collision-checked sibling before a new transaction can
-replace it; attempted replies, uncertain discard, and uncertain completion
-remain blocked.
+types rather than unvalidated JSON objects. GitHub plans contain no more than
+20 comments per review. The injected clock paces review mutations at two
+seconds, doubles the active delay to at most 30 seconds after throttling, and
+waits 60 seconds between batches or 120 seconds after throttling before
+authority revalidation.
+
+The transport distinguishes explicit GraphQL rate-limit refusals from
+ambiguous writes, including secondary-throttle errors that use a null mutation
+field. Transaction-managed publication retries revalidate live authority. A
+missing receipt for review creation or a finding write invokes read-only live
+reconciliation, then a cooldown and immediate recheck before replay. A matching
+receipt is recorded in the schema-4 journal and valid draft findings remain
+intact. Submission responses that may have reached the service are reconciled
+with a completed-review readback before publication can continue;
+reconciliation never resends an accepted submission.
+
+Pending-publication recovery accepts a schema-4 journal at clean interruption
+boundaries. It supports an ambiguous `startReview` with no review ID, or a
+partial finding prefix with at most one ambiguous or in-flight next finding,
+after live draft binding and receipt verification. Multiple ambiguous writes or
+contradictory state remain blocked. An explicit retry accepts a failed GitHub
+journal whose draft deletion succeeded and whose operations cannot have escaped
+the draft. Each retry copies the original journal to a collision-checked
+sibling before a new transaction can replace it; attempted replies, uncertain
+discard, and uncertain completion remain blocked.
 Tracker publication combines the native renderer with provider-specific
 preflight and per-item journaled creation and verification. Its typed plan
 items preserve the ordered finding, title, and body used by continuation hashes.

@@ -4,6 +4,7 @@
 //! preserves raw responses until it can classify refusal, failure, or success.
 //! See `docs/implementation/transport.md` for recovery and credential boundaries.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::fmt;
@@ -27,6 +28,16 @@ use crate::{Clock, Process};
 
 /// GitHub Search exposes only this many results for one query.
 const GITHUB_SEARCH_RESULT_LIMIT: usize = 1000;
+/// GitHub accepts a short deliberate pause between review mutation calls.
+const GITHUB_MUTATION_BASE_DELAY: Duration = Duration::from_secs(2);
+/// Further pacing remains bounded even during sustained throttling.
+const GITHUB_MUTATION_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Transport-owned GitHub reads and ordinary writes retry only a bounded number.
+const MAX_GITHUB_RATE_LIMIT_ATTEMPTS: u32 = 8;
+/// Millisecond form avoids truncating conversion from the duration representation.
+const MAX_GITHUB_RATE_LIMIT_DELAY_MILLIS: u64 = 300_000;
+/// GitHub server guidance and fallback backoff share this recovery ceiling.
+const MAX_GITHUB_RATE_LIMIT_DELAY: Duration = Duration::from_secs(300);
 
 /// Classifies an HTTP boundary failure before transport decides whether to replay.
 ///
@@ -313,6 +324,12 @@ pub(crate) struct Transport<'a> {
     http: &'a dyn Http,
     /// Common time source for recovery guidance and waits.
     pub(crate) clock: &'a dyn Clock,
+    /// Delay applied after the first mutation in this invocation.
+    github_mutation_delay: Cell<Duration>,
+    /// Records whether a prior GitHub mutation established the pacing interval.
+    github_mutation_started: Cell<bool>,
+    /// Preserves service recovery guidance for transaction-managed retries.
+    github_rate_limit_delay: Cell<Option<Duration>>,
 }
 
 /// Selects whether a provider refusal can safely be retried.
@@ -321,6 +338,7 @@ enum RequestPolicy {
     Standard,
     WriteOnce,
     ApprovalOnce,
+    TransactionManagedRateLimit,
 }
 
 impl<'a> Transport<'a> {
@@ -342,6 +360,9 @@ impl<'a> Transport<'a> {
             process,
             http,
             clock,
+            github_mutation_delay: Cell::new(GITHUB_MUTATION_BASE_DELAY),
+            github_mutation_started: Cell::new(false),
+            github_rate_limit_delay: Cell::new(None),
         }
     }
 
@@ -361,7 +382,33 @@ impl<'a> Transport<'a> {
             process,
             http,
             clock,
+            github_mutation_delay: Cell::new(GITHUB_MUTATION_BASE_DELAY),
+            github_mutation_started: Cell::new(false),
+            github_rate_limit_delay: Cell::new(None),
         }
+    }
+
+    /// Waits between GitHub mutations without constraining fake test clocks.
+    pub(crate) fn pace_github_mutation(&self) -> Result<(), AppError> {
+        if self.github_mutation_started.replace(true) {
+            self.clock.wait(self.github_mutation_delay.get())?;
+        }
+        Ok(())
+    }
+
+    /// Increases pacing after GitHub establishes a throttle refusal.
+    pub(crate) fn note_github_throttle(&self) {
+        self.github_mutation_delay.set(
+            self.github_mutation_delay
+                .get()
+                .saturating_mul(2)
+                .min(GITHUB_MUTATION_MAX_DELAY),
+        );
+    }
+
+    /// Takes the latest service recovery delay, if a mutation captured one.
+    pub(crate) fn take_github_rate_limit_delay(&self) -> Option<Duration> {
+        self.github_rate_limit_delay.take()
     }
 
     /// Exposes the configured collection for provider route validation.
@@ -774,6 +821,33 @@ impl<'a> Transport<'a> {
         &self,
         query: &str,
         variables: &Value,
+        mutation_field: &str,
+    ) -> Result<Value, AppError> {
+        self.graphql_mutation_with_policy(query, variables, mutation_field, RequestPolicy::Standard)
+    }
+
+    /// Performs a GraphQL mutation whose rate recovery is owned by its transaction.
+    pub(crate) fn graphql_mutation_transaction_managed(
+        &self,
+        query: &str,
+        variables: &Value,
+        mutation_field: &str,
+    ) -> Result<Value, AppError> {
+        self.graphql_mutation_with_policy(
+            query,
+            variables,
+            mutation_field,
+            RequestPolicy::TransactionManagedRateLimit,
+        )
+    }
+
+    /// Classifies one mutation response under the caller's replay authority.
+    fn graphql_mutation_with_policy(
+        &self,
+        query: &str,
+        variables: &Value,
+        mutation_field: &str,
+        policy: RequestPolicy,
     ) -> Result<Value, AppError> {
         let value = self
             .github_optional(
@@ -781,8 +855,10 @@ impl<'a> Transport<'a> {
                 "POST",
                 Some(&json!({ "query": query, "variables": variables })),
                 false,
-                RequestPolicy::Standard,
-                GithubResponseMode::Mutation,
+                policy,
+                GithubResponseMode::Mutation {
+                    field: mutation_field,
+                },
             )?
             .ok_or_else(|| {
                 fail(
@@ -841,7 +917,7 @@ impl<'a> Transport<'a> {
         body: Option<&Value>,
         paginated: bool,
         policy: RequestPolicy,
-        response_mode: GithubResponseMode,
+        response_mode: GithubResponseMode<'_>,
     ) -> Result<Option<Value>, AppError> {
         let mut arguments = vec![
             "api".to_owned(),
@@ -859,7 +935,7 @@ impl<'a> Transport<'a> {
             arguments.extend(["--input".to_owned(), "-".to_owned()]);
         }
         let read = method == "GET"
-            || (path == "graphql" && !matches!(response_mode, GithubResponseMode::Mutation));
+            || (path == "graphql" && !matches!(response_mode, GithubResponseMode::Mutation { .. }));
         let mut transient_attempt = 0_u32;
         let mut rate_attempt = 0_u32;
         loop {
@@ -904,20 +980,77 @@ impl<'a> Transport<'a> {
             let error_text = format!("{stderr}\n{payload}");
             let status_text = format!("{headers}\n{stderr}");
             let json = serde_json::from_str::<Value>(payload);
+            let explicit_graphql_refusal = if let GithubResponseMode::Mutation { field } =
+                response_mode
+                && let Ok(value) = &json
+                && value.get("errors").is_some()
+            {
+                Some((
+                    github_graphql_mutation_refusal(
+                        value,
+                        field,
+                        response_status(headers).or_else(|| output.success.then_some(200)),
+                        &stderr,
+                    ),
+                    value,
+                ))
+            } else {
+                None
+            };
+            if let Some((refusal, _)) = explicit_graphql_refusal {
+                let diagnostics = format!("{status_text}\n{stderr}\n{payload}");
+                let delay = github_delay(&diagnostics, rate_attempt, true, self.clock);
+                if refusal {
+                    if policy == RequestPolicy::TransactionManagedRateLimit {
+                        self.github_rate_limit_delay
+                            .set(github_server_delay(&diagnostics, self.clock));
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::ExplicitRateLimited,
+                            format!(
+                                "GitHub GraphQL mutation was rate limited: {}",
+                                diagnostic(&error_text)
+                            ),
+                        ));
+                    }
+                    self.note_github_throttle();
+                    if rate_attempt >= MAX_GITHUB_RATE_LIMIT_ATTEMPTS {
+                        return Err(fail(
+                            ss_ai_runtime::ErrorKind::ExplicitRateLimited,
+                            "GitHub GraphQL mutation rate-limit retry budget was exhausted",
+                        ));
+                    }
+                    rate_attempt = rate_attempt.saturating_add(1);
+                    self.clock.wait(delay).map_err(|error| {
+                        crate::error::caused_by(
+                            ss_ai_runtime::ErrorKind::ExplicitRateLimited,
+                            "GitHub rate-limit wait was interrupted",
+                            error.into_std_error(),
+                        )
+                    })?;
+                    continue;
+                }
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                    format!(
+                        "GraphQL mutation returned conflicting error evidence: {}",
+                        diagnostic(&error_text)
+                    ),
+                ));
+            }
             // A truncated body may conceal an accepted receipt despite its status.
             let unreadable_write_body = matches!(
                 response_mode,
-                GithubResponseMode::Mutation | GithubResponseMode::RefusalRetryWrite
+                GithubResponseMode::Mutation { .. } | GithubResponseMode::RefusalRetryWrite
             ) && !payload.trim().is_empty()
                 && json.is_err();
             let rate_evidence = rate_message(&error_text)
-                || (matches!(response_mode, GithubResponseMode::Mutation)
+                || (matches!(response_mode, GithubResponseMode::Mutation { .. })
                     && json
                         .as_ref()
                         .is_ok_and(|value| github_rate_limit(Some(403), "", Some(value))));
             let write_conflicting = matches!(
                 response_mode,
-                GithubResponseMode::Mutation | GithubResponseMode::RefusalRetryWrite
+                GithubResponseMode::Mutation { .. } | GithubResponseMode::RefusalRetryWrite
             ) && (((rate_evidence
                 || response_status(headers) == Some(429))
                 && !stderr.trim().is_empty()
@@ -956,7 +1089,7 @@ impl<'a> Transport<'a> {
             // A mutation can only be replayed when the HTTP response itself
             // establishes refusal; GraphQL error prose may accompany a write.
             let rate_limited = match response_mode {
-                GithubResponseMode::Mutation | GithubResponseMode::RefusalRetryWrite => {
+                GithubResponseMode::Mutation { .. } | GithubResponseMode::RefusalRetryWrite => {
                     let partial = write_conflicting
                         || unreadable_write_body
                         || json.as_ref().is_ok_and(github_partial_write);
@@ -975,7 +1108,9 @@ impl<'a> Transport<'a> {
                 }
             };
             if rate_limited {
-                if policy != RequestPolicy::Standard {
+                if policy != RequestPolicy::Standard
+                    && policy != RequestPolicy::TransactionManagedRateLimit
+                {
                     return Err(fail(
                         ss_ai_runtime::ErrorKind::RateLimited,
                         "GitHub refused the renewal for rate limiting; no write was retried",
@@ -987,6 +1122,21 @@ impl<'a> Transport<'a> {
                     true,
                     self.clock,
                 );
+                if policy == RequestPolicy::TransactionManagedRateLimit {
+                    self.github_rate_limit_delay
+                        .set(github_server_delay(&status_text, self.clock));
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::ExplicitRateLimited,
+                        "GitHub refused the mutation for rate limiting; transaction recovery is required",
+                    ));
+                }
+                self.note_github_throttle();
+                if rate_attempt >= MAX_GITHUB_RATE_LIMIT_ATTEMPTS {
+                    return Err(fail(
+                        ss_ai_runtime::ErrorKind::ExplicitRateLimited,
+                        "GitHub rate-limit retry budget was exhausted",
+                    ));
+                }
                 rate_attempt = rate_attempt.saturating_add(1);
                 eprintln!(
                     "GitHub rate-limit refusal; waiting {} ms before retrying",
@@ -997,7 +1147,7 @@ impl<'a> Transport<'a> {
                     // Preserve that evidence for the publication journal.
                     if matches!(
                         response_mode,
-                        GithubResponseMode::Mutation | GithubResponseMode::RefusalRetryWrite
+                        GithubResponseMode::Mutation { .. } | GithubResponseMode::RefusalRetryWrite
                     ) {
                         return Err(crate::error::caused_by(
                             ss_ai_runtime::ErrorKind::ExplicitRateLimited,
@@ -1045,7 +1195,7 @@ impl<'a> Transport<'a> {
                 ss_ai_runtime::ErrorKind::AmbiguousWrite
             } else if matches!(
                 response_mode,
-                GithubResponseMode::Mutation | GithubResponseMode::RefusalRetryWrite
+                GithubResponseMode::Mutation { .. } | GithubResponseMode::RefusalRetryWrite
             ) {
                 match response_status(headers) {
                     Some(401) => ss_ai_runtime::ErrorKind::Authentication,
@@ -1418,11 +1568,11 @@ impl<'a> Transport<'a> {
 
 /// Selects which additional response evidence a GitHub caller requires.
 #[derive(Clone, Copy)]
-enum GithubResponseMode {
+enum GithubResponseMode<'a> {
     /// Preserve the ordinary request classification.
     Standard,
     /// GraphQL mutations are writes even though their endpoint also serves reads.
-    Mutation,
+    Mutation { field: &'a str },
     /// Recognize an explicit not-found response for optional reads.
     OptionalNotFound,
     /// Retry an ordinary write only after an established HTTP refusal.
@@ -1568,9 +1718,87 @@ fn rate_message(value: &str) -> bool {
         "abuse detection",
         "http 429",
         "too many requests",
+        "was submitted too quickly",
+        "wait a few minutes before you try again",
     ]
     .iter()
     .any(|pattern| value.contains(pattern))
+}
+
+/// Recognizes a GraphQL mutation envelope that proves no write was accepted.
+fn github_graphql_mutation_refusal(
+    response: &Value,
+    mutation_field: &str,
+    status: Option<u16>,
+    stderr: &str,
+) -> bool {
+    if !matches!(status, Some(200 | 403 | 429)) {
+        return false;
+    }
+    let Some(response) = response.as_object() else {
+        return false;
+    };
+    if response.get("id").is_some_and(|id| !id.is_null()) {
+        return false;
+    }
+    if response
+        .get("message")
+        .filter(|message| !message.is_null())
+        .is_some_and(|message| {
+            message.as_str().is_none_or(|message| {
+                !rate_message(message) || conflicting_refusal_message(message)
+            })
+        })
+    {
+        return false;
+    }
+    match response.get("data") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(data)) => {
+            if data.len() != 1
+                || data
+                    .get(mutation_field)
+                    .is_none_or(|mutation| !mutation.is_null())
+            {
+                return false;
+            }
+        }
+        Some(_) => return false,
+    }
+    let Some(errors) = response.get("errors").and_then(Value::as_array) else {
+        return false;
+    };
+    if errors.is_empty()
+        || errors.iter().any(|error| {
+            let Some(error) = error.as_object() else {
+                return true;
+            };
+            if error.get("path").is_some_and(|path| {
+                path.as_array().is_none_or(|path| {
+                    path.len() != 1 || path.first().and_then(Value::as_str) != Some(mutation_field)
+                })
+            }) {
+                return true;
+            }
+            if error.get("type").is_some_and(|kind| {
+                !kind.is_null()
+                    && kind
+                        .as_str()
+                        .is_none_or(|kind| !matches!(kind, "RATE_LIMITED" | "UNPROCESSABLE"))
+            }) {
+                return true;
+            }
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .is_none_or(|message| {
+                    !rate_message(message) || conflicting_refusal_message(message)
+                })
+        })
+    {
+        return false;
+    }
+    stderr.trim().is_empty() || rate_message(stderr) && !conflicting_refusal_message(stderr)
 }
 
 /// Detects denial diagnostics that conflict with an alleged rate refusal.
@@ -1663,27 +1891,53 @@ fn github_delay(diagnostics: &str, attempt: u32, rate: bool, clock: &dyn Clock) 
     let base = if rate { 60_000_u64 } else { 1_000 };
     let backoff = base
         .saturating_mul(2_u64.saturating_pow(attempt.min(7)))
-        .min(120_000);
-    let max = if rate { 2_147_483_647 } else { 120_000 };
-    let number = |pattern: &Regex| -> Option<u64> {
-        pattern.captures(diagnostics)?.get(1)?.as_str().parse().ok()
-    };
-    if let Some(seconds) = number(&RETRY_AFTER)
-        && (seconds > 0 || !rate)
-    {
-        return Duration::from_millis(seconds.saturating_mul(1000).min(max));
+        .min(if rate {
+            MAX_GITHUB_RATE_LIMIT_DELAY_MILLIS
+        } else {
+            120_000
+        });
+    if let Some(delay) = github_server_delay(diagnostics, clock) {
+        if rate {
+            return delay.min(MAX_GITHUB_RATE_LIMIT_DELAY);
+        }
+        return delay.min(Duration::from_secs(120));
     }
-    if let Some(epoch) = number(&RATE_RESET) {
-        let remaining = number(&RATE_REMAINING);
-        if !rate || remaining.is_none_or(|remaining| remaining == 0) {
+    if !rate {
+        let number = |pattern: &Regex| -> Option<u64> {
+            pattern.captures(diagnostics)?.get(1)?.as_str().parse().ok()
+        };
+        if let Some(seconds) = number(&RETRY_AFTER) {
+            return Duration::from_millis(seconds.saturating_mul(1000).min(120_000));
+        }
+        if let Some(epoch) = number(&RATE_RESET) {
             let now = u64::try_from(clock.now().as_millisecond()).unwrap_or_default();
-            let delay = epoch.saturating_mul(1000).saturating_sub(now);
-            if delay > 0 || !rate {
-                return Duration::from_millis(delay.min(max));
-            }
+            return Duration::from_millis(
+                epoch.saturating_mul(1000).saturating_sub(now).min(120_000),
+            );
         }
     }
     Duration::from_millis(backoff)
+}
+
+/// Returns only explicit GitHub recovery guidance, not fallback backoff.
+fn github_server_delay(diagnostics: &str, clock: &dyn Clock) -> Option<Duration> {
+    let number = |pattern: &Regex| -> Option<u64> {
+        pattern.captures(diagnostics)?.get(1)?.as_str().parse().ok()
+    };
+    if let Some(seconds) = number(&RETRY_AFTER).filter(|seconds| *seconds > 0) {
+        return Some(Duration::from_secs(seconds).min(MAX_GITHUB_RATE_LIMIT_DELAY));
+    }
+    if let Some(epoch) = number(&RATE_RESET) {
+        let remaining = number(&RATE_REMAINING);
+        if remaining.is_none_or(|remaining| remaining == 0) {
+            let now = u64::try_from(clock.now().as_millisecond()).unwrap_or_default();
+            let delay = epoch.saturating_mul(1000).saturating_sub(now);
+            if delay > 0 {
+                return Some(Duration::from_millis(delay).min(MAX_GITHUB_RATE_LIMIT_DELAY));
+            }
+        }
+    }
+    None
 }
 
 /// Selects Azure recovery waits without spending the transient budget on throttling.
@@ -1705,7 +1959,7 @@ fn ado_delay(retry_after: Option<&String>, attempt: u32, rate: bool) -> Duration
 }
 
 /// Scrubs credential-shaped material before bounding any provider diagnostic.
-fn diagnostic(value: &str) -> String {
+pub(crate) fn diagnostic(value: &str) -> String {
     let mut value = value.to_owned();
     for pattern in CREDENTIALS.iter() {
         value = pattern.replace_all(&value, "<redacted>").into_owned();
@@ -1731,7 +1985,10 @@ mod tests {
     use ohno::AppError;
     use serde_json::json;
 
-    use super::{Http, HttpBodyKind, HttpError, HttpResponse, NativeHttp, Transport};
+    use super::{
+        Http, HttpBodyKind, HttpError, HttpResponse, NativeHttp, Transport,
+        github_graphql_mutation_refusal,
+    };
     use crate::error::fail;
     use crate::target::{Platform, Target};
     use crate::tracker_target::{TrackerTarget, TrackerTargetInput};
@@ -2318,7 +2575,7 @@ mod tests {
         assert_eq!(process.calls.get(), 8);
         assert_eq!(fixture.waits.borrow().len(), 2);
         let error = transport
-            .graphql_mutation("mutation { test }", &json!({}))
+            .graphql_mutation("mutation { test }", &json!({}), "test")
             .unwrap_err();
         assert_eq!(
             classification(&error),
@@ -2729,7 +2986,7 @@ mod tests {
                     false,
                     br#"HTTP/2 403
 
-{"data":null,"errors":[{"type":"RATE_LIMITED"}]}"#
+{"data":null,"errors":[{"type":"RATE_LIMITED","message":"rate limit"}]}"#
                         .to_vec(),
                     vec![],
                 ),
@@ -2755,7 +3012,7 @@ mod tests {
         let transport = Transport::new(&target, None, &process, &fixture, &fixture);
         for expected_calls in 1..=4 {
             let error = transport
-                .graphql_mutation("mutation { test }", &json!({}))
+                .graphql_mutation("mutation { test }", &json!({}), "test")
                 .unwrap_err();
             assert_eq!(
                 classification(&error),
@@ -2764,19 +3021,19 @@ mod tests {
             assert_eq!(process.calls.get(), expected_calls);
         }
         let response = transport
-            .graphql_mutation("mutation { test }", &json!({}))
+            .graphql_mutation("mutation { test }", &json!({}), "test")
             .unwrap();
         assert_eq!(response["data"]["ok"], true);
         assert_eq!(process.calls.get(), 6);
         assert_eq!(
             transport
-                .graphql_mutation("mutation { test }", &json!({}))
+                .graphql_mutation("mutation { test }", &json!({}), "test")
                 .unwrap()["data"]["ok"],
             true
         );
         assert_eq!(process.calls.get(), 8);
         let error = transport
-            .graphql_mutation("mutation { test }", &json!({}))
+            .graphql_mutation("mutation { test }", &json!({}), "test")
             .unwrap_err();
         assert_eq!(
             classification(&error),
@@ -2849,7 +3106,7 @@ mod tests {
             let clock = Fixture::new(vec![]);
             let transport = Transport::new(&target, None, &process, &clock, &clock);
             let error = transport
-                .graphql_mutation("mutation { test }", &json!({}))
+                .graphql_mutation("mutation { test }", &json!({}), "test")
                 .unwrap_err();
             assert_eq!(
                 classification(&error),
@@ -2876,7 +3133,7 @@ mod tests {
             let clock = Fixture::new(vec![]);
             let transport = Transport::new(&target, None, &process, &clock, &clock);
             let error = transport
-                .graphql_mutation("mutation { test }", &json!({}))
+                .graphql_mutation("mutation { test }", &json!({}), "test")
                 .unwrap_err();
             assert_eq!(
                 classification(&error),
@@ -2931,7 +3188,7 @@ mod tests {
             let target = Target::repository("https://github.com/org/repo").unwrap();
             let transport = Transport::new(&target, None, &process, &http, &process);
             let error = if graphql {
-                transport.graphql_mutation("mutation { test }", &json!({}))
+                transport.graphql_mutation("mutation { test }", &json!({}), "test")
             } else {
                 transport.github_write_retrying_refusals("gists", &json!({}))
             }
@@ -2943,5 +3200,123 @@ mod tests {
             assert_eq!(process.calls.get(), 1);
             assert_eq!(process.waits.get(), 1);
         }
+    }
+
+    #[test]
+    fn graphql_mutation_refusal_requires_one_exact_rate_limited_field() {
+        let refusal = json!({
+            "data":{"createIssue":null},
+            "errors":[{
+                "path":["createIssue"],
+                "type":"UNPROCESSABLE",
+                "message":"was submitted too quickly; wait a few minutes before you try again"
+            }]
+        });
+        assert!(github_graphql_mutation_refusal(
+            &refusal,
+            "createIssue",
+            Some(200),
+            ""
+        ));
+        for (response, status, stderr) in [
+            (
+                json!({"id":"accepted","data":{"createIssue":null},"errors":refusal["errors"]}),
+                Some(200),
+                "",
+            ),
+            (
+                json!({"message":"resource not accessible by integration","data":null,"errors":refusal["errors"]}),
+                Some(403),
+                "",
+            ),
+            (
+                json!({"data":{"createIssue":null,"other":null},"errors":refusal["errors"]}),
+                Some(403),
+                "",
+            ),
+            (
+                json!({"data":{"createIssue":{"id":"accepted"}},"errors":refusal["errors"]}),
+                Some(200),
+                "",
+            ),
+            (
+                json!({"data":{"createIssue":null},"errors":[{"path":["other"],"type":"RATE_LIMITED","message":"rate limit"}]}),
+                Some(403),
+                "",
+            ),
+            (
+                json!({"data":{"createIssue":null},"errors":[{"type":"FORBIDDEN","message":"rate limit"}]}),
+                Some(403),
+                "",
+            ),
+            (refusal, Some(200), "permission denied"),
+        ] {
+            assert!(!github_graphql_mutation_refusal(
+                &response,
+                "createIssue",
+                status,
+                stderr
+            ));
+        }
+    }
+
+    #[test]
+    fn transaction_managed_refusal_records_delay_without_replaying() {
+        struct RateRefusal {
+            calls: Cell<usize>,
+        }
+        impl Process for RateRefusal {
+            fn execute(&self, _: &str, _: &[String], _: &[u8]) -> io::Result<ProcessOutput> {
+                self.calls.set(self.calls.get() + 1);
+                Ok(ProcessOutput::new(
+                    false,
+                    br#"HTTP/2 403
+retry-after: 17
+
+{"data":{"addPullRequestReview":null},"errors":[{"path":["addPullRequestReview"],"type":"UNPROCESSABLE","message":"was submitted too quickly"}]}"#
+                        .to_vec(),
+                    vec![],
+                ))
+            }
+        }
+
+        let process = RateRefusal {
+            calls: Cell::new(0),
+        };
+        let fixture = Fixture::new(vec![]);
+        let target = Target::repository("https://github.com/org/repo").unwrap();
+        let transport = Transport::new(&target, None, &process, &fixture, &fixture);
+        let error = transport
+            .graphql_mutation_transaction_managed(
+                "mutation { addPullRequestReview }",
+                &json!({}),
+                "addPullRequestReview",
+            )
+            .unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::ExplicitRateLimited
+        );
+        assert_eq!(process.calls.get(), 1);
+        assert!(fixture.waits.borrow().is_empty());
+        assert_eq!(
+            transport.take_github_rate_limit_delay(),
+            Some(Duration::from_secs(17))
+        );
+    }
+
+    #[test]
+    fn mutation_pacing_adapts_after_throttling_using_the_injected_clock() {
+        let fixture = Fixture::new(vec![]);
+        let target = Target::repository("https://github.com/org/repo").unwrap();
+        let transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
+        transport.pace_github_mutation().unwrap();
+        transport.pace_github_mutation().unwrap();
+        transport.note_github_throttle();
+        transport.pace_github_mutation().unwrap();
+        assert_eq!(
+            fixture.waits.borrow().as_slice(),
+            [Duration::from_secs(2), Duration::from_secs(4)]
+        );
     }
 }

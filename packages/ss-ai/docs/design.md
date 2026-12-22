@@ -745,22 +745,39 @@ requires reconciliation rather than hiding or replaying an uncertain write.
 GitHub reviews split at the service's bounded review-transaction limit. Every
 non-final batch submits as a comment-only review; the final batch carries the
 full summary and authorized verdict. A later batch starts only after the prior
-batch's comments and submission have been verified. Submission uses GraphQL and
-bounded read-only state polling; an uncertain accepted write is never sent a
-second time merely because its final readback failed. Recovery binds the exact
-publication intent and verifies completed batches before filtering only their
-proven self-contributions from the live evidence comparison.
+batch's comments and submission have been verified. Each GitHub review contains
+at most 20 comments. Mutations use a two-second base pace that adaptively
+doubles to at most 30 seconds after throttling. Batches pause for 60 seconds, or
+120 seconds after throttling, before the publisher revalidates live pull-request
+authority. Explicit GraphQL rate-limit refusals, including secondary throttles,
+slow and retry in process without replaying stale authority.
+
+Submission uses GraphQL and bounded read-only state polling. A missing receipt
+for `startReview` or a finding write is reconciled against the live pending
+review before any replay. The publisher waits through a cooldown and rechecks
+immediately before replay, adopting a delayed receipt while preserving all
+proven draft findings. An uncertain accepted submit is never sent a second time
+merely because its final readback failed. Recovery binds the exact publication
+intent and verifies completed batches before filtering only their proven
+self-contributions from the live evidence comparison.
 
 Schema-version compatibility remains strict. Pending-publication recovery
-accepts only supported in-progress boundaries and reconciles the existing batch
-without discarding a possible submission. A definite start refusal can resume
-when no draft or other provider effect was created. Discarded-draft recovery
-preserves verified completed batches and restarts only a failed local batch
-whose pending-draft evidence remains internally consistent. Both recovery
-modes archive the prior journal before changing them. Recovery also restores
-only proven self-reopen state when the journaled reply is otherwise the sole
-change. Thread follow-up runs after every batch succeeds and allows other owned
-replies before refusing a reopen when later human interaction appears.
+accepts clean supported in-progress boundaries: an ambiguous `startReview`
+with no review ID and all findings pending, a clean partial finding prefix with
+at most one ambiguous or in-flight next finding, and the existing submit,
+verification, and multi-batch boundaries. It reconciles the existing batch
+without discarding a possible submission or valid draft findings. Genuinely
+conflicting state, including multiple ambiguous finding writes in one batch,
+requires manual reconciliation. A definite start refusal can resume when no
+draft or other provider effect was created. Discarded-draft recovery preserves
+verified completed batches and restarts only a failed local batch whose
+pending-draft evidence remains internally consistent. Both recovery modes
+archive the prior journal before changing it. The journal schema remains
+version 4; an intent created for a different batch limit is rejected without
+mutation. Recovery also restores only proven self-reopen state when the
+journaled reply is otherwise the sole change. Thread follow-up runs after every
+batch succeeds and allows other owned replies before refusing a reopen when
+later human interaction appears.
 
 ## Tracker publication
 
