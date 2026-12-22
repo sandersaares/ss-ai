@@ -466,16 +466,26 @@ function Get-AutoreapproveBootstrapAssignmentPath {
         $bootstrap.Success
     ) -Message 'the preparation prompt does not match the native compact focusAreas dispatch bootstrap'
     $command = $bootstrap.Groups['command'].Value
+    $powershellEscape = [regex]::Escape("''")
+    $posixEscape = [regex]::Escape("'\''")
     $invocation = [regex]::Match(
         $command,
-        "(?i)\A&\s+'(?<executable>(?:''|[^'])+)'\s+workflow\s+worker-document\s+--assignment-path\s+'(?<assignment>(?:''|[^'])+)'\s+--all\z"
+        "(?i)\A&\s+'(?<executable>(?:$powershellEscape|[^'])+)'\s+workflow\s+worker-document\s+--assignment-path\s+'(?<assignment>(?:$powershellEscape|[^'])+)'\s+--all\z"
     )
+    $isPowerShell = $invocation.Success
+    if (-not $isPowerShell) {
+        $invocation = [regex]::Match(
+            $command,
+            "(?i)\A'(?<executable>(?:$posixEscape|[^'])+)'\s+workflow\s+worker-document\s+--assignment-path\s+'(?<assignment>(?:$posixEscape|[^'])+)'\s+--all\z"
+        )
+    }
     Assert-AutoreapproveDispatch -Condition (
         $invocation.Success
     ) -Message 'the preparation prompt does not invoke the native assignment reader'
+    $quoteEscape = if ($isPowerShell) { "''" } else { "'\''" }
     return @{
-        Executable = $invocation.Groups['executable'].Value.Replace("''", "'")
-        AssignmentPath = $invocation.Groups['assignment'].Value.Replace("''", "'")
+        Executable = $invocation.Groups['executable'].Value.Replace($quoteEscape, "'")
+        AssignmentPath = $invocation.Groups['assignment'].Value.Replace($quoteEscape, "'")
     }
 }
 

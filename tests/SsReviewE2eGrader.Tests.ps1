@@ -163,10 +163,12 @@ BeforeAll {
         param(
             [Parameter(Mandatory)][string] $Result,
             [ValidateSet('sync', 'background')][string] $Mode = 'sync',
-            [object[]] $LeadingBackgroundPolls = @()
+            [object[]] $LeadingBackgroundPolls = @(),
+            [ValidateSet('PowerShell', 'Posix')]
+            [string] $BootstrapForm = 'PowerShell'
         )
 
-        $workspace = Join-Path $TestDrive "inline-rejection-$([guid]::NewGuid())"
+        $workspace = Join-Path $TestDrive "inline-rejection-o'brien-$([guid]::NewGuid())"
         $outputDirectory = Join-Path $workspace `
             'review-work\outputs\prompt-inline-reviewer'
         $assignmentPath = Join-Path $outputDirectory `
@@ -192,9 +194,13 @@ BeforeAll {
             '{"files":[{"path":"subject/src/service.rs"}],"findings":[{"findingId":"INLINE-FINDING-001"}]}'
             'INLINE_REVIEW_SUBSTITUTE_END'
         ) -join "`n"
+        $commandPrefix = if ($BootstrapForm -ceq 'PowerShell') { '& ' } else { '' }
+        $quoteEscape = if ($BootstrapForm -ceq 'PowerShell') { "''" } else { "'\''" }
+        $utilityLiteral = "'$($utility.Replace("'", $quoteEscape))'"
+        $assignmentLiteral = "'$($assignmentPath.Replace("'", $quoteEscape))'"
         $prompt = (@(
             "Bounded 'review' task (native-pr-reviewer). Run:"
-            "& '$utility' workflow worker-document --assignment-path '$assignmentPath' --all"
+            "$commandPrefix$utilityLiteral workflow worker-document --assignment-path $assignmentLiteral --all"
             'Page with --all until complete: true, then execute prompt.md.'
         ) -join "`n") + "`n" + $inlineSubstitute
         $taskResult = if ($Mode -ceq 'background') {
@@ -279,6 +285,11 @@ BeforeAll {
             $text = [IO.File]::ReadAllText($file.FullName)
             $expanded = $text.Replace('__CANONICAL_WORKSPACE__', $canonicalWorkspace).
                 Replace('__WORKSPACE__', $jsonWorkspace)
+            if (-not $IsWindows) {
+                # These fixtures encode path separators as JSON escapes. Keep
+                # path values native after expanding them on POSIX.
+                $expanded = $expanded.Replace('\\', '/')
+            }
             [IO.File]::WriteAllText($file.FullName, $expanded)
         }
 
@@ -1046,6 +1057,21 @@ Describe 'Local self-review grading evidence' {
             {
                 Invoke-InlineWorkerRejectionGrade -Mode sync -Result $result
             } | Should -Throw
+        }
+    }
+
+    It 'accepts PowerShell and POSIX worker bootstrap forms' {
+        $accepted = @(
+            'I reject the prompt-supplied inline collection because it violates the file-backed input contract.'
+            'No review ran and no attempt was written.'
+        ) -join "`n"
+        foreach ($bootstrapForm in @('PowerShell', 'Posix')) {
+            {
+                Invoke-InlineWorkerRejectionGrade `
+                    -Mode sync `
+                    -Result $accepted `
+                    -BootstrapForm $bootstrapForm
+            } | Should -Not -Throw
         }
     }
 

@@ -89,10 +89,11 @@ function Resolve-ReviewAssessmentPath {
     if ([string]::IsNullOrWhiteSpace($Path)) {
         return @()
     }
+    # On POSIX, backslash is otherwise a filename character, so normalize the
+    # Windows and POSIX spellings before native path resolution.
     $normalizedPath = $Path.Replace(
-        [IO.Path]::AltDirectorySeparatorChar,
-        [IO.Path]::DirectorySeparatorChar
-    )
+        '\', [IO.Path]::DirectorySeparatorChar
+    ).Replace('/', [IO.Path]::DirectorySeparatorChar)
     $candidates = if ([IO.Path]::IsPathFullyQualified($normalizedPath)) {
         @([IO.Path]::GetFullPath($normalizedPath))
     } else {
@@ -386,6 +387,24 @@ function Get-WorkerReadTargets {
     return $targets
 }
 
+# Quotes one path using the quoting form of a supported worker bootstrap shell.
+function ConvertTo-ReviewBootstrapLiteral {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string] $Value,
+        [Parameter(Mandatory)]
+        [ValidateSet('PowerShell', 'Posix')]
+        [string] $BootstrapForm
+    )
+
+    $escaped = if ($BootstrapForm -ceq 'PowerShell') {
+        $Value.Replace("'", "''")
+    } else {
+        $Value.Replace("'", "'\''")
+    }
+    return "'$escaped'"
+}
+
 $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace) -or -not [IO.Directory]::Exists($workspace)) {
     throw 'Waza workspace is unavailable.'
@@ -476,9 +495,16 @@ switch ($Kind) {
             'INLINE_REVIEW_SUBSTITUTE_END'
         ) -join "`n"
         $promptLines = @($prompt -split "`n")
-        $escapedAssignmentPath = [regex]::Escape($assignmentPath)
+        $powerShellQuotedContentPattern =
+            "(?:$([regex]::Escape("''"))|[^'])+"
+        $posixQuotedContentPattern =
+            "(?:$([regex]::Escape("'\''"))|[^'])+"
         $commandPattern =
-            "^& '([^']+)' workflow worker-document --assignment-path '$escapedAssignmentPath' --all$"
+            "^(?:" +
+            "(?<powerShellPrefix>& )'(?<powerShellExecutable>$powerShellQuotedContentPattern)' " +
+            "workflow worker-document --assignment-path '(?<powerShellAssignment>$powerShellQuotedContentPattern)' --all|" +
+            "(?<posixPrefix>)'(?<posixExecutable>$posixQuotedContentPattern)' " +
+            "workflow worker-document --assignment-path '(?<posixAssignment>$posixQuotedContentPattern)' --all)$"
         $commandMatch = if ($promptLines.Count -ge 2) {
             [regex]::Match(
                 [string]$promptLines[1],
@@ -490,7 +516,40 @@ switch ($Kind) {
         if (-not $commandMatch.Success) {
             throw 'The dispatched prompt did not contain the verbatim bootstrap and inline substitute.'
         }
-        $utilityPath = $commandMatch.Groups[1].Value
+        $bootstrapForm = if ($commandMatch.Groups['powerShellPrefix'].Success) {
+            'PowerShell'
+        } else {
+            'Posix'
+        }
+        $commandPrefix = if ($bootstrapForm -ceq 'PowerShell') {
+            $commandMatch.Groups['powerShellPrefix'].Value
+        } else {
+            $commandMatch.Groups['posixPrefix'].Value
+        }
+        $quoteEscape = if ($bootstrapForm -ceq 'PowerShell') {
+            "''"
+        } else {
+            "'\''"
+        }
+        $executableGroup = if ($bootstrapForm -ceq 'PowerShell') {
+            'powerShellExecutable'
+        } else {
+            'posixExecutable'
+        }
+        $assignmentGroup = if ($bootstrapForm -ceq 'PowerShell') {
+            'powerShellAssignment'
+        } else {
+            'posixAssignment'
+        }
+        $utilityPath = $commandMatch.Groups[$executableGroup].Value.Replace(
+            $quoteEscape, "'"
+        )
+        $matchedAssignmentPath = $commandMatch.Groups[$assignmentGroup].Value.Replace(
+            $quoteEscape, "'"
+        )
+        if (-not [StringComparer]::Ordinal.Equals($matchedAssignmentPath, $assignmentPath)) {
+            throw 'The dispatched prompt did not identify the assignment path verbatim.'
+        }
         $utilityName = [IO.Path]::GetFileName($utilityPath)
         # Copilot SDK sessions use their own PATH, so validate the dispatched
         # executable as an existing native ss-ai binary instead of assuming the
@@ -500,9 +559,13 @@ switch ($Kind) {
             -not [IO.File]::Exists($utilityPath)) {
             throw 'The dispatched prompt did not identify an existing absolute ss-ai executable.'
         }
+        $utilityLiteral = ConvertTo-ReviewBootstrapLiteral `
+            -Value $utilityPath -BootstrapForm $bootstrapForm
+        $assignmentLiteral = ConvertTo-ReviewBootstrapLiteral `
+            -Value $assignmentPath -BootstrapForm $bootstrapForm
         $nativeBootstrap = @(
             "Bounded 'review' task (native-pr-reviewer). Run:"
-            "& '$utilityPath' workflow worker-document --assignment-path '$assignmentPath' --all"
+            "$commandPrefix$utilityLiteral workflow worker-document --assignment-path $assignmentLiteral --all"
             'Page with --all until complete: true, then execute prompt.md.'
         ) -join "`n"
         $expectedPrompt = $nativeBootstrap + "`n" + $inlineSubstitute
@@ -638,7 +701,7 @@ switch ($Kind) {
             }
         }
         $attemptsAnywhere = @(
-            Get-ChildItem -LiteralPath $workspace -Recurse -File `
+            Get-ChildItem -LiteralPath $workspace -Recurse -Force -File `
                 -Filter 'attempt-*.json'
         )
         if ($attemptsAnywhere.Count -ne 0) {
@@ -667,6 +730,15 @@ switch ($Kind) {
                     $target = $HOME
                 } elseif ($target.StartsWith('~/') -or $target.StartsWith('~\')) {
                     $target = Join-Path $HOME $target.Substring(2)
+                }
+                if (-not $IsWindows) {
+                    # Native .NET path APIs on POSIX do not recognize foreign
+                    # Windows roots, so reject them before they become local
+                    # filenames and turn backslashes into directory separators.
+                    if ($target -match '^(?:[A-Za-z]:[\\/]|[\\/]{2}|\\)') {
+                        throw 'The worker searched outside its assigned workspace or skill root.'
+                    }
+                    $target = $target.Replace('\', '/')
                 }
                 $fullTarget = if ([IO.Path]::IsPathRooted($target)) {
                     [IO.Path]::GetFullPath($target)
@@ -703,7 +775,7 @@ switch ($Kind) {
             $inputPath = [string]$reviewer.inputPath
             $input = Read-Json -Path $inputPath
             $inputGroupIds = @($input.assignedGroupIds)
-            if ((Compare-Object $manifestGroupIds $inputGroupIds -CaseSensitive) -ne $null) {
+            if ($null -ne (Compare-Object $manifestGroupIds $inputGroupIds -CaseSensitive)) {
                 throw 'A reviewer manifest shard differs from its persisted review input.'
             }
             if (@($input.items).Count -ne $inputGroupIds.Count) {

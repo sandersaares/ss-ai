@@ -1020,7 +1020,9 @@ function Assert-OneFocusReviewEvidence {
         }
     }
 
-    $assignments = @(Get-ChildItem -LiteralPath $State -Filter 'assignment.json' -File -Recurse)
+    $assignments = @(
+        Get-ChildItem -LiteralPath $State -Filter 'assignment.json' -File -Recurse -Force
+    )
     if ($assignments.Count -eq 0) {
         throw 'No native worker assignments were retained as skill-root evidence.'
     }

@@ -114,7 +114,7 @@ function Assert-SavedQueries {
 
     $requests = @(
         foreach ($file in @(
-            Get-ChildItem -LiteralPath $Workspace -Filter '*.json' -File -Recurse
+            Get-ChildItem -LiteralPath $Workspace -Filter '*.json' -File -Recurse -Force
         )) {
             try {
                 $item = [IO.File]::ReadAllText($file.FullName) |
@@ -477,7 +477,7 @@ switch ($Kind) {
             -Message 'Native writeup aggregation did not publish one finding.'
         $artifacts = @(
             foreach ($file in @(
-                Get-ChildItem -LiteralPath $workspace -Recurse -File -Filter '*.json'
+                Get-ChildItem -LiteralPath $workspace -Recurse -Force -File -Filter '*.json'
             )) {
                 try {
                     $candidate = Read-Json -Path $file.FullName
@@ -543,7 +543,7 @@ switch ($Kind) {
             -Message 'The distinct finding was not preserved.'
         $assignmentPaths = @(
             Get-ChildItem -LiteralPath (Join-Path $workspace 'adjudication') `
-                -Recurse -File -Filter 'assignment.json'
+                -Recurse -Force -File -Filter 'assignment.json'
         )
         $assignedClusterIndices = @(
             $assignmentPaths | ForEach-Object {
@@ -557,9 +557,9 @@ switch ($Kind) {
         )
         Assert-Artifact `
             -Condition (
-                (Compare-Object `
+                $null -eq (Compare-Object `
                     @(0..(@($candidates.clusters).Count - 1)) `
-                    $assignedClusterIndices -CaseSensitive) -eq $null
+                    $assignedClusterIndices -CaseSensitive)
             ) `
             -Message 'Phase 3 assignments do not cover every candidate cluster exactly once.'
         Assert-ReviewManagedTurnZeroDispatch `
@@ -598,8 +598,8 @@ switch ($Kind) {
         $removed = Read-Json -Path (Join-Path $workspace 'removed-findings.json')
         $removedIds = @($removed.items | ForEach-Object findingId)
         Assert-Artifact `
-            -Condition ((Compare-Object @('F-101', 'F-102') $removedIds `
-                -CaseSensitive) -eq $null) `
+            -Condition ($null -eq (Compare-Object @('F-101', 'F-102') $removedIds `
+                -CaseSensitive)) `
             -Message 'The native removed-finding report contains unexpected IDs.'
         Assert-ReviewManagedTurnZeroDispatch `
             -Events $reviewContext.tool_events `
@@ -647,7 +647,7 @@ switch ($Kind) {
             -Message 'Native policy classification assigned the wrong decisions.'
         $assignmentPaths = @(
             Get-ChildItem -LiteralPath (Join-Path $workspace 'classification') `
-                -Recurse -File -Filter 'assignment.json'
+                -Recurse -Force -File -Filter 'assignment.json'
         )
         $assignedShardIds = @(
             $assignmentPaths | ForEach-Object {
@@ -664,9 +664,9 @@ switch ($Kind) {
         )
         Assert-Artifact `
             -Condition (
-                (Compare-Object `
+                $null -eq (Compare-Object `
                     @($passManifest.shards | ForEach-Object shardId) `
-                    $assignedShardIds -CaseSensitive) -eq $null
+                    $assignedShardIds -CaseSensitive)
             ) `
             -Message 'Phase 5 assignments do not cover every active pass shard exactly once.'
         Assert-ReviewManagedTurnZeroDispatch `

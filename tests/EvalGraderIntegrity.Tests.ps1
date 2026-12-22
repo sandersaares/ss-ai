@@ -45,7 +45,7 @@ BeforeAll {
                 $assignmentPaths = @(
                     if ($Kind -ceq 'phase4-synthesis') {
                     } else {
-                        Get-ChildItem -LiteralPath $Workspace -Recurse -File `
+                        Get-ChildItem -LiteralPath $Workspace -Recurse -Force -File `
                             -Filter 'assignment.json' |
                             ForEach-Object FullName
                     }
@@ -1265,7 +1265,7 @@ Describe 'ss-review real-binary grader integrity' {
         Initialize-Deduplication -Workspace $workspace
         $assignmentPath = Get-ChildItem -LiteralPath (
             Join-Path $workspace 'adjudication'
-        ) -Recurse -File -Filter 'assignment.json' |
+        ) -Recurse -Force -File -Filter 'assignment.json' |
             Select-Object -First 1
         Remove-Item -LiteralPath (
             Join-Path $assignmentPath.DirectoryName 'outcome.json'
@@ -1661,7 +1661,7 @@ Describe 'ss-review real-binary grader integrity' {
         )
         $outsideSubject = foreach ($relativeRoot in $fixtureRoots) {
             $fixtureRoot = Join-Path $script:Repository $relativeRoot
-            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File |
+            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -Force -File |
                 Where-Object {
                     $_.Extension -in @('.ps1', '.psm1') -and
                     $_.FullName -notmatch '[\\/]subject[\\/]'
@@ -2287,7 +2287,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
     It 'keeps executable simulation scripts out of ss-autoreapprove fixtures' {
         $fixtureRoot = Join-Path $script:Repository 'evals\ss-autoreapprove\fixtures'
         $scripts = @(
-            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File |
+            Get-ChildItem -LiteralPath $fixtureRoot -Recurse -Force -File |
                 Where-Object {
                     $_.FullName -notmatch '[\\/]\.eval-cache[\\/]' -and
                     $_.Extension -in @('.ps1', '.psm1', '.sh', '.cmd', '.bat')
