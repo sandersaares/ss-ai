@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ohno::AppError;
 use serde_json::{Value, json};
@@ -88,6 +88,11 @@ pub fn emit_bounded_json(
     let path = path
         .to_str()
         .ok_or_else(|| fail(crate::ErrorKind::InvalidInput, "Spill path must be UTF-8"))?;
+    let read_command = format!(
+        "{} read-spill --path {} --offset 0",
+        native_executable_command(),
+        native_quote(path)
+    );
     let mut envelope = json!({
         "delivery": "file",
         "path": path,
@@ -96,8 +101,8 @@ pub fn emit_bounded_json(
         "totalLines": total_lines,
         "maxLineBytes": max_line_bytes,
         "suggestedChunkLines": suggested_chunk_lines,
-        "readCommand": "ss-ai read-spill --path <path> --offset 0",
-        "instructions": "Output exceeded the inline budget. Use view with view_range when lines are short, or ss-ai read-spill --path <path> --offset <n> when a single line is oversized."
+        "readCommand": read_command,
+        "instructions": "Output exceeded the inline budget. Use readCommand for a bounded page, or view with view_range when lines are short."
     });
     if let Some(claim_batch_id) = value.get("claimBatchId").filter(|value| !value.is_null()) {
         envelope
@@ -121,7 +126,14 @@ pub fn emit_bounded_json(
             })?
             .insert("receiptSha256".to_owned(), receipt_sha256.clone());
     }
-    Ok(envelope.to_string())
+    let envelope = envelope.to_string();
+    if envelope.len().saturating_add(OUTPUT_NEWLINE_BYTES) > budget_bytes {
+        return Err(fail(
+            crate::ErrorKind::InvalidState,
+            "Spill descriptor exceeds the output budget",
+        ));
+    }
+    Ok(envelope)
 }
 
 /// Reads one UTF-8-safe source chunk from a spilled file.
@@ -224,15 +236,33 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
             )
         })?;
         let next_offset = offset.saturating_add(content_bytes);
-        Ok(json!({
+        let complete = next_offset == total_bytes;
+        let mut page = json!({
             "path": path_text,
             "offset": offset,
             "nextOffset": next_offset,
             "totalBytes": total_bytes,
-            "complete": next_offset == total_bytes,
+            "complete": complete,
             "content": content
-        })
-        .to_string())
+        });
+        if !complete {
+            page.as_object_mut()
+                .ok_or_else(|| {
+                    fail(
+                        crate::ErrorKind::InvalidState,
+                        "Spill page is not an object",
+                    )
+                })?
+                .insert(
+                    "nextCommand".to_owned(),
+                    json!(format!(
+                        "{} read-spill --path {} --offset {next_offset} --max-bytes {max_bytes}",
+                        native_executable_command(),
+                        native_quote(path_text)
+                    )),
+                );
+        }
+        Ok(page.to_string())
     };
     let mut low = 0;
     let mut high = boundaries.len().saturating_sub(1);
@@ -247,6 +277,23 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
             high = middle.saturating_sub(1);
         }
     }
+    let emitted: Value = serde_json::from_str(&page)?;
+    if offset < total_bytes
+        && !emitted
+            .get("complete")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        && emitted
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .is_empty()
+    {
+        return Err(fail(
+            crate::ErrorKind::InvalidState,
+            "Spill page cannot make forward progress within the output budget",
+        ));
+    }
     if page.len().saturating_add(OUTPUT_NEWLINE_BYTES) > DEFAULT_OUTPUT_BUDGET_BYTES {
         return Err(fail(
             crate::ErrorKind::InvalidState,
@@ -254,4 +301,29 @@ pub fn read_spill(path: &Path, offset: u64, max_bytes: usize) -> Result<String, 
         ));
     }
     Ok(page)
+}
+
+/// Resolves the native executable identity used in continuation commands.
+fn native_executable() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ss-ai"))
+}
+
+/// Formats a native executable for the host shell.
+fn native_executable_command() -> String {
+    let executable = native_executable();
+    let executable = executable.to_string_lossy();
+    if cfg!(windows) {
+        format!("& {}", native_quote(&executable))
+    } else {
+        native_quote(&executable)
+    }
+}
+
+/// Quotes one literal without allowing host-shell expansion.
+fn native_quote(value: &str) -> String {
+    if cfg!(windows) {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
 }

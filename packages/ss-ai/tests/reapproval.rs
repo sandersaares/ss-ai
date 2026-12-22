@@ -1836,7 +1836,7 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         identity
     };
     let generation = focus_area_generation::begin(&session, &identity, &FixedClock).unwrap();
-    let staged = Path::new(&generation.session_state);
+    let staged = Path::new(&generation.preparation_state);
     focus_area_generation::index_active(
         &session,
         Some(&generation.generation_id),

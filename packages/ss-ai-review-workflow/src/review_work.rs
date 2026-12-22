@@ -16,10 +16,13 @@ use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use ohno::AppError;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::de::value::StringDeserializer;
+use serde::de::{DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use ss_ai_review_context::{bytes_hash, powershell_json};
 use ss_ai_runtime::{Clock, FileTransaction, LockMode, ResourceLock, caused_by, fail, read_bytes};
@@ -1165,7 +1168,6 @@ fn private_status(
                 ) {
                     Ok(_) => {
                         complete_attempt = true;
-                        break;
                     }
                     Err(error) => invalid.push(format!("{}: {error}", attempt.path.display())),
                 }
@@ -1176,8 +1178,20 @@ fn private_status(
                 missing.push(json!(item_id));
             }
         }
+        let aggregate_present = Path::new(nonblank(
+            value.get("findingsIndexPath"),
+            "findingsIndexPath",
+        )?)
+        .exists();
+        if aggregate_present {
+            complete = array(document.get("items"), "items")?
+                .iter()
+                .map(|item| item["writeupId"].clone())
+                .collect();
+            missing.clear();
+        }
         return Ok(
-            json!({"phase":"writeups","manifestPath":path_text(&manifest_path)?,"completedItemIds":complete,"missingItemIds":missing,"invalidAttempts":invalid,"aggregatePresent":Path::new(nonblank(value.get("findingsIndexPath"), "findingsIndexPath")?).exists()}),
+            json!({"phase":"writeups","manifestPath":path_text(&manifest_path)?,"completedItemIds":complete,"missingItemIds":missing,"allComplete":missing.is_empty(),"invalidAttemptCount":invalid.len(),"invalidAttempts":invalid,"aggregatePresent":aggregate_present}),
         );
     }
     let mut complete = Vec::new();
@@ -1185,10 +1199,6 @@ fn private_status(
     let mut invalid = Vec::new();
     for reviewer in array(value.get("reviewers"), "reviewers")? {
         let id = nonblank(reviewer.get("reviewerId"), "reviewerId")?;
-        if reviewer.get("dispatch") == Some(&json!("excluded")) {
-            complete.push(json!(id));
-            continue;
-        }
         let (attempts, diagnostics) = crate::private_outputs::attempts(
             Path::new(nonblank(
                 reviewer.get("outputDirectory"),
@@ -1198,17 +1208,42 @@ fn private_status(
             clock,
         )?;
         invalid.extend(diagnostics);
-        if attempts
-            .into_iter()
-            .any(|attempt| validate_reviewer_attempt(&attempt.value, id).is_ok())
-        {
+        if reviewer.get("dispatch") == Some(&json!("excluded")) {
+            for attempt in attempts {
+                if let Err(error) = validate_reviewer_attempt(&attempt.value, id) {
+                    invalid.push(format!("{}: {error}", attempt.path.display()));
+                }
+            }
+            complete.push(json!(id));
+            continue;
+        }
+        let mut complete_attempt = false;
+        for attempt in attempts {
+            match validate_reviewer_attempt(&attempt.value, id) {
+                Ok(()) => complete_attempt = true,
+                Err(error) => invalid.push(format!("{}: {error}", attempt.path.display())),
+            }
+        }
+        if complete_attempt {
             complete.push(json!(id));
         } else {
             missing.push(json!(id));
         }
     }
+    let aggregate_present = Path::new(nonblank(
+        value.get("reviewDetectionPath"),
+        "reviewDetectionPath",
+    )?)
+    .exists();
+    if aggregate_present {
+        complete = array(value.get("reviewers"), "reviewers")?
+            .iter()
+            .map(|reviewer| reviewer["reviewerId"].clone())
+            .collect();
+        missing.clear();
+    }
     Ok(
-        json!({"phase":"detection","manifestPath":path_text(&manifest_path)?,"completedItemIds":complete,"missingItemIds":missing,"invalidAttempts":invalid,"aggregatePresent":Path::new(nonblank(value.get("reviewDetectionPath"), "reviewDetectionPath")?).exists()}),
+        json!({"phase":"detection","manifestPath":path_text(&manifest_path)?,"completedItemIds":complete,"missingItemIds":missing,"allComplete":missing.is_empty(),"invalidAttemptCount":invalid.len(),"invalidAttempts":invalid,"aggregatePresent":aggregate_present}),
     )
 }
 
@@ -1497,23 +1532,481 @@ pub fn validate_writeup_attempt_for_item_for_test(
     validate_writeup_attempt_for_item(manifest, item, value, clock)
 }
 
+/// Exposes strict reviewer-attempt diagnostics to integration tests.
+#[cfg(feature = "private-test-util")]
+pub fn validate_reviewer_attempt_for_test(
+    value: &Value,
+    reviewer_id: &str,
+) -> Result<(), AppError> {
+    validate_reviewer_attempt(value, reviewer_id)
+}
+
 pub(crate) fn validate_reviewer_attempt(value: &Value, reviewer_id: &str) -> Result<(), AppError> {
-    let attempt: ReviewerAttempt = serde_json::from_value(value.clone())
-        .map_err(|_error| invalid("Invalid reviewer attempt envelope"))?;
-    if attempt.schema_version != 1 || attempt.reviewer_id != reviewer_id {
-        return Err(invalid("Invalid reviewer attempt envelope"));
+    let expected_version = 1;
+    validate_schema_version(value, "reviewer", expected_version)?;
+    let attempt: ReviewerAttempt = deserialize_with_path(value).map_err(|(error, path)| {
+        invalid(&format!(
+            "Invalid reviewer attempt envelope{}: {error}",
+            path.map_or_else(String::new, |path| format!(" at {}", path.render()))
+        ))
+    })?;
+    if attempt.reviewer_id != reviewer_id {
+        return Err(invalid(&format!(
+            "Invalid reviewer attempt envelope at reviewerId: expected {reviewer_id:?}, got {:?}",
+            attempt.reviewer_id
+        )));
     }
     Ok(())
 }
 
 pub(crate) fn validate_writeup_attempt(value: &Value) -> Result<Value, AppError> {
-    let envelope: WriteupAttempt = serde_json::from_value(value.clone())
-        .map_err(|_error| invalid("Invalid writeup attempt envelope"))?;
-    if envelope.schema_version != 1 {
-        return Err(invalid("Invalid writeup attempt envelope"));
+    validate_schema_version(value, "writeup", 1)?;
+    let envelope: WriteupAttempt = deserialize_with_path(value).map_err(|(error, path)| {
+        let location = path.map(|path| {
+            malformed_reference_location(value, &path).unwrap_or_else(|| path.render())
+        });
+        invalid(&format!(
+            "Invalid writeup attempt envelope{}: {error}",
+            location.map_or_else(String::new, |location| format!(" at {location}"))
+        ))
+    })?;
+    findings::validate_authored_content(serde_json::to_value(envelope.finding)?)
+}
+
+/// Reports version mismatches before typed deserialization can obscure the field.
+fn validate_schema_version(value: &Value, kind: &str, expected: u64) -> Result<(), AppError> {
+    let actual = value.get("schemaVersion");
+    if actual.and_then(Value::as_u64) == Some(expected) {
+        return Ok(());
+    }
+    Err(invalid(&format!(
+        "Invalid {kind} attempt envelope at schemaVersion: expected {expected}, got {}",
+        actual.map_or_else(|| "missing".to_owned(), Value::to_string)
+    )))
+}
+
+/// Adds the actionable shape hint only when the actual failure is that element.
+fn malformed_reference_location(value: &Value, path: &DeserializationPath) -> Option<String> {
+    let [
+        DeserializationPathComponent::Field(finding),
+        DeserializationPathComponent::Field(references),
+        DeserializationPathComponent::Index(index),
+    ] = path.0.as_slice()
+    else {
+        return None;
+    };
+    if finding != "finding" || references != "references" {
+        return None;
+    }
+    let reference = value
+        .pointer("/finding/references")?
+        .as_array()?
+        .get(*index)?;
+    (!reference.is_object()).then(|| {
+        format!(
+            "{}: expected {{\"text\": \"...\", \"url\"?: \"...\"}} object, got {}",
+            path.render(),
+            json_kind(reference)
+        )
+    })
+}
+
+/// Identifies one key or sequence element on a failed deserialization path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum DeserializationPathComponent {
+    /// A named object member selected by its JSON field.
+    Field(String),
+    /// A zero-based array member selected by its JSON position.
+    Index(usize),
+}
+
+/// Retains the exact JSON route to a typed deserialization failure.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DeserializationPath(Vec<DeserializationPathComponent>);
+
+impl DeserializationPath {
+    /// Formats the path with the same notation used by workflow diagnostics.
+    fn render(&self) -> String {
+        let mut rendered = String::new();
+        for component in &self.0 {
+            match component {
+                DeserializationPathComponent::Field(field) => {
+                    if !rendered.is_empty() {
+                        rendered.push('.');
+                    }
+                    rendered.push_str(field);
+                }
+                DeserializationPathComponent::Index(index) => {
+                    rendered.push('[');
+                    rendered.push_str(&index.to_string());
+                    rendered.push(']');
+                }
+            }
+        }
+        rendered
+    }
+}
+
+/// Shares the current route and first failure between nested Serde visitors.
+#[derive(Debug)]
+struct DeserializationPathTracker {
+    /// Route currently being deserialized.
+    current: Vec<DeserializationPathComponent>,
+    /// First failing route, retained while the error unwinds through parent visitors.
+    failure: Option<DeserializationPath>,
+}
+
+/// Wraps a JSON value deserializer so nested visitors record their exact route.
+#[derive(Clone, Debug)]
+struct TrackingDeserializer<D> {
+    /// Underlying JSON-capable deserializer.
+    inner: D,
+    /// State shared across every nested deserialization operation.
+    tracker: SharedPathTracker,
+}
+
+/// Allows nested Serde adapters to update one path without unsafe shared state.
+type SharedPathTracker = Rc<RefCell<DeserializationPathTracker>>;
+
+impl<'de, D> Deserializer<'de> for TrackingDeserializer<D>
+where
+    D: Deserializer<'de>,
+{
+    type Error = D::Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.inner.deserialize_any(TrackingVisitor {
+            delegate: visitor,
+            tracker: self.tracker,
+        })
     }
 
-    findings::validate_authored_content(serde_json::to_value(envelope.finding)?)
+    fn deserialize_enum<V>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.inner.deserialize_enum(name, variants, visitor)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct
+        map struct identifier ignored_any
+    }
+}
+
+/// Preserves the typed visitor while wrapping every nested sequence and map.
+#[derive(Clone, Debug)]
+struct TrackingVisitor<V> {
+    /// Typed visitor supplied by the derived or custom deserializer.
+    delegate: V,
+    /// State shared with the enclosing JSON route.
+    tracker: SharedPathTracker,
+}
+
+impl<'de, V> Visitor<'de> for TrackingVisitor<V>
+where
+    V: Visitor<'de>,
+{
+    type Value = V::Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.delegate.expecting(formatter)
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_bool(v)
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_i64(v)
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_u64(v)
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_f64(v)
+    }
+
+    fn visit_char<E>(self, v: char) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_char(v)
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_str(v)
+    }
+
+    fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_borrowed_str(v)
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_string(v)
+    }
+
+    fn visit_bytes<E>(self, v: &[u8]) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_bytes(v)
+    }
+
+    fn visit_borrowed_bytes<E>(self, v: &'de [u8]) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_borrowed_bytes(v)
+    }
+
+    fn visit_byte_buf<E>(self, v: Vec<u8>) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_byte_buf(v)
+    }
+
+    fn visit_none<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_none()
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        self.delegate.visit_unit()
+    }
+
+    fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        self.delegate.visit_some(TrackingDeserializer {
+            inner: deserializer,
+            tracker: self.tracker,
+        })
+    }
+
+    fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        self.delegate.visit_newtype_struct(TrackingDeserializer {
+            inner: deserializer,
+            tracker: self.tracker,
+        })
+    }
+
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        self.delegate.visit_seq(TrackingSeqAccess {
+            inner: seq,
+            tracker: self.tracker,
+            next_index: 0,
+        })
+    }
+
+    fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        self.delegate.visit_map(TrackingMapAccess {
+            inner: map,
+            tracker: self.tracker,
+            pending_field: None,
+        })
+    }
+}
+
+/// Adds the current array index around each element's typed seed.
+struct TrackingSeqAccess<A> {
+    /// JSON sequence access owned by the original deserializer.
+    inner: A,
+    /// State shared with nested visitors.
+    tracker: SharedPathTracker,
+    /// Index assigned to the next element requested by the typed visitor.
+    next_index: usize,
+}
+
+impl<'de, A> SeqAccess<'de> for TrackingSeqAccess<A>
+where
+    A: SeqAccess<'de>,
+{
+    type Error = A::Error;
+
+    fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
+    where
+        T: DeserializeSeed<'de>,
+    {
+        let index = self.next_index;
+        self.next_index += 1;
+        self.inner.next_element_seed(PathSeed {
+            delegate: seed,
+            tracker: Rc::clone(&self.tracker),
+            component: DeserializationPathComponent::Index(index),
+        })
+    }
+}
+
+/// Adds the current object field around each value's typed seed.
+struct TrackingMapAccess<A> {
+    /// JSON map access owned by the original deserializer.
+    inner: A,
+    /// State shared with nested visitors.
+    tracker: SharedPathTracker,
+    /// Last key returned to the typed visitor and pending its value.
+    pending_field: Option<String>,
+}
+
+impl<'de, A> MapAccess<'de> for TrackingMapAccess<A>
+where
+    A: MapAccess<'de>,
+{
+    type Error = A::Error;
+
+    fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
+    where
+        K: DeserializeSeed<'de>,
+    {
+        let Some(key) = self.inner.next_key::<String>()? else {
+            self.pending_field = None;
+            return Ok(None);
+        };
+        self.pending_field = Some(key.clone());
+        let result = seed.deserialize(StringDeserializer::<A::Error>::new(key.clone()));
+        if result.is_err() {
+            let mut tracker = self.tracker.borrow_mut();
+            if tracker.failure.is_none() {
+                let mut path = tracker.current.clone();
+                path.push(DeserializationPathComponent::Field(key));
+                tracker.failure = Some(DeserializationPath(path));
+            }
+        }
+        result.map(Some)
+    }
+
+    fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
+    where
+        V: DeserializeSeed<'de>,
+    {
+        let field = self.pending_field.take().ok_or_else(|| {
+            serde::de::Error::custom("typed map requested a value without a preceding key")
+        })?;
+        self.inner.next_value_seed(PathSeed {
+            delegate: seed,
+            tracker: Rc::clone(&self.tracker),
+            component: DeserializationPathComponent::Field(field),
+        })
+    }
+}
+
+/// Applies one path component for the duration of one nested typed value.
+struct PathSeed<S> {
+    /// Seed selected by the original typed visitor.
+    delegate: S,
+    /// State shared with all enclosing path components.
+    tracker: SharedPathTracker,
+    /// Component represented by this seed's value.
+    component: DeserializationPathComponent,
+}
+
+impl<'de, S> DeserializeSeed<'de> for PathSeed<S>
+where
+    S: DeserializeSeed<'de>,
+{
+    type Value = S::Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        self.tracker.borrow_mut().current.push(self.component);
+        let failure_path = DeserializationPath(self.tracker.borrow().current.clone());
+        let result = self.delegate.deserialize(TrackingDeserializer {
+            inner: deserializer,
+            tracker: Rc::clone(&self.tracker),
+        });
+        {
+            let mut tracker = self.tracker.borrow_mut();
+            _ = tracker.current.pop();
+            if result.is_err() && tracker.failure.is_none() {
+                tracker.failure = Some(failure_path);
+            }
+        }
+        result
+    }
+}
+
+/// Deserializes one strict workflow record while retaining nested field paths.
+fn deserialize_with_path<T>(
+    value: &Value,
+) -> Result<T, (serde_json::Error, Option<DeserializationPath>)>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    let tracker = Rc::new(RefCell::new(DeserializationPathTracker {
+        current: Vec::new(),
+        failure: None,
+    }));
+    let deserializer = value.clone().into_deserializer();
+    let result = T::deserialize(TrackingDeserializer {
+        inner: deserializer,
+        tracker: Rc::clone(&tracker),
+    });
+    result.map_err(|error| {
+        let path = tracker.borrow_mut().failure.take();
+        (error, path)
+    })
+}
+
+/// Names a JSON value kind in diagnostics without serializing worker content.
+fn json_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 /// Validates one Phase 2C attempt against immutable reviewed inventory.
@@ -1660,11 +2153,11 @@ fn validate_finding_inventory_paths(
     finding: &Value,
     valid_paths: &NormalizedInventoryPaths,
 ) -> Result<(), AppError> {
-    let validate = |location: &Value| {
-        let path = nonblank(location.get("path"), "path")?;
+    let validate = |location: &Value, label: &str| {
+        let path = nonblank(location.get("path"), label)?;
         if !valid_paths.contains(path)? {
             return Err(invalid(&format!(
-                "Finding path '{path}' is absent from the reviewed inventory"
+                "Finding path '{path}' is absent from the reviewed inventory at {label}"
             )));
         }
         Ok::<_, AppError>(())
@@ -1673,10 +2166,14 @@ fn validate_finding_inventory_paths(
         finding
             .get("anchor")
             .ok_or_else(|| invalid("Finding lacks anchor"))?,
+        "anchor.path",
     )?;
     if let Some(locations) = finding.get("impactedLocations").and_then(Value::as_array) {
-        for location in locations {
-            validate(location)?;
+        for (index, location) in locations.iter().enumerate() {
+            validate(
+                location,
+                &format!("finding.impactedLocations[{index}].path"),
+            )?;
         }
     }
     Ok(())
@@ -2050,10 +2547,37 @@ pub(crate) fn parse_manifest_bytes_with_scope(
     let manifest = decode_text(manifest)?;
     let manifest = parse_json(manifest.as_bytes())?;
     if manifest.get("schemaVersion") != Some(&json!(5)) {
+        if manifest.get("detectionManifestSha256").is_some()
+            && manifest.get("schemaVersion") == Some(&json!(1))
+        {
+            return Err(invalid(
+                "Received writeup-manifest.json; use the owning review-work/manifest.json instead",
+            ));
+        }
+        if manifest.get("sealedDecisionsPath").is_some() {
+            return Err(invalid(
+                "Received a filter manifest; use the owning review-work/manifest.json instead",
+            ));
+        }
+        if manifest.get("passCommitPath").is_some() {
+            return Err(invalid(
+                "Received a classification manifest; use the owning review-work/manifest.json instead",
+            ));
+        }
         return Err(invalid("Invalid manifest schema version"));
     }
     load_bound_filter(&manifest, scope_path, scope_bytes, clock)?;
     Ok(ValidatedManifest { value: manifest })
+}
+
+#[cfg(feature = "private-test-util")]
+/// Exposes sibling-manifest diagnostics to integration tests.
+pub fn parse_manifest_bytes_for_test(
+    path: &Path,
+    manifest: &[u8],
+    clock: &dyn Clock,
+) -> Result<(), AppError> {
+    parse_manifest_bytes(path, manifest, clock).map(|_| ())
 }
 
 /// Loads the copied filter matrix after checking caller-supplied scope identity.

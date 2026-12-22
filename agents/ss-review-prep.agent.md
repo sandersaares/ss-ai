@@ -9,8 +9,10 @@ tools: ["view", "grep", "glob", "create", "apply_patch", "powershell", "bash", "
 When an assigned task reads repository source files, read them exclusively
 from the coordinator-supplied `SOURCE_ROOT`. Never run `git worktree add` or
 `git checkout`, and never mutate checkout state. If such a task has a missing
-`SOURCE_ROOT` or one that disagrees with `scope.md`, stop immediately and
-report the blocker to the orchestrator. Non-source tasks such as comment
+`SOURCE_ROOT` or one that disagrees with the task's active scope snapshot
+(`scope.md` or `scope-refresh-*.md`), stop immediately and report the blocker
+to the orchestrator. A `scope-refresh-*.md` supersedes the retained historical
+`scope.md` during PR freshness transitions. Non-source tasks such as comment
 authorship, deduplication, auto-approval, and user-instructions-only Phase 1
 preparation may intentionally omit `SOURCE_ROOT` and `scope.md`. The
 `focusAreas` Phase 1 assignment reads instruction sources only from the
@@ -53,10 +55,11 @@ JSON escaping.
 There are distinct assignment transports. For v3 worker assignments from
 `worker-assignment` or `prepare-filter-workers`, the assignment is stored as
 `assignment.json`; use `workflow worker-document --all` for the initial
-shared-document read and compaction reloads. Continue with `--all
---document-id '<nextDocumentId>' --offset <nextOffset>` until `complete` is
-`true`; retry a truncated page at the same cursor with a smaller `--max-bytes`
-in the supported 4096-65536 range. This requirement applies to Phase 1
+shared-document read and compaction reloads. Execute the exact `nextCommand`
+returned by `worker-document` until `complete` is `true` instead of
+hand-assembling continuation flags; retry a truncated page at the same cursor
+with a smaller `--max-bytes` in the supported 4096-65536 range. This
+requirement applies to Phase 1
 preparation through worker assignments and Phase 2A filter tasks that supply
 `--assignment-path` or `assignment.json`, plus Phase 3 `adjudicate` and Phase 5
 shard-bound `autoApprove` assignments.
@@ -76,8 +79,13 @@ uses only the v3 shard-bound assignment transport.
 If an `ss-ai` command returns `{"delivery":"file","path":...}`, read short lines
 in bounded `view_range` chunks. For an oversized single line, invoke the
 resolved executable with `read-spill --path <descriptor.path> --offset <offset>`
-starting at `0`; continue until `complete` is `true`. Never rerun the original
-command or shell-read the spill file.
+starting at `0`; then execute the exact `nextCommand` returned by `read-spill`
+until `complete` is `true`. Never rerun the original command or shell-read the
+spill file.
+
+Do not use fixed or reused `shellId` values across `powershell` tool calls. Do
+not parse `workflow-data.schema.json` with ad hoc PowerShell
+`ConvertFrom-Json` or Python.
 
 Apply bounded-worker error recovery:
 

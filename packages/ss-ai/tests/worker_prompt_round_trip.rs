@@ -766,7 +766,7 @@ fn prepare_focus(workspace: &Workspace, label: &str, repository_backed: bool) ->
         &FixedClock,
     )
     .expect("index focus sources");
-    let generation_path = Path::new(&generation.session_state);
+    let generation_path = Path::new(&generation.preparation_state);
     let index_path = generation_path.join("instruction-set-source/focus-area-index.json");
     let index = FocusAreaIndex::parse(&fs::read(&index_path).expect("focus index"))
         .expect("strict focus index");
@@ -985,6 +985,7 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
             skill_root: &skill_root(),
             executable: &executable(),
             count: NonZeroUsize::new(3).expect("three assignments"),
+            include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(source.generation),
@@ -1281,6 +1282,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
             skill_root: &skill_root(),
             executable: &executable(),
             count: None,
+            include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(filter.source.generation),
@@ -1379,6 +1381,7 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
             skill_root: &skill_root(),
             executable: &executable(),
             count: NonZeroUsize::new(2).expect("two writeups"),
+            include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(filter.source.generation),
@@ -1387,6 +1390,48 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         &FixedClock,
     )
     .expect("real writeup assignments");
+    let refill = prepare_writeup_workers(
+        &PrepareWriteupWorkersOptions {
+            manifest_path: &review_manifest_path,
+            session_state: &filter.preparation.session,
+            output_directory: &review_root.join("writeup-outputs"),
+            skill_root: &skill_root(),
+            executable: &executable(),
+            count: NonZeroUsize::new(2).expect("two writeups"),
+            include_open_assignments: false,
+            max_bytes: 65536,
+            expected_commit: None,
+            expected_generation: Some(filter.source.generation),
+            context_path: None,
+        },
+        &FixedClock,
+    )
+    .expect("sliding-window refill");
+    assert!(refill["items"].as_array().expect("refill items").is_empty());
+    let recovery = prepare_writeup_workers(
+        &PrepareWriteupWorkersOptions {
+            manifest_path: &review_manifest_path,
+            session_state: &filter.preparation.session,
+            output_directory: &review_root.join("writeup-outputs"),
+            skill_root: &skill_root(),
+            executable: &executable(),
+            count: NonZeroUsize::new(2).expect("two writeups"),
+            include_open_assignments: true,
+            max_bytes: 65536,
+            expected_commit: None,
+            expected_generation: Some(filter.source.generation),
+            context_path: None,
+        },
+        &FixedClock,
+    )
+    .expect("open assignment recovery");
+    assert_eq!(
+        recovery["items"].as_array().expect("recovered items").len(),
+        prepared_writeups["items"]
+            .as_array()
+            .expect("prepared items")
+            .len()
+    );
     assert_producer_artifacts_unchanged(&producer_hashes, "Phase 2C dispatch");
     for (index, item) in prepared_writeups["items"]
         .as_array()
@@ -1397,6 +1442,14 @@ fn filter_through_finalization_round_trips_real_worker_assignments() {
         let assignment = read_json(Path::new(
             item["assignmentPath"].as_str().expect("writeup assignment"),
         ));
+        let prompt = fs::read_to_string(
+            Path::new(item["assignmentPath"].as_str().expect("writeup assignment"))
+                .parent()
+                .expect("writeup assignment directory")
+                .join("prompt.md"),
+        )
+        .expect("writeup prompt");
+        assert!(!prompt.contains("ARTIFACT_PATH"));
         assert_schema(
             &workflow_validator("workerAssignment"),
             &assignment,
@@ -2093,36 +2146,36 @@ fn cli_review_workflow_round_trips_unaltered_artifacts_across_all_phases() {
         "JSON",
     );
 
-    let mut next_document = None;
-    let mut next_offset = 0_u64;
+    let mut page = run_cli_workflow_owned(&[
+        "worker-document".into(),
+        "--assignment-path".into(),
+        direct_review_path.as_os_str().into(),
+        "--all".into(),
+        "--max-bytes".into(),
+        "4096".into(),
+    ]);
     loop {
-        let mut arguments = vec![
-            OsString::from("worker-document"),
-            OsString::from("--assignment-path"),
-            direct_review_path.as_os_str().into(),
-            OsString::from("--all"),
-            OsString::from("--max-bytes"),
-            OsString::from("4096"),
-        ];
-        if let Some(document) = next_document {
-            arguments.extend([
-                OsString::from("--document-id"),
-                document,
-                OsString::from("--offset"),
-                next_offset.to_string().into(),
-            ]);
-        }
-        let page = run_cli_workflow_owned(&arguments);
         if page["complete"] == true {
             break;
         }
-        next_document = Some(
-            page["nextDocumentId"]
-                .as_str()
-                .expect("next document id")
-                .into(),
+        let command = page["nextCommand"].as_str().expect("next command");
+        let output = if cfg!(windows) {
+            Command::new("pwsh")
+                .args(["-NoProfile", "-NonInteractive", "-Command", command])
+                .output()
+                .expect("execute packed next command")
+        } else {
+            Command::new("sh")
+                .args(["-c", command])
+                .output()
+                .expect("execute packed next command")
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        next_offset = page["nextOffset"].as_u64().expect("next document offset");
+        page = serde_json::from_slice(&output.stdout).expect("next packed page");
     }
 
     for (index, item) in prepared_review["items"]
@@ -2633,6 +2686,7 @@ fn empty_review_results_round_trip_without_worker_attempts() {
             skill_root: &skill_root(),
             executable: &executable(),
             count: None,
+            include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
             expected_generation: Some(filter.source.generation),

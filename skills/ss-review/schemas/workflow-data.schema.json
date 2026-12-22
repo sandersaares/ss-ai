@@ -335,92 +335,6 @@
       "description": "Identifies a provider pull request retained in review workflow records.",
       "title": "PullRequestIdentity"
     },
-    "QueryKind": {
-      "type": "string",
-      "enum": [
-        "metadata",
-        "threads",
-        "comments",
-        "search",
-        "changes"
-      ],
-      "description": "Lists capture projections accepted by the query command."
-    },
-    "QueryScope": {
-      "type": "string",
-      "enum": [
-        "all",
-        "files",
-        "global"
-      ],
-      "description": "Limits query file scope."
-    },
-    "queryOptions": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "query": {
-          "$ref": "#/$defs/QueryKind"
-        },
-        "field": {
-          "type": "string"
-        },
-        "files": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S"
-          }
-        },
-        "scope": {
-          "$ref": "#/$defs/QueryScope"
-        },
-        "kind": {
-          "type": "string"
-        },
-        "resolution": {
-          "type": "string"
-        },
-        "threadId": {
-          "type": "string"
-        },
-        "commentId": {
-          "type": "string"
-        },
-        "authorship": {
-          "type": "string"
-        },
-        "indexOnly": {
-          "type": "boolean"
-        },
-        "text": {
-          "type": "string"
-        },
-        "pageSize": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 1,
-          "maximum": 50
-        }
-      },
-      "required": [
-        "query",
-        "field",
-        "files",
-        "scope",
-        "kind",
-        "resolution",
-        "threadId",
-        "commentId",
-        "authorship",
-        "indexOnly",
-        "text",
-        "pageSize"
-      ],
-      "description": "Defines one normalized capture-query selector set.",
-      "title": "QueryOptions"
-    },
     "queryPage": {
       "type": "object",
       "additionalProperties": false,
@@ -469,8 +383,7 @@
         "complete",
         "nextCursor"
       ],
-      "description": "Defines one bounded canonical capture-query page.",
-      "title": "QueryPage"
+      "description": "Defines one bounded canonical capture-query page."
     },
     "QueryOptions": {
       "type": "object",
@@ -537,55 +450,25 @@
       ],
       "description": "Defines one normalized capture-query selector set."
     },
-    "QueryPage": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "schemaVersion": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0,
-          "const": 1
-        },
-        "query": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "snapshotId": {
-          "type": "string",
-          "pattern": "^[A-F0-9]{64}$"
-        },
-        "totalCount": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "items": {
-          "type": "array",
-          "items": true,
-          "maxItems": 50
-        },
-        "nextCursor": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "complete": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "schemaVersion",
-        "query",
-        "snapshotId",
-        "totalCount",
-        "items",
-        "complete",
-        "nextCursor"
+    "QueryKind": {
+      "type": "string",
+      "enum": [
+        "metadata",
+        "threads",
+        "comments",
+        "search",
+        "changes"
       ],
-      "description": "Defines one bounded canonical capture-query page."
+      "description": "Lists capture projections accepted by the query command."
+    },
+    "QueryScope": {
+      "type": "string",
+      "enum": [
+        "all",
+        "files",
+        "global"
+      ],
+      "description": "Limits query file scope."
     },
     "queryRequest": {
       "type": "object",
@@ -634,7 +517,7 @@
         "lastPage": {
           "anyOf": [
             {
-              "$ref": "#/$defs/QueryPage"
+              "$ref": "#/$defs/queryPage"
             },
             {
               "type": "null"
@@ -883,6 +766,12 @@
             }
           ]
         },
+        "nextCommand": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "complete": {
           "type": "boolean"
         }
@@ -945,6 +834,12 @@
           ],
           "format": "uint",
           "minimum": 1
+        },
+        "nextCommand": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "complete": {
           "type": "boolean"
@@ -2114,8 +2009,7 @@
         "shardInputPath",
         "outputDirectory"
       ],
-      "description": "Describes one prepared classification work item.",
-      "title": "ClassificationShard"
+      "description": "Describes one prepared classification work item."
     },
     "classificationShardInput": {
       "type": "object",
@@ -2158,7 +2052,7 @@
       "description": "Carries one bounded set of complete findings to a classification worker.",
       "title": "ClassificationShardInput"
     },
-    "ClassificationSourceBinding": {
+    "classificationSourceBinding": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -2193,7 +2087,8 @@
         "sourceGeneration",
         "pinnedCommit"
       ],
-      "description": "Binds a classification pass to the active review source generation."
+      "description": "Binds a classification pass to the active review source generation.",
+      "title": "classificationSourceBinding"
     },
     "SourceCheckoutKind": {
       "oneOf": [
@@ -2286,70 +2181,6 @@
       ],
       "description": "Binds one immutable input to its exact bytes."
     },
-    "ClassificationShard": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "shardId": {
-          "type": "string",
-          "description": "Stable identifier within the pass.",
-          "pattern": "^shard-(?:00[1-9]|0[1-9][0-9]|[1-9][0-9]{2,})$"
-        },
-        "findingIds": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Findings assigned to this shard.",
-          "minItems": 1,
-          "uniqueItems": true
-        },
-        "byteSize": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 1,
-          "description": "Pretty-printed payload size in bytes."
-        },
-        "maxLineBytes": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 1,
-          "description": "Longest pretty-printed line in bytes."
-        },
-        "sha256": {
-          "type": "string",
-          "description": "Digest of the exact payload bytes.",
-          "pattern": "^[A-F0-9]{64}$"
-        },
-        "oversizedSingleton": {
-          "type": "boolean",
-          "description": "Whether one over-budget finding had to be emitted alone."
-        },
-        "shardInputPath": {
-          "type": "string",
-          "description": "Immutable shard input path.",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "outputDirectory": {
-          "type": "string",
-          "description": "Private per-shard output directory owned by competing retry attempts.",
-          "minLength": 1,
-          "pattern": "\\S"
-        }
-      },
-      "required": [
-        "shardId",
-        "findingIds",
-        "byteSize",
-        "maxLineBytes",
-        "sha256",
-        "oversizedSingleton",
-        "shardInputPath",
-        "outputDirectory"
-      ],
-      "description": "Describes one prepared classification work item."
-    },
     "classificationShardManifest": {
       "type": "object",
       "additionalProperties": false,
@@ -2379,7 +2210,7 @@
           "description": "Canonical session directory that owns the active source authority."
         },
         "source": {
-          "$ref": "#/$defs/ClassificationSourceBinding",
+          "$ref": "#/$defs/classificationSourceBinding",
           "description": "Verified source authority retained by this pass."
         },
         "inputs": {
@@ -2430,7 +2261,7 @@
         "shards": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/ClassificationShard"
+            "$ref": "#/$defs/classificationShard"
           },
           "description": "Prepared work items."
         },
@@ -2459,44 +2290,6 @@
       ],
       "description": "Binds a pass to every input, partition, and destination used by its workers.",
       "title": "ClassificationShardManifest"
-    },
-    "classificationSourceBinding": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/SourceCheckoutKind",
-          "description": "Checkout kind that produced the immutable source."
-        },
-        "sourceRoot": {
-          "type": "string",
-          "description": "Canonical source directory authorized for review reads.",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "sourceGeneration": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1,
-          "description": "Source authority generation retained through preparation."
-        },
-        "pinnedCommit": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Exact commit retained by a pinned source.",
-          "pattern": "\\S"
-        }
-      },
-      "required": [
-        "kind",
-        "sourceRoot",
-        "sourceGeneration",
-        "pinnedCommit"
-      ],
-      "description": "Binds a classification pass to the active review source generation.",
-      "title": "ClassificationSourceBinding"
     },
     "Decision": {
       "type": "object",
@@ -3816,8 +3609,7 @@
         "outputDirectory",
         "dispatch"
       ],
-      "description": "Defines one reviewer shard retained in the review-work manifest.",
-      "title": "ReviewAssignment"
+      "description": "Defines one reviewer shard retained in the review-work manifest."
     },
     "FilterPreparation": {
       "type": "object",
@@ -4302,80 +4094,6 @@
       ],
       "description": "Keeps the provider identity used by filter and review manifests exact."
     },
-    "ReviewAssignment": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "reviewerId": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "focusAreaId": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "focusArea": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "shardIndex": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 1
-        },
-        "shardCount": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 1
-        },
-        "assignedGroupIds": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S"
-          },
-          "minItems": 1,
-          "uniqueItems": true
-        },
-        "artifactPath": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "inputPath": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "outputDirectory": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S"
-        },
-        "dispatch": {
-          "$ref": "#/$defs/ReviewAssignmentDispatch"
-        }
-      },
-      "required": [
-        "reviewerId",
-        "focusAreaId",
-        "focusArea",
-        "shardIndex",
-        "shardCount",
-        "assignedGroupIds",
-        "inputPath",
-        "outputDirectory",
-        "dispatch"
-      ],
-      "description": "Defines one reviewer shard retained in the review-work manifest."
-    },
     "reviewWork": {
       "type": "object",
       "additionalProperties": false,
@@ -4461,7 +4179,7 @@
         "reviewers": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/ReviewAssignment"
+            "$ref": "#/$defs/reviewAssignment"
           },
           "minItems": 1
         },

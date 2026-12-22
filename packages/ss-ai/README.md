@@ -166,7 +166,10 @@ ss-ai read-spill --path "{{SPILL_PATH}}" --offset 0
 zero-based byte offset, and `--max-bytes` requests between 1,024 and 16,384
 source bytes with a default of 12,288. Pages contain `path`, `offset`,
 `nextOffset`, `totalBytes`, `complete`, and exact `content`; serialized JSON
-stays within 16 KiB. Continue at `nextOffset` until `complete` is `true`.
+stays within 16 KiB. The spill descriptor's `readCommand` names the resolved
+executable and the concrete spill path. Every incomplete page emits
+`nextCommand`, which uses the next offset and advances by at least one valid
+UTF-8 boundary. Continue with those commands until `complete` is `true`.
 
 ## Test audit commands
 
@@ -451,7 +454,10 @@ filter` reports valid, missing, and invalid items. `aggregate-review-phase
 
 `create-review-work` consumes the sealed filter and creates one immutable input
 and private output directory per reviewer shard. `prepare-review-workers` lists
-the direct assignments. Each reviewer writes the schema-version-1
+the direct assignments. Continuous refill skips items with open assignments by
+default; `--include-open-assignments` explicitly permits abandoned-worker
+recovery. The same rule applies to `prepare-filter-workers` and
+`prepare-writeup-workers`. Each reviewer writes the schema-version-1
 `reviewerAttempt` envelope with `schemaVersion`, `reviewerId`, `excludedFiles`,
 and `assessments`; an empty assessment list is a valid completed review. The
 coordinator runs `review-status --phase detection` and then
@@ -460,11 +466,18 @@ coordinator runs `review-status --phase detection` and then
 
 `prepare-writeup-workers` lists one assignment per candidate. A writeup worker
 publishes one schema-version-1 `writeupAttempt` containing a bare authored
-finding as an exclusive attempt file. The coordinator
-runs `review-status --phase writeups` and `aggregate-review-phase --phase
-writeups`, which publishes `findings-index.json` once. Reviewer artifacts use
-schema version 4 and contain findings plus removal history without replay
-receipts.
+finding as an exclusive attempt file. The coordinator inspects every attempt
+with `review-status --phase writeups`, then runs `aggregate-review-phase --phase
+writeups` only when `allComplete` is true. That command publishes
+`findings-index.json` once. Reviewer artifacts use schema version 4 and contain
+findings plus removal history without replay receipts. `review-status` reports
+`allComplete` only when every item has a valid attempt; `invalidAttemptCount`
+and the diagnostics remain available even when another attempt completes the
+item. `review-status` and
+`aggregate-review-phase` deliver oversized results through bounded spill
+files. `writeup` is an accepted alias for the canonical `writeups` phase.
+`prepare-writeup-assignments` is retry-only and rejects items with no prior
+attempt; initial dispatch uses `prepare-writeup-workers`.
 
 Phase 5 uses the same model. `audit-prepare-classification-shards` creates one
 immutable schema-version-3 pass, then `prepare-classification-shards` prepares
@@ -488,6 +501,10 @@ Paused and escalated checks use a nonblank `--pause-reason`.
 Source commands bind every downstream phase to one verified session-owned source
 root. Use `prepare-source` to acquire the authority and `verify-source` before
 preparing a phase manifest.
+Partial-clone probes first use local-only `git --no-lazy-fetch` object checks.
+Pinned source preparation verifies the head and any supplied base commit, then
+prefetches only missing range blobs through authenticated Git. Existing local
+blobs require no fetch.
 ## Proactor workflow envelopes
 
 `workflow prepare-repository-schedule` materializes an ordered, schema-version-1
@@ -707,6 +724,12 @@ cache restores use `fa/c-<8-hex>/`. Schema version 5
 `focus-area-generation.json` commits the validated publication or restore last.
 Degraded publications remain usable for ordinary review but cannot become a
 complete autoreapproval cache hit.
+The generation result's `sessionState` remains the canonical review root.
+`preparationState` names that generation's private `fa/g-...` directory.
+The consolidated
+[`pwsh-calls/prepare-focus-areas.md`](../../skills/ss-review/pwsh-calls/prepare-focus-areas.md)
+recipe supplies the preparation flow; native commands continue to receive the
+review root as `--session-state`.
 Artifact validation and cache storage both infer the active preparation
 identity from `--session-state`. Cache storage also loads the persisted cache
 options from `--session-state` and requires the publication receipt. Each command emits a JSON result or fails without falling
@@ -747,7 +770,8 @@ policy. The assignment result also contains one verified `source` object.
 `--reviewer-directory`. `--scope-path` is optional when a manifest supplies
 the canonical scope. `prepare-writeup-assignments` consumes required,
 repeatable `--item <reviewerId:writeupId>` values and reserves each explicit
-retry in that writeup item's manifest-owned output directory.
+retry in that writeup item's manifest-owned output directory. Initial attempts
+must use `prepare-writeup-workers`.
 `prepare-adjudicator-assignments`
 accepts repeatable `--cluster-index` values and prepares every cluster when
 none are supplied. Connected overlapping clusters become one bounded
@@ -768,7 +792,9 @@ across split components. `consolidate-findings` accepts the same repeated
 `autoApprove` requires `--manifest-path`, `--shard-manifest-path`, and
 `--shard-id`, binding the assignment to one active classification shard.
 Use `worker-document --all` for initial reads and compaction reloads. Continue
-from `nextDocumentId` and `nextOffset` until `complete` is true.
+with the emitted `nextCommand` until `complete` is true; it preserves
+`--assignment-path`, selects the next `nextDocumentId` and `nextOffset`, and
+uses the resolved executable.
 
 The reader checks the registered bytes and emits exact ordered document slices,
 UTF-16 continuation offsets, and an explicit completion flag. Its packed
@@ -783,8 +809,9 @@ include observational `fileStatus` for their exact private `outputPath`.
 These observations do not lock the file and may change.
 If the manifest prevents the first page from fitting within the requested
 budget, `worker-document --all` returns the standard file-delivery descriptor
-for a complete initial packed page; consume it with `read-spill`, then continue
-from its cursor.
+for a complete initial packed page. Its concrete `readCommand` starts the
+bounded spill reader, and incomplete `read-spill` pages provide forward-moving
+`nextCommand` values.
 
 Each assignment reports `outputPath`, `outputExists`, and `outputValidJson`.
 Callers open a worker output only when the latest observation reports that it

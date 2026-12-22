@@ -49,10 +49,13 @@ struct Fixture {
 #[derive(Clone, Copy, Debug)]
 struct FixedClock;
 
+/// Recorded executable name, argument vector, and standard input bytes for one process invocation.
+type RecordedCommand = (String, Vec<String>, Vec<u8>);
+
 /// Records process commands while retaining real Git behavior for partial clones.
 struct RecordingProcess {
     process: NativeProcess,
-    commands: Mutex<Vec<(String, Vec<String>)>>,
+    commands: Mutex<Vec<RecordedCommand>>,
 }
 
 impl RecordingProcess {
@@ -72,10 +75,11 @@ impl Process for RecordingProcess {
         arguments: &[String],
         input: &[u8],
     ) -> io::Result<ProcessOutput> {
-        self.commands
-            .lock()
-            .unwrap()
-            .push((program.to_owned(), arguments.to_vec()));
+        self.commands.lock().unwrap().push((
+            program.to_owned(),
+            arguments.to_vec(),
+            input.to_vec(),
+        ));
         self.process.execute(program, arguments, input)
     }
 }
@@ -210,6 +214,33 @@ impl Fixture {
         self.commits.push(commit.clone());
         commit
     }
+
+    /// Creates a real file-protocol partial clone whose blobs remain on the origin until read.
+    fn partial_clone(&self) -> PathBuf {
+        git(&self.origin, &["config", "uploadpack.allowFilter", "true"]);
+        git(
+            &self.origin,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        let partial = self.root.path().join("partial-origin");
+        git(
+            self.root.path(),
+            &[
+                "clone",
+                "--quiet",
+                "--no-local",
+                "--filter=blob:none",
+                "--no-checkout",
+                self.origin.to_string_lossy().as_ref(),
+                partial.to_string_lossy().as_ref(),
+            ],
+        );
+        assert_eq!(
+            git_stdout(&partial, &["config", "remote.origin.partialclonefilter"]),
+            "blob:none"
+        );
+        partial
+    }
 }
 
 /// Initializes one small repository for path-boundary tests.
@@ -333,7 +364,7 @@ fn partial_clone_change_review_prefetches_base_to_head_diff_blobs() {
     prepare_source(&options, &process, &SystemClock::default()).unwrap();
 
     let commands = process.commands.lock().unwrap();
-    assert!(commands.iter().any(|(_, arguments)| {
+    assert!(commands.iter().any(|(_, arguments, _)| {
         arguments.iter().any(|argument| argument == "diff-tree")
             && arguments
                 .iter()
@@ -342,6 +373,109 @@ fn partial_clone_change_review_prefetches_base_to_head_diff_blobs() {
                 .iter()
                 .any(|argument| argument == fixture.commits[1].as_str())
     }));
+}
+
+#[test]
+fn partial_clone_avoids_promisor_fetch_when_all_diff_blobs_are_local() {
+    let fixture = Fixture::new();
+    let partial = fixture.partial_clone();
+    git(&partial, &["checkout", "--quiet", &fixture.commits[0]]);
+    git(&partial, &["checkout", "--quiet", &fixture.commits[1]]);
+    let process = RecordingProcess::new(fixture.root.path());
+    let mut options = fixture.pinned(fixture.commits[1].as_str());
+    options.origin_repository_root = Some(&partial);
+    options.base_commit = Some(fixture.commits[0].as_str());
+
+    prepare_source(&options, &process, &SystemClock::default()).unwrap();
+
+    let commands = process.commands.lock().unwrap();
+    assert!(!commands.iter().any(|(_, arguments, _)| {
+        arguments
+            .iter()
+            .any(|argument| argument == "--batch-check=%(objectname)")
+    }));
+}
+
+#[test]
+fn partial_clone_fetches_only_diff_blobs_missing_locally() {
+    let fixture = Fixture::new();
+    let partial = fixture.partial_clone();
+    git(&partial, &["checkout", "--quiet", &fixture.commits[0]]);
+    let missing_blob = git_stdout(
+        &partial,
+        &["rev-parse", &format!("{}:tracked.txt", fixture.commits[1])],
+    );
+    let process = RecordingProcess::new(fixture.root.path());
+    let mut options = fixture.pinned(fixture.commits[1].as_str());
+    options.origin_repository_root = Some(&partial);
+    options.base_commit = Some(fixture.commits[0].as_str());
+
+    prepare_source(&options, &process, &SystemClock::default()).unwrap();
+
+    let commands = process.commands.lock().unwrap();
+    let fetch_inputs = commands
+        .iter()
+        .filter(|(_, arguments, _)| {
+            arguments
+                .iter()
+                .any(|argument| argument == "--batch-check=%(objectname)")
+        })
+        .map(|(_, _, input)| String::from_utf8(input.clone()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(fetch_inputs, [format!("{missing_blob}\n")]);
+}
+
+#[test]
+fn partial_clone_missing_pinned_commit_has_actionable_error() {
+    let fixture = Fixture::new();
+    let partial = fixture.partial_clone();
+    let missing = "f".repeat(40);
+    let mut options = fixture.pinned(&missing);
+    options.origin_repository_root = Some(&partial);
+
+    let error = prepare_source(&options, &fixture.process, &SystemClock::default()).unwrap_err();
+    let message = error.to_string();
+
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
+    assert!(message.contains(&missing));
+    assert!(message.contains(partial.to_string_lossy().as_ref()));
+    assert!(message.contains("partial clone: true"));
+    assert!(message.contains("fetch origin"));
+}
+
+#[test]
+fn partial_clone_missing_base_commit_has_actionable_error() {
+    let fixture = Fixture::new();
+    let partial = fixture.partial_clone();
+    let missing = "e".repeat(40);
+    let mut options = fixture.pinned(fixture.commits[1].as_str());
+    options.origin_repository_root = Some(&partial);
+    options.base_commit = Some(&missing);
+
+    let error = prepare_source(&options, &fixture.process, &SystemClock::default()).unwrap_err();
+    let message = error.to_string();
+
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
+    assert!(message.contains(&missing));
+    assert!(message.contains(partial.to_string_lossy().as_ref()));
+    assert!(message.contains("partial clone: true"));
+    assert!(message.contains("fetch origin"));
+}
+
+#[test]
+fn complete_clone_still_verifies_an_explicit_base_commit() {
+    let fixture = Fixture::new();
+    let missing = "d".repeat(40);
+    let mut options = fixture.pinned(fixture.commits[1].as_str());
+    options.base_commit = Some(&missing);
+
+    let error = prepare_source(&options, &fixture.process, &SystemClock::default()).unwrap_err();
+    let message = error.to_string();
+
+    assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Io);
+    assert!(message.contains(&missing));
+    assert!(message.contains("partial clone: false"));
+    assert!(message.contains("fetch origin"));
 }
 
 #[test]

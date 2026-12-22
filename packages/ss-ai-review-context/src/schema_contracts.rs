@@ -75,6 +75,8 @@ pub(crate) struct SharedReadPage {
     #[schemars(range(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     next_offset: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_command: Option<String>,
     complete: bool,
 }
 
@@ -172,6 +174,8 @@ pub(crate) struct SharedReadPackedPage {
     document_manifest: Vec<PackedDocumentManifest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_status: Option<PackedReadFileStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_command: Option<String>,
     complete: bool,
 }
 
@@ -228,7 +232,9 @@ pub(crate) enum QueryScope {
 /// Defines one bounded canonical capture-query page.
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[schemars(transform = QueryPageSchema)]
+// Align the nested $defs key with the top-level `queryPage` schema selector so
+// PowerShell `ConvertFrom-Json` does not hit a case-insensitive key collision.
+#[schemars(rename = "queryPage", transform = QueryPageSchema)]
 pub(crate) struct QueryPage {
     #[schemars(extend("const" = 1))]
     schema_version: u32,

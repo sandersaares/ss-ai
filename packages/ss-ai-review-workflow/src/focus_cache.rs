@@ -41,7 +41,7 @@ const GENERATION_FILES: &[&str] = &[
     "data-guides/focus-areas.md",
     "schemas/workflow-data.schema.json",
     "pwsh-calls/prepare-worker-assignment.md",
-    "pwsh-calls/begin-focus-area-generation.md",
+    "pwsh-calls/prepare-focus-areas.md",
     "prepare-focus-areas.md",
 ];
 

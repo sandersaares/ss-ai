@@ -4,7 +4,10 @@
     reason = "The tests assert fixed positions in test-owned aggregate fixtures"
 )]
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -15,8 +18,9 @@ use ss_ai_review_workflow::source_checkout::{
     PrepareSourceOptions, SourceCheckoutKind, prepare_source,
 };
 use ss_ai_review_workflow::worker_input::{
-    AssignmentOptions, PrepareWriteupAssignmentsOptions, create_assignment_with_expectations,
-    prepare_writeup_assignments,
+    AssignmentOptions, PrepareFilterWorkersOptions, PrepareWriteupAssignmentsOptions,
+    create_assignment_with_expectations, prepare_filter_workers, prepare_writeup_assignments,
+    read_documents,
 };
 use ss_ai_review_workflow::{review_filter, review_work};
 use ss_ai_runtime::{Clock, NativeProcess};
@@ -35,6 +39,212 @@ impl Clock for FixedClock {
     fn wait(&self, _duration: Duration) -> Result<(), AppError> {
         Ok(())
     }
+}
+
+#[test]
+fn open_assignment_tracks_only_published_unfinished_reservations() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let output = temporary.path().join("item");
+    let (ordinal, reservation) = private_outputs::reserve_attempt(&output, "").expect("reserve");
+    assert!(!private_outputs::has_open_assignment(&output).expect("empty reservation"));
+    std::fs::write(reservation.join("assignment.json"), b"{}").expect("assignment");
+    assert!(private_outputs::has_open_assignment(&output).expect("open assignment"));
+    std::fs::write(output.join(format!("attempt-{ordinal}.json")), b"{}").expect("attempt");
+    assert!(!private_outputs::has_open_assignment(&output).expect("finished assignment"));
+}
+
+/// A held item lock serializes overlapping refill decisions around publication.
+#[test]
+fn overlapping_refills_do_not_dispatch_the_same_item_twice() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let output = temporary.path().join("item");
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let first = thread::spawn({
+        let output = output.clone();
+        move || {
+            private_outputs::with_assignment_refill(&output, &FixedClock, |_| {
+                entered_tx.send(()).expect("first refill entered lock");
+                release_rx.recv().expect("first refill released");
+                if private_outputs::has_open_assignment(&output)? {
+                    return Ok(false);
+                }
+                let (_, reservation) = private_outputs::reserve_attempt(&output, "")?;
+                std::fs::write(reservation.join("assignment.json"), b"{}")
+                    .expect("assignment publication");
+                Ok(true)
+            })
+        }
+    });
+    entered_rx.recv().expect("first refill acquired item lock");
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let second = thread::spawn({
+        move || {
+            started_tx.send(()).expect("second refill started");
+            private_outputs::with_assignment_refill(&output, &FixedClock, |_| {
+                if private_outputs::has_open_assignment(&output)? {
+                    return Ok(false);
+                }
+                let (_, reservation) = private_outputs::reserve_attempt(&output, "")?;
+                std::fs::write(reservation.join("assignment.json"), b"{}")
+                    .expect("assignment publication");
+                Ok(true)
+            })
+        }
+    });
+    started_rx.recv().expect("second refill attempted overlap");
+    release_tx.send(()).expect("release first refill");
+
+    let first_dispatched = first
+        .join()
+        .expect("first refill thread")
+        .expect("first refill");
+    let second_dispatched = second
+        .join()
+        .expect("second refill thread")
+        .expect("second refill");
+    assert!(first_dispatched);
+    assert!(!second_dispatched);
+    assert_eq!(
+        std::fs::read_dir(temporary.path().join("item"))
+            .expect("item directory")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with("-assignment"))
+            .count(),
+        1
+    );
+}
+
+/// Continuations retain the caller's page budget and fit inside that budget.
+#[test]
+fn packed_document_continuation_retains_small_page_budget() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let assignment_directory = temporary.path().join("assignment");
+    std::fs::create_dir_all(&assignment_directory).expect("assignment directory");
+    let document_path = assignment_directory.join("prompt.md");
+    let document = "x".repeat(12_000);
+    std::fs::write(&document_path, &document).expect("document");
+    let assignment_path = assignment_directory.join("assignment.json");
+    let draft_path = assignment_directory.join("draft.json");
+    let diagnostics_path = assignment_directory.join("diagnostics.json");
+    std::fs::write(
+        &assignment_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": ss_ai_review_context::WORKER_ASSIGNMENT_SCHEMA_VERSION,
+            "phase": "filter",
+            "resume": false,
+            "sourceRoot": temporary.path(),
+            "sourceGeneration": 1,
+            "pinnedCommit": null,
+            "outputPath": draft_path,
+            "inputPath": assignment_directory.join("input.json"),
+            "diagnosticsPath": diagnostics_path,
+            "contextPath": null,
+            "groupId": "group-1",
+            "manifestPath": assignment_directory.join("manifest.json"),
+            "documents": [{
+                "id": "prompt",
+                "path": document_path,
+                "sha256": ss_ai_review_context::bytes_hash(document.as_bytes()),
+                "sizeBytes": document.len(),
+                "lineCount": 1
+            }]
+        }))
+        .expect("assignment bytes"),
+    )
+    .expect("assignment");
+
+    let page = read_documents(&assignment_path, None, 0, 4096, &FixedClock).expect("packed page");
+    let command = page["nextCommand"]
+        .as_str()
+        .expect("packed continuation command");
+    assert!(command.contains("--max-bytes 4096"));
+    assert!(
+        serde_json::to_vec(&page)
+            .expect("page serialization")
+            .len()
+            .saturating_add(if cfg!(windows) { 2 } else { 1 })
+            <= 4096
+    );
+}
+
+/// Spill fallbacks keep a valid caller budget in the persisted continuation.
+#[test]
+fn spilled_packed_continuation_retains_valid_page_budget() {
+    let temporary = TempDir::new().expect("temporary directory");
+    let assignment_directory = temporary.path().join("assignment");
+    std::fs::create_dir_all(&assignment_directory).expect("assignment directory");
+    let document_path = assignment_directory.join("prompt.md");
+    let document = "x".repeat(10_000);
+    std::fs::write(&document_path, &document).expect("document");
+    let document_id = "d".repeat(5000);
+    let assignment_path = assignment_directory.join("assignment.json");
+    std::fs::write(
+        &assignment_path,
+        serde_json::to_vec(&json!({
+            "schemaVersion": ss_ai_review_context::WORKER_ASSIGNMENT_SCHEMA_VERSION,
+            "phase": "filter",
+            "resume": false,
+            "sourceRoot": temporary.path(),
+            "sourceGeneration": 1,
+            "pinnedCommit": null,
+            "outputPath": assignment_directory.join("draft.json"),
+            "inputPath": assignment_directory.join("input.json"),
+            "diagnosticsPath": assignment_directory.join("diagnostics.json"),
+            "contextPath": null,
+            "groupId": "group-1",
+            "manifestPath": assignment_directory.join("manifest.json"),
+            "documents": [{
+                "id": document_id,
+                "path": document_path,
+                "sha256": ss_ai_review_context::bytes_hash(document.as_bytes()),
+                "sizeBytes": document.len(),
+                "lineCount": 1
+            }]
+        }))
+        .expect("assignment bytes"),
+    )
+    .expect("assignment");
+
+    let envelope =
+        read_documents(&assignment_path, None, 0, 4096, &FixedClock).expect("spilled packed page");
+    let spill_path = PathBuf::from(envelope["path"].as_str().expect("spill path"));
+    let spilled: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(spill_path).expect("spill bytes"))
+            .expect("spilled page JSON");
+    let command = spilled["nextCommand"]
+        .as_str()
+        .expect("spilled continuation command");
+    assert!(command.contains("--max-bytes 4096"));
+    assert!(command.contains("--offset 1"));
+
+    let continued = read_documents(
+        &assignment_path,
+        Some(document_id.as_str()),
+        1,
+        4096,
+        &FixedClock,
+    )
+    .expect("continued command arguments parse");
+    assert_eq!(continued["delivery"], "file");
+}
+
+/// Reviewer envelope errors identify the failing assessment rather than the array.
+#[test]
+fn reviewer_attempt_diagnostic_includes_nested_assessment_index() {
+    let error = review_work::validate_reviewer_attempt_for_test(
+        &json!({
+            "schemaVersion": 1,
+            "reviewerId": "reviewer-1",
+            "excludedFiles": [],
+            "assessments": [{}, "not an assessment"]
+        }),
+        "reviewer-1",
+    )
+    .expect_err("primitive assessment rejected");
+
+    assert!(error.to_string().contains("at assessments[1]"));
 }
 
 fn write_filter_manifest(root: &Path) -> (PathBuf, PathBuf) {
@@ -428,6 +638,30 @@ fn direct_filter_assignment_reserves_a_recordable_draft_path() {
         Path::new(&receipt.decision_path),
         output_directory.join("attempt-1.json")
     );
+    assert!(assignment_directory.exists());
+
+    let refill = prepare_filter_workers(
+        &PrepareFilterWorkersOptions {
+            filter_manifest_path: &manifest_path,
+            session_state: session,
+            output_directory: &session.join("outputs"),
+            skill_root: &skill_root,
+            executable: &std::env::current_exe().expect("test executable"),
+            count: NonZeroUsize::MIN,
+            include_open_assignments: true,
+            context_path: None,
+            max_bytes: 16_384,
+            expected_commit: None,
+            expected_generation: Some(source.generation),
+        },
+        &FixedClock,
+    )
+    .expect("completed item refill");
+    assert_eq!(
+        refill["items"].as_array().expect("refill items"),
+        &Vec::<serde_json::Value>::new(),
+        "a published attempt completes its retained reservation"
+    );
 }
 
 /// Re-recording is idempotent only while the assignment's draft remains identical.
@@ -751,6 +985,111 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
     }))
     .expect("manifest bytes");
     std::fs::write(&manifest_path, &manifest_bytes).expect("manifest");
+    let manifest_value: serde_json::Value =
+        serde_json::from_slice(&manifest_bytes).expect("manifest value");
+    let writeup_item = json!({
+        "reviewerId": "reviewer-1",
+        "writeupId": "reviewer-1-W001",
+        "outputDirectory": writeup_outputs
+    });
+    let valid_finding = json!({
+        "title":"Fix the retry loop",
+        "description":"The loop advances without a bound.",
+        "reasoning":"A failed request keeps retrying.",
+        "consequence":"The call can run indefinitely.",
+        "recommendedAction":"Stop after the bounded retry count.",
+        "anchor":{"kind":"line","path":"src/lib.rs","startLine":1,"endLine":1,"side":"right"},
+        "impactedLocations":[{"path":"src/lib.rs","startLine":1,"endLine":1,"side":"right"}],
+        "references":[{"text":"The assigned source path"}]
+    });
+    let mut bad_finding = valid_finding.clone();
+    bad_finding["references"] = json!(["not an object"]);
+    let error = review_work::validate_writeup_attempt_for_item_for_test(
+        &manifest_value,
+        &writeup_item,
+        &json!({"schemaVersion":1,"finding":bad_finding}),
+        &FixedClock,
+    )
+    .expect_err("string reference rejected");
+    assert!(
+        error.to_string().contains("finding.references[0]"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("expected {\"text\":"));
+    let mut wrong_reference_text = valid_finding.clone();
+    wrong_reference_text["references"][0]["text"] = json!(42);
+    let error = review_work::validate_writeup_attempt_for_item_for_test(
+        &manifest_value,
+        &writeup_item,
+        &json!({"schemaVersion":1,"finding":wrong_reference_text}),
+        &FixedClock,
+    )
+    .expect_err("non-string reference text rejected");
+    assert!(error.to_string().contains("finding.references[0].text"));
+    let mut unrelated_failure = valid_finding.clone();
+    unrelated_failure["title"] = json!(42);
+    unrelated_failure["references"] = json!(["not an object"]);
+    let error = review_work::validate_writeup_attempt_for_item_for_test(
+        &manifest_value,
+        &writeup_item,
+        &json!({"schemaVersion":1,"finding":unrelated_failure}),
+        &FixedClock,
+    )
+    .expect_err("invalid title rejected");
+    assert!(error.to_string().contains("finding.title"));
+    assert!(!error.to_string().contains("finding.references"));
+    let error = review_work::validate_writeup_attempt_for_item_for_test(
+        &manifest_value,
+        &writeup_item,
+        &json!({"schemaVersion":2,"finding":&valid_finding}),
+        &FixedClock,
+    )
+    .expect_err("wrong schema rejected");
+    assert!(error.to_string().contains("expected 1"));
+    let mut out_of_inventory = valid_finding.clone();
+    out_of_inventory["anchor"]["path"] = json!("src/other.rs");
+    let error = review_work::validate_writeup_attempt_for_item_for_test(
+        &manifest_value,
+        &writeup_item,
+        &json!({"schemaVersion":1,"finding":out_of_inventory}),
+        &FixedClock,
+    )
+    .expect_err("out-of-inventory path rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("src/other.rs' is absent from the reviewed inventory")
+    );
+    let mut invalid_impacted_location = valid_finding;
+    invalid_impacted_location["impactedLocations"][0]["path"] = json!("src/other.rs");
+    let error = review_work::validate_writeup_attempt_for_item_for_test(
+        &manifest_value,
+        &writeup_item,
+        &json!({"schemaVersion":1,"finding":invalid_impacted_location}),
+        &FixedClock,
+    )
+    .expect_err("out-of-inventory impacted path rejected");
+    assert!(
+        error
+            .to_string()
+            .contains("at finding.impactedLocations[0].path")
+    );
+    let sibling_error = review_work::parse_manifest_bytes_for_test(
+        &writeup_manifest_path,
+        &serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "detectionManifestSha256":"A".repeat(64),
+            "items":[]
+        }))
+        .expect("sibling manifest bytes"),
+        &FixedClock,
+    )
+    .expect_err("sibling manifest rejected");
+    assert!(
+        sibling_error
+            .to_string()
+            .contains("review-work/manifest.json")
+    );
     std::fs::write(
         review.join("review-detection.json"),
         serde_json::to_vec(&json!({
@@ -767,6 +1106,30 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
     )
     .expect("detection aggregate");
     let items = vec![("reviewer-1".to_owned(), "reviewer-1-W001".to_owned())];
+    let rejected = prepare_writeup_assignments(
+        &PrepareWriteupAssignmentsOptions {
+            manifest_path: &manifest_path,
+            session_state: session,
+            skill_root: &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skills/ss-review"),
+            executable: &std::env::current_exe().expect("test executable"),
+            items: &items,
+            context_path: None,
+            max_bytes: 16_384,
+            expected_commit: None,
+            expected_generation: Some(source_record.generation),
+        },
+        &FixedClock,
+    )
+    .expect_err("initial explicit retry is rejected");
+    assert!(rejected.to_string().contains("prepare-writeup-workers"));
+    private_outputs::publish_attempt(
+        &review.join("writeup-outputs"),
+        "reviewer-1-W001",
+        1,
+        &json!({"schemaVersion": 2, "finding": {"references": []}}),
+        &FixedClock,
+    )
+    .expect("prior failed writeup attempt");
     let prepared = prepare_writeup_assignments(
         &PrepareWriteupAssignmentsOptions {
             manifest_path: &manifest_path,
@@ -793,10 +1156,20 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
             .as_str()
             .map(Path::new)
     );
-    private_outputs::publish_attempt(
-        &review.join("writeup-outputs"),
-        "reviewer-1-W001",
-        1,
+    let prompt = std::fs::read_to_string(
+        prepared["items"][0]["assignmentPath"]
+            .as_str()
+            .map(Path::new)
+            .expect("assignment path")
+            .parent()
+            .expect("assignment parent")
+            .join("prompt.md"),
+    )
+    .expect("retry prompt");
+    assert!(prompt.contains("# Prior attempt failures"));
+    assert!(prompt.contains("schemaVersion"));
+    private_outputs::publish_reserved_attempt(
+        &attempt_path,
         &json!({
             "schemaVersion":1,
             "finding":{
@@ -817,6 +1190,8 @@ fn explicit_writeup_assignment_materializes_manifest_owned_attempt() {
     let status = review_work::writeup_status(&manifest_path, &FixedClock).expect("writeup status");
     assert_eq!(status["completedItemIds"], json!(["reviewer-1-W001"]));
     assert_eq!(status["missingItemIds"], json!([]));
+    assert_eq!(status["allComplete"], true);
+    assert_eq!(status["invalidAttemptCount"], 1);
     let index =
         review_work::aggregate_writeups(&manifest_path, &FixedClock).expect("writeup aggregate");
     assert_eq!(

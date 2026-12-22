@@ -879,10 +879,10 @@ Describe 'Autoreapprove focus-area evidence grader' {
                 --session-state $session `
                 --generation-id $generation.generationId | Out-Null
             $index = Read-AutoreapproveJson -Path (
-                Join-Path $generation.sessionState `
+                Join-Path $generation.preparationState `
                     'instruction-set-source\focus-area-index.json'
             )
-            Write-TestJson (Join-Path $generation.sessionState 'focus-area-groups.json') @{
+            Write-TestJson (Join-Path $generation.preparationState 'focus-area-groups.json') @{
                 schemaVersion = 1
                 normativeLinks = @($index.links | ForEach-Object { [string]$_.id })
                 unresolvedNormativeImports = @()

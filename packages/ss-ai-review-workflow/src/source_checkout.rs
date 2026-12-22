@@ -532,11 +532,14 @@ fn prepare_pinned(
         .ok_or_else(|| invalid("Pinned source requires a commit"))?;
     validate_unexpected_snapshot_fields(options)?;
     verify_commit_exists(process, &origin, commit)?;
-    if is_partial_clone(process, &origin)?
-        && let Some(base) = options.base_commit
-    {
+    // A base commit remains an immutable caller input even when the source is a
+    // complete clone; validating it here prevents a later partial-clone check
+    // from silently changing which inputs Phase 1 accepts.
+    if let Some(base) = options.base_commit {
         verify_commit_exists(process, &origin, base)?;
-        prefetch_diff_blobs(process, &origin, base, commit)?;
+        if is_partial_clone(process, &origin)? {
+            prefetch_diff_blobs(process, &origin, base, commit)?;
+        }
     }
     let origin_text = path_text(&origin)?;
     let commit = commit.to_ascii_lowercase();

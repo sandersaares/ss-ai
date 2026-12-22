@@ -179,6 +179,10 @@ Verify subagent progress every 60 minutes to detect and recover stalled subagent
 
 Always verify subagent generated artifacts before continuing. Subagents often produce incorrect or incomplete outputs - re-execute if validation fails.
 
+Emit user-facing progress updates only on phase transitions, milestone
+completions, or blockers. Do not repeat an identical status line across
+polling or sliding-window refill turns.
+
 # Error recovery
 
 Read and apply [error-recovery.md](error-recovery.md) to every command and worker failure. Correct orchestration mistakes and retry safe transient failures before escalating; an error blocks dependent work, not recovery. When native recovery cannot repair wedged local state, the orchestrator must obtain explicit user authorization before performing the manual repair described in that policy. Stop for unrecoverable external errors such as HTTP 403 permission denial or required human decisions. Preserve command-specific reconciliation requirements and best-effort outcomes. A compatible GitHub `publication-result.json` that proves a resumable pending publication authorizes `--resume-pending-publication`; do not refuse to submit a user-confirmed pending draft merely because an earlier submit attempt was ambiguous. Pass this policy to bounded workers alongside their task instructions. Do not cancel unrelated preparation workers or restart a confirmed proactor selection because a local query invocation failed.
@@ -508,6 +512,10 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
       worker with the validation diagnostic and rerun `publish-focus-areas`.
    6. Save a complete publication to the cache. A degraded publication remains
       usable for `ss-review` but is never promoted as a complete cache entry.
+   Use the exact focus-area CLI recipes in
+   [`pwsh-calls/prepare-focus-areas.md`](pwsh-calls/prepare-focus-areas.md).
+   Every command there takes the parent review root `SESSION_STATE` for
+   `--session-state`, not a generation subdirectory.
    Do not wait for focus-area preparation before continuing with the
    overview once `references.md` has completed and its assignment has been
    successful. A focus-area failure blocks phase 1 completion but
@@ -520,9 +528,9 @@ vacancies appear; launch chunking never creates a wait-for-batch barrier.
    This step depends on `file-inventory.json` and the completed `references.md`; it does not depend on focus-area preparation.
    For a pull request review, also supply the current checked capture path and [`pwsh-calls/query-pr-context.md`](pwsh-calls/query-pr-context.md) so the overview can query only the URL and commit metadata it needs.
    The overview is derived from the content itself. Do not treat a pull request title or description as a source of truth for it.
-   It separates documented design changes, with design-document references, from significant behavioral changes to existing logic whose previous behavior was undocumented. The latter section does not repeat design changes; when it lists entries, it notes that the previous behavior may have been incorrect, so an entry may be a fix rather than a design change.
+   For a **change review**, it separates documented design changes, with design-document references, from significant behavioral changes to existing logic whose previous behavior was undocumented. The latter section does not repeat design changes; when it lists entries, it notes that the previous behavior may have been incorrect, so an entry may be a fix rather than a design change.
    The overview includes a preliminary completeness assessment that identifies possible gaps and concrete questions for the review phase without deciding whether the change is complete.
-   After the subagent completes, assess the narrative, applicable design references, and caveat when Significant changes lists entries semantically. Change sections with no applicable entries must say so. Publication rejects empty text, private-path leakage, and unresolved workflow placeholders; correct any failed hygiene check before retrying publication. Do not require a rigid section layout or create an ad hoc structural validator.
+   After the subagent completes, assess the narrative, applicable design references, and caveat when Significant changes lists entries semantically. For a **change review**, both separated change sections must state that there are no applicable entries when empty; existing-state reviews do not invent these change sections. Publication rejects empty text, private-path leakage, and unresolved workflow placeholders; correct any failed hygiene check before retrying publication. Do not require a rigid section layout or create an ad hoc structural validator.
 
    During initial phase-1 preparation, before leaving phase 1, await every
    required references, focus-area, and overview assignment and require the
@@ -593,12 +601,21 @@ use another attempt ordinal and never replace the accepted result.
 
 # Phase 2C: finding writeups
 
-Prepare direct writeup assignments with `prepare-writeup-workers`. Each worker
-writes one formatted finding to its item output directory. Run
-`review-status --phase writeups`, then `aggregate-review-phase --phase writeups`.
-Native aggregation validates every finding and publishes `findings-index.json`
-once. Missing files block; an explicit empty Phase 3 merge list remains a valid
-separate concept.
+Prepare direct writeup assignments with `prepare-writeup-workers`. Keep a
+continuous sliding window by refilling completed worker capacity with more
+`prepare-writeup-workers` assignments; normal refill omits
+`--include-open-assignments` so it skips in-flight work. Use
+`prepare-writeup-assignments` only for explicitly selected retries with a prior
+attempt.
+
+Each worker writes one formatted finding to its item output directory. Run
+`review-status --phase writeups` with `review-work/manifest.json` and read any
+spilled response through `read-spill` until `complete` is `true`. Never chain
+`review-status` and `aggregate-review-phase`. Confirm `allComplete: true` and
+an empty `missingItemIds`, then run `aggregate-review-phase --phase writeups`
+separately with `review-work/manifest.json`. Native aggregation validates every
+finding and publishes `findings-index.json` once. Missing files block; an
+explicit empty Phase 3 merge list remains a valid separate concept.
 # Phase 3: deduplication
 
 Before dispatching Phase 3 adjudication workers, supply `--expected-commit`

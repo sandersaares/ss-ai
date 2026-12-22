@@ -3,7 +3,10 @@ Your task is to create a listing of important document references required to un
 Use the coordinator-supplied `SOURCE_ROOT` for every reviewed repository
 source read. For a pinned source, retain `PINNED_COMMIT` and
 `SOURCE_GENERATION` as its verified identity. If `SOURCE_ROOT` is missing or
-disagrees with the immutable `scope.md`, stop and report the blocker. Never
+disagrees with the task's active scope snapshot (`scope.md` or
+`scope-refresh-*.md`), stop and report the blocker. A `scope-refresh-*.md`
+supersedes the retained historical `scope.md` during PR freshness transitions.
+Never
 create an ad-hoc worktree, check out a revision, or mutate checkout state.
 For an authorized PR freshness transition, the supplied scope is the active
 immutable snapshot and must retain the historical mode, content boundary,

@@ -98,12 +98,14 @@ uninitialized, mismatched, or dirty submodule prevents source verification.
 Managed worktrees do not initialize submodules, so the coordinator rejects a
 commit containing gitlinks before creating or moving one. A caller must prepare
 an initialized clean checkout and reuse it explicitly for such a commit.
-When the origin is a partial clone and the caller supplies a base commit for a
-pinned change review, preparation prefetches every blob in the base-to-head
-range before it exposes source authority. Existing-state reviews omit the base
-commit because worktree checkout already materializes the reviewed tree. Git's
-authenticated promisor fetch runs before unauthenticated worker reads;
-preparation fails when any required blob remains unavailable.
+Pinned source preparation probes commit and blob availability locally with
+`git --no-lazy-fetch`. It verifies the head and any caller-supplied base commit
+before exposing source authority. When the origin is a partial clone and the
+caller supplies a base commit, preparation obtains only missing blobs in the
+base-to-head range through authenticated Git. Existing-state reviews omit the
+base commit because worktree checkout already materializes the reviewed tree.
+Complete local object sets require no network access; preparation fails when
+any required object remains unavailable.
 Source refreshes publish the pending commit identity before changing Git state,
 so an interrupted refresh can reconcile without confusing the old and new
 generations. Cleanup removes only a verified coordinator worktree and never
@@ -606,6 +608,13 @@ candidate traversal was truncated. `ss-review` accepts a degraded publication
 with a warning. `ss-autoreapprove` requires a complete publication and a
 user-instructions-only snapshot.
 
+The generation record keeps `sessionState` bound to the canonical review root.
+Its `preparationState` names the private `fa/g-...` generation directory, and
+native commands continue to accept the review root as `--session-state`. The
+consolidated `pwsh-calls/prepare-focus-areas.md` recipe orchestrates the
+generation handoff and directs direct artifact access through
+`preparationState`.
+
 Discovery cache lookup uses the immutable source snapshot, mode, and grouping
 schema. The immutable publication identity separately binds the index, resolved
 reference bytes, grouping record, catalog, and rendered focus files. A degraded
@@ -619,11 +628,18 @@ entirely pruned review remains a valid manifest and continues through delivery
 with no findings; it does not depend on a shared runtime queue.
 
 Filter and focus-area phases publish immutable, manifest-scoped inputs and
-private attempts directly. Batch preparation reserves deterministic attempts
-atomically. Status and aggregation inspect those durable attempts; they do not
-advance or claim a shared queue. Native commands preserve the review-work
-schema-version-5 handoff, and manifest-level writeup discovery remains
-read-only and requires whole-manifest Phase 2B detection signoff.
+private attempts directly. Sliding-window batch preparation reserves
+deterministic attempts atomically and skips items with open assignments by
+default. Coordinators explicitly use `--include-open-assignments` only to
+recover abandoned workers; the file state cannot prove worker liveness.
+`prepare-writeup-assignments` reserves retries only, while initial writeup
+dispatch uses `prepare-writeup-workers`. Status inspects every durable attempt
+without discarding validation failures and reports whether all items have a
+valid attempt. Aggregation accepts only complete phase readiness and uses
+bounded result delivery. These commands do not advance or claim a shared
+queue. Native commands preserve the review-work schema-version-5 handoff, and
+manifest-level writeup discovery remains read-only and requires whole-manifest
+Phase 2B detection signoff.
 
 Worker assignments use schema version 6. Their dispatch prompt is an opaque
 bootstrap that coordinators forward verbatim; it does not expose document
@@ -631,7 +647,12 @@ descriptors or paths for rewriting. The materialized prompt document carries
 the full recovery, native file I/O, and spill-reading policy. The native reader
 publishes a complete document manifest and live observational status for review
 checkpoints and writeup staging files. A status snapshot reports access and
-JSON validity without claiming ownership of the path.
+JSON validity without claiming ownership of the path. Every incomplete
+`worker-document` or `read-spill` page emits an executable-ready `nextCommand`
+that advances to the next cursor, including the full assignment path where
+required. Spill descriptors use a concrete path in `readCommand`, and page
+sizing accounts for continuation data so execution always makes forward
+progress within the bounded output envelope.
 
 Structured reviewer input remains outside the shared-document reader:
 `worker-document` carries shared Markdown only, while the assignment's

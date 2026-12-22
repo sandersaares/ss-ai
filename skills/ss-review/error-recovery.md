@@ -119,7 +119,12 @@ Run [`pwsh-calls/review-status.md`](pwsh-calls/review-status.md) for the matchin
 `writeups`, or `classification` phase. Missing or invalid private attempts are
 the only recoverable local failures. Allocate the next ordinal after every
 existing `attempt-*.json` filename, including malformed files, and dispatch a
-fresh assignment in a distinct assignment directory.
+fresh assignment in a distinct assignment directory. For an abandoned worker,
+explicit crash recovery may use `--include-open-assignments` with
+`prepare-filter-workers`, `prepare-review-workers`, or
+`prepare-writeup-workers`; or it may issue an explicit fresh-ordinal retry with
+`prepare-writeup-assignments` or `worker-assignment`. Never infer worker
+liveness from open assignment directories alone.
 
 A valid attempt completes an item even when peer attempts are malformed. The
 coordinator never replaces or deletes an accepted attempt. After every item has

@@ -444,11 +444,11 @@ BeforeAll {
                 --session-state $focusSession `
                 --generation-id $generation.generationId | Out-Null
             $index = Get-Content -LiteralPath (
-                Join-Path $generation.sessionState `
+                Join-Path $generation.preparationState `
                     'instruction-set-source\focus-area-index.json'
             ) -Raw | ConvertFrom-Json -AsHashtable
             Write-StageJson -Path (
-                Join-Path $generation.sessionState 'focus-area-groups.json'
+                Join-Path $generation.preparationState 'focus-area-groups.json'
             ) -Value @{
                 schemaVersion = 1
                 normativeLinks = @()
@@ -522,14 +522,14 @@ BeforeAll {
                 --session-state $coldSession --generation-id $generation.generationId |
                 Out-Null
             $index = Get-Content -LiteralPath (
-                Join-Path $generation.sessionState 'instruction-set-source\focus-area-index.json'
+                Join-Path $generation.preparationState 'instruction-set-source\focus-area-index.json'
             ) -Raw | ConvertFrom-Json -AsHashtable
             $sectionIds = @{}
             foreach ($section in @($index.sections)) {
                 $sectionIds[[string]$section.title] = [string]$section.id
             }
             Write-StageJson `
-                -Path (Join-Path $generation.sessionState 'focus-area-groups.json') `
+                -Path (Join-Path $generation.preparationState 'focus-area-groups.json') `
                 -Value @{
                     schemaVersion = 1
                     normativeLinks = @('l1')
