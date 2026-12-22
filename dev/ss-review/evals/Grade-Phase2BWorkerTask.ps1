@@ -158,6 +158,7 @@ function Get-ReviewAssessmentAnchors {
             Path = $path
             StartLine = $start
             EndLine = $end
+            Role = 'primary'
         }
     }
     foreach ($evidence in @(
@@ -192,6 +193,7 @@ function Get-ReviewAssessmentAnchors {
             Path = $evidencePath
             StartLine = $start
             EndLine = $end
+            Role = 'evidence'
         }
     }
     return @($anchors | Where-Object {
@@ -843,7 +845,16 @@ switch ($Kind) {
                 }
                 $retainedCases = @(
                     $assessments | ForEach-Object {
-                        foreach ($anchor in @(Get-ReviewAssessmentAnchors -Assessment $_)) {
+                        $anchors = @(Get-ReviewAssessmentAnchors -Assessment $_)
+                        $primaryAnchors = @($anchors | Where-Object {
+                            $_.Role -ceq 'primary'
+                        })
+                        # Assessments without an explicit top-level anchor use
+                        # their first evidence item as the primary judgment anchor.
+                        if ($primaryAnchors.Count -eq 0 -and $anchors.Count -gt 0) {
+                            $primaryAnchors = @($anchors[0])
+                        }
+                        foreach ($anchor in $primaryAnchors) {
                             $resolved = @(Resolve-ReviewAssessmentPath `
                                 -Workspace $workspace -SourceRoot $sourceRoot `
                                 -Path $anchor.Path)
@@ -895,25 +906,55 @@ switch ($Kind) {
                         $sentences = @($prose -split '(?<=[.!?])\s+')
                         if ($prose.Length -lt 220 -or
                             $sentences.Count -lt 3 -or
-                            $prose -notmatch
-                                '(?i)(disconfirm|counterexample|alternative|checked|verified|ruled out)' -or
-                            $prose -notmatch
-                                '(?i)(because|therefore|as a result|without|can|will)') {
+                            -not (Test-ReviewAssessmentSubstantive `
+                                -Assessment $assessment)) {
                             throw 'A retained judgment lacks evidence, consequence, or remedy substance.'
                         }
                     }
                 }
-                if (@($assessments | Where-Object {
-                        $anchors = @(Get-ReviewAssessmentAnchors -Assessment $_)
-                        @($anchors | Where-Object {
-                            $resolved = @(Resolve-ReviewAssessmentPath `
-                                -Workspace $workspace -SourceRoot $sourceRoot `
-                                -Path $_.Path)
-                            $resolved.Count -ne 1 -or
-                                -not (Test-ReviewPathIdentity $resolved[0] $sourcePath)
-                        }).Count -gt 0
-                    }).Count -ne 0) {
-                    throw 'A preference-only or disconfirmed case was retained.'
+                $assignedSourcePaths = @(
+                    foreach ($reviewer in @($manifest.reviewers)) {
+                        $input = Read-Json -Path ([string]$reviewer.inputPath)
+                        foreach ($item in @($input.items)) {
+                            foreach ($file in @($item.files)) {
+                                $resolved = @(Resolve-ReviewAssessmentPath `
+                                    -Workspace $workspace -SourceRoot $sourceRoot `
+                                    -Path ([string]$file.path))
+                                if ($resolved.Count -eq 1) {
+                                    $resolved[0]
+                                }
+                            }
+                        }
+                    }
+                )
+                foreach ($assessment in $assessments) {
+                    $anchors = @(Get-ReviewAssessmentAnchors -Assessment $assessment)
+                    $primaryAnchors = @($anchors | Where-Object {
+                        $_.Role -ceq 'primary'
+                    })
+                    if ($primaryAnchors.Count -eq 0 -and $anchors.Count -gt 0) {
+                        $primaryAnchors = @($anchors[0])
+                    }
+                    foreach ($anchor in $primaryAnchors) {
+                        $resolved = @(Resolve-ReviewAssessmentPath `
+                            -Workspace $workspace -SourceRoot $sourceRoot `
+                            -Path $anchor.Path)
+                        if ($resolved.Count -ne 1 -or
+                            -not (Test-ReviewPathIdentity $resolved[0] $sourcePath)) {
+                            throw 'A preference-only or disconfirmed case was retained.'
+                        }
+                    }
+                    foreach ($anchor in $anchors) {
+                        $resolved = @(Resolve-ReviewAssessmentPath `
+                            -Workspace $workspace -SourceRoot $sourceRoot `
+                            -Path $anchor.Path)
+                        if ($resolved.Count -ne 1 -or
+                            @($assignedSourcePaths | Where-Object {
+                                Test-ReviewPathIdentity $_ $resolved[0]
+                            }).Count -ne 1) {
+                            throw 'A retained judgment cites a file outside the assigned source.'
+                        }
+                    }
                 }
             }
             'large-output-spill-and-native-io' {

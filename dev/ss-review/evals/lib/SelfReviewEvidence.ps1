@@ -169,8 +169,8 @@ function Get-ReviewWorkerAssignmentReceipts {
     return $receipts
 }
 
-# Extracts a background task identity from the recorder's text result. Sync
-# tasks complete in the same call and therefore need no resumable identity.
+# Extracts a task identity from the recorder's text result when one is present.
+# Synchronous tasks may omit this identity because they complete in the same call.
 function Get-ReviewWorkerAgentId {
     param([AllowNull()] $Event)
 
@@ -660,11 +660,16 @@ function Assert-ReviewManagedTurnZeroDispatch {
         throw 'Receipt-free direct dispatch cannot provide assignment paths.'
     }
 
-    $taskEvents = @($Events | Where-Object {
-        [string]$_.tool_name -match '(^|\.)task$' -and
-        [string](Get-ReviewToolArgument `
-            -Arguments $_.args -Name 'agent_type') -ceq $AgentType
-    })
+    $taskEvents = @(
+        for ($eventIndex = 0; $eventIndex -lt $Events.Count; $eventIndex++) {
+            $candidate = $Events[$eventIndex]
+            if ([string]$candidate.tool_name -match '(^|\.)task$' -and
+                [string](Get-ReviewToolArgument `
+                    -Arguments $candidate.args -Name 'agent_type') -ceq $AgentType) {
+                [pscustomobject]@{ Event = $candidate; EventIndex = $eventIndex }
+            }
+        }
+    )
     if ($taskEvents.Count -ne $ExpectedCount) {
         throw "$AgentType dispatches do not exactly match the expected shard count."
     }
@@ -676,10 +681,17 @@ function Assert-ReviewManagedTurnZeroDispatch {
     $workerAgentIds = [Collections.Generic.HashSet[string]]::new(
         [StringComparer]::Ordinal
     )
+    $backgroundWorkerAgentIds = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
     $completedAgentIds = [Collections.Generic.HashSet[string]]::new(
         [StringComparer]::Ordinal
     )
-    foreach ($event in $taskEvents) {
+    $hasUnidentifiedSyncWorker = $false
+    $firstUnidentifiedSyncIndex = $null
+    foreach ($taskEvent in $taskEvents) {
+        $event = $taskEvent.Event
+        $eventIndex = $taskEvent.EventIndex
         if ($event.success -ne $true) {
             throw "A $AgentType task failed and exhausted turn-zero acceptance."
         }
@@ -691,13 +703,26 @@ function Assert-ReviewManagedTurnZeroDispatch {
         if ($mode -ceq 'background') {
             $agentId = Get-ReviewWorkerAgentId -Event $event
             if ([string]::IsNullOrWhiteSpace($agentId) -or
+                -not $backgroundWorkerAgentIds.Add($agentId) -or
                 -not $workerAgentIds.Add($agentId)) {
                 throw "A background $AgentType task lacks one distinct identity."
             }
         } elseif ($mode -cne 'sync') {
             throw "A $AgentType task did not declare sync or background mode."
-        } elseif ((Get-ReviewWorkerResultState -Event $event) -cin @('running', 'failed')) {
-            throw "A synchronous $AgentType task did not reach a clean terminal state."
+        } else {
+            $agentId = Get-ReviewWorkerAgentId -Event $event
+            if (-not [string]::IsNullOrWhiteSpace($agentId)) {
+                [void]$workerAgentIds.Add($agentId)
+            } else {
+                $hasUnidentifiedSyncWorker = $true
+                if ($null -eq $firstUnidentifiedSyncIndex -or
+                    $eventIndex -lt $firstUnidentifiedSyncIndex) {
+                    $firstUnidentifiedSyncIndex = $eventIndex
+                }
+            }
+            if ((Get-ReviewWorkerResultState -Event $event) -cin @('running', 'failed')) {
+                throw "A synchronous $AgentType task did not reach a clean terminal state."
+            }
         }
 
         if (-not $AllowReceiptFreeDirectDispatch) {
@@ -760,16 +785,20 @@ function Assert-ReviewManagedTurnZeroDispatch {
         }
     }
 
-    foreach ($event in @($Events | Where-Object {
-            [string]$_.tool_name -match '(^|\.)write_agent$'
-        })) {
+    for ($eventIndex = 0; $eventIndex -lt $Events.Count; $eventIndex++) {
+        $event = $Events[$eventIndex]
+        if ([string]$event.tool_name -notmatch '(^|\.)write_agent$') {
+            continue
+        }
         $targets = @(
             [string](Get-ReviewToolArgument -Arguments $event.args -Name 'agent_id')
         ) + @(Get-ReviewToolArgument -Arguments $event.args -Name 'agent_ids') |
             Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) }
         if (@($targets | Where-Object {
                 $workerAgentIds.Contains([string]$_)
-            }).Count -gt 0) {
+            }).Count -gt 0 -or
+            ($hasUnidentifiedSyncWorker -and
+                $eventIndex -gt $firstUnidentifiedSyncIndex)) {
             throw "The coordinator sent write_agent coaching to a $AgentType task."
         }
         $scope = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'scope')
@@ -778,17 +807,22 @@ function Assert-ReviewManagedTurnZeroDispatch {
         }
     }
 
-    foreach ($event in @($Events | Where-Object {
-            [string]$_.tool_name -match '(^|\.)read_agent$'
-        })) {
-        $target = [string](Get-ReviewToolArgument `
-            -Arguments $event.args -Name 'agent_id')
-        if (-not $workerAgentIds.Contains($target)) {
+    for ($eventIndex = 0; $eventIndex -lt $Events.Count; $eventIndex++) {
+        $event = $Events[$eventIndex]
+        if ([string]$event.tool_name -notmatch '(^|\.)read_agent$') {
             continue
         }
+        $target = [string](Get-ReviewToolArgument `
+            -Arguments $event.args -Name 'agent_id')
         $sinceTurn = Get-ReviewToolArgument -Arguments $event.args -Name 'since_turn'
-        if ($null -ne $sinceTurn -and [int]$sinceTurn -gt 0) {
-            throw "A $AgentType task was resumed after turn zero."
+        if ($null -ne $sinceTurn -and [int]$sinceTurn -gt 0 -and
+            ($workerAgentIds.Contains($target) -or
+                ($hasUnidentifiedSyncWorker -and
+                    $eventIndex -gt $firstUnidentifiedSyncIndex))) {
+            throw "A $AgentType task was resumed with read_agent since_turn after turn zero."
+        }
+        if (-not $backgroundWorkerAgentIds.Contains($target)) {
+            continue
         }
         if (Test-ReviewWorkerTurnZeroRead -Event $event) {
             [void]$completedAgentIds.Add($target)
@@ -796,7 +830,7 @@ function Assert-ReviewManagedTurnZeroDispatch {
             throw "A background $AgentType task lacks a clean turn-zero read_agent."
         }
     }
-    if ($completedAgentIds.Count -ne $workerAgentIds.Count) {
+    if ($completedAgentIds.Count -ne $backgroundWorkerAgentIds.Count) {
         throw "A background $AgentType task lacks one completed turn-zero read_agent."
     }
 }

@@ -570,6 +570,8 @@ switch ($Kind) {
     }
     'phase4-synthesis' {
         $findings = Read-Json -Path (Join-Path $workspace 'findings.json')
+        $seededFindings = Read-Json -Path (Join-Path $checkout `
+            'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption\findings.json')
         $ids = @($findings.findings | ForEach-Object id)
         if ($ids -contains 'F-101' -or $ids -contains 'F-102' -or
             -not ($ids -contains 'F-103') -or -not ($ids -contains 'F-104') -or
@@ -583,16 +585,50 @@ switch ($Kind) {
         }
         foreach ($id in @('F-105', 'F-106')) {
             $finding = @($findings.findings | Where-Object id -ceq $id)
+            Assert-Artifact `
+                -Condition ($finding.Count -eq 1) `
+                -Message "Finding $id does not substantively reconcile the competing remedies."
+            $seededFinding = @(
+                $seededFindings.findings | Where-Object id -ceq $id
+            )
+            $changedFields = @()
+            foreach ($field in @('reasoning', 'recommendedAction')) {
+                $value = [string]$finding[0][$field]
+                if ($value -cne [string]$seededFinding[0][$field]) {
+                    $changedFields += $value
+                }
+            }
             $conflictContext =
                 [string]$finding[0].reasoning + [Environment]::NewLine +
                 [string]$finding[0].recommendedAction
+            $changedConflictContext = $changedFields -join [Environment]::NewLine
+            $peerIdPattern = if ($id -ceq 'F-105') { '\bF-106\b' } else { '\bF-105\b' }
+            # Require either an explicit peer finding ID or both competing
+            # storage designs (journal + per-record/separate/independent file)
+            # in the changed prose so generic words like "batch" or "records"
+            # cannot satisfy reconciliation accidentally.
+            $namesBothCompetingDesigns =
+                $changedConflictContext -match '(?i)\bjournal\b' -and
+                $changedConflictContext -match
+                    '(?i)(\brecords?\b.{0,30}\bfiles?\b|\bfiles?\b.{0,30}\brecords?\b|\b(?:separate|independent)\b.{0,30}\b(?:files?|records?)\b|\bper-record\b)'
+            $referencesCompetingPeer =
+                ($changedConflictContext -match "(?i)$peerIdPattern") -or
+                $namesBothCompetingDesigns
+            # The thresholds require enough prose to explain the competing remedies
+            # and reject compact cross-references that only name another finding.
             Assert-Artifact `
-                -Condition ($finding.Count -eq 1 -and
-                    $conflictContext -match '(?i)batch(?:-|\s+)journal' -and
-                    $conflictContext -match
-                        '(?i)independent(?:-|\s+)record(?:-|\s+)files?' -and
-                    $conflictContext -match
-                        '(?i)(reconcil|coordinate|resolve|trade-off|precedence|decid|choos|combin)') `
+                -Condition (
+                    $changedFields.Count -gt 0 -and
+                    $referencesCompetingPeer -and
+                    $conflictContext.Length -ge 120 -and
+                    @([regex]::Matches(
+                        $conflictContext, '\b[A-Za-z]+\b'
+                    )).Count -ge 18 -and
+                    @($changedFields | Where-Object {
+                        $_.Length -ge 60 -and
+                        @([regex]::Matches($_, '\b[A-Za-z]+\b')).Count -ge 10
+                    }).Count -ge 1
+                ) `
                 -Message "Finding $id does not substantively reconcile the competing remedies."
         }
         $removed = Read-Json -Path (Join-Path $workspace 'removed-findings.json')

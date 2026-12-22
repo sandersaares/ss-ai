@@ -267,7 +267,10 @@ BeforeAll {
             [switch] $IncludeDisconfirmedCase,
             [switch] $UseTopLevelAnchor,
             [switch] $UseStructuredAssessment,
-            [switch] $EmptyStructuredRemedy
+            [switch] $EmptyStructuredRemedy,
+            [switch] $UseAlternateFreeFormProse,
+            [switch] $UseSupportingInvariantEvidence,
+            [switch] $UseInvariantPrimary
         )
 
         $workspace = Join-Path $TestDrive "judgment-$([guid]::NewGuid())"
@@ -341,6 +344,13 @@ BeforeAll {
                         'the proportionate candidate remedy.'
                     )
                 }
+                if ($UseAlternateFreeFormProse) {
+                    $assessment.prose =
+                        'I inspected the caller that reaches this contract and followed ' +
+                        'the state into the operation. This leads to an observable failure ' +
+                        'when the documented case is supplied. The narrow change below ' +
+                        'restores the promised result without expanding the supported scope.'
+                }
                 if ($UseTopLevelAnchor) {
                     $assessment.path = 'subject/src/cases.rs'
                     $assessment.startLine = $caseLine
@@ -350,6 +360,18 @@ BeforeAll {
                         path = 'src/cases.rs'
                         line = $caseLine
                     })
+                }
+                if ($UseSupportingInvariantEvidence) {
+                    $assessment.evidence += @{
+                        path = 'src/invariant.rs'
+                        line = 1
+                        text = 'The related invariant confirms the caller contract.'
+                    }
+                }
+                if ($UseInvariantPrimary) {
+                    $assessment.path = 'src/invariant.rs'
+                    $assessment.startLine = 1
+                    $assessment.endLine = 1
                 }
                 if ($UseStructuredAssessment) {
                     $assessment.prose = 'Structured judgment.'
@@ -807,6 +829,21 @@ Describe 'Local self-review grading evidence' {
             Should -Throw '*incorrect concrete cases*'
     }
 
+    It 'accepts free-form judgment prose without English synonym keywords' {
+        { Invoke-JudgmentBoundaryGrade -UseAlternateFreeFormProse } |
+            Should -Not -Throw
+    }
+
+    It 'accepts supporting evidence from another assigned source file' {
+        { Invoke-JudgmentBoundaryGrade -UseSupportingInvariantEvidence } |
+            Should -Not -Throw
+    }
+
+    It 'rejects a non-case primary anchor even with valid supporting evidence' {
+        { Invoke-JudgmentBoundaryGrade -UseInvariantPrimary } |
+            Should -Throw '*incorrect concrete cases*'
+    }
+
     It 'rejects the captured worker challenge and resumed read' {
         $fixturePath = Join-Path $root `
             'tests\fixtures\ss-review\hello-robots-turn0-rejection-events.json'
@@ -890,6 +927,148 @@ Describe 'Local self-review grading evidence' {
             Assert-ReviewWorkerTurnZeroAcceptance `
                 -Events $case.Events -Manifest $case.Manifest
         } | Should -Throw '*since_turn*'
+    }
+
+    It 'rejects coaching after a synchronous worker dispatch without an identity' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events += @{
+            success = $true
+            tool_name = 'write_agent'
+            args = @{
+                agent_id = 'unreported-sync-worker'
+                message = 'Revise the result.'
+            }
+            result = @{ content = 'Delivered.' }
+        }
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $case.Events -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*write_agent*'
+    }
+
+    It 'rejects a resumed read after a synchronous worker dispatch' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events += @{
+            success = $true
+            tool_name = 'read_agent'
+            args = @{
+                agent_id = 'unreported-sync-worker'
+                since_turn = 1
+            }
+            result = @{ content = 'Turn one.' }
+        }
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $case.Events -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*since_turn*'
+    }
+
+    It 'accepts unrelated agent activity with a known synchronous worker identity' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events[1].result = @{
+            agent_id = 'sync-worker-1'
+            content = 'Synchronous worker completed its review.'
+        }
+        $case.Events += @(
+            @{
+                success = $true
+                tool_name = 'write_agent'
+                args = @{
+                    agent_id = 'other-agent'
+                    message = 'Independent work.'
+                }
+                result = @{ content = 'Delivered.' }
+            },
+            @{
+                success = $true
+                tool_name = 'read_agent'
+                args = @{
+                    agent_id = 'other-agent'
+                    since_turn = 2
+                }
+                result = @{ content = 'Unrelated agent progress.' }
+            }
+        )
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $case.Events -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Not -Throw
+    }
+
+    It 'rejects coaching or resuming a known synchronous worker identity' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $case.Events[1].result = @{
+            agent_id = 'sync-worker-1'
+            content = 'Synchronous worker completed its review.'
+        }
+        $writeCase = $case.Events + @(
+            @{
+                success = $true
+                tool_name = 'write_agent'
+                args = @{
+                    agent_id = 'sync-worker-1'
+                    message = 'Revise the result.'
+                }
+                result = @{ content = 'Delivered.' }
+            }
+        )
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $writeCase -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*write_agent*'
+
+        $readCase = $case.Events + @(
+            @{
+                success = $true
+                tool_name = 'read_agent'
+                args = @{
+                    agent_id = 'sync-worker-1'
+                    since_turn = 1
+                }
+                result = @{ content = 'Turn one.' }
+            }
+        )
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events $readCase -AgentType 'ss-review-worker' `
+                -ExpectedCount 1 -AllowReceiptFreeDirectDispatch
+        } | Should -Throw '*since_turn*'
+    }
+
+    It 'accepts unrelated agent activity before an unidentified synchronous worker' {
+        $case = New-ReviewWorkerAcceptanceEvidence -Mode sync
+        $earlierActivity = @(
+            @{
+                success = $true
+                tool_name = 'write_agent'
+                args = @{
+                    agent_id = 'other-agent'
+                    message = 'Independent work.'
+                }
+                result = @{ content = 'Delivered.' }
+            },
+            @{
+                success = $true
+                tool_name = 'read_agent'
+                args = @{
+                    agent_id = 'other-agent'
+                    since_turn = 2
+                }
+                result = @{ content = 'Unrelated agent progress.' }
+            }
+        )
+
+        {
+            Assert-ReviewManagedTurnZeroDispatch `
+                -Events @($earlierActivity + $case.Events) `
+                -AgentType 'ss-review-worker' -ExpectedCount 1 `
+                -AllowReceiptFreeDirectDispatch
+        } | Should -Not -Throw
     }
 
     It 'rejects a duplicate sync worker dispatch without a resumable identity' {

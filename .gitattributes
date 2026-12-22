@@ -1,4 +1,5 @@
 # Authoritative schemas and evaluator fixtures with SHA-256 digests require deterministic LF bytes across checkouts.
 skills/**/schemas/** text eol=lf
 evals/ss-test-audit/fixtures/** text eol=lf
+evals/ss-review/fixtures/analysis/phase2b-worker-missing-authority/** text eol=lf
 evals/ss-review-proactor/fixtures/** text eol=lf

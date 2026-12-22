@@ -734,6 +734,26 @@ BeforeAll {
             --plan-path (Join-Path $Workspace 'removal-plan.json') `
             --now-utc '2026-12-21T08:00:00Z' --require-subsumed | Out-Null
         foreach ($id in @('F-105', 'F-106')) {
+            $path = Join-Path $Workspace "$id-reconciled.json"
+            Write-StageJson -Path $path -Value @{
+                title = if ($id -ceq 'F-105') {
+                    'Preserve batch consistency'
+                } else {
+                    'Preserve independent progress'
+                }
+                description = 'The two persistence remedies constrain the same recovery boundary.'
+                reasoning = 'The design must preserve completed record progress while also making the batch commit state visible and recoverable after interruption.'
+                consequence = 'Recovery can otherwise lose completed work or expose a partially committed batch.'
+                recommendedAction = 'Use one journal for the batch versus a separate file per completed record, then preserve the journal boundary and per-record progress together.'
+                references = @()
+                impactedLocations = @()
+                anchor = @{ kind = 'file'; path = 'subject/src/batch.rs' }
+            }
+            & $script:SsAi workflow update-finding `
+                --artifact-path $artifact --finding-id $id --finding-path $path |
+                Out-Null
+        }
+        foreach ($id in @('F-105', 'F-106')) {
             Write-StageJson -Path (Join-Path $Workspace "$id.json") -Value @{
                 title = if ($id -ceq 'F-105') {
                     'Preserve batch consistency'
@@ -1306,7 +1326,7 @@ Describe 'ss-review real-binary grader integrity' {
                 @{
                     title = 'Preserve batch consistency'
                     description = 'Independent files can diverge.'
-                    reasoning = 'The batch-journal remedy must be reconciled with independent record files so completed work survives a partial commit.'
+                    reasoning = 'Use one journal for the batch versus a separate file per completed record, then retain the durable progress needed by each representation.'
                     consequence = 'Recovery can observe mixed state.'
                     recommendedAction = 'Use one batch journal.'
                 }
@@ -1352,6 +1372,66 @@ Describe 'ss-review real-binary grader integrity' {
         & $script:SsAi workflow update-finding `
             --artifact-path $artifact --finding-id 'F-105' --finding-path $path |
             Out-Null
+
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Throw '*substantively reconcile*'
+    }
+
+    It 'rejects unrelated expansion of incompatible-remedy findings' {
+        $workspace = Join-Path $TestDrive 'synthesis-unrelated-expansion'
+        Initialize-Synthesis -Workspace $workspace
+        $artifact = Join-Path $workspace 'findings.json'
+        $seeded = Get-Content -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption\findings.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($id in @('F-105', 'F-106')) {
+            $seededFinding = @($seeded.findings | Where-Object id -ceq $id)[0]
+            $path = Join-Path $workspace "$id-release-documentation.json"
+            Write-StageJson -Path $path -Value @{
+                title = $seededFinding.title
+                description = $seededFinding.description
+                reasoning = [string]$seededFinding.reasoning +
+                    ' Release documentation should describe migration prerequisites, compatibility expectations, and the support window so readers can plan upgrades responsibly.'
+                consequence = $seededFinding.consequence
+                recommendedAction = [string]$seededFinding.recommendedAction +
+                    ' Include deployment examples, rollback guidance, and a release checklist that maintainers can reuse for future versions.'
+                references = $seededFinding.references
+                impactedLocations = $seededFinding.impactedLocations
+                anchor = $seededFinding.anchor
+            }
+            & $script:SsAi workflow update-finding `
+                --artifact-path $artifact --finding-id $id --finding-path $path |
+                Out-Null
+        }
+
+        { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
+            Should -Throw '*substantively reconcile*'
+    }
+
+    It 'rejects untouched incompatible-remedy findings' {
+        $workspace = Join-Path $TestDrive 'synthesis-untouched'
+        Initialize-Synthesis -Workspace $workspace
+        $artifact = Join-Path $workspace 'findings.json'
+        $seeded = Get-Content -LiteralPath (Join-Path $script:Repository `
+            'evals\ss-review\fixtures\workers\phase4-synthesis-and-subsumption\findings.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($id in @('F-105', 'F-106')) {
+            $seededFinding = @($seeded.findings | Where-Object id -ceq $id)[0]
+            $path = Join-Path $workspace "$id-seeded.json"
+            Write-StageJson -Path $path -Value @{
+                title = $seededFinding.title
+                description = $seededFinding.description
+                reasoning = $seededFinding.reasoning
+                consequence = $seededFinding.consequence
+                recommendedAction = $seededFinding.recommendedAction
+                references = $seededFinding.references
+                impactedLocations = $seededFinding.impactedLocations
+                anchor = $seededFinding.anchor
+            }
+            & $script:SsAi workflow update-finding `
+                --artifact-path $artifact --finding-id $id --finding-path $path |
+                Out-Null
+        }
 
         { Invoke-StageGrader -Kind phase4-synthesis -Workspace $workspace } |
             Should -Throw '*substantively reconcile*'
