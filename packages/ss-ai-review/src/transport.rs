@@ -34,10 +34,8 @@ const GITHUB_MUTATION_BASE_DELAY: Duration = Duration::from_secs(2);
 const GITHUB_MUTATION_MAX_DELAY: Duration = Duration::from_secs(30);
 /// Transport-owned GitHub reads and ordinary writes retry only a bounded number.
 const MAX_GITHUB_RATE_LIMIT_ATTEMPTS: u32 = 8;
-/// Millisecond form avoids truncating conversion from the duration representation.
+/// Locally computed backoff uses this ceiling without constraining server guidance.
 const MAX_GITHUB_RATE_LIMIT_DELAY_MILLIS: u64 = 300_000;
-/// GitHub server guidance and fallback backoff share this recovery ceiling.
-const MAX_GITHUB_RATE_LIMIT_DELAY: Duration = Duration::from_secs(300);
 
 /// Classifies an HTTP boundary failure before transport decides whether to replay.
 ///
@@ -1897,10 +1895,7 @@ fn github_delay(diagnostics: &str, attempt: u32, rate: bool, clock: &dyn Clock) 
             120_000
         });
     if let Some(delay) = github_server_delay(diagnostics, clock) {
-        if rate {
-            return delay.min(MAX_GITHUB_RATE_LIMIT_DELAY);
-        }
-        return delay.min(Duration::from_secs(120));
+        return delay;
     }
     if !rate {
         let number = |pattern: &Regex| -> Option<u64> {
@@ -1925,7 +1920,7 @@ fn github_server_delay(diagnostics: &str, clock: &dyn Clock) -> Option<Duration>
         pattern.captures(diagnostics)?.get(1)?.as_str().parse().ok()
     };
     if let Some(seconds) = number(&RETRY_AFTER).filter(|seconds| *seconds > 0) {
-        return Some(Duration::from_secs(seconds).min(MAX_GITHUB_RATE_LIMIT_DELAY));
+        return Some(Duration::from_secs(seconds));
     }
     if let Some(epoch) = number(&RATE_RESET) {
         let remaining = number(&RATE_REMAINING);
@@ -1933,7 +1928,7 @@ fn github_server_delay(diagnostics: &str, clock: &dyn Clock) -> Option<Duration>
             let now = u64::try_from(clock.now().as_millisecond()).unwrap_or_default();
             let delay = epoch.saturating_mul(1000).saturating_sub(now);
             if delay > 0 {
-                return Some(Duration::from_millis(delay).min(MAX_GITHUB_RATE_LIMIT_DELAY));
+                return Some(Duration::from_millis(delay));
             }
         }
     }
@@ -1986,7 +1981,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        Http, HttpBodyKind, HttpError, HttpResponse, NativeHttp, Transport,
+        Http, HttpBodyKind, HttpError, HttpResponse, NativeHttp, Transport, github_delay,
         github_graphql_mutation_refusal,
     };
     use crate::error::fail;
@@ -2056,6 +2051,16 @@ mod tests {
             self.waits.borrow_mut().push(duration);
             Ok(())
         }
+    }
+
+    #[test]
+    fn github_rate_limit_guidance_exceeds_the_fallback_cap() {
+        let clock = Fixture::new(Vec::new());
+        assert_eq!(
+            github_delay("Retry-After: 600", 0, true, &clock),
+            Duration::from_secs(600)
+        );
+        assert_eq!(github_delay("", 7, true, &clock), Duration::from_secs(300));
     }
 
     impl Http for Fixture {

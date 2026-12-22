@@ -68,9 +68,9 @@ distinguishes refusals from ambiguous writes, and requires reconciliation rather
 than replay after a possible effect. A lost or invalid GitHub submission
 response enters bounded read-only `REVIEW_STATE` polling and reconciliation:
 the completed review must prove the exact planned result before the command
-accepts it. A confirmed pending draft can authorize a bounded submit retry only
-after live PR, account, merge-base, and staged-comment revalidation. An accepted
-receipt switches later recovery to verification-only mode. GraphQL execution
+accepts it. A confirmed pending draft authorizes a bounded submit retry on the
+same review without repeating preflight authority or staged-comment checks. An
+accepted receipt switches later recovery to verification-only mode. GraphQL execution
 errors and partial responses remain ambiguous. Only an uncontradicted HTTP 422
 is a validation refusal; HTTP 403 retains the separate permission classification.
 GitHub follow-up reopening uses the same read-only reconciliation and refuses

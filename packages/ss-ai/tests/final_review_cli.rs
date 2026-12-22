@@ -887,6 +887,7 @@ struct PublicationProvider {
     fail_github_reopen: bool,
     fail_github_submission_with_502: Cell<bool>,
     fail_github_start_rate_limit_once: Cell<bool>,
+    fail_github_discard_rate_limit_once: Cell<bool>,
     fail_github_finding: bool,
     github_follow_up: Cell<bool>,
     github_thread_resolved: Cell<bool>,
@@ -919,6 +920,7 @@ impl PublicationProvider {
             fail_github_reopen: false,
             fail_github_submission_with_502: Cell::new(false),
             fail_github_start_rate_limit_once: Cell::new(false),
+            fail_github_discard_rate_limit_once: Cell::new(false),
             fail_github_finding: false,
             github_follow_up: Cell::new(false),
             github_thread_resolved: Cell::new(false),
@@ -1224,6 +1226,23 @@ impl Process for PublicationProvider {
                 ));
             }
         }
+        if self.fail_github_discard_rate_limit_once.get() && arguments[1] == "graphql" {
+            let request: Value = from_slice(input).unwrap();
+            if request["query"]
+                .as_str()
+                .is_some_and(|query| query.contains("deletePullRequestReview("))
+                && self.fail_github_discard_rate_limit_once.replace(false)
+            {
+                return Ok(ProcessOutput::new(
+                    false,
+                    br#"HTTP/2 429
+
+{"data":{"deletePullRequestReview":null},"errors":[{"type":"RATE_LIMITED","message":"rate limit"}]}"#
+                        .to_vec(),
+                    Vec::new(),
+                ));
+            }
+        }
         if self.fail_github_finding && arguments[1] == "graphql" {
             let request: Value = from_slice(input).unwrap();
             if request["query"]
@@ -1450,6 +1469,29 @@ fn stale_live_commit_or_discussion_prevents_authorized_draft_discard() {
 }
 
 #[test]
+fn github_cli_retries_a_throttled_authorized_draft_discard() {
+    let fixture = Fixture::new();
+    let provider = PublicationProvider::new("github", false);
+    provider.pending_review.set(true);
+    provider.fail_github_discard_rate_limit_once.set(true);
+    let clock = RecordingClock::default();
+    let mut args = publication_args(&fixture, "github");
+    args.push("--discard-pending-review".into());
+    let result: Value = from_str(&run(&args, &provider, &provider, &clock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    assert_eq!(
+        provider
+            .writes
+            .borrow()
+            .iter()
+            .filter(|write| write.as_str() == "discard")
+            .count(),
+        2
+    );
+    assert!(clock.waits.borrow().contains(&Duration::from_secs(60)));
+}
+
+#[test]
 fn github_cli_publishes_and_reads_back_a_draft_finding_and_summary() {
     let fixture = Fixture::new();
     let provider = PublicationProvider::new("github", false);
@@ -1478,7 +1520,7 @@ fn github_cli_publishes_and_reads_back_a_draft_finding_and_summary() {
 }
 
 #[test]
-fn github_cli_revalidates_and_retries_an_explicit_graphql_rate_refusal() {
+fn github_cli_retries_an_explicit_graphql_rate_refusal_after_waiting() {
     let fixture = Fixture::new();
     let provider = PublicationProvider::new("github", false);
     provider.fail_github_start_rate_limit_once.set(true);
@@ -1495,7 +1537,7 @@ fn github_cli_revalidates_and_retries_an_explicit_graphql_rate_refusal() {
             .count(),
         2
     );
-    assert_eq!(provider.pull_request_reads.get(), 3);
+    assert_eq!(provider.pull_request_reads.get(), 2);
     assert!(clock.waits.borrow().contains(&Duration::from_secs(60)));
     assert!(clock.waits.borrow().contains(&Duration::from_secs(4)));
 }

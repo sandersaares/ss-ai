@@ -41,7 +41,7 @@ unsubmitted pending draft with `draftDiscarded: false`, a verification-only
 failure after an accepted submit, or a stalled multi-batch publication, invoke
 `--resume-pending-publication` with the exact same approved inputs. The native
 publisher recomputes `publicationIntentDigest`, verifies the live pull request,
-draft, authority, receipts, and completed earlier batches, then reconciles an
+draft, receipts, and completed earlier batches, then reconciles an
 ambiguous start or finding before replay. It waits for a cooldown and repeats
 the read-only check immediately before replay so a delayed receipt is adopted
 without discarding valid draft findings. It archives the prior journal to
@@ -59,13 +59,13 @@ Batch-local `--resume-discarded-publication` applies only when the journal prove
 that the affected draft was deleted and no state escaped that draft. It
 preserves completed earlier batches and restarts only the discarded batch.
 GraphQL submit recovery uses one `REVIEW_STATE` read per delayed-commit poll,
-revalidates the staged draft and live authority before submit-only retries on
-the same review, keeps ambiguity sticky, and never submits again after an
+retries submission on the same review without re-verifying the staged draft,
+keeps ambiguity sticky, and never submits again after an
 accepted receipt. Batched `nodes(ids:)` reads verify the thread receipts.
 GitHub batches contain at most 20 comments. Mutations wait two seconds by
 default; throttling adaptively doubles that delay to at most 30 seconds. A
-60-second pause separates batches, or 120 seconds after throttling, and live
-authority is revalidated after the pause. Explicit GraphQL rate-limit
+60-second pause separates batches, or 120 seconds after throttling. Explicit
+GraphQL rate-limit
 refusals, including the secondary throttle message `was submitted too
 quickly`, are slowed down and retried automatically. Missing receipts for a
 start or finding operation use read-only live reconciliation and a post-wait

@@ -262,18 +262,18 @@ publication plans, and downstream provider transactions consume those same
 types rather than unvalidated JSON objects. GitHub plans contain no more than
 20 comments per review. The injected clock paces review mutations at two
 seconds, doubles the active delay to at most 30 seconds after throttling, and
-waits 60 seconds between batches or 120 seconds after throttling before
-authority revalidation.
+waits 60 seconds between batches or 120 seconds after throttling.
 
 The transport distinguishes explicit GraphQL rate-limit refusals from
 ambiguous writes, including secondary-throttle errors that use a null mutation
-field. Transaction-managed publication retries revalidate live authority. A
+field. Transaction-managed publication retries remain bounded without further
+preflight. A
 missing receipt for review creation or a finding write invokes read-only live
 reconciliation, then a cooldown and immediate recheck before replay. A matching
 receipt is recorded in the schema-4 journal and valid draft findings remain
-intact. Submission responses that may have reached the service are reconciled
-with a completed-review readback before publication can continue;
-reconciliation never resends an accepted submission.
+intact. Submission responses that may have reached the service are reconciled with
+bounded review-state reads before publication can continue; reconciliation
+never resends an accepted submission.
 
 Pending-publication recovery accepts a schema-4 journal at clean interruption
 boundaries. It supports an ambiguous `startReview` with no review ID, or a

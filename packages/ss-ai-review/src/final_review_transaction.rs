@@ -175,11 +175,11 @@ struct FinalReviewJournalRecord {
 }
 /// GitHub review submissions stay below the service's transaction timeout.
 pub(crate) const MAX_GITHUB_COMMENTS_PER_REVIEW: usize = 20;
-/// GitHub batches intentionally cool down before live authority is rechecked.
+/// Keeps adaptive GitHub pacing bounded between batches.
 pub(crate) const GITHUB_INTER_BATCH_DELAY: Duration = Duration::from_secs(60);
 /// Ambiguous writes wait before reconciliation to allow delayed visibility.
 const GITHUB_RECOVERY_COOLDOWN: Duration = Duration::from_secs(60);
-/// Transaction-managed rate-limit recovery remains bounded after authority checks.
+/// Keeps transaction-managed rate-limit recovery bounded.
 const MAX_GITHUB_RATE_LIMIT_RETRIES: u32 = 8;
 /// An uncertain start receives a bounded delayed-visibility reconciliation budget.
 const MAX_GITHUB_AMBIGUOUS_START_RETRIES: u32 = 2;
@@ -224,10 +224,6 @@ pub(crate) trait Effects {
             ss_ai_runtime::ErrorKind::InvalidState,
             "This provider does not expose review-state recovery",
         ))
-    }
-    /// Rechecks provider authority before a retry or a subsequent batch.
-    fn revalidate_authority(&mut self) -> Result<(), AppError> {
-        Ok(())
     }
     /// Waits for the provider-approved interval before a subsequent GitHub batch.
     fn wait_between_batches(&mut self) -> Result<(), AppError> {
@@ -427,7 +423,9 @@ pub(crate) fn reconcile_resumed_batches(
                 .as_array()
                 .and_then(|items| items.first());
             if start.is_some_and(|start| start["outcome"] == "ambiguous") {
-                match effects.reconcile_ambiguous_start()? {
+                match effects.reconcile_ambiguous_start().map_err(|error| {
+                    ambiguous_reconciliation_error(&error, "pending review start")
+                })? {
                     StartReconciliation::Absent => {}
                     StartReconciliation::PresentEmpty { review_id } => {
                         review_ids.insert(review_id.clone());
@@ -497,8 +495,10 @@ pub(crate) fn reconcile_resumed_batches(
                         ) =>
                         {
                             match effects
-                                .reconcile_ambiguous_finding(&prior_comment_ids, plan_entry)?
-                            {
+                                .reconcile_ambiguous_finding(&prior_comment_ids, plan_entry)
+                                .map_err(|error| {
+                                    ambiguous_reconciliation_error(&error, "pending finding")
+                                })? {
                                 FindingReconciliation::Absent => {}
                                 FindingReconciliation::Present {
                                     thread_id,
@@ -536,10 +536,17 @@ pub(crate) fn reconcile_resumed_batches(
             continue;
         }
         effects.resume_review(resumed_review(batch, state)?);
-        if possibly_submitted && effects.review_state()?["state"] == "PENDING" {
+        if possibly_submitted
+            && effects.review_state().map_err(|error| {
+                ambiguous_reconciliation_error(&error, "possibly submitted review state")
+            })?["state"]
+                == "PENDING"
+        {
             continue;
         }
-        let verification = effects.verify()?;
+        let verification = effects.verify().map_err(|error| {
+            ambiguous_reconciliation_error(&error, "possibly submitted review readback")
+        })?;
         verify_completed(
             batch,
             slice,
@@ -1154,16 +1161,20 @@ fn recoverable_submission_boundary(
     let verify_succeeded = verify["outcome"] == "succeeded"
         && verify["receipt"].is_object()
         && batch["preCompletionVerification"].is_object();
+    let completion_ambiguous = completion["outcome"] == "ambiguous"
+        && completion["receipt"].is_null()
+        && batch["everAmbiguousSubmit"] == true;
     let completion_pending =
         completion["outcome"] == "pending" && valid_pending_operation(completion);
+    let verify_failed = verify["outcome"] == "failed"
+        && verify["receipt"].is_null()
+        && batch["verification"].is_null()
+        && (batch["everAmbiguousSubmit"] == true || completion_pending || completion_ambiguous);
     if (verify_pending && !batch["preCompletionVerification"].is_null())
         || (completion_pending && !batch["reviewUrl"].is_null())
     {
         return false;
     }
-    let completion_ambiguous = completion["outcome"] == "ambiguous"
-        && completion["receipt"].is_null()
-        && batch["everAmbiguousSubmit"] == true;
     let verify_index = operations
         .iter()
         .position(|operation| operation["operation"] == "verifyFindings")
@@ -1180,7 +1191,7 @@ fn recoverable_submission_boundary(
                 && intent["index"].is_null()
         })
         || valid_recovery_in_flight(in_flight, batch_index, "verifyFindings", verify_index);
-    (verify_pending || verify_succeeded)
+    (verify_pending || verify_succeeded || verify_failed)
         && (completion_pending || completion_ambiguous)
         && exact_intent
         && (batch["verification"].is_null() || completion_ambiguous)
@@ -2252,12 +2263,36 @@ fn batch_effect(
                 result["batches"][batch_index]["operations"][index]["message"] =
                     json!(error.to_string());
             }
+            if kind == EffectKind::VerifyFindings {
+                if let Some(index) = operation_index {
+                    result["batches"][batch_index]["operations"][index]["receipt"] = Value::Null;
+                }
+                result["batches"][batch_index]["preCompletionVerification"] = Value::Null;
+                result["preCompletionVerification"] = Value::Null;
+                result["batches"][batch_index]["verification"] = Value::Null;
+                result["verification"] = Value::Null;
+            }
             result["inFlight"] = Value::Null;
             sync_legacy_batch_operations(result, batch_index);
             save(journal, result)?;
             Err(error)
         }
     }
+}
+
+/// Retains uncertainty when a read cannot prove an already-uncertain mutation's outcome.
+fn ambiguous_reconciliation_error(error: &AppError, operation: &str) -> AppError {
+    fail(
+        ss_ai_runtime::ErrorKind::AmbiguousWrite,
+        format!("Could not reconcile uncertain {operation}: {error}"),
+    )
+}
+
+/// Identifies a GitHub readback that proves the draft no longer contains its findings.
+fn missing_github_draft_findings(error: &AppError) -> bool {
+    error
+        .to_string()
+        .contains("GitHub review is missing all written comment receipts")
 }
 
 /// Runs a GitHub start with explicit-refusal and uncertain-write recovery.
@@ -2270,8 +2305,9 @@ fn start_with_recovery(
     github: bool,
 ) -> Result<Value, AppError> {
     if reconcile_first {
-        let reconciliation = effects.reconcile_ambiguous_start().inspect_err(|_error| {
+        let reconciliation = effects.reconcile_ambiguous_start().map_err(|error| {
             *preserve_draft = true;
+            ambiguous_reconciliation_error(&error, "review start")
         })?;
         match reconciliation {
             StartReconciliation::Absent => {
@@ -2279,9 +2315,9 @@ fn start_with_recovery(
                 // bounded observation window used for in-process ambiguity.
                 effects.note_rate_limit_slowdown();
                 clock.wait(GITHUB_RECOVERY_COOLDOWN)?;
-                effects.revalidate_authority()?;
-                match effects.reconcile_ambiguous_start().inspect_err(|_error| {
+                match effects.reconcile_ambiguous_start().map_err(|error| {
                     *preserve_draft = true;
+                    ambiguous_reconciliation_error(&error, "review start")
                 })? {
                     StartReconciliation::Absent => {}
                     StartReconciliation::PresentEmpty { review_id } => {
@@ -2355,7 +2391,6 @@ fn start_with_recovery(
                     return Err(error);
                 }
                 clock.wait(effects.take_rate_limit_delay(rate_attempt))?;
-                effects.revalidate_authority()?;
                 rate_attempt += 1;
             }
             Err(error) if classification(&error) == ss_ai_runtime::ErrorKind::AmbiguousWrite => {
@@ -2363,8 +2398,9 @@ fn start_with_recovery(
                     return Err(error);
                 }
                 *preserve_draft = true;
-                let reconciliation = effects.reconcile_ambiguous_start().inspect_err(|_error| {
+                let reconciliation = effects.reconcile_ambiguous_start().map_err(|error| {
                     *preserve_draft = true;
+                    ambiguous_reconciliation_error(&error, "review start")
                 })?;
                 let reconciliation = match reconciliation {
                     StartReconciliation::Absent => {
@@ -2377,9 +2413,9 @@ fn start_with_recovery(
                             GITHUB_RECOVERY_COOLDOWN
                                 .saturating_mul(2_u32.saturating_pow(ambiguous_attempt.min(1))),
                         )?;
-                        effects.revalidate_authority()?;
-                        effects.reconcile_ambiguous_start().inspect_err(|_error| {
+                        effects.reconcile_ambiguous_start().map_err(|error| {
                             *preserve_draft = true;
+                            ambiguous_reconciliation_error(&error, "review start")
                         })?
                     }
                     other => other,
@@ -2431,18 +2467,19 @@ fn add_with_recovery(
     if reconcile_first {
         let reconciliation = effects
             .reconcile_ambiguous_finding(prior_comment_ids, operation)
-            .inspect_err(|_error| {
+            .map_err(|error| {
                 *preserve_draft = true;
+                ambiguous_reconciliation_error(&error, "draft finding")
             })?;
         match reconciliation {
             FindingReconciliation::Absent => {
                 effects.note_rate_limit_slowdown();
                 clock.wait(GITHUB_RECOVERY_COOLDOWN)?;
-                effects.revalidate_authority()?;
                 match effects
                     .reconcile_ambiguous_finding(prior_comment_ids, operation)
-                    .inspect_err(|_error| {
+                    .map_err(|error| {
                         *preserve_draft = true;
+                        ambiguous_reconciliation_error(&error, "draft finding")
                     })? {
                     FindingReconciliation::Absent => {}
                     FindingReconciliation::Present {
@@ -2511,7 +2548,6 @@ fn add_with_recovery(
                     return Err(error);
                 }
                 clock.wait(effects.take_rate_limit_delay(rate_attempt))?;
-                effects.revalidate_authority()?;
                 rate_attempt += 1;
             }
             Err(error) if classification(&error) == ss_ai_runtime::ErrorKind::AmbiguousWrite => {
@@ -2521,8 +2557,9 @@ fn add_with_recovery(
                 *preserve_draft = true;
                 let reconciliation = effects
                     .reconcile_ambiguous_finding(prior_comment_ids, operation)
-                    .inspect_err(|_error| {
+                    .map_err(|error| {
                         *preserve_draft = true;
+                        ambiguous_reconciliation_error(&error, "draft finding")
                     })?;
                 let reconciliation = match reconciliation {
                     FindingReconciliation::Absent => {
@@ -2535,11 +2572,11 @@ fn add_with_recovery(
                             GITHUB_RECOVERY_COOLDOWN
                                 .saturating_mul(2_u32.saturating_pow(ambiguous_attempt.min(1))),
                         )?;
-                        effects.revalidate_authority()?;
                         effects
                             .reconcile_ambiguous_finding(prior_comment_ids, operation)
-                            .inspect_err(|_error| {
+                            .map_err(|error| {
                                 *preserve_draft = true;
+                                ambiguous_reconciliation_error(&error, "draft finding")
                             })?
                     }
                     other => other,
@@ -2570,6 +2607,59 @@ fn add_with_recovery(
                 }
                 return Err(error);
             }
+        }
+    }
+}
+
+/// Retries transaction-managed GitHub draft discard throttling.
+pub(crate) fn discard_with_recovery(
+    effects: &mut dyn Effects,
+    clock: &dyn Clock,
+    github: bool,
+) -> Result<(), AppError> {
+    let mut rate_attempt = 0;
+    loop {
+        match effects.discard() {
+            Err(error)
+                if github
+                    && classification(&error) == ss_ai_runtime::ErrorKind::ExplicitRateLimited =>
+            {
+                effects.note_rate_limit_slowdown();
+                if rate_attempt >= MAX_GITHUB_RATE_LIMIT_RETRIES {
+                    return Err(error);
+                }
+                clock.wait(effects.take_rate_limit_delay(rate_attempt))?;
+                rate_attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Retries transaction-managed GitHub thread reopen throttling.
+fn reopen_with_recovery(
+    effects: &mut dyn Effects,
+    clock: &dyn Clock,
+    github: bool,
+    thread_id: &str,
+    own_comment_id: Option<&str>,
+    all_own_comment_ids: &HashSet<String>,
+) -> Result<bool, AppError> {
+    let mut rate_attempt = 0;
+    loop {
+        match effects.reopen(thread_id, own_comment_id, all_own_comment_ids) {
+            Err(error)
+                if github
+                    && classification(&error) == ss_ai_runtime::ErrorKind::ExplicitRateLimited =>
+            {
+                effects.note_rate_limit_slowdown();
+                if rate_attempt >= MAX_GITHUB_RATE_LIMIT_RETRIES {
+                    return Err(error);
+                }
+                clock.wait(effects.take_rate_limit_delay(rate_attempt))?;
+                rate_attempt += 1;
+            }
+            result => return result,
         }
     }
 }
@@ -2673,53 +2763,23 @@ fn poll_review_state(
 /// Submits one batch with sticky ambiguity and bounded confirmed retries.
 #[expect(
     clippy::too_many_arguments,
-    reason = "Submit recovery keeps the journal, batch, plan, verdict, provider, and clock boundaries explicit"
+    reason = "Submit recovery keeps the journal, batch, verdict, provider, and clock boundaries explicit"
 )]
 fn complete_with_recovery(
     journal: &mut dyn Journal,
     result: &mut Value,
     batch_index: usize,
     complete_index: usize,
-    verify_index: usize,
-    plan: &[PublicationPlanItem],
     summary: &str,
     approve: bool,
     effects: &mut dyn Effects,
     clock: &dyn Clock,
-    preserve_draft: &mut bool,
 ) -> Result<Value, AppError> {
     let review_id = result["batches"][batch_index]["reviewId"].clone();
     let mut accepted: Option<Value> = None;
     for attempt in 1..=MAX_GITHUB_SUBMIT_ATTEMPTS {
         if attempt > 1 {
             clock.wait(SUBMIT_RETRY_DELAYS[attempt - 2])?;
-            effects.revalidate_authority()?;
-            let verification = batch_effect(
-                journal,
-                result,
-                batch_index,
-                Some(verify_index),
-                EffectKind::VerifyFindings,
-                || {
-                    effects.verify_findings().inspect_err(|_error| {
-                        *preserve_draft = true;
-                    })
-                },
-            )?;
-            if let Err(error) =
-                verify_comments(&result["batches"][batch_index], plan, &verification, false)
-            {
-                if attempt > 1 {
-                    *preserve_draft = true;
-                }
-                result["batches"][batch_index]["operations"][verify_index]["outcome"] =
-                    json!("failed");
-                result["batches"][batch_index]["operations"][verify_index]["message"] =
-                    json!(error.to_string());
-                sync_legacy_batch_operations(result, batch_index);
-                save(journal, result)?;
-                return Err(error);
-            }
         }
         let was_ambiguous =
             result["batches"][batch_index]["everAmbiguousSubmit"].as_bool() == Some(true);
@@ -2743,19 +2803,6 @@ fn complete_with_recovery(
                             return Err(error);
                         }
                         clock.wait(effects.take_rate_limit_delay(rate_attempt))?;
-                        effects.revalidate_authority()?;
-                        let verification = effects.verify_findings().inspect_err(|_error| {
-                            *preserve_draft = true;
-                        })?;
-                        if let Err(error) = verify_comments(
-                            &result["batches"][batch_index],
-                            plan,
-                            &verification,
-                            false,
-                        ) {
-                            *preserve_draft = true;
-                            return Err(error);
-                        }
                         rate_attempt += 1;
                     }
                     completion => return completion,
@@ -3089,11 +3136,8 @@ fn execute_inner(
             resume_started = true;
             save(journal, &result)?;
         }
-        if batch_index > 0 {
-            if target["platform"] == "gitHub" {
-                effects.wait_between_batches()?;
-            }
-            effects.revalidate_authority()?;
+        if batch_index > 0 && target["platform"] == "gitHub" {
+            effects.wait_between_batches()?;
         }
         result["batches"][batch_index]["status"] = json!("inProgress");
         save(journal, &result)?;
@@ -3146,7 +3190,9 @@ fn execute_inner(
                     save(journal, &result)?;
                     return Ok(());
                 }
-                let live = effects.review_state()?;
+                let live = effects.review_state().inspect_err(|_error| {
+                    preserve_draft = true;
+                })?;
                 if live["state"] != "PENDING" {
                     let published = batch_effect(
                         journal,
@@ -3292,12 +3338,23 @@ fn execute_inner(
                 batch_index,
                 Some(verify_index),
                 EffectKind::VerifyFindings,
-                || effects.verify_findings(),
+                || {
+                    effects.verify_findings().inspect_err(|error| {
+                        if !missing_github_draft_findings(error) {
+                            preserve_draft = true;
+                        }
+                    })
+                },
             )?;
             if let Err(error) =
                 verify_comments(&result["batches"][batch_index], plan, &verification, false)
             {
-                if resume_existing || resume_pending {
+                // Missing comments can mean GitHub already removed the draft, which cleanup
+                // may discard safely. Any visible but changed draft may contain human edits.
+                if verification["comments"]
+                    .as_array()
+                    .is_some_and(|comments| !comments.is_empty())
+                {
                     preserve_draft = true;
                 }
                 result["batches"][batch_index]["operations"][verify_index]["outcome"] =
@@ -3314,13 +3371,10 @@ fn execute_inner(
                     &mut result,
                     batch_index,
                     complete_index,
-                    verify_index,
-                    plan,
                     &body,
                     batch_approve,
                     effects,
                     clock,
-                    &mut preserve_draft,
                 )?;
                 verify_completed(
                     &result["batches"][batch_index],
@@ -3415,7 +3469,7 @@ fn execute_inner(
                 result["inFlight"] =
                     json!({"batchIndex":batch_index,"operation":"discard","index":null});
                 save(journal, &result)?;
-                match effects.discard() {
+                match discard_with_recovery(effects, clock, target["platform"] == "gitHub") {
                     Ok(()) => {
                         result["batches"][batch_index]["draftDiscarded"] = json!(true);
                         result["draftDiscarded"] = json!(true);
@@ -3478,7 +3532,6 @@ fn execute_inner(
             continue;
         }
 
-        effects.revalidate_authority()?;
         result["followUpOperations"][offset]["outcome"] = json!("ambiguous");
         result["inFlight"] = json!({"batchIndex":null,"operation":"reopenThread","index":offset});
         sync_legacy_follow_up(&mut result, offset);
@@ -3514,7 +3567,14 @@ fn execute_inner(
             })
             .filter_map(|operation| operation["commentId"].as_str().map(str::to_owned))
             .collect::<HashSet<_>>();
-        let reopened = effects.reopen(thread, own_comment_id, &all_own_comment_ids);
+        let reopened = reopen_with_recovery(
+            effects,
+            clock,
+            target["platform"] == "gitHub",
+            thread,
+            own_comment_id,
+            &all_own_comment_ids,
+        );
         result["inFlight"] = Value::Null;
         result["followUpOperations"][offset]["outcome"] = json!(match &reopened {
             Ok(_) => "succeeded",
@@ -3715,7 +3775,6 @@ mod tests {
         failure_on_call: Option<(&'static str, usize, ss_ai_runtime::ErrorKind)>,
         completion_error: Option<AppError>,
         bad_pre: bool,
-        bad_pre_after_verification: Option<usize>,
         bad_post: bool,
         bad_pre_state: bool,
         bad_post_state: bool,
@@ -3723,11 +3782,15 @@ mod tests {
         bad_approval: Option<&'static str>,
         two_findings: bool,
         pending_on_ambiguous_state: bool,
+        review_state_failure: Option<ss_ai_runtime::ErrorKind>,
         reconcile_start_conflict: bool,
+        reconcile_start_failure: Option<ss_ai_runtime::ErrorKind>,
         start_present_after: Option<usize>,
         start_reconciliations: Cell<usize>,
+        reconcile_finding_failure: Option<ss_ai_runtime::ErrorKind>,
         finding_present_after: Option<usize>,
         finding_reconciliations: Cell<usize>,
+        bad_pre_first_only: bool,
         events: Rc<RefCell<Vec<String>>>,
     }
 
@@ -3785,7 +3848,7 @@ mod tests {
                 _ => {}
             }
             let mut verification = json!({"reviewId": "review", "url": "url", "state": state, "isPublished": published, "body": "summary", "approval": approval, "comments": [
-                {"id": "comment", "threadId": "thread", "body": if (self.bad_pre || self.bad_pre_after_verification.is_some_and(|after| self.calls.iter().filter(|call| call.as_str() == "verify_findings").count() >= after)) && !published || self.bad_post && published { "wrong" } else { "finding" },
+                {"id": "comment", "threadId": "thread", "body": if self.bad_pre && !published || self.bad_post && published { "wrong" } else { "finding" },
                  "isPublished": published, "path": "src/file", "subjectType": "LINE",
                  "line": 7, "startLine": null, "side": "RIGHT"}
             ]});
@@ -3798,6 +3861,9 @@ mod tests {
                     .unwrap()
                     .push(second);
                 verification["commentsOrder"] = json!("unavailable");
+                if self.bad_pre_first_only && !published {
+                    verification["comments"][0]["body"] = json!("edited");
+                }
             }
             verification
         }
@@ -3835,7 +3901,7 @@ mod tests {
     }
 
     #[test]
-    fn submit_retry_wait_precedes_authority_and_draft_revalidation() {
+    fn submit_retry_waits_before_reusing_the_review_identifier() {
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut journal = Memory::default();
         let mut provider = Provider {
@@ -3865,21 +3931,30 @@ mod tests {
         )
         .unwrap();
         let events = provider.events.borrow();
+        let final_poll = events
+            .iter()
+            .rposition(|event| event == "provider:review_state")
+            .unwrap();
         let wait = events
             .iter()
-            .rposition(|event| event == "clock:wait-5")
+            .enumerate()
+            .skip(final_poll + 1)
+            .find_map(|(index, event)| (event == "clock:wait-5").then_some(index))
             .unwrap();
-        let authority = events
+        let retry = events
             .iter()
-            .position(|event| event == "provider:revalidate_authority")
+            .enumerate()
+            .skip(wait + 1)
+            .find_map(|(index, event)| (event == "provider:complete").then_some(index))
             .unwrap();
-        let verification = events
-            .iter()
-            .skip(authority)
-            .position(|event| event == "provider:verify_findings")
-            .unwrap()
-            + authority;
-        assert!(wait < authority && authority < verification);
+        assert!(final_poll < wait && wait < retry);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.as_str() == "provider:verify_findings")
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -3960,7 +4035,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_rate_limit_revalidates_authority_after_the_recorded_wait() {
+    fn explicit_rate_limit_retries_after_the_recorded_wait() {
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut journal = Memory::default();
         let mut provider = Provider {
@@ -3990,11 +4065,11 @@ mod tests {
             .iter()
             .position(|event| event == "clock:wait-60")
             .unwrap();
-        let authority = events
+        let retry = events
             .iter()
-            .position(|event| event == "provider:revalidate_authority")
+            .rposition(|event| event == "provider:start")
             .unwrap();
-        assert!(wait < authority);
+        assert!(wait < retry);
         assert_eq!(
             provider
                 .calls
@@ -4003,6 +4078,256 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn cleanup_discard_retries_an_explicit_rate_limit() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut journal = Memory::default();
+        let mut provider = Provider {
+            failure_on_call: Some(("discard", 1, ss_ai_runtime::ErrorKind::ExplicitRateLimited)),
+            events: Rc::clone(&events),
+            ..Provider::default()
+        };
+        provider.failure = Some(("add", ss_ai_runtime::ErrorKind::PermissionDenied));
+        let error = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan(),
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &RecordingClock { events },
+            "digest",
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(
+            classification(&error),
+            ss_ai_runtime::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            provider
+                .calls
+                .iter()
+                .filter(|call| call.as_str() == "discard")
+                .count(),
+            2
+        );
+        assert_eq!(journal.record.as_ref().unwrap()["draftDiscarded"], true);
+        let events = provider.events.borrow();
+        let wait = events
+            .iter()
+            .position(|event| event == "clock:wait-60")
+            .unwrap();
+        let retry = events
+            .iter()
+            .rposition(|event| event == "provider:discard")
+            .unwrap();
+        assert!(wait < retry);
+    }
+
+    #[test]
+    fn failed_findings_readback_resumes_pending_publication() {
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let plan = plan();
+        let mut journal = Memory::default();
+        let mut provider = Provider {
+            failure_on_call: Some(("verify_findings", 1, ss_ai_runtime::ErrorKind::Service)),
+            ..Provider::default()
+        };
+        let error = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        assert_eq!(
+            journal.record.as_ref().unwrap()["batches"][0]["operations"][2]["outcome"],
+            "failed"
+        );
+        assert!(!provider.calls.iter().any(|call| call == "discard"));
+
+        check_prior_inner_with_recovery(&mut journal, &target("gitHub"), false, true).unwrap();
+        let resumed = execute_inner(
+            &mut journal,
+            &mut Provider::default(),
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-02T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(resumed["status"], "succeeded");
+    }
+
+    #[test]
+    fn failed_resumed_findings_readback_clears_stale_verification() {
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let plan = plan();
+        let mut journal = Memory::default();
+        run(&mut journal, &mut Provider::default(), "gitHub", false).unwrap();
+        let record = journal.record.as_mut().unwrap();
+        record["status"] = json!("inProgress");
+        record["batches"][0]["status"] = json!("inProgress");
+        record["batches"][0]["reviewUrl"] = Value::Null;
+        record["reviewUrl"] = Value::Null;
+        record["batches"][0]["verification"] = Value::Null;
+        record["verification"] = Value::Null;
+        record["batches"][0]["operations"][3]["outcome"] = json!("pending");
+        record["batches"][0]["operations"][3]["receipt"] = Value::Null;
+        record["batches"][0]["operations"][3]["message"] = Value::Null;
+        record["inFlight"] = Value::Null;
+        sync_legacy_batch_operations(record, 0);
+        check_prior_inner_with_recovery(&mut journal, &target("gitHub"), false, true).unwrap();
+
+        let mut provider = Provider {
+            failure_on_call: Some(("verify_findings", 1, ss_ai_runtime::ErrorKind::Service)),
+            pending_on_ambiguous_state: true,
+            ..Provider::default()
+        };
+        let error = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-02T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        let record = journal.record.as_ref().unwrap();
+        assert_eq!(record["batches"][0]["operations"][2]["outcome"], "failed");
+        assert!(record["batches"][0]["operations"][2]["receipt"].is_null());
+        assert!(record["batches"][0]["preCompletionVerification"].is_null());
+        assert!(record["batches"][0]["verification"].is_null());
+        assert!(record["verification"].is_null());
+        assert!(!provider.calls.iter().any(|call| call == "discard"));
+        check_prior_inner_with_recovery(&mut journal, &target("gitHub"), false, true).unwrap();
+    }
+
+    #[test]
+    fn failed_resumed_review_state_read_preserves_draft() {
+        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
+            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
+        let plan = plan();
+        let mut journal = Memory::default();
+        run(&mut journal, &mut Provider::default(), "gitHub", false).unwrap();
+        let record = journal.record.as_mut().unwrap();
+        record["status"] = json!("inProgress");
+        record["batches"][0]["status"] = json!("inProgress");
+        record["batches"][0]["reviewUrl"] = Value::Null;
+        record["reviewUrl"] = Value::Null;
+        record["batches"][0]["verification"] = Value::Null;
+        record["verification"] = Value::Null;
+        record["batches"][0]["operations"][3]["outcome"] = json!("pending");
+        record["batches"][0]["operations"][3]["receipt"] = Value::Null;
+        record["inFlight"] = Value::Null;
+        sync_legacy_batch_operations(record, 0);
+
+        let mut provider = Provider {
+            review_state_failure: Some(ss_ai_runtime::ErrorKind::Service),
+            ..Provider::default()
+        };
+        let error = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &state,
+            &plan,
+            "summary",
+            false,
+            "2026-01-02T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        assert!(
+            !provider.calls.iter().any(|call| call == "discard"),
+            "{:?}",
+            provider.calls
+        );
+    }
+
+    #[test]
+    fn uncertain_write_reconciliation_failures_remain_ambiguous() {
+        for (operation, read_kind) in [
+            ("start", ss_ai_runtime::ErrorKind::ExplicitRateLimited),
+            ("add", ss_ai_runtime::ErrorKind::Authentication),
+        ] {
+            let mut journal = Memory::default();
+            let mut provider = Provider {
+                failure: Some((operation, ss_ai_runtime::ErrorKind::AmbiguousWrite)),
+                reconcile_start_failure: (operation == "start").then_some(read_kind),
+                reconcile_finding_failure: (operation == "add").then_some(read_kind),
+                ..Provider::default()
+            };
+            let error = execute_inner(
+                &mut journal,
+                &mut provider,
+                &target("gitHub"),
+                &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                    "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+                &plan(),
+                "summary",
+                false,
+                "2026-01-01T00:00:00Z",
+                "publication-result.json",
+                &ImmediateClock,
+                "digest",
+                false,
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                "{operation}"
+            );
+            let index = if operation == "start" { 0 } else { 1 };
+            assert_eq!(
+                journal.record.as_ref().unwrap()["batches"][0]["operations"][index]["outcome"],
+                "ambiguous",
+                "{operation}"
+            );
+            assert!(error.to_string().contains("reconciliation read failed"));
+        }
     }
 
     #[test]
@@ -4027,16 +4352,8 @@ mod tests {
         .unwrap();
         assert_eq!(receipt["reviewId"], "review");
         assert!(!provider.calls.iter().any(|call| call == "start"));
-        let events = events.borrow();
-        let wait = events
-            .iter()
-            .position(|event| event == "clock:wait-60")
-            .unwrap();
-        let authority = events
-            .iter()
-            .position(|event| event == "provider:revalidate_authority")
-            .unwrap();
-        assert!(wait < authority);
+        assert!(events.borrow().iter().any(|event| event == "clock:wait-60"));
+        assert_eq!(provider.start_reconciliations.get(), 2);
     }
 
     #[test]
@@ -4168,16 +4485,15 @@ mod tests {
     }
 
     #[test]
-    fn conflicting_submit_cooldown_draft_readback_prevents_discard() {
+    fn throttled_submit_does_not_reread_the_staged_draft() {
         let events = Rc::new(RefCell::new(Vec::new()));
         let mut journal = Memory::default();
         let mut provider = Provider {
             failure_on_call: Some(("complete", 1, ss_ai_runtime::ErrorKind::ExplicitRateLimited)),
-            bad_pre_after_verification: Some(2),
             events: Rc::clone(&events),
             ..Provider::default()
         };
-        let error = execute_inner(
+        let result = execute_inner(
             &mut journal,
             &mut provider,
             &target("gitHub"),
@@ -4193,8 +4509,8 @@ mod tests {
             false,
             false,
         )
-        .unwrap_err();
-        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        .unwrap();
+        assert_eq!(result["status"], "succeeded");
         assert!(
             !provider.calls.iter().any(|call| call == "discard"),
             "{:?}",
@@ -4205,6 +4521,14 @@ mod tests {
                 .calls
                 .iter()
                 .filter(|call| call.as_str() == "complete")
+                .count(),
+            2
+        );
+        assert_eq!(
+            provider
+                .calls
+                .iter()
+                .filter(|call| call.as_str() == "verify_findings")
                 .count(),
             1
         );
@@ -4425,6 +4749,46 @@ mod tests {
     }
 
     #[test]
+    fn in_process_reconciliation_preserves_an_edited_earlier_comment() {
+        let mut first = plan().into_iter().next().unwrap();
+        first.finding_id = "f1".to_owned();
+        let mut second = plan().into_iter().next().unwrap();
+        second.finding_id = "f2".to_owned();
+        let plan = [first, second];
+        let mut journal = Memory::default();
+        let mut provider = Provider {
+            two_findings: true,
+            failure_on_call: Some(("add", 2, ss_ai_runtime::ErrorKind::AmbiguousWrite)),
+            finding_present_after: Some(2),
+            bad_pre_first_only: true,
+            ..Provider::default()
+        };
+        let error = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan,
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &ImmediateClock,
+            "digest",
+            false,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        assert!(
+            !provider.calls.iter().any(|call| call == "discard"),
+            "{:?}",
+            provider.calls
+        );
+    }
+
+    #[test]
     fn validation_refusal_after_ambiguous_submit_checks_review_state_once() {
         let mut journal = Memory::default();
         let mut provider = Provider {
@@ -4507,6 +4871,9 @@ mod tests {
             self.events
                 .borrow_mut()
                 .push("provider:review_state".to_owned());
+            if let Some(kind) = self.review_state_failure {
+                return Err(fail(kind, "Review state read failed"));
+            }
             Ok(json!({
                 "reviewId": "review",
                 "state": if self.pending_on_ambiguous_state {"PENDING"} else if self.approved {"APPROVED"} else {"COMMENTED"},
@@ -4515,12 +4882,6 @@ mod tests {
             }))
         }
 
-        fn revalidate_authority(&mut self) -> Result<(), AppError> {
-            self.events
-                .borrow_mut()
-                .push("provider:revalidate_authority".to_owned());
-            Ok(())
-        }
         fn wait_between_batches(&mut self) -> Result<(), AppError> {
             self.events
                 .borrow_mut()
@@ -4530,6 +4891,9 @@ mod tests {
         fn reconcile_ambiguous_start(&mut self) -> Result<StartReconciliation, AppError> {
             let calls = self.start_reconciliations.get().saturating_add(1);
             self.start_reconciliations.set(calls);
+            if let Some(kind) = self.reconcile_start_failure.take() {
+                return Err(fail(kind, "Start reconciliation read failed"));
+            }
             if self.reconcile_start_conflict {
                 Ok(StartReconciliation::Conflict(
                     "scripted unrelated draft".to_owned(),
@@ -4552,13 +4916,26 @@ mod tests {
         ) -> Result<FindingReconciliation, AppError> {
             let calls = self.finding_reconciliations.get().saturating_add(1);
             self.finding_reconciliations.set(calls);
+            if let Some(kind) = self.reconcile_finding_failure.take() {
+                return Err(fail(kind, "Finding reconciliation read failed"));
+            }
             if self
                 .finding_present_after
                 .is_some_and(|visible_after| calls >= visible_after)
             {
                 Ok(FindingReconciliation::Present {
-                    thread_id: "thread".to_owned(),
-                    comment_id: "comment".to_owned(),
+                    thread_id: if self.two_findings {
+                        "thread2"
+                    } else {
+                        "thread"
+                    }
+                    .to_owned(),
+                    comment_id: if self.two_findings {
+                        "comment2"
+                    } else {
+                        "comment"
+                    }
+                    .to_owned(),
                 })
             } else {
                 Ok(FindingReconciliation::Absent)
@@ -4576,11 +4953,9 @@ mod tests {
         verdicts: Vec<bool>,
         starts: usize,
         refuse_start: Option<usize>,
-        delayed_submit_batch: Option<usize>,
-        complete_attempts: HashMap<usize, usize>,
-        published_batches: HashSet<usize>,
         reopen_calls: Vec<(String, String, HashSet<String>)>,
         reopen_failure: Option<ss_ai_runtime::ErrorKind>,
+        reopen_rate_failures: usize,
         events: Rc<RefCell<Vec<String>>>,
     }
 
@@ -4591,13 +4966,6 @@ mod tests {
                 .push("provider:wait_between_batches".to_owned());
             Ok(())
         }
-        fn revalidate_authority(&mut self) -> Result<(), AppError> {
-            self.events
-                .borrow_mut()
-                .push("provider:revalidate_authority".to_owned());
-            Ok(())
-        }
-
         fn start(&mut self) -> Result<Value, AppError> {
             let attempt = self.starts + 1;
             if self
@@ -4643,21 +5011,11 @@ mod tests {
         }
 
         fn verify_findings(&mut self) -> Result<Value, AppError> {
-            let published = self.delayed_submit_batch.is_some_and(|batch| {
-                batch == self.batch && self.complete_attempts.get(&batch).copied().unwrap_or(0) > 0
-            });
-            if published {
-                self.published_batches.insert(self.batch);
-                for comment in &mut self.findings {
-                    comment["isPublished"] = json!(true);
-                    comment["state"] = json!("SUBMITTED");
-                }
-            }
             Ok(json!({
                 "reviewId":format!("review-{}",self.batch),
                 "url":format!("url-{}",self.batch),
-                "state":if published {"COMMENTED"} else {"PENDING"},
-                "isPublished":published,
+                "state":"PENDING",
+                "isPublished":false,
                 "body":"",
                 "comments":self.findings.clone()
             }))
@@ -4670,14 +5028,6 @@ mod tests {
         fn complete(&mut self, summary: &str, approve: bool) -> Result<Value, AppError> {
             self.bodies.push(summary.to_owned());
             self.verdicts.push(approve);
-            let attempt = self.complete_attempts.entry(self.batch).or_default();
-            *attempt += 1;
-            if self.delayed_submit_batch == Some(self.batch) && *attempt == 1 {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                    "Delayed submit response",
-                ));
-            }
             Ok(json!({
                 "reviewId":format!("review-{}",self.batch),
                 "url":format!("url-{}",self.batch)
@@ -4705,6 +5055,7 @@ mod tests {
             own_comment_id: Option<&str>,
             all_own_comment_ids: &HashSet<String>,
         ) -> Result<bool, AppError> {
+            self.events.borrow_mut().push("provider:reopen".to_owned());
             self.reopen_calls.push((
                 thread_id.to_owned(),
                 own_comment_id
@@ -4712,6 +5063,13 @@ mod tests {
                     .to_owned(),
                 all_own_comment_ids.clone(),
             ));
+            if self.reopen_rate_failures > 0 {
+                self.reopen_rate_failures -= 1;
+                return Err(fail(
+                    ss_ai_runtime::ErrorKind::ExplicitRateLimited,
+                    "Reopen was throttled",
+                ));
+            }
             if let Some(kind) = self.reopen_failure {
                 return Err(fail(kind, "External comment prevents automatic reopen"));
             }
@@ -4737,10 +5095,9 @@ mod tests {
         }
 
         fn review_state(&mut self) -> Result<Value, AppError> {
-            let published = self.published_batches.contains(&self.batch);
             Ok(json!({
                 "reviewId":format!("review-{}",self.batch),
-                "state":if published {"COMMENTED"} else {"PENDING"},
+                "state":"PENDING",
                 "url":format!("url-{}",self.batch),
                 "body":self.bodies.last().cloned().unwrap_or_default()
             }))
@@ -4804,7 +5161,7 @@ mod tests {
     }
 
     #[test]
-    fn inter_batch_wait_precedes_authority_revalidation() {
+    fn subsequent_batches_observe_the_inter_batch_wait() {
         let plan = (0..=MAX_GITHUB_COMMENTS_PER_REVIEW)
             .map(|index| {
                 PublicationPlanItem::new_thread(
@@ -4833,129 +5190,14 @@ mod tests {
             false,
         )
         .unwrap();
-        let events = provider.events.borrow();
-        let wait = events
-            .iter()
-            .position(|event| event == "provider:wait_between_batches")
-            .unwrap();
-        let authority = events
-            .iter()
-            .position(|event| event == "provider:revalidate_authority")
-            .unwrap();
-        assert!(wait < authority);
-    }
-
-    #[test]
-    fn successive_resumes_reconcile_a_delayed_submit_before_a_later_batch() {
-        let plan = (0..=MAX_GITHUB_COMMENTS_PER_REVIEW)
-            .map(|index| {
-                PublicationPlanItem::new_thread(
-                    format!("F{index}"),
-                    format!("finding-{index}"),
-                    ResolvedAnchor::file("src/file", false, None),
-                )
-            })
-            .collect::<Vec<_>>();
-        let state = json!({"sourceCommit":"s","mergeBaseCommit":"b",
-            "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"});
-        let mut first_journal = Memory::default();
-        let mut provider = BatchProvider {
-            delayed_submit_batch: Some(0),
-            ..BatchProvider::default()
-        };
-
-        let error = execute_inner(
-            &mut first_journal,
-            &mut provider,
-            &target("gitHub"),
-            &state,
-            &plan,
-            "summary",
-            true,
-            "2026-01-01T00:00:00Z",
-            "publication-result.json",
-            &ImmediateClock,
-            "digest",
-            false,
-            false,
-        )
-        .unwrap_err();
-        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
-        let interrupted = first_journal.record.unwrap();
-        assert_eq!(
-            interrupted["batches"][0]["operations"][MAX_GITHUB_COMMENTS_PER_REVIEW + 1]["outcome"],
-            "failed"
-        );
-
-        let mut second_journal = Memory {
-            record: Some(interrupted),
-            fail_batch_start: Some(1),
-            ..Memory::default()
-        };
-        let error = execute_inner(
-            &mut second_journal,
-            &mut provider,
-            &target("gitHub"),
-            &state,
-            &plan,
-            "summary",
-            true,
-            "2026-01-02T00:00:00Z",
-            "publication-result.json",
-            &ImmediateClock,
-            "digest",
-            false,
-            true,
-        )
-        .unwrap_err();
-        assert_eq!(
-            classification(&error),
-            ss_ai_runtime::ErrorKind::JournalFailure
-        );
-        let interrupted_again = second_journal.record.unwrap();
-        let recovered = &interrupted_again["batches"][0];
-        assert!(super::valid_succeeded_batch(recovered));
-        assert_eq!(
-            recovered["operations"][MAX_GITHUB_COMMENTS_PER_REVIEW + 1]["outcome"],
-            "succeeded"
-        );
-        assert_eq!(
-            recovered["operations"][MAX_GITHUB_COMMENTS_PER_REVIEW + 1]["receipt"],
-            recovered["verification"]
-        );
-
-        let mut final_journal = Memory {
-            record: Some(interrupted_again),
-            ..Memory::default()
-        };
-        let result = execute_inner(
-            &mut final_journal,
-            &mut provider,
-            &target("gitHub"),
-            &state,
-            &plan,
-            "summary",
-            true,
-            "2026-01-03T00:00:00Z",
-            "publication-result.json",
-            &ImmediateClock,
-            "digest",
-            false,
-            true,
-        )
-        .unwrap();
-        assert_eq!(result["status"], "succeeded");
-        assert!(super::valid_succeeded_batch(
-            &final_journal.record.as_ref().unwrap()["batches"][0]
-        ));
-        assert_eq!(
+        assert!(
             provider
-                .complete_attempts
-                .get(&0)
-                .copied()
-                .unwrap_or_default(),
-            1
+                .events
+                .borrow()
+                .iter()
+                .any(|event| event == "provider:wait_between_batches")
         );
+        assert_eq!(provider.starts, 2);
     }
 
     #[test]
@@ -4997,6 +5239,53 @@ mod tests {
             journal.record.as_ref().unwrap()["followUpOperations"][1]["receipt"],
             json!({"threadId":"shared","reopened":false})
         );
+    }
+
+    #[test]
+    fn throttled_reopen_retries_without_follow_up_failure() {
+        let plan = [PublicationPlanItem::reply(
+            "reply-1",
+            "finding-1",
+            "shared",
+            "comment",
+            true,
+        )];
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut journal = Memory::default();
+        let mut provider = BatchProvider {
+            reopen_rate_failures: 1,
+            events: Rc::clone(&events),
+            ..BatchProvider::default()
+        };
+        let result = execute_inner(
+            &mut journal,
+            &mut provider,
+            &target("gitHub"),
+            &json!({"sourceCommit":"s","mergeBaseCommit":"b",
+                "reviewedSourceCommit":"s","reviewedMergeBaseCommit":"b"}),
+            &plan,
+            "summary",
+            false,
+            "2026-01-01T00:00:00Z",
+            "publication-result.json",
+            &RecordingClock { events },
+            "digest",
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(result["status"], "succeeded");
+        assert_eq!(provider.reopen_calls.len(), 2);
+        let events = provider.events.borrow();
+        let wait = events
+            .iter()
+            .position(|event| event == "clock:wait-60")
+            .unwrap();
+        let retry = events
+            .iter()
+            .rposition(|event| event == "provider:reopen")
+            .unwrap();
+        assert!(wait < retry);
     }
 
     #[test]
@@ -6288,7 +6577,7 @@ mod tests {
     fn failures_do_not_submit_or_discard_an_ambiguous_submission() {
         for (stage, kind, expected_discard) in [
             ("add", ss_ai_runtime::ErrorKind::Service, true),
-            ("verify_findings", ss_ai_runtime::ErrorKind::Service, true),
+            ("verify_findings", ss_ai_runtime::ErrorKind::Service, false),
             ("complete", ss_ai_runtime::ErrorKind::AmbiguousWrite, false),
             ("complete", ss_ai_runtime::ErrorKind::PermissionDenied, true),
             ("verify", ss_ai_runtime::ErrorKind::Service, false),
@@ -7448,7 +7737,7 @@ mod tests {
             };
             _ = run(&mut journal, &mut provider, "gitHub", false).unwrap_err();
             assert_eq!(provider.calls.iter().any(|call| call == "complete"), post);
-            assert_eq!(provider.calls.iter().any(|call| call == "discard"), !post);
+            assert!(!provider.calls.iter().any(|call| call == "discard"));
         }
     }
 
@@ -7464,7 +7753,7 @@ mod tests {
                 };
                 _ = run(&mut journal, &mut provider, "gitHub", approve).unwrap_err();
                 assert_eq!(provider.calls.iter().any(|call| call == "complete"), post);
-                assert_eq!(provider.calls.iter().any(|call| call == "discard"), !post);
+                assert!(!provider.calls.iter().any(|call| call == "discard"));
                 assert_eq!(journal.record.as_ref().unwrap()["status"], "failed");
             }
         }

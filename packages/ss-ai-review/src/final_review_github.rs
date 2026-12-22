@@ -949,6 +949,12 @@ fn review_threads(
             ));
         }
     }
+    if wanted.is_empty() && !receipt_comments.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub review is missing all written comment receipts",
+        ));
+    }
     if &receipt_comments != wanted {
         return Err(fail(
             ss_ai_runtime::ErrorKind::Service,

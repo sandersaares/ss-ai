@@ -748,14 +748,13 @@ full summary and authorized verdict. A later batch starts only after the prior
 batch's comments and submission have been verified. Each GitHub review contains
 at most 20 comments. Mutations use a two-second base pace that adaptively
 doubles to at most 30 seconds after throttling. Batches pause for 60 seconds, or
-120 seconds after throttling, before the publisher revalidates live pull-request
-authority. Explicit GraphQL rate-limit refusals, including secondary throttles,
-slow and retry in process without replaying stale authority.
+120 seconds after throttling. Explicit GraphQL rate-limit refusals, including
+secondary throttles, slow and retry in process.
 
 Submission uses GraphQL and bounded read-only state polling. A missing receipt
 for `startReview` or a finding write is reconciled against the live pending
-review before any replay. The publisher waits through a cooldown and rechecks
-immediately before replay, adopting a delayed receipt while preserving all
+review before any replay. The publisher waits through a cooldown and repeats
+the read-only reconciliation, adopting a delayed receipt while preserving all
 proven draft findings. An uncertain accepted submit is never sent a second time
 merely because its final readback failed. Recovery binds the exact publication
 intent and verifies completed batches before filtering only their proven

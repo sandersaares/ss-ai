@@ -38,12 +38,12 @@ reports `recoveryArchivePath` for the timestamped archive of the prior journal.
 is mutually exclusive with `--discard-pending-review` and
 `--resume-discarded-publication`. Use the exact approved inputs from the failed
 run. The native publisher accepts a schema-v4 journal, recomputes
-`publicationIntentDigest`, verifies live PR and draft authority, and reconciles
+`publicationIntentDigest`, verifies the live PR and draft, and reconciles
 completed batches before continuing a stalled batch. It accepts an ambiguous
 `startReview` when the review ID is absent and every finding remains pending,
 or a clean finding prefix with at most one ambiguous or in-flight next finding.
-Read-only live reconciliation adopts a matching receipt, including after a
-cooldown and immediate pre-replay recheck, without discarding valid findings.
+Read-only live reconciliation adopts a matching receipt after its cooldown,
+without discarding valid findings.
 Invoke the resume at most twice for one stalled batch without forward progress
 and at most `K + 2` times for a `K`-batch review. Stop and escalate when a limit
 is exhausted.
@@ -68,13 +68,12 @@ The command consumes the full refreshed capture programmatically. Any agent insp
 For GitHub, `MAX_GITHUB_COMMENTS_PER_REVIEW` is 20; reviews above that limit
 publish in sequential batches. GitHub mutations are intentionally paced at two
 seconds, with adaptive doubling to at most 30 seconds after throttling.
-Sequential batches pause for 60 seconds, or 120 seconds after throttling, before
-the command revalidates live PR authority.
+Sequential batches pause for 60 seconds, or 120 seconds after throttling.
 Earlier batches submit as `COMMENT`; the final batch carries the remaining
 findings, summary, and authorized verdict. GraphQL submission uses batched
 `nodes(ids:)` thread readback, bounded delayed-commit polling with one `REVIEW_STATE` read per
-poll, and submit-only retries on the same review ID with live authority and staged-draft
-revalidation. Ambiguity remains sticky, and an accepted receipt is never
+poll, and submit-only retries on the same review ID. Ambiguity remains sticky,
+and an accepted receipt is never
 submitted again. The command reconciles the submitted summary, verdict,
 findings, and thread identities, then performs reopen follow-ups after the
 final batch without reopening when external comments follow our reply. Do not
@@ -83,8 +82,8 @@ all supported recovery and reconciliation failed.
 Explicit GraphQL throttles, including a secondary `was submitted too quickly`
 refusal with a null mutation field, slow down and retry automatically in
 process. Missing receipts for `startReview` or a finding write are reconciled
-read-only against the pending review; after a cooldown, the command checks
-again immediately before deciding whether to replay.
+read-only against the pending review; after a cooldown, the command repeats
+that reconciliation before deciding whether to replay.
 
 The last preflight read checks both live commits and discussion before any remote write. Changed evidence refuses publication; return to phase 7, revalidate the intervening delta and renew human approval when required. Never replace the checked capture just to satisfy this guard.
 

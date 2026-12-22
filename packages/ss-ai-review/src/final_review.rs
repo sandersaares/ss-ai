@@ -223,7 +223,6 @@ pub fn publish_final_review(
         review: None,
         approval: None,
         github_inter_batch_delay: final_review_transaction::GITHUB_INTER_BATCH_DELAY,
-        publish_closed: input.publish_closed,
     };
     let own_contributions =
         if input.resume_pending_publication || input.resume_discarded_publication {
@@ -314,11 +313,8 @@ pub fn publish_final_review(
                 "Pending publication recovery cannot discard its retained draft",
             ));
         } else {
-            final_review_github::discard(
-                &effects.transport,
-                &effects.target,
-                &json!({"reviewId": draft}),
-            )?;
+            effects.resume_review(json!({"reviewId": draft}));
+            final_review_transaction::discard_with_recovery(&mut effects, clock, true)?;
         }
     }
     let mut publication_state = state.clone();
@@ -533,8 +529,6 @@ struct ProviderEffects<'a> {
     approval: Option<Value>,
     /// Adaptive cooldown for later GitHub batches after any refusal.
     github_inter_batch_delay: Duration,
-    /// Closed pull requests remain valid only after explicit command authorization.
-    publish_closed: bool,
 }
 
 impl Effects for ProviderEffects<'_> {
@@ -717,43 +711,6 @@ impl Effects for ProviderEffects<'_> {
                 "Azure DevOps does not use pending-review recovery",
             )),
         }
-    }
-
-    fn revalidate_authority(&mut self) -> Result<(), AppError> {
-        if self.target.platform != Platform::GitHub {
-            return Ok(());
-        }
-        let current = final_review_github::state(&mut self.transport, &self.target)?;
-        let active = current["isActive"].as_bool().ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::Service,
-                "Publication state has no active status",
-            )
-        })?;
-        let source_matches = current["sourceCommit"]
-            .as_str()
-            .zip(self.state["sourceCommit"].as_str())
-            .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
-        let merge_matches = !active
-            || current["mergeBaseCommit"]
-                .as_str()
-                .zip(self.state["mergeBaseCommit"].as_str())
-                .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
-        let identity_matches = current["identity"]
-            .as_str()
-            .zip(self.state["identity"].as_str())
-            .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
-        if (!active && !self.publish_closed)
-            || !source_matches
-            || !merge_matches
-            || !identity_matches
-        {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Publication authority changed during the review",
-            ));
-        }
-        Ok(())
     }
 
     fn wait_between_batches(&mut self) -> Result<(), AppError> {
@@ -946,7 +903,6 @@ mod tests {
             review: None,
             approval: None,
             github_inter_batch_delay: Duration::from_secs(60),
-            publish_closed: false,
         };
         for (attempt, expected) in [(0, 60), (1, 120), (2, 240), (3, 300), (7, 300)] {
             let error = effects.start().unwrap_err();
@@ -1013,7 +969,6 @@ mod tests {
             ],"pullRequestNodeId":"pr","identity":"reviewer","sourceCommit":"head"})),
             approval: None,
             github_inter_batch_delay: Duration::from_secs(60),
-            publish_closed: false,
         };
         let operation = PublicationPlanItem::new_thread(
             "B",
@@ -1071,7 +1026,7 @@ mod tests {
             discard_pending_review: false,
             resume_discarded_publication: false,
             resume_pending_publication: false,
-            publish_closed: true,
+            publish_closed: false,
             approve_merge: false,
             tenant: None,
         };

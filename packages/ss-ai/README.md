@@ -577,17 +577,17 @@ and relative order within a thread, not a global order across independent
 threads. GitHub splits large plans into reviews of at most 20 comments. It
 paces mutations with a two-second base delay, adaptively doubles that delay to
 at most 30 seconds after throttling, and pauses for 60 seconds between batches
-or 120 seconds after throttling. Authority is revalidated after the inter-batch
-pause. Intermediate reviews use `COMMENT`; the final review carries the full
+or 120 seconds after throttling. Intermediate reviews use `COMMENT`; the final
+review carries the full
 summary and verdict. Explicit GraphQL rate-limit refusals, including secondary
 `was submitted too quickly` responses with a null mutation field, slow and retry
-automatically in process with authority revalidation. Missing start or finding
+automatically in process. Missing start or finding
 receipts are reconciled read-only against the live pending review; a cooldown
 is followed by another check immediately before replay. A confirmed receipt is
 adopted without discarding valid draft findings. An ambiguous GitHub submission
 is reconciled through bounded review-state polling and completed-review
-readback. A retry occurs only while the exact pending draft remains verified;
-an accepted receipt always switches to verification-only recovery. Follow-up
+readback. Submit-only retries reuse the same review ID; an accepted receipt
+switches to verification-only recovery. Follow-up
 threads are read before
 reopening so an already unresolved thread causes no duplicate mutation; an
 ambiguous reopen response is reconciled through another state read, and later
