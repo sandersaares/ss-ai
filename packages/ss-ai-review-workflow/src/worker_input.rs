@@ -362,6 +362,24 @@ impl Drop for AttemptRollback {
     }
 }
 
+/// Removes a failed reservation only while excluding assignment publishers.
+///
+/// A direct preparation can publish into an attempt directory reserved by a
+/// batch coordinator. The attempt-directory lock keeps that publication from
+/// racing the cleanup, and an observed assignment makes the reservation live
+/// rather than abandoned.
+fn cleanup_reserved_assignment(assignment_directory: &Path, clock: &dyn Clock) {
+    let Ok(_lock) = ResourceLock::open(assignment_directory, LockMode::Exclusive, clock) else {
+        return;
+    };
+    if matches!(
+        assignment_directory.join("assignment.json").try_exists(),
+        Ok(false)
+    ) {
+        _ = fs::remove_dir_all(assignment_directory);
+    }
+}
+
 /// Holds every immutable output payload until preparation can publish them.
 struct PreparedAssignmentPublication<'a> {
     output: &'a Path,
@@ -2629,53 +2647,66 @@ pub fn prepare_writeup_assignments(
         let item =
             review_work::select_writeup_assignment(&writeup_manifest, reviewer_id, writeup_id)?;
         let item_output_directory = absolute(Path::new(field(item, "outputDirectory")?))?;
-        if crate::private_outputs::next_attempt_number(&item_output_directory, "")? <= 1 {
-            return Err(invalid(format!(
-                "Writeup '{writeup_id}' has no prior attempt; use prepare-writeup-workers for initial dispatch"
-            )));
-        }
-        let (ordinal, output) =
-            crate::private_outputs::reserve_attempt(&item_output_directory, "")?;
-        let assignment = create_assignment_inner(
-            &AssignmentOptions {
-                phase: "writeup",
-                session_state: &session,
-                scope_path: Some(Path::new(field(manifest.as_value(), "scopePath")?)),
-                output_directory: &output,
-                skill_root: options.skill_root,
-                executable: options.executable,
-                manifest_path: Some(&manifest_path),
-                shard_manifest_path: None,
-                shard_id: None,
-                reviewer_id: Some(reviewer_id),
-                writeup_id: Some(writeup_id),
-                filter_manifest_path: None,
-                group_id: None,
-                candidates_path: None,
-                cluster_index: None,
-                reviewer_directory: None,
-                context_path: context_path.as_deref(),
-                resume: false,
-                repository_instructions: Some(repository_instructions),
-                include_pre_existing: Some(include_pre_existing),
-            },
+        let prepared_item = crate::private_outputs::with_assignment_refill(
+            &item_output_directory,
             clock,
-            None,
-            None,
-            Some(source.record()),
-            false,
-            false,
+            |item_lock| {
+                if crate::private_outputs::next_attempt_number(&item_output_directory, "")? <= 1 {
+                    return Err(invalid(format!(
+                        "Writeup '{writeup_id}' has no prior attempt; use prepare-writeup-workers for initial dispatch"
+                    )));
+                }
+                let (ordinal, output) =
+                    crate::private_outputs::reserve_attempt(&item_output_directory, "")?;
+                let assignment = match create_assignment_inner(
+                    &AssignmentOptions {
+                        phase: "writeup",
+                        session_state: &session,
+                        scope_path: Some(Path::new(field(manifest.as_value(), "scopePath")?)),
+                        output_directory: &output,
+                        skill_root: options.skill_root,
+                        executable: options.executable,
+                        manifest_path: Some(&manifest_path),
+                        shard_manifest_path: None,
+                        shard_id: None,
+                        reviewer_id: Some(reviewer_id),
+                        writeup_id: Some(writeup_id),
+                        filter_manifest_path: None,
+                        group_id: None,
+                        candidates_path: None,
+                        cluster_index: None,
+                        reviewer_directory: None,
+                        context_path: context_path.as_deref(),
+                        resume: false,
+                        repository_instructions: Some(repository_instructions),
+                        include_pre_existing: Some(include_pre_existing),
+                    },
+                    clock,
+                    None,
+                    Some(item_lock),
+                    Some(source.record()),
+                    false,
+                    false,
+                ) {
+                    Ok(assignment) => assignment,
+                    Err(error) => {
+                        cleanup_reserved_assignment(&output, clock);
+                        return Err(error);
+                    }
+                };
+                Ok(json!({
+                    "itemId": writeup_id,
+                    "writeupId": writeup_id,
+                    "reviewerId": reviewer_id,
+                    "inputPath": item["inputPath"],
+                    "outputDirectory": item["outputDirectory"],
+                    "attemptPath": item_output_directory.join(format!("attempt-{ordinal}.json")),
+                    "assignmentPath": assignment.get("assignmentPath"),
+                    "dispatchPrompt": assignment.get("dispatchPrompt")
+                }))
+            },
         )?;
-        prepared.push(json!({
-            "itemId": writeup_id,
-            "writeupId": writeup_id,
-            "reviewerId": reviewer_id,
-            "inputPath": item["inputPath"],
-            "outputDirectory": item["outputDirectory"],
-            "attemptPath": item_output_directory.join(format!("attempt-{ordinal}.json")),
-            "assignmentPath": assignment.get("assignmentPath"),
-            "dispatchPrompt": assignment.get("dispatchPrompt")
-        }));
+        prepared.push(prepared_item);
     }
     Ok(json!({"manifestPath": path_text(&manifest_path)?, "items": prepared}))
 }
@@ -2907,67 +2938,85 @@ pub fn prepare_classification_shards(
             break;
         }
         let output_directory = Path::new(&shard.output_directory);
-        let (attempts, _) = crate::private_outputs::attempts(output_directory, "", clock)?;
-        if attempts
-            .into_iter()
-            .any(|attempt| valid_classification_attempt(&attempt.value, shard))
-        {
-            continue;
+        let item =
+            crate::private_outputs::with_assignment_refill(output_directory, clock, |item_lock| {
+                let (attempts, _) = crate::private_outputs::attempts(output_directory, "", clock)?;
+                if attempts
+                    .into_iter()
+                    .any(|attempt| valid_classification_attempt(&attempt.value, shard))
+                {
+                    return Ok(None);
+                }
+                if crate::private_outputs::has_open_assignment(output_directory)? {
+                    let (ordinal, assignment) = latest_open_assignment_result(
+                        output_directory,
+                        "autoApprove",
+                        &shard.shard_id,
+                        options.executable,
+                    )?;
+                    return Ok(Some(json!({
+                        "itemId": shard.shard_id,
+                        "inputPath": shard.shard_input_path,
+                        "outputDirectory": shard.output_directory,
+                        "attemptPath": output_directory.join(format!("attempt-{ordinal}.json")),
+                        "assignmentPath": assignment["assignmentPath"],
+                        "dispatchPrompt": assignment["dispatchPrompt"]
+                    })));
+                }
+                let (ordinal, assignment_directory) =
+                    crate::private_outputs::reserve_attempt(output_directory, "")?;
+                let assignment = match create_assignment_inner(
+                    &AssignmentOptions {
+                        phase: "autoApprove",
+                        session_state: &session,
+                        scope_path: Some(Path::new(&manifest.inputs.scope.path)),
+                        output_directory: &assignment_directory,
+                        skill_root: options.skill_root,
+                        executable: options.executable,
+                        manifest_path: Some(&review_manifest_path),
+                        shard_manifest_path: Some(&manifest_path),
+                        shard_id: Some(&shard.shard_id),
+                        reviewer_id: None,
+                        writeup_id: None,
+                        filter_manifest_path: None,
+                        group_id: None,
+                        candidates_path: None,
+                        cluster_index: None,
+                        reviewer_directory: None,
+                        context_path: manifest
+                            .inputs
+                            .context
+                            .as_ref()
+                            .map(|input| Path::new(&input.path)),
+                        resume: false,
+                        repository_instructions: Some(repository_instructions),
+                        include_pre_existing: Some(include_pre_existing),
+                    },
+                    clock,
+                    None,
+                    Some(item_lock),
+                    Some(source.record()),
+                    false,
+                    false,
+                ) {
+                    Ok(assignment) => assignment,
+                    Err(error) => {
+                        cleanup_reserved_assignment(&assignment_directory, clock);
+                        return Err(error);
+                    }
+                };
+                Ok(Some(json!({
+                    "itemId": shard.shard_id,
+                    "inputPath": shard.shard_input_path,
+                    "outputDirectory": shard.output_directory,
+                    "attemptPath": output_directory.join(format!("attempt-{ordinal}.json")),
+                    "assignmentPath": assignment["assignmentPath"],
+                    "dispatchPrompt": assignment["dispatchPrompt"]
+                })))
+            })?;
+        if let Some(item) = item {
+            items.push(item);
         }
-        let ordinal = crate::private_outputs::next_attempt_number(output_directory, "")?;
-        let assignment_directory = output_directory.join(format!(".attempt-{ordinal}-assignment"));
-        if let Some(assignment) = existing_assignment_result(
-            &assignment_directory,
-            "autoApprove",
-            &shard.shard_id,
-            options.executable,
-        )? {
-            items.push(json!({
-                "itemId": shard.shard_id,
-                "inputPath": shard.shard_input_path,
-                "outputDirectory": shard.output_directory,
-                "attemptPath": output_directory.join(format!("attempt-{ordinal}.json")),
-                "assignmentPath": assignment["assignmentPath"],
-                "dispatchPrompt": assignment["dispatchPrompt"]
-            }));
-            continue;
-        }
-        fs::create_dir_all(&assignment_directory)?;
-        let assignment = create_assignment_inner(
-            &AssignmentOptions {
-                phase: "autoApprove",
-                session_state: &session,
-                scope_path: Some(Path::new(&manifest.inputs.scope.path)),
-                output_directory: &assignment_directory,
-                skill_root: options.skill_root,
-                executable: options.executable,
-                manifest_path: Some(&review_manifest_path),
-                shard_manifest_path: Some(&manifest_path),
-                shard_id: Some(&shard.shard_id),
-                reviewer_id: None,
-                writeup_id: None,
-                filter_manifest_path: None,
-                group_id: None,
-                candidates_path: None,
-                cluster_index: None,
-                reviewer_directory: None,
-                context_path: manifest
-                    .inputs
-                    .context
-                    .as_ref()
-                    .map(|input| Path::new(&input.path)),
-                resume: false,
-                repository_instructions: Some(repository_instructions),
-                include_pre_existing: Some(include_pre_existing),
-            },
-            clock,
-            None,
-            None,
-            Some(source.record()),
-            false,
-            false,
-        )?;
-        items.push(json!({"itemId":shard.shard_id,"inputPath":shard.shard_input_path,"outputDirectory":shard.output_directory,"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}));
     }
     Ok(json!({"manifestPath":path_text(&manifest_path)?,"passId":manifest.pass_id,"items":items}))
 }
@@ -3064,7 +3113,7 @@ pub fn prepare_review_workers(
                 }
                 let (ordinal, assignment_directory) =
                     crate::private_outputs::reserve_attempt(output_directory, "")?;
-                let assignment = create_assignment_inner(
+                let assignment = match create_assignment_inner(
                     &AssignmentOptions {
                         phase: "review",
                         session_state: &session,
@@ -3093,7 +3142,13 @@ pub fn prepare_review_workers(
                     Some(source.record()),
                     false,
                     false,
-                )?;
+                ) {
+                    Ok(assignment) => assignment,
+                    Err(error) => {
+                        cleanup_reserved_assignment(&assignment_directory, clock);
+                        return Err(error);
+                    }
+                };
                 Ok(Some(
                     json!({"itemId":id,"reviewerId":id,"inputPath":reviewer["inputPath"],"outputDirectory":reviewer["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}),
                 ))
@@ -3191,7 +3246,7 @@ pub fn prepare_writeup_workers(
                 }
                 let (ordinal, assignment_directory) =
                     crate::private_outputs::reserve_attempt(output_directory, "")?;
-                let assignment = create_assignment_inner(
+                let assignment = match create_assignment_inner(
                     &AssignmentOptions {
                         phase: "writeup",
                         session_state: &session,
@@ -3220,7 +3275,13 @@ pub fn prepare_writeup_workers(
                     Some(source.record()),
                     false,
                     false,
-                )?;
+                ) {
+                    Ok(assignment) => assignment,
+                    Err(error) => {
+                        cleanup_reserved_assignment(&assignment_directory, clock);
+                        return Err(error);
+                    }
+                };
                 Ok(Some(
                     json!({"itemId":writeup_id,"writeupId":writeup_id,"inputPath":item["inputPath"],"outputDirectory":item["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}),
                 ))
@@ -3301,7 +3362,7 @@ pub fn prepare_filter_workers(
                 }
                 let (ordinal, assignment_directory) =
                     crate::private_outputs::reserve_attempt(output_directory, "")?;
-                let assignment = create_assignment_inner(
+                let assignment = match create_assignment_inner(
                     &AssignmentOptions {
                         phase: "filter",
                         session_state: &session,
@@ -3330,7 +3391,13 @@ pub fn prepare_filter_workers(
                     Some(source.record()),
                     false,
                     false,
-                )?;
+                ) {
+                    Ok(assignment) => assignment,
+                    Err(error) => {
+                        cleanup_reserved_assignment(&assignment_directory, clock);
+                        return Err(error);
+                    }
+                };
                 Ok(Some(
                     json!({"itemId":id,"groupId":id,"inputPath":group["inputPath"],"outputDirectory":group["outputDirectory"],"attemptPath":output_directory.join(format!("attempt-{ordinal}.json")),"assignmentPath":assignment["assignmentPath"],"dispatchPrompt":assignment["dispatchPrompt"]}),
                 ))

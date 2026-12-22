@@ -25,9 +25,9 @@ without assigning workflow-owned fields:
 
 Every `references` entry must be a `{"text": "...", "url"?: "..."}` object;
 never use a bare string. Every `anchor.path` and `impactedLocations[].path`
-must be a repository-relative path present in the reviewed
-`file-inventory.json`. Put out-of-inventory context in `reasoning` or
-`references`, not in location fields.
+must be a repository-relative path within the reviewed scope. Preserve
+validated anchors from existing findings in later stages. Put out-of-scope
+context in `reasoning` or `references`, not in location fields.
 
 ## Writeup attempt envelope
 
@@ -49,6 +49,10 @@ Phase 2C writeup workers put the authored finding in this tool-owned envelope:
   }
 }
 ```
+
+Every `anchor.path` and `impactedLocations[].path` must exist in the reviewed
+`file-inventory.json`. Put out-of-inventory context in `reasoning` or
+`references`, not in location fields.
 
 Write the envelope to the exact `outputs/<writeup-id>/attempt-<n>.json`
 assigned to this launch. Write `OUTPUT_PATH` directly with `create` (or
