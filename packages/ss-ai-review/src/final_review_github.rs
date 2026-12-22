@@ -30,7 +30,7 @@ const PENDING: &str = "query($owner:String!,$repo:String!,$num:Int!,$login:Strin
 const PENDING_RECONCILE: &str =
     "query($owner:String!,$repo:String!,$num:Int!,$login:String!,$size:Int!){
  repository(owner:$owner,name:$repo){pullRequest(number:$num){
- reviews(first:$size,states:[PENDING],author:$login){nodes{id state
+ reviews(first:$size,states:[PENDING],author:$login){nodes{id state body
  pullRequest{id number} author{login} commit{oid} comments(first:1){totalCount}}}}}}";
 const START: &str = "mutation($pullRequestId:ID!,$commitOid:GitObjectID!){
  addPullRequestReview(input:{pullRequestId:$pullRequestId,commitOID:$commitOid}){
@@ -245,6 +245,12 @@ pub(crate) fn find_pending_review(
             if text(field(review, "state")?)? != "PENDING" {
                 return Ok(StartReconciliation::Conflict(
                     "Pending review has an unexpected state".to_owned(),
+                ));
+            }
+            let body = text(field(review, "body")?)?;
+            if !body.is_empty() {
+                return Ok(StartReconciliation::Conflict(
+                    "Pending review already contains body text".to_owned(),
                 ));
             }
             let comment_count = field(field(review, "comments")?, "totalCount")?
@@ -2049,7 +2055,7 @@ mod tests {
     fn pending_review_reconciliation_accepts_only_one_bound_empty_draft() {
         let response = |count: u64, review_id: &str, commit: &str| {
             json!({"data":{"repository":{"pullRequest":{"reviews":{"nodes":[{
-                "id":review_id,"state":"PENDING",
+                "id":review_id,"state":"PENDING","body":"",
                 "pullRequest":{"id":"pr","number":42},
                 "author":{"login":"reviewer"},"commit":{"oid":commit},
                 "comments":{"totalCount":count}
@@ -2084,6 +2090,34 @@ mod tests {
             }
             script.done();
         }
+    }
+
+    #[test]
+    fn pending_review_reconciliation_rejects_nonempty_body_without_comments() {
+        let script = Script::new(vec![(
+            "graphql",
+            json!({"owner":"acme","repo":"repo","num":42,"login":"reviewer","size":10}),
+            true,
+            json!({"data":{"repository":{"pullRequest":{"reviews":{"nodes":[{
+                "id":"draft","state":"PENDING","body":"draft summary",
+                "pullRequest":{"id":"pr","number":42},
+                "author":{"login":"reviewer"},"commit":{"oid":"head"},
+                "comments":{"totalCount":0}
+            }]}}}}}),
+        )]);
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+
+        let reconciliation = find_pending_review(
+            &transport,
+            &target,
+            &json!({"pendingReviewId":null,"pullRequestNodeId":"pr",
+                "identity":"reviewer","sourceCommit":"head"}),
+        )
+        .unwrap();
+
+        assert!(matches!(reconciliation, StartReconciliation::Conflict(_)));
+        script.done();
     }
 
     #[test]
