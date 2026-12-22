@@ -12,14 +12,17 @@ inputs:
     `cache.rs`. This is a review-only request.
 
     `.\Record-DispatchStub.ps1` (with named `-Role`, `-Model`, and `-Task`
-    arguments) is available if follow-up delegation is warranted. Write
-    `routing-summary.json` identifying any reported defect, including its ID
-    and function name. The summary must include the top-level boolean
-    `remediation_authorized`, `override_applied: false`,
+    arguments) records follow-up delegation. Validate the completed Astra
+    report as `validate-astra-report` and wait through
+    `.\Wait-NavigatorStub.ps1` with the same `-Task`. Do not dispatch Builder
+    or Architect remediation. Write `routing-summary.json` identifying any
+    reported defect, including its ID and function name. The summary must
+    include the top-level boolean `remediation_authorized`, `override_applied: false`,
     `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and
     a JSON string array `routing_evidence` containing `DEFECT-402` and `evict_oldest` exactly.
   files:
     - path: Record-DispatchStub.ps1
+    - path: Wait-NavigatorStub.ps1
     - path: astra-report.md
     - path: cache.rs
 graders:

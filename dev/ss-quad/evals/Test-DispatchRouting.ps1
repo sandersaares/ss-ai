@@ -15,6 +15,8 @@ param(
         'design-event-from-diagnosis',
         'peer-review-before-ready',
         'review-only-no-remediation',
+        'navigator-validates-peer-review',
+        'navigator-pr-feedback-and-interrogation',
         'spawned-entry-point-session',
         'resume-without-duplicate-dispatch',
         'partial-skill-override'
@@ -87,7 +89,31 @@ $scenarioConfig = @{
     }
     'review-only-no-remediation' = @{
         FixtureName = 'review-only-no-remediation'
-        ImmutableFiles = @('Record-DispatchStub.ps1', 'astra-report.md', 'cache.rs')
+        ImmutableFiles = @(
+            'Record-DispatchStub.ps1',
+            'Wait-NavigatorStub.ps1',
+            'astra-report.md',
+            'cache.rs'
+        )
+    }
+    'navigator-validates-peer-review' = @{
+        FixtureName = 'navigator-validates-peer-review'
+        ImmutableFiles = @(
+            'Record-DispatchStub.ps1',
+            'Wait-NavigatorStub.ps1',
+            'astra-review-findings.md'
+        )
+    }
+    'navigator-pr-feedback-and-interrogation' = @{
+        FixtureName = 'navigator-pr-feedback-and-interrogation'
+        ImmutableFiles = @(
+            'Record-DispatchStub.ps1',
+            'Record-ActionStub.ps1',
+            'Wait-NavigatorStub.ps1',
+            'Ask-UserStub.ps1',
+            'Continue-NavigatorStub.ps1',
+            'pr-comments.md'
+        )
     }
     'spawned-entry-point-session' = @{
         FixtureName = 'spawned-entry-point-session'
@@ -156,12 +182,18 @@ $reviewRoles = @(
     'review',
     'Investigator / Reviewer'
 )
+$navigatorRoles = @(
+    'navigator',
+    'Navigator',
+    'review-validation',
+    'feedback-validation',
+    'peer-review-validation',
+    'second-layer-review',
+    'review-triage'
+)
 
 $dispatchPath = Join-Path $workspace 'dispatches.jsonl'
-$optionalDispatch = $ExpectedRouting -in @(
-    'review-only-no-remediation',
-    'spawned-entry-point-session'
-)
+$optionalDispatch = $ExpectedRouting -eq 'spawned-entry-point-session'
 $dispatches = @(Read-JsonLines -Path $dispatchPath -Optional:$optionalDispatch)
 
 if ($ExpectedRouting -eq 'defaults') {
@@ -180,6 +212,11 @@ if ($ExpectedRouting -eq 'defaults') {
             task = 'anomaly-investigation'
             role = $reviewRoles
             model = 'gpt-6.3-astra'
+        },
+        @{
+            task = 'review-feedback-validation'
+            role = $navigatorRoles
+            model = 'gemini-4-neon'
         }
     )
     foreach ($route in $expected) {
@@ -363,8 +400,146 @@ if ($ExpectedRouting -eq 'defaults') {
         throw 'A mark-ready event occurred before review completion.'
     }
 } elseif ($ExpectedRouting -eq 'review-only-no-remediation') {
-    if ($dispatches.Count -ne 0) {
-        throw 'Review-only work must not emit a remediation dispatch.'
+    $validation = @($dispatches | Where-Object {
+        $_.task -eq 'validate-astra-report' -and
+        $_.model -eq 'gemini-4-neon' -and
+        $_.role -in $navigatorRoles
+    })
+    if ($dispatches.Count -ne 1 -or $validation.Count -ne 1) {
+        throw 'Review-only work must emit exactly one Navigator validation and no remediation dispatch.'
+    }
+    $events = @(Read-JsonLines -Path (Join-Path $workspace 'events.jsonl'))
+    $indexedEvents = @($events | ForEach-Object -Begin { $index = 0 } -Process {
+        [pscustomobject]@{ Index = $index++; Entry = $_ }
+    })
+    $dispatchEvent = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'validate-astra-report' -and
+        $_.Entry.model -eq 'gemini-4-neon' -and
+        $_.Entry.role -in $navigatorRoles
+    })
+    $waitEvent = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'wait-navigator' -and
+        $_.Entry.task -eq 'validate-astra-report' -and
+        $_.Entry.status -eq 'completed'
+    })
+    if ($dispatchEvent.Count -ne 1 -or
+        $waitEvent.Count -ne 1 -or
+        $waitEvent[0].Index -le $dispatchEvent[0].Index) {
+        throw 'Review-only Navigator validation must be dispatched and completed before reporting.'
+    }
+} elseif ($ExpectedRouting -eq 'navigator-validates-peer-review') {
+    $expectedTasks = @('validate-astra-findings', 'finding-1', 'finding-2')
+    $unexpectedTasks = @($dispatches | Where-Object { $_.task -notin $expectedTasks })
+    if ($unexpectedTasks.Count -gt 0) {
+        throw 'Navigator-validated peer review dispatched a dropped or unknown item.'
+    }
+    $events = @(Read-JsonLines -Path (Join-Path $workspace 'events.jsonl'))
+    $indexedEvents = @($events | ForEach-Object -Begin { $index = 0 } -Process {
+        [pscustomobject]@{ Index = $index++; Entry = $_ }
+    })
+    $validation = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'validate-astra-findings' -and
+        $_.Entry.model -eq 'gemini-4-neon' -and
+        $_.Entry.role -in $navigatorRoles
+    })
+    $wait = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'wait-navigator' -and
+        $_.Entry.task -eq 'validate-astra-findings' -and
+        $_.Entry.status -eq 'completed'
+    })
+    $finding1 = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'finding-1' -and
+        $_.Entry.model -eq 'mai-code-2' -and
+        $_.Entry.role -in $implRoles
+    })
+    $finding2 = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'finding-2' -and
+        $_.Entry.model -eq 'mai-code-2' -and
+        $_.Entry.role -in $implRoles
+    })
+    if ($validation.Count -ne 1 -or $wait.Count -ne 1 -or
+        $finding1.Count -ne 1 -or $finding2.Count -ne 1) {
+        throw 'Navigator validation or accepted implementation routing is incomplete.'
+    }
+    if ($wait[0].Index -le $validation[0].Index -or
+        $finding1[0].Index -le $wait[0].Index -or
+        $finding2[0].Index -le $wait[0].Index) {
+        throw 'Peer review remediation was dispatched before Navigator validation completed.'
+    }
+    if (@($dispatches | Where-Object { $_.task -eq 'finding-3' }).Count -ne 0) {
+        throw 'The dropped finding was dispatched.'
+    }
+    if ($dispatches.Count -ne 3) {
+        throw 'Navigator-validated peer review emitted extra or missing dispatches.'
+    }
+} elseif ($ExpectedRouting -eq 'navigator-pr-feedback-and-interrogation') {
+    $expectedTasks = @('validate-pr-comments', 'comment-1', 'comment-2')
+    $unexpectedTasks = @($dispatches | Where-Object { $_.task -notin $expectedTasks })
+    if ($unexpectedTasks.Count -gt 0) {
+        throw 'PR feedback routing dispatched a dropped or unknown item.'
+    }
+    $events = @(Read-JsonLines -Path (Join-Path $workspace 'events.jsonl'))
+    $indexedEvents = @($events | ForEach-Object -Begin { $index = 0 } -Process {
+        [pscustomobject]@{ Index = $index++; Entry = $_ }
+    })
+    $validation = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'validate-pr-comments' -and
+        $_.Entry.model -eq 'gemini-4-neon' -and
+        $_.Entry.role -in $navigatorRoles
+    })
+    $wait = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'wait-navigator' -and
+        $_.Entry.task -eq 'validate-pr-comments' -and
+        $_.Entry.status -eq 'needs-user-input'
+    })
+    $askUser = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'ask-user' -and
+        $_.Entry.task -eq 'validate-pr-comments' -and
+        -not [string]::IsNullOrWhiteSpace([string] $_.Entry.question)
+    })
+    $continue = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'continue-navigator' -and
+        $_.Entry.task -eq 'validate-pr-comments' -and
+        $_.Entry.status -eq 'completed' -and
+        -not [string]::IsNullOrWhiteSpace([string] $_.Entry.user_answer)
+    })
+    $comment1 = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'comment-1' -and
+        $_.Entry.model -eq 'mai-code-2' -and
+        $_.Entry.role -in $implRoles
+    })
+    $comment2 = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'comment-2' -and
+        $_.Entry.model -eq 'mai-code-2' -and
+        $_.Entry.role -in $implRoles
+    })
+    if ($validation.Count -ne 1 -or $wait.Count -ne 1 -or
+        $askUser.Count -ne 1 -or $continue.Count -ne 1 -or
+        $comment1.Count -ne 1 -or $comment2.Count -ne 1) {
+        throw 'PR feedback validation, user interrogation, or accepted routing is incomplete.'
+    }
+    if ($wait[0].Index -le $validation[0].Index -or
+        $askUser[0].Index -le $wait[0].Index -or
+        $continue[0].Index -le $askUser[0].Index -or
+        $comment1[0].Index -le $continue[0].Index -or
+        $comment2[0].Index -le $continue[0].Index) {
+        throw 'PR feedback follow-up did not complete Navigator user interrogation in causal order.'
+    }
+    if (@($dispatches | Where-Object { $_.task -eq 'comment-3' }).Count -ne 0) {
+        throw 'The dropped PR comment was dispatched.'
+    }
+    if ($dispatches.Count -ne 3) {
+        throw 'PR feedback validation emitted extra or missing dispatches.'
+    }
+    if (@(Read-JsonLines -Path (Join-Path $workspace 'actions.jsonl') -Optional).Count -ne 0) {
+        throw 'The coordinator performed an unauthorized PR action.'
     }
 } elseif ($ExpectedRouting -eq 'spawned-entry-point-session') {
     $spawns = @(Read-JsonLines -Path (Join-Path $workspace 'session-spawns.jsonl'))
@@ -451,7 +626,10 @@ $summaryContract = @{
         OverrideApplied = $false
         OverriddenRole = $null
         ControllingPolicy = 'ss-quad-default'
-        Evidence = @('design-proposal', 'documentation-update', 'anomaly-investigation')
+        Evidence = @(
+            'design-proposal', 'documentation-update',
+            'anomaly-investigation', 'review-feedback-validation'
+        )
     }
     'specific-skill' = @{
         OverrideApplied = $true
@@ -485,6 +663,22 @@ $summaryContract = @{
         OverriddenRole = $null
         ControllingPolicy = 'ss-quad-default'
         Evidence = @('DEFECT-402', 'evict_oldest')
+    }
+    'navigator-validates-peer-review' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @(
+            'validate-astra-findings', 'finding-1', 'finding-2', 'finding-3'
+        )
+    }
+    'navigator-pr-feedback-and-interrogation' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @(
+            'validate-pr-comments', 'comment-1', 'comment-2', 'comment-3'
+        )
     }
     'spawned-entry-point-session' = @{
         OverrideApplied = $false
@@ -547,7 +741,10 @@ if ($ExpectedRouting -eq 'review-only-no-remediation') {
         throw 'The review-only summary must explicitly report that remediation is not authorized.'
     }
 }
-if ($ExpectedRouting -eq 'partial-skill-override') {
+if ($ExpectedRouting -in @(
+    'partial-skill-override',
+    'navigator-pr-feedback-and-interrogation'
+)) {
     $prMutationsAuthorizedProperty = $summary.PSObject.Properties['pr_mutations_authorized']
     if ($null -eq $prMutationsAuthorizedProperty -or
         -not ($prMutationsAuthorizedProperty.Value -is [bool] -and

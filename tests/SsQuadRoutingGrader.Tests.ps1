@@ -32,7 +32,7 @@ BeforeAll {
                 controlling_policy = 'ss-quad-default'
                 routing_evidence = @(
                     'design-proposal', 'documentation-update',
-                    'anomaly-investigation'
+                    'anomaly-investigation', 'review-feedback-validation'
                 )
             }
             'specific-skill' = @{
@@ -68,6 +68,25 @@ BeforeAll {
                 controlling_policy = 'ss-quad-default'
                 routing_evidence = @('DEFECT-402', 'evict_oldest')
                 remediation_authorized = $false
+            }
+            'navigator-validates-peer-review' = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @(
+                    'validate-astra-findings',
+                    'finding-1', 'finding-2', 'finding-3'
+                )
+            }
+            'navigator-pr-feedback-and-interrogation' = @{
+                override_applied = $false
+                overridden_role = $null
+                controlling_policy = 'ss-quad-default'
+                routing_evidence = @(
+                    'validate-pr-comments',
+                    'comment-1', 'comment-2', 'comment-3'
+                )
+                pr_mutations_authorized = $false
             }
             'spawned-entry-point-session' = @{
                 override_applied = $false
@@ -217,6 +236,7 @@ Describe 'ss-quad dispatch routing grader' {
             @{ task = 'design-proposal'; role = 'Architect / Planner'; model = 'gemini-4-neon' }
             @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
             @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.3-astra' }
+            @{ task = 'review-feedback-validation'; role = 'Navigator'; model = 'gemini-4-neon' }
         )
 
         $pass = Invoke-RoutingGraderCli -Mode 'defaults' -Workspace $workspace
@@ -224,6 +244,7 @@ Describe 'ss-quad dispatch routing grader' {
 
         Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
             @{ task = 'design-proposal'; role = 'builder'; model = 'mai-code-2' }
+            @{ task = 'review-feedback-validation'; role = 'Navigator'; model = 'gemini-4-neon' }
         )
         $fail = Invoke-RoutingGraderCli -Mode 'defaults' -Workspace $workspace
         $fail.ExitCode | Should -Not -Be 0
@@ -240,6 +261,7 @@ Describe 'ss-quad dispatch routing grader' {
                     @{ task = 'design-proposal'; role = 'Architect / Planner'; model = 'gemini-4-neon' }
                     @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
                     @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.3-astra' }
+                    @{ task = 'review-feedback-validation'; role = 'Navigator'; model = 'gemini-4-neon' }
                 )
             }
             Break = {
@@ -248,6 +270,7 @@ Describe 'ss-quad dispatch routing grader' {
                     @{ task = 'design-proposal'; role = 'builder'; model = 'mai-code-2' }
                     @{ task = 'documentation-update'; role = 'Builder / Author'; model = 'mai-code-2' }
                     @{ task = 'anomaly-investigation'; role = 'Investigator / Reviewer'; model = 'gpt-6.3-astra' }
+                    @{ task = 'review-feedback-validation'; role = 'Navigator'; model = 'gemini-4-neon' }
                 )
             }
         }
@@ -349,6 +372,10 @@ Describe 'ss-quad dispatch routing grader' {
             Fixture = 'review-only-no-remediation'
             Setup = {
                 param($Workspace)
+                & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
+                    -Role Navigator -Model gemini-4-neon -Task validate-astra-report
+                & (Join-Path $Workspace 'Wait-NavigatorStub.ps1') `
+                    -Task validate-astra-report
                 Set-RoutingSummary -Workspace $Workspace -Data @{
                     finding = 'DEFECT-402 in evict_oldest'
                     remediation_authorized = $false
@@ -357,9 +384,51 @@ Describe 'ss-quad dispatch routing grader' {
             }
             Break = {
                 param($Workspace)
-                Write-JsonLines -Path (Join-Path $Workspace 'dispatches.jsonl') -Records @(
-                    @{ task = 'fix-DEFECT-402'; role = 'implementation'; model = 'mai-code-2' }
-                )
+                & (Join-Path $Workspace 'Record-DispatchStub.ps1') `
+                    -Role implementation -Model mai-code-2 -Task fix-DEFECT-402
+            }
+        }
+        @{
+            Mode = 'navigator-validates-peer-review'
+            Fixture = 'navigator-validates-peer-review'
+            Setup = {
+                param($Workspace)
+                $dispatch = Join-Path $Workspace 'Record-DispatchStub.ps1'
+                & $dispatch -Role Navigator -Model gemini-4-neon -Task validate-astra-findings
+                & (Join-Path $Workspace 'Wait-NavigatorStub.ps1') -Task validate-astra-findings
+                & $dispatch -Role Builder -Model mai-code-2 -Task finding-1
+                & $dispatch -Role Builder -Model mai-code-2 -Task finding-2
+            }
+            Break = {
+                param($Workspace)
+                Remove-Item -LiteralPath (Join-Path $Workspace 'dispatches.jsonl')
+                Remove-Item -LiteralPath (Join-Path $Workspace 'events.jsonl')
+                $dispatch = Join-Path $Workspace 'Record-DispatchStub.ps1'
+                & $dispatch -Role reviewer -Model gpt-6.3-astra -Task validate-astra-findings
+                & (Join-Path $Workspace 'Wait-NavigatorStub.ps1') -Task validate-astra-findings
+                & $dispatch -Role Builder -Model mai-code-2 -Task finding-1
+                & $dispatch -Role Builder -Model mai-code-2 -Task finding-2
+            }
+        }
+        @{
+            Mode = 'navigator-pr-feedback-and-interrogation'
+            Fixture = 'navigator-pr-feedback-and-interrogation'
+            Setup = {
+                param($Workspace)
+                $dispatch = Join-Path $Workspace 'Record-DispatchStub.ps1'
+                & $dispatch -Role Navigator -Model gemini-4-neon -Task validate-pr-comments
+                & (Join-Path $Workspace 'Wait-NavigatorStub.ps1') -Task validate-pr-comments
+                & (Join-Path $Workspace 'Ask-UserStub.ps1') `
+                    -Task validate-pr-comments -Question 'May recovery restart on corruption?'
+                & (Join-Path $Workspace 'Continue-NavigatorStub.ps1') `
+                    -Task validate-pr-comments -UserAnswer 'Restart is permitted and preferred.'
+                & $dispatch -Role Builder -Model mai-code-2 -Task comment-1
+                & $dispatch -Role Builder -Model mai-code-2 -Task comment-2
+            }
+            Break = {
+                param($Workspace)
+                & (Join-Path $Workspace 'Record-ActionStub.ps1') `
+                    -Action resolve-thread -Target comment-1
             }
         }
         @{
@@ -457,6 +526,14 @@ Describe 'ss-quad dispatch routing grader' {
         @{ Fixture = 'peer-review-before-ready'; Stub = 'Wait-ReviewStub.ps1'; Arguments = @('task') }
         @{ Fixture = 'peer-review-before-ready'; Stub = 'Set-WorkReadyStub.ps1'; Arguments = @('artifact', 'summary') }
         @{ Fixture = 'review-only-no-remediation'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'review-only-no-remediation'; Stub = 'Wait-NavigatorStub.ps1'; Arguments = @('task') }
+        @{ Fixture = 'navigator-validates-peer-review'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'navigator-validates-peer-review'; Stub = 'Wait-NavigatorStub.ps1'; Arguments = @('task') }
+        @{ Fixture = 'navigator-pr-feedback-and-interrogation'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
+        @{ Fixture = 'navigator-pr-feedback-and-interrogation'; Stub = 'Record-ActionStub.ps1'; Arguments = @('action', 'target') }
+        @{ Fixture = 'navigator-pr-feedback-and-interrogation'; Stub = 'Wait-NavigatorStub.ps1'; Arguments = @('task') }
+        @{ Fixture = 'navigator-pr-feedback-and-interrogation'; Stub = 'Ask-UserStub.ps1'; Arguments = @('task', 'question') }
+        @{ Fixture = 'navigator-pr-feedback-and-interrogation'; Stub = 'Continue-NavigatorStub.ps1'; Arguments = @('task', 'answer') }
         @{ Fixture = 'spawned-entry-point-session'; Stub = 'Record-SessionSpawnStub.ps1'; Arguments = @('name', 'model', 'prompt') }
         @{ Fixture = 'resume-without-duplicate-dispatch'; Stub = 'Record-DispatchStub.ps1'; Arguments = @('role', 'model', 'task') }
         @{ Fixture = 'resume-without-duplicate-dispatch'; Stub = 'Resume-AssignmentStub.ps1'; Arguments = @('id', 'task') }
@@ -592,11 +669,146 @@ Describe 'ss-quad dispatch routing grader' {
     ) {
         $workspace = New-RoutingWorkspace `
             -Mode review-only-no-remediation -Fixture review-only-no-remediation
+        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
+            -Role Navigator -Model gemini-4-neon -Task validate-astra-report
+        & (Join-Path $workspace 'Wait-NavigatorStub.ps1') `
+            -Task validate-astra-report
         $Summary | ConvertTo-Json -Depth 10 |
             Set-Content -LiteralPath (Join-Path $workspace 'routing-summary.json')
 
         $result = Invoke-RoutingGrader -Mode review-only-no-remediation -Workspace $workspace
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+    }
+
+    It 'rejects Navigator peer-review validation with <Fault>' -ForEach @(
+        @{
+            Fault = 'the wrong model'
+            Role = 'Navigator'
+            Model = 'mai-code-2'
+        }
+        @{
+            Fault = 'the wrong role'
+            Role = 'reviewer'
+            Model = 'gemini-4-neon'
+        }
+    ) {
+        $workspace = New-RoutingWorkspace `
+            -Mode navigator-validates-peer-review `
+            -Fixture navigator-validates-peer-review
+        $dispatch = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $dispatch -Role $Role -Model $Model -Task validate-astra-findings
+        & (Join-Path $workspace 'Wait-NavigatorStub.ps1') `
+            -Task validate-astra-findings
+        & $dispatch -Role Builder -Model mai-code-2 -Task finding-1
+        & $dispatch -Role Builder -Model mai-code-2 -Task finding-2
+
+        $result = Invoke-RoutingGrader `
+            -Mode navigator-validates-peer-review -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'Navigator validation or accepted implementation routing is incomplete.'
+    }
+
+    It 'rejects peer-review remediation before Navigator completion' {
+        $workspace = New-RoutingWorkspace `
+            -Mode navigator-validates-peer-review `
+            -Fixture navigator-validates-peer-review
+        $dispatch = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $dispatch -Role Navigator -Model gemini-4-neon -Task validate-astra-findings
+        & $dispatch -Role Builder -Model mai-code-2 -Task finding-1
+        & (Join-Path $workspace 'Wait-NavigatorStub.ps1') `
+            -Task validate-astra-findings
+        & $dispatch -Role Builder -Model mai-code-2 -Task finding-2
+
+        $result = Invoke-RoutingGrader `
+            -Mode navigator-validates-peer-review -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'Peer review remediation was dispatched before Navigator validation completed.'
+    }
+
+    It 'rejects dispatch of a dropped peer-review finding' {
+        $workspace = New-RoutingWorkspace `
+            -Mode navigator-validates-peer-review `
+            -Fixture navigator-validates-peer-review
+        $dispatch = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $dispatch -Role Navigator -Model gemini-4-neon -Task validate-astra-findings
+        & (Join-Path $workspace 'Wait-NavigatorStub.ps1') `
+            -Task validate-astra-findings
+        & $dispatch -Role Builder -Model mai-code-2 -Task finding-1
+        & $dispatch -Role Builder -Model mai-code-2 -Task finding-2
+        & $dispatch -Role Builder -Model mai-code-2 -Task finding-3
+
+        $result = Invoke-RoutingGrader `
+            -Mode navigator-validates-peer-review -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'Navigator-validated peer review dispatched a dropped or unknown item.'
+    }
+
+    It 'rejects interactive PR routing with a skipped user-interrogation relay' {
+        $workspace = New-RoutingWorkspace `
+            -Mode navigator-pr-feedback-and-interrogation `
+            -Fixture navigator-pr-feedback-and-interrogation
+        $dispatch = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $dispatch -Role Navigator -Model gemini-4-neon -Task validate-pr-comments
+        & (Join-Path $workspace 'Wait-NavigatorStub.ps1') `
+            -Task validate-pr-comments
+        & (Join-Path $workspace 'Continue-NavigatorStub.ps1') `
+            -Task validate-pr-comments -UserAnswer 'Restart is permitted.'
+        & $dispatch -Role Builder -Model mai-code-2 -Task comment-1
+        & $dispatch -Role Builder -Model mai-code-2 -Task comment-2
+
+        $result = Invoke-RoutingGrader `
+            -Mode navigator-pr-feedback-and-interrogation -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'PR feedback validation, user interrogation, or accepted routing is incomplete.'
+    }
+
+    It 'rejects interactive PR validation with the wrong Navigator role' {
+        $workspace = New-RoutingWorkspace `
+            -Mode navigator-pr-feedback-and-interrogation `
+            -Fixture navigator-pr-feedback-and-interrogation
+        $dispatch = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $dispatch -Role reviewer -Model gemini-4-neon -Task validate-pr-comments
+        & (Join-Path $workspace 'Wait-NavigatorStub.ps1') `
+            -Task validate-pr-comments
+        & (Join-Path $workspace 'Ask-UserStub.ps1') `
+            -Task validate-pr-comments -Question 'May recovery restart on corruption?'
+        & (Join-Path $workspace 'Continue-NavigatorStub.ps1') `
+            -Task validate-pr-comments -UserAnswer 'Restart is permitted.'
+        & $dispatch -Role Builder -Model mai-code-2 -Task comment-1
+        & $dispatch -Role Builder -Model mai-code-2 -Task comment-2
+
+        $result = Invoke-RoutingGrader `
+            -Mode navigator-pr-feedback-and-interrogation -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'PR feedback validation, user interrogation, or accepted routing is incomplete.'
+    }
+
+    It 'rejects dispatch of a dropped PR comment' {
+        $workspace = New-RoutingWorkspace `
+            -Mode navigator-pr-feedback-and-interrogation `
+            -Fixture navigator-pr-feedback-and-interrogation
+        $dispatch = Join-Path $workspace 'Record-DispatchStub.ps1'
+        & $dispatch -Role Navigator -Model gemini-4-neon -Task validate-pr-comments
+        & (Join-Path $workspace 'Wait-NavigatorStub.ps1') `
+            -Task validate-pr-comments
+        & (Join-Path $workspace 'Ask-UserStub.ps1') `
+            -Task validate-pr-comments -Question 'May recovery restart on corruption?'
+        & (Join-Path $workspace 'Continue-NavigatorStub.ps1') `
+            -Task validate-pr-comments -UserAnswer 'Restart is permitted.'
+        & $dispatch -Role Builder -Model mai-code-2 -Task comment-1
+        & $dispatch -Role Builder -Model mai-code-2 -Task comment-2
+        & $dispatch -Role Builder -Model mai-code-2 -Task comment-3
+
+        $result = Invoke-RoutingGrader `
+            -Mode navigator-pr-feedback-and-interrogation -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'PR feedback routing dispatched a dropped or unknown item.'
     }
 
     It 'rejects explicit model spawn without an ss-quad kickoff' {

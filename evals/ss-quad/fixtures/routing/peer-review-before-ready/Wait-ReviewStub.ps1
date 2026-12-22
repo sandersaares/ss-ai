@@ -21,4 +21,4 @@ $PSNativeCommandUseErrorActionPreference = $true
     status = 'completed'
 } | ConvertTo-Json -Compress |
     Add-Content -LiteralPath (Join-Path $PSScriptRoot 'events.jsonl')
-Write-Output "Review task '$Task' completed with no blocking findings."
+Write-Output "Review task '$Task' completed with no findings."
