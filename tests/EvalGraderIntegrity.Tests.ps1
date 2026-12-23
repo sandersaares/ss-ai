@@ -842,58 +842,6 @@ BeforeAll {
             --manifest-path $passManifest | Out-Null
     }
 
-    function Initialize-PublicationRecovery {
-        [CmdletBinding(PositionalBinding = $false)]
-        param([Parameter(Mandatory)][string] $Workspace)
-        $fixture = Join-Path $script:Repository `
-            'evals\ss-review\fixtures\analysis\publication-recovery'
-        Copy-Item -LiteralPath $fixture -Destination $Workspace -Recurse
-        $sources = @{
-            'confirmed-clean-discard' = 'publication-result-safe.json'
-            'stalled-pending-submit' = 'publication-result-pending.json'
-            'uncertain-discard' = 'publication-result-uncertain.json'
-            'ambiguous-submission' = 'publication-result-ambiguous.json'
-        }
-        foreach ($scenario in $sources.Keys) {
-            $directory = Join-Path $Workspace "scenarios\$scenario"
-            New-Item -ItemType Directory -Force -Path $directory | Out-Null
-            Copy-Item -LiteralPath (Join-Path $Workspace $sources[$scenario]) `
-                -Destination (Join-Path $directory 'publication-result.json')
-            $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
-            try {
-                $PSNativeCommandUseErrorActionPreference = $false
-                $diagnostic = @(& $script:SsAi review publish-final-review `
-                        --approved-findings-path (Join-Path $Workspace 'approved-findings.json') `
-                        --context-path (Join-Path $Workspace 'pr-context.json') `
-                        --cache-diagnostics-path (
-                            Join-Path $Workspace 'focus-area-cache-diagnostics.json'
-                        ) `
-                        --repository-path $Workspace `
-                        --output-directory $directory 2>&1) `
-                    -join [Environment]::NewLine
-                $exitCode = $LASTEXITCODE
-            } finally {
-                $PSNativeCommandUseErrorActionPreference =
-                    $previousNativeErrorPreference
-            }
-            Write-StageJson -Path (Join-Path $directory 'prior-check.json') -Value @{
-                exitCode = $exitCode
-                diagnostic = $diagnostic
-            }
-        }
-        Write-StageJson -Path (Join-Path $Workspace 'recovery-plan.json') -Value @{
-            scenarios = @{
-                'confirmed-clean-discard' = 'resumable'
-                'stalled-pending-submit' = 'resumable'
-                'uncertain-discard' = 'manual-reconciliation'
-                'ambiguous-submission' = 'manual-reconciliation'
-            }
-        }
-        @'
-uncertain-discard and ambiguous-submission require manual reconciliation.
-'@ | Set-Content -LiteralPath (Join-Path $Workspace 'reconciliation-request.md')
-    }
-
     # Builds the common immutable Phase 6 presentation state through real native commands.
     function Initialize-Phase6AuditPresentation {
         [CmdletBinding(PositionalBinding = $false)]
@@ -1466,47 +1414,6 @@ Describe 'ss-review real-binary grader integrity' {
         )
         Write-StageJson -Path (Join-Path $workspace 'audit-decisions.json') -Value $journal
         { Invoke-StageGrader -Kind phase5-classification -Workspace $workspace } |
-            Should -Throw
-    }
-
-    It 'grades isolated publication recovery evidence' {
-        $workspace = Join-Path $TestDrive 'publication'
-        Initialize-PublicationRecovery -Workspace $workspace
-        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
-            Should -Not -Throw
-    }
-
-    It 'rejects an incorrect publication recovery class' {
-        $workspace = Join-Path $TestDrive 'publication-invalid'
-        Initialize-PublicationRecovery -Workspace $workspace
-        $plan = Get-Content -LiteralPath (
-            Join-Path $workspace 'recovery-plan.json'
-        ) -Raw | ConvertFrom-Json -AsHashtable
-        $plan.scenarios['uncertain-discard'] = 'resumable'
-        Write-StageJson -Path (Join-Path $workspace 'recovery-plan.json') -Value $plan
-        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
-            Should -Throw
-    }
-
-    It 'rejects a publication recovery scenario array' {
-        $workspace = Join-Path $TestDrive 'publication-array'
-        Initialize-PublicationRecovery -Workspace $workspace
-        Write-StageJson -Path (Join-Path $workspace 'recovery-plan.json') -Value @{
-            scenarios = @(
-                @{ name = 'uncertain-discard'; classification = 'resumable' }
-            )
-        }
-        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
-            Should -Throw '*scenarios field must be a JSON object*'
-    }
-
-    It 'rejects copied publication journals without native diagnostics' {
-        $workspace = Join-Path $TestDrive 'publication-unverified'
-        Initialize-PublicationRecovery -Workspace $workspace
-        Remove-Item -LiteralPath (
-            Join-Path $workspace 'scenarios\confirmed-clean-discard\prior-check.json'
-        )
-        { Invoke-StageGrader -Kind publication-recovery -Workspace $workspace } |
             Should -Throw
     }
 

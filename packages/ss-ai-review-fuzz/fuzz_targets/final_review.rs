@@ -40,11 +40,11 @@ struct Provider<'a> {
     responses: &'a Value,
     fault: u8,
     fault_index: usize,
+    fault_fired: Cell<bool>,
     requests: Cell<usize>,
     starts: Cell<usize>,
     submit_attempts: Cell<usize>,
     accepted_submissions: Cell<usize>,
-    deleted: Cell<bool>,
     findings: RefCell<Vec<Vec<String>>>,
     summaries: RefCell<Vec<Option<String>>>,
 }
@@ -61,7 +61,7 @@ impl Provider<'_> {
 
     /// Loses a write response after the fake provider has accepted the write.
     fn accepted(&self, stage: u8) -> io::Result<()> {
-        if self.fault == stage {
+        if self.fault == stage && !self.fault_fired.replace(true) {
             Err(io::Error::other("accepted write response lost"))
         } else {
             Ok(())
@@ -120,7 +120,17 @@ impl Provider<'_> {
             let query = request["query"].as_str().unwrap();
             let variables = &request["variables"];
             if query.contains("states:[PENDING]") {
-                return Ok(json!({"data":{"repository":{"pullRequest":{"reviews":{"nodes":[]}}}}}));
+                let nodes = if self.summaries.borrow().last().is_some_and(Option::is_none) {
+                    json!([{
+                        "id": format!("review-{}", self.starts.get().saturating_sub(1)),
+                        "state": "PENDING"
+                    }])
+                } else {
+                    json!([])
+                };
+                return Ok(
+                    json!({"data":{"repository":{"pullRequest":{"reviews":{"nodes":nodes}}}}}),
+                );
             }
             if query.contains("addPullRequestReviewThread(") {
                 let batch = self.starts.get() - 1;
@@ -159,14 +169,14 @@ impl Provider<'_> {
                     .unwrap();
                 self.submit_attempts.set(self.submit_attempts.get() + 1);
                 assert_eq!(variables["event"], "COMMENT");
-                if self.fault == 6 {
+                if self.fault == 5 {
                     return Err(io::Error::other("submit response lost without commit"));
                 }
                 self.summaries.borrow_mut()[batch] =
                     Some(variables["body"].as_str().unwrap().to_owned());
                 self.accepted_submissions
                     .set(self.accepted_submissions.get() + 1);
-                self.accepted(4)?;
+                self.accepted(3)?;
                 return Ok(
                     json!({"data":{"submitPullRequestReview":{"pullRequestReview":{
                     "id":format!("review-{batch}"),"state":"COMMENTED",
@@ -174,7 +184,18 @@ impl Provider<'_> {
                 );
             }
             if query.contains("deletePullRequestReview(") {
-                assert!(!self.deleted.replace(true));
+                let batch = variables["reviewId"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("review-")
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                assert_eq!(batch + 1, self.starts.get());
+                assert!(self.summaries.borrow()[batch].is_none());
+                self.starts.set(batch);
+                self.findings.borrow_mut().pop();
+                self.summaries.borrow_mut().pop();
                 return Ok(
                     json!({"data":{"deletePullRequestReview":{"pullRequestReview":{"id":variables["reviewId"]}}}}),
                 );
@@ -186,7 +207,7 @@ impl Provider<'_> {
                     .and_then(|id| id.parse::<usize>().ok())
                     .unwrap();
                 let submitted = self.summaries.borrow()[batch].is_some();
-                if (self.fault == 3 && !submitted) || (self.fault == 5 && submitted) {
+                if self.fault == 4 && submitted {
                     return Ok(json!({"data":{"node":null}}));
                 }
                 return Ok(self.review(batch));
@@ -286,18 +307,18 @@ fn exercise(bytes: &[u8]) {
     } else {
         usize::from(bytes[0] % 3) + 1
     };
-    let fault = bytes[1] % 7;
+    let fault = bytes[1] % 6;
     let fault_index = usize::from(bytes[2]) % count;
     let (fixture, expected) = &*FIXTURES;
     let provider = Provider {
         responses: &fixture["responses"],
         fault,
         fault_index,
+        fault_fired: Cell::new(false),
         requests: Cell::new(0),
         starts: Cell::new(0),
         submit_attempts: Cell::new(0),
         accepted_submissions: Cell::new(0),
-        deleted: Cell::new(false),
         findings: RefCell::new(Vec::new()),
         summaries: RefCell::new(Vec::new()),
     };
@@ -319,9 +340,6 @@ fn exercise(bytes: &[u8]) {
         expected_identity: &expected["authenticatedIdentity"],
         source_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         merge_base_commit: "cccccccccccccccccccccccccccccccccccccccc",
-        discard_pending_review: false,
-        resume_discarded_publication: false,
-        resume_pending_publication: false,
         publish_closed: false,
         approve_merge: false,
         tenant: None,
@@ -343,7 +361,7 @@ fn exercise(bytes: &[u8]) {
         &FixedClock,
         |_| run(),
     );
-    if matches!(fault, 0 | 4) {
+    if matches!(fault, 0..=3) {
         assert_eq!(result.as_ref().unwrap()["status"], "succeeded");
         assert_eq!(
             provider
@@ -362,70 +380,32 @@ fn exercise(bytes: &[u8]) {
     assert!(provider.accepted_submissions.get() <= batch_count);
     assert!(provider.submit_attempts.get() <= batch_count.saturating_mul(3));
     let requests = provider.requests.get();
-    if fault == 4 {
-        assert_eq!(result.as_ref().unwrap()["status"], "succeeded");
-        assert_eq!(provider.accepted_submissions.get(), batch_count);
-    } else if fault == 6 {
+    if matches!(fault, 4 | 5) {
         let recovered_provider = Provider {
             responses: provider.responses,
             fault: 0,
             fault_index,
+            fault_fired: Cell::new(false),
             requests: Cell::new(0),
             starts: Cell::new(provider.starts.get()),
             submit_attempts: Cell::new(provider.submit_attempts.get()),
             accepted_submissions: Cell::new(provider.accepted_submissions.get()),
-            deleted: Cell::new(false),
             findings: RefCell::new(provider.findings.borrow().clone()),
             summaries: RefCell::new(provider.summaries.borrow().clone()),
         };
-        let resume = FinalReviewInput {
-            resume_pending_publication: true,
-            ..input
-        };
         let recovered = publish_final_review(
             &mut journal,
             &path,
-            &resume,
+            &input,
             &recovered_provider,
             &recovered_provider,
             &FixedClock,
             |_| run(),
         )
         .unwrap();
+        assert_eq!(recovered["status"], "succeeded");
         assert_eq!(recovered["status"], "succeeded");
         assert_eq!(recovered_provider.accepted_submissions.get(), batch_count);
-        assert!(
-            recovered_provider.submit_attempts.get()
-                <= batch_count.saturating_mul(3).saturating_add(3)
-        );
-    } else if fault == 3 {
-        let recovered_provider = Provider {
-            responses: provider.responses,
-            fault: 0,
-            fault_index,
-            requests: Cell::new(0),
-            starts: Cell::new(0),
-            submit_attempts: Cell::new(0),
-            accepted_submissions: Cell::new(0),
-            deleted: Cell::new(false),
-            findings: RefCell::new(Vec::new()),
-            summaries: RefCell::new(Vec::new()),
-        };
-        let resume = FinalReviewInput {
-            resume_discarded_publication: true,
-            ..input
-        };
-        let recovered = publish_final_review(
-            &mut journal,
-            &path,
-            &resume,
-            &recovered_provider,
-            &recovered_provider,
-            &FixedClock,
-            |_| run(),
-        )
-        .unwrap();
-        assert_eq!(recovered["status"], "succeeded");
     } else {
         publish_final_review(
             &mut journal,

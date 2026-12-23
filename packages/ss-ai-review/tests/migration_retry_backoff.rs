@@ -18,6 +18,7 @@ struct Provider {
     refusals: Cell<usize>,
     calls: Cell<usize>,
     waits: RefCell<Vec<Duration>>,
+    retry_after: Option<u64>,
 }
 
 impl Provider {
@@ -37,9 +38,14 @@ impl Process for Provider {
         }
         assert_eq!(program, "gh");
         if self.refuses() {
+            let retry_after = self
+                .retry_after
+                .map(|seconds| format!("Retry-After: {seconds}\n"))
+                .unwrap_or_default();
             Ok(ProcessOutput::new(
                 false,
-                b"HTTP/2 429 refusal\r\n\r\n{\"message\":\"rate limit\"}".to_vec(),
+                format!("HTTP/2 429 refusal\n{retry_after}\n{{\"message\":\"rate limit\"}}")
+                    .into_bytes(),
                 vec![],
             ))
         } else {
@@ -101,12 +107,23 @@ fn repeated_provider_rate_refusals_use_bounded_exponential_backoff() {
             refusals: Cell::new(20),
             calls: Cell::new(0),
             waits: RefCell::new(Vec::new()),
+            retry_after: None,
         };
         let target = capture_target(&json!({"url":url})).unwrap();
         let error = collect_capture(&target, None, &provider, &provider, &provider).unwrap_err();
-        assert_eq!(classification(&error), ss_ai_runtime::ErrorKind::Service);
+        assert_eq!(
+            classification(&error),
+            if github {
+                ss_ai_runtime::ErrorKind::ExplicitRateLimited
+            } else {
+                ss_ai_runtime::ErrorKind::Service
+            }
+        );
         let waits = provider.waits.borrow();
-        assert_eq!(waits.len(), provider.refusals.get());
+        assert_eq!(
+            waits.len(),
+            if github { 8 } else { provider.refusals.get() }
+        );
         let cap = *waits.last().unwrap();
         assert!(cap > Duration::ZERO);
         // Each local backoff doubles until reaching the observed cap.
@@ -120,7 +137,21 @@ fn repeated_provider_rate_refusals_use_bounded_exponential_backoff() {
         );
         assert!(waits.iter().rev().take(2).all(|wait| *wait == cap));
         if github {
+            assert_eq!(cap, Duration::from_secs(300));
             assert!(waits.iter().all(|wait| *wait >= Duration::from_secs(60)));
         }
     }
+}
+
+#[test]
+fn explicit_github_retry_after_is_not_capped_by_local_backoff() {
+    let provider = Provider {
+        refusals: Cell::new(1),
+        calls: Cell::new(0),
+        waits: RefCell::new(Vec::new()),
+        retry_after: Some(600),
+    };
+    let target = capture_target(&json!({"url":"https://github.com/octo/widget/pull/7"})).unwrap();
+    _ = collect_capture(&target, None, &provider, &provider, &provider).unwrap_err();
+    assert_eq!(*provider.waits.borrow(), [Duration::from_secs(600)]);
 }

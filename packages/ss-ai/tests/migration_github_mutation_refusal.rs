@@ -112,14 +112,6 @@ fn incomplete_mutation_evidence_remains_ambiguous_without_replay() {
         (false, "{"),
         (
             false,
-            r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#,
-        ),
-        (
-            true,
-            r#"{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#,
-        ),
-        (
-            false,
             r#"{"errors":[{"message":"Field does not exist on type Query"}]}"#,
         ),
     ] {

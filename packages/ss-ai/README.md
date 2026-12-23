@@ -550,48 +550,56 @@ ss-ai review publish-final-review `
 | `OUTPUT_DIRECTORY` | Session directory for `publication-result.json`. |
 
 Optional named arguments are `--merge-approval-path`, `--tenant`, `--now-utc`,
-`--discard-pending-review`, `--resume-discarded-publication`, and
-`--resume-pending-publication`, and `--publish-to-closed-pull-request`.
-Discard and closed-PR publication require the user's explicit
-decision; a merge-decision path is validated rather than converted to an
-approval switch by the caller.
+and `--publish-to-closed-pull-request`. Closed-PR publication requires the
+user's explicit decision; a merge-decision path is validated rather than
+converted to an approval switch by the caller.
 `--repository-path` must identify an existing checkout directory containing
 the reviewed commits.
 
 The command validates local records and anchors against the reviewed immutable
-diff, then checks live capture and evidence before writes. An explicitly
-authorized existing GitHub draft discard occurs before the journal. Otherwise,
-the retained publication lock and `publication-result.json` protect and record
-the transaction, including effect intent and outcomes. The publication journal
-uses schema version 4 and records a nullable `draftDiscardKind` classification
-alongside the draft discard state and message. GitHub verifies and
-submits a draft; Azure DevOps publishes findings individually, records any
+diff, then checks live capture and evidence before writes. The retained
+publication lock and `publication-result.json` protect and record the
+transaction, including effect intent and outcomes. The publication journal
+uses schema version 5 and does not store draft-discard fields because pending
+GitHub drafts owned by the authenticated user are disposable staging details.
+GitHub stages and submits a draft, with no separate pre-submit finding
+verification; Azure DevOps publishes findings individually, records any
 authorized approval as a separate vote preserving `isRequired`, then posts the
 summary. Readback checks finding bodies and thread identities, and anchored
-comments against the planned file, diff side and line range. GitHub checks the
-draft and submitted review states; Azure DevOps checks an approval's reviewer
-identity, vote and required status against its receipt. Both read back the
-completed review before reopening follow-up threads. Azure DevOps journals
-finding writes and receipts sequentially; readback verifies each actual comment
-and relative order within a thread, not a global order across independent
-threads. GitHub splits large plans into reviews of at most 50 comments. Intermediate
-reviews use `COMMENT`; the final review carries the full summary and verdict.
-An ambiguous GitHub submission is reconciled through bounded review-state polling
-and completed-review readback. A retry occurs only while the exact pending draft
-remains verified; an accepted receipt always switches to verification-only
-recovery. Follow-up threads are read before
-reopening so an already unresolved thread causes no duplicate mutation; an
-ambiguous reopen response is reconciled through another state read, and later
-external replies prevent automatic reopening.
-When a failed GitHub publication records a confirmed draft deletion and no
-attempted reply or possibly completed submission,
-`--resume-discarded-publication` archives the exact prior journal before
-retrying. The result reports the archive path. `--resume-pending-publication` accepts only the matching schema-4 intent and a
-narrow recoverable interruption boundary. It verifies completed batches,
-filters their proven self-contributions from live evidence, and reconciles the
-stalled batch without replaying an accepted submit. Resume options and
-`--discard-pending-review` are mutually exclusive. Recovery requires an existing
-output directory. A follow-up failure emits
+comments against the planned file, diff side, and line range. GitHub checks
+submitted review state; Azure DevOps checks an approval's reviewer identity,
+vote, and required status against its receipt. Both read back the completed
+review before reopening follow-up threads. Azure DevOps journals finding
+writes and receipts sequentially; readback verifies each actual comment and
+relative order within a thread, not a global order across independent
+threads. GitHub splits large plans into reviews of at most 20 comments. It
+paces mutations with a two-second base delay, adaptively doubles that delay to
+at most 30 seconds after throttling, and pauses for 60 seconds between batches
+or 120 seconds after throttling. Intermediate reviews use `COMMENT`; the final
+review carries the full summary and verdict. Explicit GraphQL rate-limit
+refusals, including secondary `was submitted too quickly` responses with a
+null mutation field, slow and retry automatically in process. During staging,
+ambiguous or transient failures permit bounded clean rebuilds. Each rebuild
+deletes only pending reviews authored by the authenticated user. An ambiguous
+submission uses bounded review-state polling and completed-review readback;
+submit-only retries reuse the same review ID. The current run never discards a
+draft after submission begins. An accepted receipt switches a later re-run to
+verification-only recovery. Follow-up threads are read before reopening so an
+already unresolved thread causes no duplicate mutation; an ambiguous reopen
+response is reconciled through another state read, and later external replies
+prevent automatic reopening.
+
+An ordinary command re-run automatically recovers a compatible schema-v5
+GitHub journal. Submitted batches are verified and skipped. A possibly
+submitted batch is polled and either verified as submitted or confirmed
+pending and rebuilt. Unsubmitted batches are discarded and rebuilt. Only
+verified self-contributions are filtered from the fresh live evidence check.
+The prior journal is archived after preflight, intent, and freshness checks
+pass. A different intent can proceed only when every prior batch is unsubmitted
+and every follow-up operation is pending. Azure DevOps with any attempted
+remote write fails closed for manual reconciliation; a pre-write failure may
+start fresh. Terminal, incompatible, or contradictory state also remains a
+manual-reconciliation case. A follow-up failure emits
 `publishedWithFollowUpFailure` and exits nonzero; do not republish the review.
 Initial overview, tracker, and Markdown delivery retain their separate
 workflows and authority boundaries.

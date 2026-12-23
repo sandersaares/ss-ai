@@ -9,7 +9,7 @@ use crate::error::fail;
 use crate::identity::Identity;
 use crate::json::{array, boolean, field, nullable_field, text};
 use crate::target::{Platform, Target, escape};
-use crate::transport::Transport;
+use crate::transport::{Transport, diagnostic};
 use crate::{AnchorSide, PublicationOperation, PublicationPlanItem, ResolvedAnchor};
 
 // Use GitHub's maximum unnested connection page size.
@@ -67,7 +67,6 @@ const THREAD_NODES: &str = "query($threadIds:[ID!]!,$size:Int!){
 const REVIEW_STATE: &str = "query($reviewId:ID!){
  node(id:$reviewId){... on PullRequestReview{id state url body
  pullRequest{id number} author{login} commit{oid}}}}";
-
 /// Associates a review comment with the provider's thread anchor.
 struct ThreadEvidence {
     id: String,
@@ -125,10 +124,21 @@ fn receipt<'a>(response: &'a Value, path: &str, id: &str) -> Result<&'a Value, A
         .ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                "GitHub mutation returned no receipt",
+                format!(
+                    "GitHub mutation returned no receipt: {}",
+                    diagnostic(&response.to_string())
+                ),
             )
         })?;
-    required(value, id, ss_ai_runtime::ErrorKind::AmbiguousWrite)?;
+    required(value, id, ss_ai_runtime::ErrorKind::AmbiguousWrite).map_err(|_error| {
+        fail(
+            ss_ai_runtime::ErrorKind::AmbiguousWrite,
+            format!(
+                "GitHub mutation receipt is missing {id}: {}",
+                diagnostic(&response.to_string())
+            ),
+        )
+    })?;
     Ok(value)
 }
 
@@ -167,6 +177,36 @@ pub(crate) fn state(transport: &mut Transport<'_>, target: &Target) -> Result<Va
         "isDraft":boolean(field(&pr,"draft")?)?,"sourceCommit":source,
         "mergeBaseCommit":merge_base.unwrap_or_default(),"identity":login,"pendingReviewId":pending}),
     )
+}
+
+/// Lists every pending review authored by the authenticated account.
+pub(crate) fn list_pending_reviews(
+    transport: &Transport<'_>,
+    target: &Target,
+    state: &Value,
+) -> Result<Vec<String>, AppError> {
+    check(transport, target)?;
+    let login = required(state, "identity", ss_ai_runtime::ErrorKind::InvalidState)?;
+    let response = transport.graphql(
+        PENDING,
+        &json!({"owner":target.organization,"repo":target.repository,
+            "num":target.pull_request_id,"login":login,"size":PENDING_PAGE_SIZE}),
+    )?;
+    array(field(
+        node(&response, "/data/repository/pullRequest/reviews")?,
+        "nodes",
+    )?)?
+    .iter()
+    .map(|review| {
+        if text(field(review, "state")?)? != "PENDING" {
+            return Err(fail(
+                ss_ai_runtime::ErrorKind::Service,
+                "GitHub returned a non-pending authenticated review",
+            ));
+        }
+        required(review, "id", ss_ai_runtime::ErrorKind::Service).map(str::to_owned)
+    })
+    .collect()
 }
 
 /// Compares fork-qualified commits first, falling back only on an explicit 404.
@@ -228,10 +268,12 @@ pub(crate) fn start(
     state: &Value,
 ) -> Result<Value, AppError> {
     check(transport, target)?;
-    let response = transport.graphql_mutation(
+    transport.pace_github_mutation()?;
+    let response = transport.graphql_mutation_transaction_managed(
         START,
         &json!({"pullRequestId":required(state,"pullRequestNodeId",ss_ai_runtime::ErrorKind::InvalidInput)?,
         "commitOid":required(state,"sourceCommit",ss_ai_runtime::ErrorKind::InvalidInput)?}),
+        "addPullRequestReview",
     )?;
     let review = receipt(
         &response,
@@ -263,7 +305,7 @@ pub(crate) fn add(
         ));
     }
     let body = &operation.body;
-    let (query, variables, reply) = match operation.operation {
+    let (query, variables, reply, mutation_field) = match operation.operation {
         PublicationOperation::Reply => {
             let thread = operation.thread_id.as_deref().ok_or_else(|| {
                 fail(
@@ -275,6 +317,7 @@ pub(crate) fn add(
                 REPLY,
                 json!({"reviewId":review_id,"threadId":thread,"body":body}),
                 Some(thread),
+                "addPullRequestReviewThreadReply",
             )
         }
         PublicationOperation::NewFileThread => {
@@ -288,6 +331,7 @@ pub(crate) fn add(
                 FILE,
                 json!({"reviewId":review_id,"path":anchor.path(),"body":body}),
                 None,
+                "addPullRequestReviewThread",
             )
         }
         PublicationOperation::NewLineThread => {
@@ -325,7 +369,7 @@ pub(crate) fn add(
             } else {
                 LINE
             };
-            (query, vars, None)
+            (query, vars, None, "addPullRequestReviewThread")
         }
         _ => {
             return Err(fail(
@@ -334,7 +378,9 @@ pub(crate) fn add(
             ));
         }
     };
-    let response = transport.graphql_mutation(query, &variables)?;
+    transport.pace_github_mutation()?;
+    let response =
+        transport.graphql_mutation_transaction_managed(query, &variables, mutation_field)?;
     let written = if let Some(thread) = reply {
         let comment = receipt(
             &response,
@@ -347,10 +393,22 @@ pub(crate) fn add(
         let comment = thread.pointer("/comments/nodes/0").ok_or_else(|| {
             fail(
                 ss_ai_runtime::ErrorKind::AmbiguousWrite,
-                "GitHub returned no comment receipt",
+                format!(
+                    "GitHub returned no comment receipt: {}",
+                    diagnostic(&response.to_string())
+                ),
             )
         })?;
-        let comment_id = required(comment, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)?;
+        let comment_id = required(comment, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)
+            .map_err(|_error| {
+                fail(
+                    ss_ai_runtime::ErrorKind::AmbiguousWrite,
+                    format!(
+                        "GitHub returned a comment without an identifier: {}",
+                        diagnostic(&response.to_string())
+                    ),
+                )
+            })?;
         json!({"threadId":thread["id"],"commentId":comment_id})
     };
     review
@@ -376,10 +434,12 @@ pub(crate) fn complete(
 ) -> Result<Value, AppError> {
     check(transport, target)?;
     let id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
-    let response = transport.graphql_mutation(
+    transport.pace_github_mutation()?;
+    let response = transport.graphql_mutation_transaction_managed(
         SUBMIT,
         &json!({"reviewId":id,"body":summary,
         "event":if approve {"APPROVE"} else {"COMMENT"}}),
+        "submitPullRequestReview",
     )?;
     let submitted = receipt(
         &response,
@@ -416,15 +476,6 @@ pub(crate) fn review_state(
         "url": required(review_node, "url", ss_ai_runtime::ErrorKind::Service)?,
         "body": text(field(review_node, "body")?)?
     }))
-}
-
-/// Reads the same review before submission to verify its pending findings.
-pub(crate) fn verify_findings(
-    transport: &Transport<'_>,
-    target: &Target,
-    review: &Value,
-) -> Result<Value, AppError> {
-    verify(transport, target, review)
 }
 
 /// Reads all review-scoped comments, following each advancing connection cursor.
@@ -551,6 +602,12 @@ fn review_threads(
                 "GitHub repeated a thread comment receipt",
             ));
         }
+    }
+    if wanted.is_empty() && !receipt_comments.is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::Service,
+            "GitHub review is missing all written comment receipts",
+        ));
     }
     if &receipt_comments != wanted {
         return Err(fail(
@@ -831,6 +888,9 @@ pub(crate) fn reopen(
             "Thread identifier is required",
         ));
     }
+    // Revalidate after adaptive pacing because throttling can leave a long gap
+    // before this decision must become an external mutation.
+    transport.pace_github_mutation()?;
     let state = thread_state(transport, target, thread_id, None)?;
     if !state.is_resolved {
         return Ok(false);
@@ -846,7 +906,11 @@ pub(crate) fn reopen(
         )?;
     }
     let written = (|| {
-        let response = transport.graphql_mutation(UNRESOLVE, &json!({"threadId":thread_id}))?;
+        let response = transport.graphql_mutation_transaction_managed(
+            UNRESOLVE,
+            &json!({"threadId":thread_id}),
+            "unresolveReviewThread",
+        )?;
         let thread = receipt(&response, "/data/unresolveReviewThread/thread", "id")?;
         if required(thread, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)? != thread_id
             || thread.get("isResolved") != Some(&json!(false))
@@ -1007,20 +1071,30 @@ fn verify_owned_reply_tail_with_page_limit(
 }
 
 /// Removes only the identified draft; callers decide whether removal is allowed.
-pub(crate) fn discard(
+pub(crate) fn discard_review(
     transport: &Transport<'_>,
     target: &Target,
-    review: &Value,
+    review_id: &str,
 ) -> Result<(), AppError> {
     check(transport, target)?;
-    let id = required(review, "reviewId", ss_ai_runtime::ErrorKind::InvalidInput)?;
-    let response = transport.graphql_mutation(DELETE, &json!({"reviewId":id}))?;
+    if review_id.trim().is_empty() {
+        return Err(fail(
+            ss_ai_runtime::ErrorKind::InvalidInput,
+            "Review identifier is empty",
+        ));
+    }
+    transport.pace_github_mutation()?;
+    let response = transport.graphql_mutation_transaction_managed(
+        DELETE,
+        &json!({"reviewId":review_id}),
+        "deletePullRequestReview",
+    )?;
     let deleted = receipt(
         &response,
         "/data/deletePullRequestReview/pullRequestReview",
         "id",
     )?;
-    if required(deleted, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)? != id {
+    if required(deleted, "id", ss_ai_runtime::ErrorKind::AmbiguousWrite)? != review_id {
         return Err(fail(
             ss_ai_runtime::ErrorKind::AmbiguousWrite,
             "GitHub returned a different deleted review",
@@ -1047,8 +1121,8 @@ mod tests {
     use serde_json::{Value, from_slice, json};
 
     use super::{
-        ThreadState, add, complete, connection, discard, file_identity, reopen, review_threads,
-        start, state, verify, verify_findings, verify_owned_reply_tail_with_page_limit,
+        ThreadState, add, complete, connection, discard_review, file_identity, reopen,
+        review_threads, start, state, verify, verify_owned_reply_tail_with_page_limit,
     };
     use crate::error::fail;
     use crate::target::Target;
@@ -1132,7 +1206,7 @@ mod tests {
             Timestamp::UNIX_EPOCH
         }
         fn wait(&self, _: Duration) -> Result<(), AppError> {
-            Err(fail(ss_ai_runtime::ErrorKind::Service, "Unexpected retry"))
+            Ok(())
         }
     }
 
@@ -1306,7 +1380,7 @@ mod tests {
         );
         let owned = HashSet::from(["reply".to_owned()]);
         reopen(&transport, &target, "old", Some("reply"), &owned).unwrap();
-        discard(&transport, &target, &review).unwrap();
+        discard_review(&transport, &target, "r").unwrap();
         script.done();
         let queries = script.queries.borrow();
         assert!(queries[1].contains("startSide:$side"));
@@ -1327,6 +1401,42 @@ mod tests {
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
         let owned = HashSet::from(["reply".to_owned()]);
         assert!(!reopen(&transport, &target, "old", Some("reply"), &owned).unwrap());
+        script.done();
+    }
+
+    #[test]
+    fn reopen_paces_before_reading_thread_state() {
+        struct RecordingWait {
+            waits: RefCell<Vec<Duration>>,
+        }
+        impl Clock for RecordingWait {
+            fn now(&self) -> Timestamp {
+                Timestamp::UNIX_EPOCH
+            }
+            fn wait(&self, duration: Duration) -> Result<(), AppError> {
+                self.waits.borrow_mut().push(duration);
+                Ok(())
+            }
+        }
+        let script = Script::new(vec![(
+            "graphql",
+            json!({"threadId":"old","cur":null,"size":50}),
+            true,
+            json!({"data":{"node":{"id":"old","isResolved":false,
+                "comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":null},
+                    "nodes":[]}}}}),
+        )]);
+        let clock = RecordingWait {
+            waits: RefCell::new(Vec::new()),
+        };
+        let target = target();
+        let transport = Transport::new(&target, None, &script, &NoHttp, &clock);
+        transport.pace_github_mutation().unwrap();
+        for _ in 0..8 {
+            transport.note_github_throttle();
+        }
+        assert!(!reopen(&transport, &target, "old", Some("reply"), &HashSet::new(),).unwrap());
+        assert_eq!(clock.waits.borrow().as_slice(), [Duration::from_secs(30)]);
         script.done();
     }
 
@@ -1548,7 +1658,48 @@ mod tests {
             classification(&error),
             ss_ai_runtime::ErrorKind::AmbiguousWrite
         );
+        assert!(error.to_string().contains("addPullRequestReview"));
         script.done();
+    }
+
+    #[test]
+    fn missing_finding_receipts_preserve_sanitized_response_diagnostics() {
+        for response in [
+            json!({"data":{"addPullRequestReviewThread":null}}),
+            json!({"data":{"addPullRequestReviewThread":{"thread":{"id":"thread",
+                "comments":{"nodes":[]}}}}}),
+            json!({"data":{"addPullRequestReviewThread":{"thread":{"id":"thread",
+                "comments":{"nodes":[{}]}}}}}),
+        ] {
+            let script = Script::new(vec![(
+                "graphql",
+                json!({"reviewId":"r","path":"src/a","body":"body"}),
+                true,
+                response,
+            )]);
+            let target = target();
+            let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
+            let error = add(
+                &transport,
+                &target,
+                &mut json!({"reviewId":"r","published":[]}),
+                &PublicationPlanItem::new_thread(
+                    "finding",
+                    "body",
+                    ResolvedAnchor::file("src/a", false, None),
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(
+                classification(&error),
+                ss_ai_runtime::ErrorKind::AmbiguousWrite
+            );
+            assert!(
+                error.to_string().contains("addPullRequestReviewThread"),
+                "{error}"
+            );
+            script.done();
+        }
     }
 
     #[test]
@@ -1636,7 +1787,7 @@ mod tests {
         ]);
         let target = target();
         let transport = Transport::new(&target, None, &script, &NoHttp, &NoWait);
-        let result = verify_findings(&transport, &target, &review).unwrap();
+        let result = verify(&transport, &target, &review).unwrap();
         assert_eq!(result["isPublished"], false);
         assert_eq!(result["comments"].as_array().unwrap().len(), 2);
         assert_eq!(result["comments"][1]["isPublished"], false);

@@ -419,8 +419,8 @@ handoff cases plus negative generic review and coding cases. Trigger tasks use
 `skill_invocation` graders and do not inject the skill body. The workflow and
 worker lanes provide real-binary, componentized coverage for source preparation,
 focus-area generation and cache reuse, filtering, detection, finding writeup,
-deduplication, synthesis, policy classification, publication recovery, and
-delivery. Every task creates native `ss-ai` state inside its isolated Waza
+deduplication, synthesis, policy classification, and delivery. Every task
+creates native `ss-ai` state inside its isolated Waza
 workspace. Reviewer subject PowerShell files may live under `fixture/subject/`;
 fixture automation and simulation scripts are prohibited.
 

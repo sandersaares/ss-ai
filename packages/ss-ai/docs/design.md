@@ -745,22 +745,43 @@ requires reconciliation rather than hiding or replaying an uncertain write.
 GitHub reviews split at the service's bounded review-transaction limit. Every
 non-final batch submits as a comment-only review; the final batch carries the
 full summary and authorized verdict. A later batch starts only after the prior
-batch's comments and submission have been verified. Submission uses GraphQL and
-bounded read-only state polling; an uncertain accepted write is never sent a
-second time merely because its final readback failed. Recovery binds the exact
-publication intent and verifies completed batches before filtering only their
-proven self-contributions from the live evidence comparison.
+batch's comments and submission have been verified. Each GitHub review contains
+at most 20 comments. Mutations use a two-second base pace that adaptively
+doubles to at most 30 seconds after throttling. Batches pause for 60 seconds, or
+120 seconds after throttling. Explicit GraphQL rate-limit refusals, including
+secondary throttles, slow and retry in process.
 
-Schema-version compatibility remains strict. Pending-publication recovery
-accepts only supported in-progress boundaries and reconciles the existing batch
-without discarding a possible submission. A definite start refusal can resume
-when no draft or other provider effect was created. Discarded-draft recovery
-preserves verified completed batches and restarts only a failed local batch
-whose pending-draft evidence remains internally consistent. Both recovery
-modes archive the prior journal before changing them. Recovery also restores
-only proven self-reopen state when the journaled reply is otherwise the sole
-change. Thread follow-up runs after every batch succeeds and allows other owned
-replies before refusing a reopen when later human interaction appears.
+Submission uses GraphQL and bounded read-only state polling. Before submission,
+GitHub treats pending reviews owned by the authenticated account as
+disposable. An ambiguous or transient staging failure may discard those drafts
+and rebuild a batch at most twice after the initial attempt. The publisher
+performs no separate pre-submit finding verification. Once submission begins,
+the current run does not discard the draft. An uncertain accepted submit is
+never sent a second time merely because its final readback failed.
+
+An ordinary re-run automatically recovers compatible nonterminal GitHub
+publication journals. A batch is submitted, possibly submitted, or unsubmitted.
+Submitted batches are verified and skipped. A possibly submitted batch is
+polled: a confirmed submitted state becomes submitted and is verified, while a
+confirmed pending state becomes unsubmitted and is rebuilt. An unknown state
+fails closed. Unsubmitted batches are cleanly rebuilt after deletion of
+authenticated pending drafts. Recovery binds the exact publication intent and
+filters only proven self-owned reviews, threads, and comments from the live
+evidence comparison. The prior schema-v5 journal is archived only after
+preflight, intent, and freshness checks pass. Draft discard details are not
+journal state.
+
+Schema-version compatibility remains strict. Different intent may continue
+only when every prior GitHub batch is unsubmitted and all follow-up operations
+are pending. A prior submission or possible submission with different intent,
+contradictory live state, and every terminal result requires manual
+reconciliation. Azure DevOps also fails closed after any attempted remote
+write because its comments and votes publish immediately without a disposable
+draft boundary. Azure DevOps can start fresh after a compatible pre-write
+failure. Recovery restores only proven self-reopen state when the journaled
+reply is otherwise the sole change. Thread follow-up runs after every batch
+succeeds and allows other owned replies before refusing a reopen when later
+human interaction appears.
 
 ## Tracker publication
 

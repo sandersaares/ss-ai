@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -190,15 +191,6 @@ fn approved(context: &Value, with_finding: bool) -> Value {
 fn merge(approve: bool) -> Value {
     json!({"schemaVersion":1, "pullRequestUrl":URL, "approveMerge":approve,
         "approvedSourceCommit":"b".repeat(40)})
-}
-
-/// Produces a schema-current discarded journal through the real transaction.
-fn discarded_publication_bytes(fixture: &Fixture) -> Vec<u8> {
-    let args = publication_args(fixture, "github");
-    let mut provider = PublicationProvider::new("github", false);
-    provider.fail_github_finding = true;
-    _ = run(&args, &provider, &provider, &FixedClock).unwrap_err();
-    fs::read(fixture.path("output 雪/publication-result.json")).unwrap()
 }
 
 /// Rejects invalid local inputs before crossing either provider boundary.
@@ -409,8 +401,6 @@ fn executable_dispatches_on_a_bounded_stack() {
         "--repository-path",
         "--output-directory",
         "--merge-approval-path",
-        "--discard-pending-review",
-        "--resume-discarded-publication",
         "--publish-to-closed-pull-request",
         "--tenant",
     ] {
@@ -459,7 +449,6 @@ fn executable_dispatches_on_a_bounded_stack() {
             "--cache-diagnostics-path=diagnostics 雪.json",
             "--repository-path=repository 雪",
             "--output-directory=native preflight",
-            "--discard-pending-review",
             "--publish-to-closed-pull-request",
             "--merge-approval-path=merge approval 雪.json",
             "--tenant=tenant name",
@@ -521,14 +510,9 @@ fn valid_records_reach_only_the_offline_provider() {
     let mut args = fixture.args();
     fixture.merge_arg(&mut args);
     args.extend(
-        [
-            "--discard-pending-review",
-            "--publish-to-closed-pull-request",
-            "--tenant",
-            "tenant",
-        ]
-        .into_iter()
-        .map(OsString::from),
+        ["--publish-to-closed-pull-request", "--tenant", "tenant"]
+            .into_iter()
+            .map(OsString::from),
     );
     reaches_provider(&args, "finding with a negative merge decision and options");
     fixture.write("approved 雪.json", &approved(&capture(), false));
@@ -630,228 +614,10 @@ fn stale_records_and_mismatched_target_never_reach_a_provider() {
 }
 
 #[test]
-fn resuming_discarded_draft_archives_the_prior_journal_and_publishes_again() {
-    let fixture = Fixture::new();
-    let mut args = publication_args(&fixture, "github");
-    let prior = discarded_publication_bytes(&fixture);
-    let result_path = fixture.path("output 雪/publication-result.json");
-    fs::create_dir_all(result_path.parent().unwrap()).unwrap();
-    fs::write(&result_path, &prior).unwrap();
-    args.extend(
-        [
-            "--resume-discarded-publication",
-            "--now-utc",
-            "2026-08-04T12:00:00Z",
-        ]
-        .into_iter()
-        .map(OsString::from),
-    );
-    let provider = PublicationProvider::new("github", false);
-    let result: Value = from_str(&run(&args, &provider, &provider, &FixedClock).unwrap()).unwrap();
-    assert_eq!(result["status"], "succeeded", "{result}");
-    assert_eq!(*provider.writes.borrow(), ["start", "finding", "complete"]);
-    let archive_path = PathBuf::from(result["recoveryArchivePath"].as_str().unwrap());
-    assert_eq!(fs::read(&archive_path).unwrap(), prior);
-    let current: Value = from_slice(&fs::read(&result_path).unwrap()).unwrap();
-    assert_eq!(current["status"], "succeeded");
-
-    // A second recovery with the same timestamp and a UTF-8 BOM allocates a distinct
-    // sibling archive and preserves the BOM verbatim without overwriting the first archive.
-    let mut prior_with_bom = vec![0xef, 0xbb, 0xbf];
-    prior_with_bom.extend_from_slice(&prior);
-    fs::write(&result_path, &prior_with_bom).unwrap();
-    let second_provider = PublicationProvider::new("github", false);
-    let second: Value =
-        from_str(&run(&args, &second_provider, &second_provider, &FixedClock).unwrap()).unwrap();
-    assert_eq!(second["status"], "succeeded", "{second}");
-    let second_archive = PathBuf::from(second["recoveryArchivePath"].as_str().unwrap());
-    assert_ne!(second_archive, archive_path);
-    assert_eq!(fs::read(&archive_path).unwrap(), prior);
-    assert_eq!(fs::read(&second_archive).unwrap(), prior_with_bom);
-}
-
-#[test]
-fn combining_resume_discarded_publication_with_discard_pending_review_is_rejected() {
-    let fixture = Fixture::new();
-    let mut args = publication_args(&fixture, "github");
-    let prior = discarded_publication_bytes(&fixture);
-    let result_path = fixture.path("output 雪/publication-result.json");
-    fs::create_dir_all(result_path.parent().unwrap()).unwrap();
-    fs::write(&result_path, &prior).unwrap();
-    args.extend(
-        ["--resume-discarded-publication", "--discard-pending-review"]
-            .into_iter()
-            .map(OsString::from),
-    );
-    let offline = Offline::default();
-    let error = run(&args, &offline, &offline, &FixedClock).unwrap_err();
-    assert!(!offline.provider_called.get(), "contacted a provider");
-    assert_eq!(
-        ss_ai::classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-    assert_eq!(fs::read(&result_path).unwrap(), prior);
-}
-
-#[test]
-fn pending_resume_cannot_be_combined_with_other_recovery_options() {
-    for other in ["--discard-pending-review", "--resume-discarded-publication"] {
-        let fixture = Fixture::new();
-        let mut args = publication_args(&fixture, "github");
-        fs::create_dir_all(fixture.path("output 雪")).unwrap();
-        args.extend(
-            ["--resume-pending-publication", other]
-                .into_iter()
-                .map(OsString::from),
-        );
-        reject(&args, "combined pending recovery options");
-    }
-}
-
-#[test]
-fn resuming_without_a_prior_journal_is_rejected_before_provider_access() {
-    let fixture = Fixture::new();
-    let mut args = publication_args(&fixture, "github");
-    fs::create_dir_all(fixture.path("output 雪")).unwrap();
-    args.push(OsString::from("--resume-discarded-publication"));
-    reject(&args, "resume without a prior publication journal");
-}
-
-#[test]
-fn resuming_does_not_create_a_missing_output_directory() {
-    let fixture = Fixture::new();
-    let mut args = publication_args(&fixture, "github");
-    args.push(OsString::from("--resume-discarded-publication"));
-    let output = fixture.path("output 雪");
-
-    let offline = Offline::default();
-    let error = run(&args, &offline, &offline, &SystemClock::default()).unwrap_err();
-
-    assert!(!offline.provider_called.get(), "contacted a provider");
-    assert_eq!(
-        ss_ai::classification(&error),
-        ss_ai_runtime::ErrorKind::InvalidInput
-    );
-    assert_eq!(error_code(&error.to_string()), "invalidInput");
-    assert!(!output.exists());
-}
-
-#[test]
-fn resumed_provider_failure_preserves_prior_journal_and_reports_archive_path() {
-    let fixture = Fixture::new();
-    let mut args = publication_args(&fixture, "github");
-    let prior = discarded_publication_bytes(&fixture);
-    let output_dir = fixture.path("output 雪");
-    let result_path = output_dir.join("publication-result.json");
-    fs::create_dir_all(&output_dir).unwrap();
-    fs::write(&result_path, &prior).unwrap();
-    args.extend(
-        [
-            "--resume-discarded-publication",
-            "--now-utc",
-            "2026-08-04T12:00:00Z",
-        ]
-        .into_iter()
-        .map(OsString::from),
-    );
-    let provider = PublicationProvider::new("github", true);
-    let error = run(&args, &provider, &provider, &FixedClock).unwrap_err();
-    let expected_archive =
-        output_dir.join("publication-result-recovered-2026-08-04T12-00-00Z.json");
-    assert!(
-        error
-            .to_string()
-            .contains(&expected_archive.to_string_lossy().into_owned()),
-        "error should name the preserved archive path: {error}"
-    );
-    assert_eq!(fs::read(&expected_archive).unwrap(), prior);
-}
-
-#[cfg(unix)]
-#[test]
-fn recovery_archive_allocation_skips_dangling_symlink_slot() {
-    use std::os::unix::fs::symlink;
-
-    let fixture = Fixture::new();
-    let mut args = publication_args(&fixture, "github");
-    let prior = discarded_publication_bytes(&fixture);
-    let output_dir = fixture.path("output 雪");
-    let result_path = output_dir.join("publication-result.json");
-    fs::create_dir_all(&output_dir).unwrap();
-    fs::write(&result_path, &prior).unwrap();
-    let occupied_slot = output_dir.join("publication-result-recovered-2026-08-04T12-00-00Z.json");
-    let missing_target = output_dir.join("missing-target.json");
-    symlink(&missing_target, &occupied_slot).unwrap();
-    args.extend(
-        [
-            "--resume-discarded-publication",
-            "--now-utc",
-            "2026-08-04T12:00:00Z",
-        ]
-        .into_iter()
-        .map(OsString::from),
-    );
-    let provider = PublicationProvider::new("github", false);
-    let result: Value = from_str(&run(&args, &provider, &provider, &FixedClock).unwrap()).unwrap();
-    assert_eq!(result["status"], "succeeded", "{result}");
-    let archive_path = PathBuf::from(result["recoveryArchivePath"].as_str().unwrap());
-    assert_ne!(archive_path, occupied_slot);
-    assert!(
-        fs::symlink_metadata(&occupied_slot)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert_eq!(fs::read(&archive_path).unwrap(), prior);
-}
-
-#[test]
-fn preflight_failure_during_resume_does_not_archive_the_prior_journal() {
-    let fixture = Fixture::new();
-    let mut args = publication_args(&fixture, "github");
-    let prior = discarded_publication_bytes(&fixture);
-    let output_dir = fixture.path("output 雪");
-    let result_path = output_dir.join("publication-result.json");
-    fs::create_dir_all(&output_dir).unwrap();
-    fs::write(&result_path, &prior).unwrap();
-    args.extend(
-        [
-            "--resume-discarded-publication",
-            "--now-utc",
-            "2026-08-04T12:00:00Z",
-        ]
-        .into_iter()
-        .map(OsString::from),
-    );
-    let offline = Offline::default();
-    _ = run(&args, &offline, &offline, &FixedClock).unwrap_err();
-    assert_eq!(fs::read(&result_path).unwrap(), prior);
-    let archives: Vec<_> = fs::read_dir(&output_dir)
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("publication-result-recovered-")
-        })
-        .collect();
-    assert!(archives.is_empty(), "unexpected archives: {archives:?}");
-}
-
-#[test]
 fn publication_options_do_not_authorize_an_empty_review() {
     let fixture = Fixture::new();
     fixture.write("approved 雪.json", &approved(&capture(), false));
-    for options in [
-        &[][..],
-        &["--discard-pending-review"][..],
-        &["--publish-to-closed-pull-request"][..],
-        &[
-            "--discard-pending-review",
-            "--publish-to-closed-pull-request",
-        ][..],
-    ] {
+    for options in [&[][..], &["--publish-to-closed-pull-request"][..]] {
         let mut args = fixture.args();
         args.extend(options.iter().map(OsString::from));
         reject(&args, &format!("no merge decision: {options:?}"));
@@ -885,6 +651,8 @@ struct PublicationProvider {
     pull_request_reads: Cell<usize>,
     fail_github_reopen: bool,
     fail_github_submission_with_502: Cell<bool>,
+    fail_github_start_rate_limit_once: Cell<bool>,
+    fail_github_discard_rate_limit_once: Cell<bool>,
     fail_github_finding: bool,
     github_follow_up: Cell<bool>,
     github_thread_resolved: Cell<bool>,
@@ -916,6 +684,8 @@ impl PublicationProvider {
             pull_request_reads: Cell::new(0),
             fail_github_reopen: false,
             fail_github_submission_with_502: Cell::new(false),
+            fail_github_start_rate_limit_once: Cell::new(false),
+            fail_github_discard_rate_limit_once: Cell::new(false),
             fail_github_finding: false,
             github_follow_up: Cell::new(false),
             github_thread_resolved: Cell::new(false),
@@ -1191,6 +961,23 @@ impl Process for PublicationProvider {
         assert_eq!(program, "gh");
         assert_eq!(arguments[0], "api");
         let response = self.github_response(&arguments[1], input);
+        if self.fail_github_start_rate_limit_once.get() && arguments[1] == "graphql" {
+            let request: Value = from_slice(input).unwrap();
+            if request["query"]
+                .as_str()
+                .is_some_and(|query| query.contains("addPullRequestReview("))
+                && self.fail_github_start_rate_limit_once.replace(false)
+            {
+                return Ok(ProcessOutput::new(
+                    false,
+                    br#"HTTP/2 403
+
+{"data":{"addPullRequestReview":null},"errors":[{"path":["addPullRequestReview"],"type":"UNPROCESSABLE","message":"was submitted too quickly"}]}"#
+                        .to_vec(),
+                    Vec::new(),
+                ));
+            }
+        }
         if self.fail_github_submission_with_502.get() && arguments[1] == "graphql" {
             let request: Value = from_slice(input).unwrap();
             if request["query"]
@@ -1200,6 +987,23 @@ impl Process for PublicationProvider {
                 return Ok(ProcessOutput::new(
                     false,
                     b"HTTP/2 502\n\n{\"message\":\"Bad Gateway\"}".to_vec(),
+                    Vec::new(),
+                ));
+            }
+        }
+        if self.fail_github_discard_rate_limit_once.get() && arguments[1] == "graphql" {
+            let request: Value = from_slice(input).unwrap();
+            if request["query"]
+                .as_str()
+                .is_some_and(|query| query.contains("deletePullRequestReview("))
+                && self.fail_github_discard_rate_limit_once.replace(false)
+            {
+                return Ok(ProcessOutput::new(
+                    false,
+                    br#"HTTP/2 429
+
+{"data":{"deletePullRequestReview":null},"errors":[{"type":"RATE_LIMITED","message":"rate limit"}]}"#
+                        .to_vec(),
                     Vec::new(),
                 ));
             }
@@ -1319,7 +1123,25 @@ impl Clock for FixedClock {
     fn now(&self) -> Timestamp {
         "2026-08-04T12:00:00Z".parse().unwrap()
     }
+
     fn wait(&self, _: Duration) -> Result<(), AppError> {
+        Ok(())
+    }
+}
+
+/// Records every fake delay while keeping CLI recovery tests instantaneous.
+#[derive(Default)]
+struct RecordingClock {
+    waits: RefCell<Vec<Duration>>,
+}
+
+impl Clock for RecordingClock {
+    fn now(&self) -> Timestamp {
+        "2026-08-04T12:00:00Z".parse().unwrap()
+    }
+
+    fn wait(&self, duration: Duration) -> Result<(), AppError> {
+        self.waits.borrow_mut().push(duration);
         Ok(())
     }
 }
@@ -1387,8 +1209,7 @@ fn stale_live_commit_or_discussion_prevents_authorized_draft_discard() {
         let fixture = Fixture::new();
         let mut provider = PublicationProvider::new("github", false);
         provider.pending_review.set(true);
-        let mut args = publication_args(&fixture, "github");
-        args.push("--discard-pending-review".into());
+        let args = publication_args(&fixture, "github");
 
         match changed_evidence {
             "commit" => provider.stale_live_commit.set(true),
@@ -1412,22 +1233,38 @@ fn stale_live_commit_or_discussion_prevents_authorized_draft_discard() {
 }
 
 #[test]
+fn github_cli_retries_a_throttled_authorized_draft_discard() {
+    let fixture = Fixture::new();
+    let provider = PublicationProvider::new("github", false);
+    provider.pending_review.set(true);
+    provider.fail_github_discard_rate_limit_once.set(true);
+    let clock = RecordingClock::default();
+    let args = publication_args(&fixture, "github");
+    let result: Value = from_str(&run(&args, &provider, &provider, &clock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    assert_eq!(
+        provider
+            .writes
+            .borrow()
+            .iter()
+            .filter(|write| write.as_str() == "discard")
+            .count(),
+        2
+    );
+    assert!(clock.waits.borrow().contains(&Duration::from_secs(60)));
+}
+
+#[test]
 fn github_cli_publishes_and_reads_back_a_draft_finding_and_summary() {
     let fixture = Fixture::new();
     let provider = PublicationProvider::new("github", false);
     let mut args = publication_args(&fixture, "github");
-    args.extend(
-        [
-            "--discard-pending-review",
-            "--publish-to-closed-pull-request",
-        ]
-        .map(OsString::from),
-    );
+    args.push("--publish-to-closed-pull-request".into());
     let result: Value = from_str(&run(&args, &provider, &provider, &FixedClock).unwrap()).unwrap();
     assert_eq!(result["status"], "succeeded", "{result}");
     assert_eq!(result["publishedFindingCount"], 1);
     assert_eq!(*provider.writes.borrow(), ["start", "finding", "complete"]);
-    assert_eq!(*provider.readbacks.borrow(), ["draft", "completed"]);
+    assert_eq!(*provider.readbacks.borrow(), ["completed"]);
     assert!(
         provider
             .finding
@@ -1437,6 +1274,29 @@ fn github_cli_publishes_and_reads_back_a_draft_finding_and_summary() {
             .contains("# F: Finding 雪")
     );
     assert!(!provider.summary.borrow().as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn github_cli_retries_an_explicit_graphql_rate_refusal_after_waiting() {
+    let fixture = Fixture::new();
+    let provider = PublicationProvider::new("github", false);
+    provider.fail_github_start_rate_limit_once.set(true);
+    let clock = RecordingClock::default();
+    let args = publication_args(&fixture, "github");
+    let result: Value = from_str(&run(&args, &provider, &provider, &clock).unwrap()).unwrap();
+    assert_eq!(result["status"], "succeeded", "{result}");
+    assert_eq!(
+        provider
+            .writes
+            .borrow()
+            .iter()
+            .filter(|write| write.as_str() == "start")
+            .count(),
+        2
+    );
+    assert_eq!(provider.pull_request_reads.get(), 2);
+    assert!(clock.waits.borrow().contains(&Duration::from_secs(60)));
+    assert!(clock.waits.borrow().contains(&Duration::from_secs(4)));
 }
 
 #[test]
@@ -1690,7 +1550,7 @@ fn cli_approval_is_read_back_for_both_providers() {
         assert_eq!(result["status"], "succeeded", "{name}: {result}");
         if name == "github" {
             assert_eq!(*provider.writes.borrow(), ["start", "finding", "complete"]);
-            assert_eq!(*provider.readbacks.borrow(), ["draft", "completed"]);
+            assert_eq!(*provider.readbacks.borrow(), ["completed"]);
         } else {
             assert_eq!(
                 *provider.writes.borrow(),
@@ -1708,46 +1568,12 @@ fn cli_approval_is_read_back_for_both_providers() {
 }
 
 #[test]
-fn accepted_github_submission_with_failed_readback_is_not_replayed() {
-    let fixture = Fixture::new();
-    let provider = PublicationProvider::new("github", true);
-    let args = publication_args(&fixture, "github");
-    _ = run(&args, &provider, &provider, &FixedClock).unwrap_err();
-    assert_eq!(*provider.writes.borrow(), ["start", "finding", "complete"]);
-    assert_eq!(*provider.readbacks.borrow(), ["draft", "completed"]);
-    let result: Value =
-        from_slice(&fs::read(fixture.path("output 雪/publication-result.json")).unwrap()).unwrap();
-    assert_eq!(result["status"], "failed");
-    assert!(
-        result["batches"][0]["operations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|operation| operation["operation"] == "completeReview"
-                && operation["outcome"] == "succeeded")
-    );
-    let offline = Offline::default();
-    assert!(run(&args, &offline, &offline, &FixedClock).is_err());
-    assert!(!offline.provider_called.get());
-    assert_eq!(*provider.writes.borrow(), ["start", "finding", "complete"]);
-}
-
-#[test]
 fn pending_resume_after_accepted_receipt_is_verification_only() {
     let fixture = Fixture::new();
     let args = publication_args(&fixture, "github");
     let prior_provider = PublicationProvider::new("github", true);
     _ = run(&args, &prior_provider, &prior_provider, &FixedClock).unwrap_err();
-    let mut resume_args = args;
-    resume_args.extend(
-        [
-            "--resume-pending-publication",
-            "--now-utc",
-            "2026-08-04T12:00:00Z",
-        ]
-        .into_iter()
-        .map(OsString::from),
-    );
+    let resume_args = args;
     let provider = PublicationProvider::new("github", false);
     *provider.finding.borrow_mut() = prior_provider.finding.borrow().clone();
     *provider.summary.borrow_mut() = prior_provider.summary.borrow().clone();
@@ -1780,10 +1606,7 @@ fn github_502_submission_is_reconciled_and_follow_up_state_is_checked() {
         *provider.writes.borrow(),
         ["start", "reply", "complete", "reopen"]
     );
-    assert_eq!(
-        *provider.readbacks.borrow(),
-        ["draft", "completed", "completed"]
-    );
+    assert_eq!(*provider.readbacks.borrow(), ["completed", "completed"]);
     assert!(!provider.github_thread_resolved.get());
     let journal: Value =
         from_slice(&fs::read(fixture.path("output 雪/publication-result.json")).unwrap()).unwrap();
@@ -1882,9 +1705,9 @@ impl NativeGithubScenario {
         if self.journal_path.exists() {
             let journal: Value = from_slice(&fs::read(&self.journal_path).unwrap()).unwrap();
             let in_flight = journal["inFlight"].clone();
-            if in_flight["operation"] == "discard" {
-                // Draft discard intent has no indexed batch operation; the discard
-                // receipt itself is the durable evidence sampled after completion.
+            if in_flight["operation"].is_null()
+                || in_flight["batchIndex"].is_null() && in_flight["operation"] != "reopenThread"
+            {
                 return;
             }
             let operations = if in_flight["operation"] == "reopenThread" {
@@ -2173,8 +1996,6 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         ("downgrade", false),
         ("singleLine", false),
         ("submitFailure", false),
-        ("missingDraft", false),
-        ("missingDraftDiscardFailure", false),
         ("missingCompleted", false),
         ("pendingCompleted", false),
         ("emptyApproval", false),
@@ -2195,7 +2016,9 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         ("badAnchorPending", false),
         ("badFindingPending", false),
     ];
-    for (mode, fail_second) in scenarios {
+    thread::scope(|scope| {
+        for (mode, fail_second) in scenarios {
+            scope.spawn(move || {
         let fixture = Fixture::new();
         let output = fixture.path("output");
         let mut provider =
@@ -2274,7 +2097,7 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             .collect();
         for (flag, value) in [
             ("--approved-findings-path", approved_path.clone()),
-            ("--context-path", context_path.clone()),
+            ("--context-path", context_path),
             ("--cache-diagnostics-path", diagnostics_path),
             ("--repository-path", fixture.path("repository")),
             ("--output-directory", output.clone()),
@@ -2285,19 +2108,6 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         args.extend(["--now-utc", "2026-08-04T12:00:00Z"].map(OsString::from));
         if ["closedAllowed", "closedSourceChanged", "baseChangedAllowed"].contains(&mode) {
             args.push("--publish-to-closed-pull-request".into());
-        }
-        if [
-            "pendingAllowed",
-            "evidenceChangedPending",
-            "sourceChangedPending",
-            "baseChangedPending",
-            "newThreadPending",
-            "badAnchorPending",
-            "badFindingPending",
-        ]
-        .contains(&mode)
-        {
-            args.push("--discard-pending-review".into());
         }
         if [
             "badAnchorPending",
@@ -2344,9 +2154,7 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         let result = run(&args, &recording, &provider, &FixedClock);
         let expected_error_code = match mode {
             "submitFailure" => Some("ambiguousWrite"),
-            "missingDraft"
-            | "missingDraftDiscardFailure"
-            | "missingCompleted"
+            "missingCompleted"
             | "pendingCompleted" => Some("service"),
             "closed"
             | "closedSourceChanged"
@@ -2357,14 +2165,13 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             | "baseChangedPending"
             | "evidenceChanged"
             | "evidenceChangedPending"
-            | "newThreadPending"
-            | "pending" => Some("invalidState"),
+            | "newThreadPending" => Some("invalidState"),
             "badAnchorPending" | "badFindingPending" => Some("invalidInput"),
             _ => None,
         };
         let journal_path = output.join("publication-result.json");
         match mode {
-            "normal" | "closedAllowed" | "pendingAllowed" => {
+            "normal" | "closedAllowed" | "pending" | "pendingAllowed" => {
                 let outcome: Value = from_str(&result.unwrap()).unwrap();
                 assert_eq!(outcome["status"], "publishedWithFollowUpFailure", "{mode}");
                 assert_eq!(outcome["publishedFindingCount"], 2);
@@ -2390,7 +2197,9 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
                     "{mode}"
                 );
                 let events = provider.events.borrow();
-                let expected_events = if mode == "pendingAllowed" {
+                let expected_events = if mode.ends_with("pending")
+                    || mode == "pendingAllowed"
+                {
                     vec![
                         "discard:existing",
                         "start",
@@ -2486,25 +2295,19 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
                 }
             }
             "submitFailure"
-            | "missingDraft"
-            | "missingDraftDiscardFailure"
             | "missingCompleted"
             | "pendingCompleted" => {
                 assert_eq!(
-                    error_code(&result.unwrap_err().to_string()),
+                    error_code(
+                        &result
+                            .expect_err(&format!("{mode} unexpectedly succeeded"))
+                            .to_string()
+                    ),
                     expected_error_code.unwrap()
                 );
                 assert!(journal_path.exists(), "{mode}");
                 let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
-                assert_eq!(
-                    journal["status"],
-                    if mode == "submitFailure" {
-                        "inProgress"
-                    } else {
-                        "failed"
-                    },
-                    "{mode}"
-                );
+                assert_eq!(journal["status"], "failed", "{mode}");
                 let events = provider.events.borrow();
                 if mode == "submitFailure" {
                     assert_eq!(
@@ -2530,19 +2333,8 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
                     );
                 } else {
                     let mut expected = vec!["start", "reply:PRRT_1", "reply:PRRT_2"];
-                    expected.push(
-                        if mode == "missingDraft" || mode == "missingDraftDiscardFailure" {
-                            "discard:review"
-                        } else {
-                            "submit"
-                        },
-                    );
+                    expected.push("submit");
                     assert_eq!(&*events, &expected, "{mode}");
-                }
-                if mode == "missingDraftDiscardFailure" {
-                    assert_eq!(journal["draftDiscarded"], false);
-                    assert_eq!(journal["draftDiscardKind"], "ambiguousWrite");
-                    assert_ne!(journal["message"], journal["draftDiscardMessage"]);
                 }
             }
             "unicode" => {
@@ -2568,7 +2360,11 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             }
             _ => {
                 assert_eq!(
-                    error_code(&result.unwrap_err().to_string()),
+                    error_code(
+                        &result
+                            .expect_err(&format!("{mode} unexpectedly succeeded"))
+                            .to_string()
+                    ),
                     expected_error_code.unwrap(),
                     "{mode}"
                 );
@@ -2637,7 +2433,7 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
         if let Some(expected_error_code) = expected_error_code {
             assert!(native.stdout.is_empty(), "{mode}");
             assert_eq!(
-                error_code(&String::from_utf8(native.stderr.clone()).unwrap()),
+                error_code(&String::from_utf8(native.stderr).unwrap()),
                 expected_error_code,
                 "{mode}"
             );
@@ -2645,7 +2441,15 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             let outcome: Value = from_slice(&native.stdout).unwrap();
             assert_eq!(
                 outcome["status"],
-                if ["normal", "closedAllowed", "pendingAllowed", "unicode"].contains(&mode) {
+                if [
+                    "normal",
+                    "closedAllowed",
+                    "pending",
+                    "pendingAllowed",
+                    "unicode",
+                ]
+                .contains(&mode)
+                {
                     "publishedWithFollowUpFailure"
                 } else {
                     "succeeded"
@@ -2713,7 +2517,7 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
             assert!(replay.stdout.is_empty(), "{mode}");
             assert_eq!(
                 error_code(&String::from_utf8(replay.stderr).unwrap()),
-                "ambiguousWrite",
+                "invalidState",
                 "{mode}"
             );
             assert_eq!(
@@ -2732,7 +2536,9 @@ fn github_publication_scenarios_run_through_cross_platform_provider_executables(
                 "{mode}"
             );
         }
-    }
+            });
+        }
+    });
 }
 
 /// Acknowledge and verify a review before the independent reopen fails.
@@ -2845,10 +2651,10 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
         json!({"threadId":"PRRT_1","commentId":"comment"})
     );
     assert_eq!(operations[2]["outcome"], "succeeded");
-    assert_eq!(operations[3]["receipt"]["reviewId"], "review");
-    assert_eq!(operations[3]["outcome"], "succeeded");
-    assert_eq!(operations[4]["operation"], "reopenThread");
-    assert_eq!(operations[4]["outcome"], "ambiguous");
+    assert_eq!(operations[2]["receipt"]["reviewId"], "review");
+    assert_eq!(operations[2]["outcome"], "succeeded");
+    assert_eq!(operations[3]["operation"], "reopenThread");
+    assert_eq!(operations[3]["outcome"], "ambiguous");
     assert_eq!(journal["verification"]["isPublished"], true);
     assert!(journal["inFlight"].is_null());
 

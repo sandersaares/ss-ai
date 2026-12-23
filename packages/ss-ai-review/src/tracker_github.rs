@@ -113,6 +113,7 @@ pub(crate) fn create(
     let response = transport.graphql_mutation(
         CREATE,
         &json!({"repositoryId":repository_id,"title":title,"body":body}),
+        "createIssue",
     )?;
     // Missing or malformed receipt fields cannot establish that no write occurred.
     identity(

@@ -39,9 +39,6 @@ fn final_review_help_exposes_compatibility_arguments() {
         "--cache-diagnostics-path",
         "--repository-path",
         "--output-directory",
-        "--discard-pending-review",
-        "--resume-discarded-publication",
-        "--resume-pending-publication",
         "--publish-to-closed-pull-request",
         "--merge-approval-path",
         "--tenant",
@@ -49,9 +46,16 @@ fn final_review_help_exposes_compatibility_arguments() {
     ] {
         assert!(help.contains(flag), "missing {flag}: {help}");
     }
-    assert!(help.contains(
-        "--discard-pending-review, --resume-discarded-publication, and --resume-pending-publication are mutually exclusive."
-    ));
+    for removed in [
+        "--discard-pending-review",
+        "--resume-discarded-publication",
+        "--resume-pending-publication",
+    ] {
+        assert!(
+            !help.contains(removed),
+            "removed flag still appears: {removed}"
+        );
+    }
 }
 
 #[test]

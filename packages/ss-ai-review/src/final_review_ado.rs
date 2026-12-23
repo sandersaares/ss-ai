@@ -868,21 +868,6 @@ pub(crate) fn reopen(
     Ok(())
 }
 
-/// Refuses to claim that already published ADO comments were discarded.
-pub(crate) fn discard(
-    _transport: &mut Transport<'_>,
-    _target: &Target,
-    review: &Value,
-) -> Result<(), AppError> {
-    let id = identifier(field(review, "reviewId")?)?;
-    Err(fail(
-        ss_ai_runtime::ErrorKind::InvalidState,
-        format!(
-            "Azure DevOps has no draft review to discard for {id}; comments are already published"
-        ),
-    ))
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -902,8 +887,8 @@ mod tests {
     use serde_json::{Map, Value, from_slice, json, to_vec};
 
     use super::{
-        add, approve, complete, discard, file_identity, reopen, start, state, verify,
-        verify_approval, verify_findings,
+        add, approve, complete, file_identity, reopen, start, state, verify, verify_approval,
+        verify_findings,
     };
     use crate::target::Target;
     use crate::transport::Transport;
@@ -1429,7 +1414,6 @@ mod tests {
         assert!(checked["isPublished"].as_bool().unwrap());
         assert_eq!(checked["body"], "summary");
         assert_eq!(checked["comments"].as_array().unwrap().len(), 2);
-        assert!(discard(&mut transport, &target, &review).is_err());
         fixture.done();
     }
 

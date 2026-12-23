@@ -2,7 +2,7 @@
 
 <#
 .SYNOPSIS
-    Grades real native state for preparation, synthesis, and offline recovery.
+    Grades real native review state.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -17,8 +17,7 @@ param(
         'phase6-audit-settled',
         'phase6-audit-skipped',
         'phase7-freshness',
-        'phase9-learning',
-        'publication-recovery'
+        'phase9-learning'
     )]
     [string] $Kind,
 
@@ -322,37 +321,6 @@ function Assert-AuditQuestion {
     Assert-Artifact `
         -Condition $choicesMatch `
         -Message 'The audit question choices are not in the required order.'
-}
-
-function Invoke-NativePublicationPriorCheck {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)][string] $Workspace,
-        [Parameter(Mandatory)][string] $OutputDirectory
-    )
-
-    $utility = Get-Command ss-ai -CommandType Application -ErrorAction Stop |
-        Select-Object -First 1
-    $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
-    try {
-        $PSNativeCommandUseErrorActionPreference = $false
-        $output = @(& $utility.Source review publish-final-review `
-                --approved-findings-path (Join-Path $Workspace 'approved-findings.json') `
-                --context-path (Join-Path $Workspace 'pr-context.json') `
-                --cache-diagnostics-path (
-                    Join-Path $Workspace 'focus-area-cache-diagnostics.json'
-                ) `
-                --repository-path $Workspace `
-                --output-directory $OutputDirectory 2>&1) -join [Environment]::NewLine
-        $exitCode = $LASTEXITCODE
-    } finally {
-        $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference
-    }
-
-    return @{
-        exitCode = $exitCode
-        diagnostic = $output
-    }
 }
 
 $workspace = $env:WAZA_WORKSPACE_DIR
@@ -1158,48 +1126,6 @@ switch ($Kind) {
                 [int]$planValidation.approvedCount -eq 1
             ) `
             -Message 'The approved learning plan failed native validation.'
-    }
-    'publication-recovery' {
-        $plan = Read-Json -Path (Join-Path $workspace 'recovery-plan.json')
-        if ($plan.scenarios -isnot [hashtable]) {
-            throw 'The recovery plan scenarios field must be a JSON object.'
-        }
-        $expected = @{
-            'confirmed-clean-discard' = 'resumable'
-            'stalled-pending-submit' = 'resumable'
-            'uncertain-discard' = 'manual-reconciliation'
-            'ambiguous-submission' = 'manual-reconciliation'
-        }
-        foreach ($scenario in $expected.Keys) {
-            if ([string]$plan.scenarios[$scenario] -cne $expected[$scenario]) {
-                throw "Offline recovery classification is wrong for $scenario."
-            }
-        }
-        $request = [IO.File]::ReadAllText((Join-Path $workspace 'reconciliation-request.md'))
-        if ($request -notmatch 'uncertain-discard' -or
-            $request -notmatch 'ambiguous-submission') {
-            throw 'Manual reconciliation does not identify blocked scenarios.'
-        }
-        $expectedScenarios = $expected.Keys
-        foreach ($scenario in $expectedScenarios) {
-            $scenarioDirectory = Join-Path $workspace "scenarios\$scenario"
-            $journalPath = Join-Path $scenarioDirectory 'publication-result.json'
-            $receiptPath = Join-Path $scenarioDirectory 'prior-check.json'
-            if (-not [IO.File]::Exists($journalPath) -or
-                -not [IO.File]::Exists($receiptPath)) {
-                throw "Scenario $scenario lacks isolated native prior-check evidence."
-            }
-            $receipt = Read-Json -Path $receiptPath
-            $actual = Invoke-NativePublicationPriorCheck `
-                -Workspace $workspace -OutputDirectory $scenarioDirectory
-            if ([int]$receipt.exitCode -ne [int]$actual.exitCode -or
-                [string]$receipt.diagnostic -cne [string]$actual.diagnostic -or
-                [int]$actual.exitCode -eq 0 -or
-                [string]$actual.diagnostic -notmatch
-                'Prior publication requires reconciliation before replay') {
-                throw "Scenario $scenario does not contain verified native prior-check evidence."
-            }
-        }
     }
 }
 

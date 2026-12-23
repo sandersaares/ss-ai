@@ -8,6 +8,7 @@ use std::any::type_name;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{Debug, Formatter, Result as StdFmtResult};
 use std::path::Path;
+use std::time::Duration;
 
 use ohno::AppError;
 use serde_json::{Value, from_value, json};
@@ -46,12 +47,6 @@ pub struct FinalReviewInput<'a> {
     pub source_commit: &'a str,
     /// Reviewed merge-base object.
     pub merge_base_commit: &'a str,
-    /// Explicit authorization to remove an existing GitHub draft.
-    pub discard_pending_review: bool,
-    /// Resume only when the prior GitHub draft was durably confirmed discarded.
-    pub resume_discarded_publication: bool,
-    /// Reconcile an interrupted, potentially submitted GitHub publication.
-    pub resume_pending_publication: bool,
     /// Explicit authorization to publish to a closed pull request.
     pub publish_closed: bool,
     /// Merge decision derived from a validated, commit-bound record.
@@ -75,16 +70,12 @@ impl Debug for FinalReviewInput<'_> {
 ///
 /// # Errors
 ///
-/// Rejects a prior result that requires reconciliation. The recovery option
-/// accepts only a failed GitHub attempt whose pending draft was confirmed deleted
-/// and whose journal contains no reply or possible submission.
+/// Rejects an incompatible or terminal prior publication record.
 pub fn final_review_check_prior(
     journal: &mut FileTransaction<'_>,
     target: &Value,
-    resume_discarded: bool,
-    resume_pending: bool,
 ) -> Result<(), AppError> {
-    final_review_transaction::check_prior(journal, target, resume_discarded, resume_pending)
+    final_review_transaction::check_prior(journal, target)
 }
 
 /// Runs provider preflight and the final review transaction under the retained lock.
@@ -104,26 +95,7 @@ pub fn publish_final_review(
     clock: &dyn Clock,
     capture_hash: impl Fn(&Value) -> Result<String, AppError>,
 ) -> Result<Value, AppError> {
-    if input.resume_discarded_publication && input.discard_pending_review {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Cannot combine resume_discarded_publication with discard_pending_review",
-        ));
-    }
-    if input.resume_pending_publication
-        && (input.resume_discarded_publication || input.discard_pending_review)
-    {
-        return Err(fail(
-            ss_ai_runtime::ErrorKind::InvalidInput,
-            "Cannot combine resume_pending_publication with discard or discarded-draft resume",
-        ));
-    }
-    final_review_transaction::check_prior(
-        journal,
-        input.target,
-        input.resume_discarded_publication,
-        input.resume_pending_publication,
-    )?;
+    final_review_transaction::check_prior(journal, input.target)?;
     let target: Target = from_value(input.target.clone())?;
     let expected_identity: Identity = from_value(input.expected_identity.clone())?;
     expected_identity.validate()?;
@@ -147,9 +119,6 @@ pub fn publish_final_review(
         input.expected_evidence_hash,
         input.plan,
     )?;
-    if input.resume_pending_publication || input.resume_discarded_publication {
-        final_review_transaction::check_publication_intent(journal, &publication_intent)?;
-    }
     let mut transport = Transport::new(&target, input.tenant, process, http, clock);
     let state = match target.platform {
         Platform::GitHub => final_review_github::state(&mut transport, &target),
@@ -221,30 +190,45 @@ pub fn publish_final_review(
         state: state.clone(),
         review: None,
         approval: None,
-        publish_closed: input.publish_closed,
+        github_inter_batch_delay: final_review_transaction::GITHUB_INTER_BATCH_DELAY,
     };
-    let own_contributions =
-        if input.resume_pending_publication || input.resume_discarded_publication {
-            Some(final_review_transaction::reconcile_resumed_batches(
-                journal,
-                &mut effects,
-                input.target,
-                &state,
-                &plan,
-                input.summary_body,
-                input.approve_merge,
-                &publication_intent,
-            )?)
-        } else {
-            None
-        };
+    let recovery = final_review_transaction::reconcile_resumed_batches(
+        journal,
+        &mut effects,
+        input.target,
+        &state,
+        &plan,
+        input.summary_body,
+        input.approve_merge,
+        &publication_intent,
+        clock,
+    )?;
 
     let mut live = match effects.target.platform {
         Platform::GitHub => github_capture::collect(&mut effects.transport, &effects.target),
         Platform::AzureDevOps => ado_capture::collect(&mut effects.transport, &effects.target),
     }?;
-    if let Some(contributions) = own_contributions {
-        filter_recovered_github_contributions(&mut live, &contributions, input.baseline_threads)?;
+    if effects.target.platform == Platform::GitHub
+        && let Some(recovery) = recovery.as_ref().filter(|recovery| {
+            [
+                "ownReviewIds",
+                "ownNewThreadIds",
+                "ownCommentIds",
+                "ownReopenedThreadIds",
+            ]
+            .iter()
+            .any(|field| {
+                recovery.contributions[*field]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+            })
+        })
+    {
+        filter_recovered_github_contributions(
+            &mut live,
+            &recovery.contributions,
+            input.baseline_threads,
+        )?;
     }
     if !active && input.publish_closed {
         // Closed PRs may move their target merge base without changing the
@@ -292,33 +276,6 @@ pub fn publish_final_review(
         ));
     }
 
-    if let Some(draft) = state
-        .get("pendingReviewId")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    {
-        if !input.discard_pending_review {
-            if input.resume_pending_publication {
-                // The retained draft belongs to the interrupted batch and is reconciled below.
-            } else {
-                return Err(fail(
-                    ss_ai_runtime::ErrorKind::InvalidState,
-                    "An existing draft requires explicit discard authorization",
-                ));
-            }
-        } else if input.resume_pending_publication {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidInput,
-                "Pending publication recovery cannot discard its retained draft",
-            ));
-        } else {
-            final_review_github::discard(
-                &effects.transport,
-                &effects.target,
-                &json!({"reviewId": draft}),
-            )?;
-        }
-    }
     let mut publication_state = state.clone();
     publication_state["reviewedSourceCommit"] = json!(input.source_commit);
     publication_state["reviewedMergeBaseCommit"] = json!(input.merge_base_commit);
@@ -331,9 +288,8 @@ pub fn publish_final_review(
         &plan,
         input.summary_body,
         input.approve_merge,
-        input.resume_discarded_publication,
-        input.resume_pending_publication,
         &publication_intent,
+        recovery.as_ref(),
         clock,
     )?;
     Ok(result)
@@ -450,6 +406,7 @@ fn filter_recovered_github_contributions(
                 continue;
             }
         }
+        let mut touched = false;
         if reopened_thread_ids.contains(thread_id)
             && thread["resolution"] == "active"
             && thread["rawStatus"] == "unresolved"
@@ -492,6 +449,7 @@ fn filter_recovered_github_contributions(
                 if let Some(is_collapsed) = baseline.pointer("/properties/isCollapsed") {
                     thread["properties"]["isCollapsed"] = is_collapsed.clone();
                 }
+                touched = true;
             }
         }
         let comments = thread["comments"].as_array_mut().ok_or_else(|| {
@@ -500,12 +458,14 @@ fn filter_recovered_github_contributions(
                 "GitHub capture thread has no comments",
             )
         })?;
+        let original_comment_count = comments.len();
         comments.retain(|comment| {
             comment["id"]
                 .as_str()
                 .is_none_or(|id| !comment_ids.contains(id))
         });
-        if !comments.is_empty() {
+        touched |= comments.len() != original_comment_count;
+        if touched && !comments.is_empty() {
             let updated = comments
                 .iter()
                 .flat_map(|comment| ["publishedUtc", "lastEditedUtc"].map(|key| &comment[key]))
@@ -529,8 +489,8 @@ struct ProviderEffects<'a> {
     state: Value,
     review: Option<Value>,
     approval: Option<Value>,
-    /// Closed pull requests remain valid only after explicit command authorization.
-    publish_closed: bool,
+    /// Adaptive cooldown for later GitHub batches after any refusal.
+    github_inter_batch_delay: Duration,
 }
 
 impl Effects for ProviderEffects<'_> {
@@ -573,12 +533,13 @@ impl Effects for ProviderEffects<'_> {
             )
         })?;
         match self.target.platform {
-            Platform::GitHub => {
-                final_review_github::verify_findings(&self.transport, &self.target, review)
-            }
             Platform::AzureDevOps => {
                 final_review_ado::verify_findings(&mut self.transport, &self.target, review)
             }
+            Platform::GitHub => Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "GitHub does not verify draft findings before submission",
+            )),
         }
     }
 
@@ -675,18 +636,26 @@ impl Effects for ProviderEffects<'_> {
         }
     }
 
-    fn discard(&mut self) -> Result<(), AppError> {
-        let review = self.review.as_ref().ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Review has not started",
-            )
-        })?;
+    fn list_pending_reviews(&mut self) -> Result<Vec<String>, AppError> {
         match self.target.platform {
-            Platform::GitHub => final_review_github::discard(&self.transport, &self.target, review),
-            Platform::AzureDevOps => {
-                final_review_ado::discard(&mut self.transport, &self.target, review)
+            Platform::GitHub => final_review_github::list_pending_reviews(
+                &self.transport,
+                &self.target,
+                &self.state,
+            ),
+            Platform::AzureDevOps => Ok(Vec::new()),
+        }
+    }
+
+    fn discard_review(&mut self, review_id: &str) -> Result<(), AppError> {
+        match self.target.platform {
+            Platform::GitHub => {
+                final_review_github::discard_review(&self.transport, &self.target, review_id)
             }
+            Platform::AzureDevOps => Err(fail(
+                ss_ai_runtime::ErrorKind::InvalidState,
+                "Azure DevOps does not use pending-review drafts",
+            )),
         }
     }
 
@@ -715,50 +684,119 @@ impl Effects for ProviderEffects<'_> {
         }
     }
 
-    fn revalidate_authority(&mut self) -> Result<(), AppError> {
-        if self.target.platform != Platform::GitHub {
-            return Ok(());
-        }
-        let current = final_review_github::state(&mut self.transport, &self.target)?;
-        let active = current["isActive"].as_bool().ok_or_else(|| {
-            fail(
-                ss_ai_runtime::ErrorKind::Service,
-                "Publication state has no active status",
-            )
-        })?;
-        let source_matches = current["sourceCommit"]
-            .as_str()
-            .zip(self.state["sourceCommit"].as_str())
-            .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
-        let merge_matches = !active
-            || current["mergeBaseCommit"]
-                .as_str()
-                .zip(self.state["mergeBaseCommit"].as_str())
-                .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
-        let identity_matches = current["identity"]
-            .as_str()
-            .zip(self.state["identity"].as_str())
-            .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
-        if (!active && !self.publish_closed)
-            || !source_matches
-            || !merge_matches
-            || !identity_matches
-        {
-            return Err(fail(
-                ss_ai_runtime::ErrorKind::InvalidState,
-                "Publication authority changed during the review",
-            ));
+    fn wait_between_batches(&mut self) -> Result<(), AppError> {
+        if self.target.platform == Platform::GitHub {
+            self.transport.clock.wait(self.github_inter_batch_delay)?;
         }
         Ok(())
+    }
+
+    fn note_rate_limit_slowdown(&mut self) {
+        if self.target.platform == Platform::GitHub {
+            self.transport.note_github_throttle();
+            self.github_inter_batch_delay = self
+                .github_inter_batch_delay
+                .saturating_mul(2)
+                .min(Duration::from_secs(120));
+        }
+    }
+
+    fn take_rate_limit_delay(&mut self, attempt: u32) -> Duration {
+        self.transport
+            .take_github_rate_limit_delay()
+            .unwrap_or_else(|| final_review_transaction::github_retry_delay(attempt))
     }
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::filter_recovered_github_contributions;
-    use crate::{FinalReviewInput, PublicationPlanItem, ResolvedAnchor};
+    use std::cell::RefCell;
+    use std::io;
+    use std::time::Duration;
+
+    use super::{ProviderEffects, filter_recovered_github_contributions};
+    use crate::final_review_transaction::Effects;
+    use crate::target::Target;
+    use crate::transport::Transport;
+    use crate::{
+        Clock, FinalReviewInput, Http, HttpResponse, Process, ProcessOutput, PublicationPlanItem,
+        ResolvedAnchor,
+    };
+    use jiff::Timestamp;
+    use ohno::AppError;
     use serde_json::{Value, json};
+
+    /// Supplies headerless GraphQL throttle refusals to the real provider adapter.
+    struct HeaderlessThrottle {
+        waits: RefCell<Vec<Duration>>,
+    }
+
+    impl Process for HeaderlessThrottle {
+        fn execute(&self, _: &str, _: &[String], _: &[u8]) -> io::Result<ProcessOutput> {
+            Ok(ProcessOutput::new(
+                false,
+                br#"HTTP/2 403
+
+{"data":{"addPullRequestReview":null},"errors":[{"path":["addPullRequestReview"],"type":"UNPROCESSABLE","message":"was submitted too quickly"}]}"#
+                    .to_vec(),
+                Vec::new(),
+            ))
+        }
+    }
+
+    impl Http for HeaderlessThrottle {
+        fn send(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<&[u8]>,
+        ) -> Result<HttpResponse, crate::HttpError> {
+            unreachable!("GitHub recovery uses the CLI")
+        }
+    }
+
+    impl Clock for HeaderlessThrottle {
+        fn now(&self) -> Timestamp {
+            Timestamp::UNIX_EPOCH
+        }
+
+        fn wait(&self, duration: Duration) -> Result<(), AppError> {
+            self.waits.borrow_mut().push(duration);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn provider_effects_escalates_headerless_rate_limit_fallbacks() {
+        let fixture = HeaderlessThrottle {
+            waits: RefCell::new(Vec::new()),
+        };
+        let target = Target::pull_request("https://github.com/acme/repo/pull/42", None).unwrap();
+        let transport = Transport::new(&target, None, &fixture, &fixture, &fixture);
+        let mut effects = ProviderEffects {
+            transport,
+            target,
+            state: json!({"pullRequestNodeId":"pr","identity":"reviewer","sourceCommit":"head",
+                "mergeBaseCommit":"base"}),
+            review: None,
+            approval: None,
+            github_inter_batch_delay: Duration::from_secs(60),
+        };
+        for (attempt, expected) in [(0, 60), (1, 120), (2, 240), (3, 300), (7, 300)] {
+            let error = effects.start().unwrap_err();
+            assert_eq!(
+                crate::classification(&error),
+                ss_ai_runtime::ErrorKind::ExplicitRateLimited
+            );
+            effects.note_rate_limit_slowdown();
+            assert_eq!(
+                effects.take_rate_limit_delay(attempt),
+                Duration::from_secs(expected)
+            );
+        }
+    }
 
     #[test]
     fn final_review_input_debug_formats() {
@@ -778,10 +816,7 @@ mod tests {
             expected_identity: &identity,
             source_commit: "source",
             merge_base_commit: "base",
-            discard_pending_review: false,
-            resume_discarded_publication: false,
-            resume_pending_publication: false,
-            publish_closed: true,
+            publish_closed: false,
             approve_merge: false,
             tenant: None,
         };
@@ -803,7 +838,12 @@ mod tests {
                 "comments":[
                     {"id":"opening","publishedUtc":"2026-01-01T00:00:00Z","lastEditedUtc":null},
                     {"id":"reply","publishedUtc":"2026-01-03T00:00:00Z","lastEditedUtc":null}
-                ],"lastUpdatedUtc":"2026-01-03T00:00:00Z"}
+                ],"lastUpdatedUtc":"2026-01-03T00:00:00Z"},
+            {"id":"unrelated","kind":"text","resolution":"active","isOutdated":false,
+                "properties":{"minimizedComments":[]},"comments":[
+                    {"id":"unrelated-comment","publishedUtc":"2026-02-01T00:00:00Z",
+                    "lastEditedUtc":null}
+                ],"lastUpdatedUtc":"2026-02-02T00:00:00Z"}
         ]});
         filter_recovered_github_contributions(
             &mut capture,
@@ -822,10 +862,11 @@ mod tests {
                 .iter()
                 .map(|thread| thread["id"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["new-external", "existing"]
+            ["new-external", "existing", "unrelated"]
         );
         assert_eq!(threads[1]["comments"].as_array().unwrap().len(), 1);
         assert_eq!(threads[1]["lastUpdatedUtc"], "2026-01-01T00:00:00Z");
+        assert_eq!(threads[2]["lastUpdatedUtc"], "2026-02-02T00:00:00Z");
         assert_eq!(threads[1]["resolution"], "resolved");
         assert!(
             !threads[1]["properties"]["minimizedComments"]
