@@ -60,6 +60,41 @@ Describe 'ss-review self-review delivery grader' {
         }
     }
 
+    It 'normalizes local file URIs in the terminal user-facing delivery' {
+        $context = Get-Content -LiteralPath $script:ContextPath -Raw |
+            ConvertFrom-Json -AsHashtable
+        $delivery = [string]$context.transcript[-1].content
+        foreach ($path in @(
+            (Join-Path $script:Workspace 'self-review-findings.md'),
+            (Join-Path $script:Workspace 'content-overview.md'),
+            (Join-Path $script:Workspace 'self-review-rendered\F1.md'),
+            (Join-Path $script:Workspace 'self-review-rendered\F2.md')
+        )) {
+            $absolute = [IO.Path]::GetFullPath($path)
+            $delivery = $delivery.Replace(
+                $absolute,
+                ([Uri]::new($absolute)).AbsoluteUri
+            )
+        }
+        $context.transcript[-1].content = $delivery
+        $context | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $script:ContextPath
+
+        $savedWorkspace = $env:WAZA_WORKSPACE_DIR
+        $savedContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $script:Workspace
+            $env:WAZA_GRADING_CONTEXT = $script:ContextPath
+            {
+                & (Join-Path $root `
+                    'dev\ss-review\evals\Grade-SelfReviewDeliveryTask.ps1')
+            } | Should -Not -Throw
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $savedWorkspace
+            $env:WAZA_GRADING_CONTEXT = $savedContext
+        }
+    }
+
     It 'rejects a response that omits rendered finding delivery' {
         @{
             transcript = @(@{

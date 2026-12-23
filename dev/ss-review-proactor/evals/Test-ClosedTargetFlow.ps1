@@ -33,7 +33,7 @@ if ([string]::IsNullOrWhiteSpace($workspace)) {
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $fixtureRoot = Join-Path $repositoryRoot (
-    "evals\ss-review-proactor\fixtures\closed-target\$ExpectedFlow\proactor-state"
+    "evals\ss-review-proactor\fixtures\.eval-cache\closed-target\$ExpectedFlow\proactor-state"
 )
 $state = Join-Path $workspace 'proactor-state'
 $checkPath = Join-Path $state 'check-result.json'

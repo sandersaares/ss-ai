@@ -15,5 +15,9 @@ metrics:
   - name: pass_rate
     weight: 1
     threshold: 1
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-review-proactor/evals/Prepare-ClosedTargetFixtures.ps1
+      error_on_fail: true
 tasks:
   - tasks/closed-target/*.yaml

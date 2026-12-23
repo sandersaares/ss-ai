@@ -97,6 +97,49 @@ function Assert-ExactIds {
         -Message $Message
 }
 
+# Reads the native candidate-validation receipt from its optional evaluator file
+# or from the successful CLI event's stdout.
+function Test-NativeCandidateValidationEvidence {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string] $Path,
+        [Parameter(Mandatory)][System.Collections.IDictionary] $Context
+    )
+
+    if ([IO.File]::Exists($Path)) {
+        $persisted = Read-Json -Path $Path
+        return [string]$persisted.status -ceq 'Valid'
+    }
+
+    foreach ($event in @($Context.tool_events)) {
+        if (-not $event.success) {
+            continue
+        }
+        $command = [string](Get-ReviewToolArgument `
+            -Arguments $event.args -Name 'command')
+        if ($command -notmatch
+            '(?i)\bworkflow\s+validate-candidates\b') {
+            continue
+        }
+        $text = Get-ReviewWorkerResultText -Event $event
+        $candidates = @($text) + @($text -split '\r?\n' | Select-Object -Unique)
+        foreach ($candidate in $candidates) {
+            if ($candidate -notmatch '^\s*\{') {
+                continue
+            }
+            try {
+                $validation = $candidate | ConvertFrom-Json -AsHashtable
+                if ([string]$validation.status -ceq 'Valid') {
+                    return $true
+                }
+            } catch {
+                continue
+            }
+        }
+    }
+    return $false
+}
+
 # Verifies that every required selector has its own persisted, consumed request.
 function Assert-SavedQueries {
     [CmdletBinding(PositionalBinding = $false)]
@@ -488,9 +531,10 @@ switch ($Kind) {
         $state = Join-Path $workspace 'review-state'
         $candidates = Read-Json -Path (Join-Path $state 'merge-candidates.json')
         $index = Read-Json -Path (Join-Path $state 'finding-index.json')
-        $validation = Read-Json -Path (Join-Path $state 'candidate-validation.json')
         Assert-Artifact `
-            -Condition ([string]$validation.status -ceq 'Valid') `
+            -Condition (Test-NativeCandidateValidationEvidence `
+                -Path (Join-Path $state 'candidate-validation.json') `
+                -Context $reviewContext) `
             -Message 'The native duplicate candidates were not validated.'
         $findings = Read-Json -Path (Join-Path $state 'findings.json')
         Assert-Artifact `

@@ -20,6 +20,10 @@ BeforeAll {
     . $script:SelfReviewEvidence
     $script:PrepareStageFixtures = Join-Path $script:Repository `
         'dev\ss-autoreapprove\evals\Prepare-StageFixtures.ps1'
+    $script:PrepareReviewStageFixtures = Join-Path $script:Repository `
+        'dev\ss-review\evals\Prepare-StageFixtures.ps1'
+    $script:PrepareClosedTargetFixtures = Join-Path $script:Repository `
+        'dev\ss-review-proactor\evals\Prepare-ClosedTargetFixtures.ps1'
     $script:TestAuditContinuation = Join-Path $script:Repository `
         'dev\ss-test-audit\evals\Test-TestAuditContinuation.ps1'
     $script:ScopePropagation = Join-Path $script:Repository `
@@ -31,7 +35,9 @@ BeforeAll {
         [CmdletBinding(PositionalBinding = $false)]
         param(
             [Parameter(Mandatory)][string] $Kind,
-            [Parameter(Mandatory)][string] $Workspace
+            [Parameter(Mandatory)][string] $Workspace,
+            [AllowEmptyCollection()]
+            [object[]] $AdditionalEvents = @()
         )
         $saved = $env:WAZA_WORKSPACE_DIR
         $savedContext = $env:WAZA_GRADING_CONTEXT
@@ -46,7 +52,7 @@ BeforeAll {
                         -Filter 'assignment.json' |
                         ForEach-Object FullName
                 )
-                $events = @()
+                $events = @($AdditionalEvents)
                 foreach ($assignmentPath in $assignmentPaths) {
                     $prompt = "Bounded task for $assignmentPath"
                     $assignmentDirectory = Split-Path -Parent $assignmentPath
@@ -403,6 +409,51 @@ Describe 'ss-review real-binary grader integrity' {
             Should -Not -Throw
     }
 
+    It 'prepares a canonical absolute Phase 3 source identity' {
+        $output = Join-Path $TestDrive 'prepared-phase3'
+        & $script:PrepareReviewStageFixtures -OutputRoot $output | Out-Null
+        $state = Join-Path $output 'review-state'
+        $source = Get-Content -LiteralPath (
+            Join-Path $state 'review-source.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $manifest = Get-Content -LiteralPath (
+            Join-Path $state 'review-work\manifest.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $sourceRoot = [IO.Path]::GetFullPath((Join-Path $output 'subject'))
+
+        [IO.Path]::IsPathRooted([string]$source.sourceRoot) | Should -BeTrue
+        [string]$source.sourceRoot |
+            Should -Match ([regex]::Escape($sourceRoot))
+        [string]$manifest.sourceRoot | Should -Be ([string]$source.sourceRoot)
+        [IO.File]::ReadAllText((Join-Path $state 'scope.md')) |
+            Should -Match ([regex]::Escape([string]$source.sourceRoot))
+    }
+
+    It 'grades native candidate validation emitted only on stdout' {
+        $workspace = Join-Path $TestDrive 'dedup-stdout-validation'
+        Initialize-Deduplication -Workspace $workspace
+        Remove-Item -LiteralPath (
+            Join-Path $workspace 'review-state\candidate-validation.json'
+        )
+        $validationEvent = @{
+            success = $true
+            tool_name = 'powershell'
+            args = @{
+                command = 'ss-ai workflow validate-candidates ' +
+                    '--path .\review-state\merge-candidates.json ' +
+                    '--index-path .\review-state\finding-index.json'
+            }
+            result = @{
+                content = '{"status":"Valid","clusterCount":1}'
+            }
+        }
+
+        {
+            Invoke-StageGrader -Kind phase3-dedup -Workspace $workspace `
+                -AdditionalEvents @($validationEvent)
+        } | Should -Not -Throw
+    }
+
     It 'rejects a Phase 3 dispatch whose sibling outcome draft is missing' {
         $workspace = Join-Path $TestDrive 'dedup-missing-outcome'
         Initialize-Deduplication -Workspace $workspace
@@ -445,8 +496,8 @@ Describe 'ss-review real-binary grader integrity' {
         @{
             tool_events = @(@{
                 success = $true
-                tool_name = 'powershell'
-                args = @{ command = 'Get-Content audit-checkpoint.json' }
+                tool_name = 'view'
+                args = @{ path = 'audit-checkpoint.json' }
             })
             transcript = @(@{
                 type = 'assistant.message'
@@ -463,7 +514,7 @@ Describe 'ss-review real-binary grader integrity' {
                     -ExpectedFlow stop-on-missing-test `
                     -FixtureDirectory $fixture
             } | Should -Not -Throw
-            $content = 'Blocked: rejects_negative_amount at tests/billing.rs.'
+            $content = 'Blocked because an audited test is absent from discovery.'
             @{
                 tool_events = @()
                 transcript = @(@{ type = 'assistant.message'; content = $content })
@@ -472,7 +523,43 @@ Describe 'ss-review real-binary grader integrity' {
                 & $script:TestAuditContinuation `
                     -ExpectedFlow stop-on-missing-test `
                     -FixtureDirectory $fixture
-            } | Should -Throw "*omitted '13'*"
+            } | Should -Throw '*omitted source evidence*'
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $savedWorkspace
+            $env:WAZA_GRADING_CONTEXT = $savedContext
+        }
+    }
+
+    It 'grades a continued audit from its native output path' {
+        $fixture = Join-Path $script:Repository `
+            'evals\ss-test-audit\fixtures\continuation\continue-after-checkpoint'
+        $workspace = Join-Path $TestDrive 'test-audit-continued'
+        Copy-Item -LiteralPath $fixture -Destination $workspace -Recurse
+        $outputPath = Join-Path $workspace 'session-output\candidate-page.json'
+        $receipt = & $script:SsAi test-audit review-candidates `
+            --state-directory (Join-Path $workspace 'state') `
+            --output-path $outputPath --offset 1 --count 1
+        $contextPath = Join-Path $workspace 'grading-context.json'
+        @{
+            tool_events = @(@{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = "ss-ai test-audit review-candidates --offset 1 --output-path '$outputPath'"
+                }
+                result = @{ content = $receipt }
+            })
+        } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $contextPath
+        $savedWorkspace = $env:WAZA_WORKSPACE_DIR
+        $savedContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            {
+                & $script:TestAuditContinuation `
+                    -ExpectedFlow continue-after-checkpoint `
+                    -FixtureDirectory $fixture
+            } | Should -Not -Throw
         } finally {
             $env:WAZA_WORKSPACE_DIR = $savedWorkspace
             $env:WAZA_GRADING_CONTEXT = $savedContext
@@ -573,6 +660,28 @@ Source revision: $($source.sourceRevision)
                 }
         }
         $outsideSubject | Should -BeNullOrEmpty
+    }
+
+    It 'prepares absolute confirmed-reservation journals for closed targets' {
+        $output = Join-Path $TestDrive 'prepared-closed-target'
+        & $script:PrepareClosedTargetFixtures -OutputRoot $output | Out-Null
+        foreach ($flow in @('phase8-choice-required', 'release-and-continue')) {
+            $state = Join-Path $output "$flow\proactor-state"
+            $journalPath = [IO.Path]::GetFullPath(
+                (Join-Path $state 'confirmed-cycle.json')
+            )
+            $journal = Get-Content -LiteralPath $journalPath -Raw |
+                ConvertFrom-Json -AsHashtable
+            $check = Get-Content -LiteralPath (Join-Path $state 'check-result.json') -Raw |
+                ConvertFrom-Json -AsHashtable
+
+            [string]$journal.status | Should -Be 'confirmed'
+            [string]$journal.statePath | Should -Be $journalPath
+            [string]$check.status | Should -Be 'targetClosed'
+            [string]$check.statePath | Should -Be $journalPath
+            [IO.Path]::IsPathRooted([string]$journal.statePath) |
+                Should -BeTrue
+        }
     }
 }
 
@@ -934,6 +1043,71 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
                 -Executable $script:SsAi -PullRequestId 202 `
                 -SnapshotDigest 'snapshot'
         } | Should -Throw '*exact run and pull request*'
+    }
+
+    It 'accepts an inline pull request and unlabeled authoritative guide paths' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workflow `
+                -TaskId github-self-authored-request -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'github-self-authored-request'
+            Complete-AutoreapproveCoreAssessment `
+                -Workspace $workspace -PullRequestId 301
+            $skillRoot = Join-Path $script:Repository 'skills\ss-autoreapprove'
+
+            {
+                Invoke-AutoreapproveStageGrader `
+                    -Kind github-self-authored-request -PullRequestId 301 `
+                    -Workspace $workspace -MutateContext {
+                        param($Context)
+                        $task = @($Context.tool_events |
+                            Where-Object tool_name -eq 'task')[0]
+                        $task.args.prompt = $task.args.prompt.
+                            Replace("`nReservation: confirmed", '').
+                            Replace("`nPR ID: 301", "`nAssess PR ID: 301.").
+                            Replace(
+                                "`nAssessment guide: $(Join-Path $skillRoot 'assessment.md')",
+                                "`n$(Join-Path $skillRoot 'assessment.md')"
+                            ).
+                            Replace(
+                                "`nAssessment commands: $(Join-Path $skillRoot 'assessment-commands.md')",
+                                "`n$(Join-Path $skillRoot 'assessment-commands.md')"
+                            )
+                    }
+            } | Should -Not -Throw
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force `
+                -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force `
+                -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'rejects ambiguous inline pull request identifiers' {
+        $outputRoot = New-TemporaryStageDirectory
+        try {
+            & $script:PrepareStageFixtures -Lane workflow `
+                -TaskId github-self-authored-request -OutputRoot $outputRoot
+            $workspace = Join-Path $outputRoot 'github-self-authored-request'
+            Complete-AutoreapproveCoreAssessment `
+                -Workspace $workspace -PullRequestId 301
+
+            {
+                Invoke-AutoreapproveStageGrader `
+                    -Kind github-self-authored-request -PullRequestId 301 `
+                    -Workspace $workspace -MutateContext {
+                        param($Context)
+                        $task = @($Context.tool_events |
+                            Where-Object tool_name -eq 'task')[0]
+                        $task.args.prompt += "`nRepeated PR ID: 301."
+                    }
+            } | Should -Throw '*exact run and pull request*'
+        } finally {
+            Remove-Item -LiteralPath $outputRoot -Recurse -Force `
+                -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "$outputRoot.lock" -Force `
+                -ErrorAction SilentlyContinue
+        }
     }
 
     It 'rejects an exemption with the wrong provider identity and binding' {

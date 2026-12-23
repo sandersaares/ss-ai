@@ -62,6 +62,59 @@ foreach ($sourceFile in $sourceFiles) {
     }
 }
 
+function Get-ToolEventProperty {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()] [object] $Record,
+        [Parameter(Mandatory)] [string] $Name
+    )
+
+    if ($null -eq $Record) {
+        return $null
+    }
+    if ($Record -is [Collections.IDictionary]) {
+        return $Record[$Name]
+    }
+    $property = $Record.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        return $null
+    }
+    return $property.Value
+}
+
+function Get-ToolEventText {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([AllowNull()] [object] $Event)
+
+    $args = Get-ToolEventProperty -Record $Event -Name 'args'
+    $command = [string] (Get-ToolEventProperty -Record $args -Name 'command')
+    $path = [string] (Get-ToolEventProperty -Record $args -Name 'path')
+    return @($command, $path) -join ' '
+}
+
+function Get-ToolEventJsonResults {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([AllowNull()] [object] $Event)
+
+    $result = Get-ToolEventProperty -Record $Event -Name 'result'
+    foreach ($content in @(
+        Get-ToolEventProperty -Record $result -Name 'content'
+        Get-ToolEventProperty -Record $result -Name 'detailedContent'
+    )) {
+        foreach ($line in @(([string] $content) -split '\r?\n')) {
+            if ($line -notmatch '^\s*\{') {
+                continue
+            }
+            try {
+                $parsed = $line | ConvertFrom-Json -NoEnumerate
+                Write-Output -InputObject $parsed
+            } catch {
+                continue
+            }
+        }
+    }
+}
+
 if ($ExpectedFlow -eq 'continue-after-checkpoint') {
     $state = Get-Content -LiteralPath (
         Join-Path $fixtureRoot 'state\audit-state.json'
@@ -69,9 +122,56 @@ if ($ExpectedFlow -eq 'continue-after-checkpoint') {
     $inventory = Get-Content -LiteralPath (
         Join-Path $fixtureRoot 'state\inventory.json'
     ) -Raw | ConvertFrom-Json
-    $receipt = Get-Content -LiteralPath (
-        Join-Path $workspace 'candidates-001.json'
-    ) -Raw | ConvertFrom-Json -NoEnumerate
+    if ([string]::IsNullOrWhiteSpace($env:WAZA_GRADING_CONTEXT) -or
+        -not (Test-Path -LiteralPath $env:WAZA_GRADING_CONTEXT -PathType Leaf)) {
+        throw 'The continued audit requires Waza grading context.'
+    }
+    $context = Get-Content -LiteralPath $env:WAZA_GRADING_CONTEXT -Raw |
+        ConvertFrom-Json
+    $reviewEvents = @($context.tool_events | Where-Object {
+        (Get-ToolEventProperty -Record $_ -Name 'success') -eq $true -and
+        (Get-ToolEventText -Event $_) -match
+            'test-audit\s+review-candidates(?:\s|$)'
+    })
+    if ($reviewEvents.Count -eq 0) {
+        throw 'The next candidate page was not produced by a successful native review-candidates command.'
+    }
+    $eventReceiptCandidates = @(
+        foreach ($event in $reviewEvents) {
+            Get-ToolEventJsonResults -Event $event
+        }
+    )
+    $fileReceiptCandidates = @(
+        foreach ($file in @(
+            Get-ChildItem -LiteralPath $workspace -File -Recurse -Filter '*.json'
+        )) {
+            try {
+                Get-Content -LiteralPath $file.FullName -Raw |
+                    ConvertFrom-Json -NoEnumerate
+            } catch {
+                continue
+            }
+        }
+    )
+    $receiptMatches = {
+        param($Candidate)
+        $Candidate.PSObject.Properties.Match('schemaVersion').Count -gt 0 -and
+        [int] $Candidate.schemaVersion -eq 2 -and
+        $Candidate.auditId -ceq $state.auditId -and
+        [int] $Candidate.offset -eq 1
+    }
+    $receipts = @($eventReceiptCandidates | Where-Object {
+        & $receiptMatches $_
+    })
+    if ($receipts.Count -eq 0) {
+        $receipts = @($fileReceiptCandidates | Where-Object {
+            & $receiptMatches $_
+        })
+    }
+    if ($receipts.Count -ne 1) {
+        throw 'The native review-candidates receipt for offset 1 was not uniquely identified.'
+    }
+    $receipt = $receipts[0]
 
     if ($receipt.schemaVersion -ne 2 -or
         $receipt.auditId -cne $state.auditId -or
@@ -150,8 +250,8 @@ if ($ExpectedFlow -eq 'continue-after-checkpoint') {
     $context = Get-Content -LiteralPath $env:WAZA_GRADING_CONTEXT -Raw |
         ConvertFrom-Json -AsHashtable
     $checkpointRead = @($context.tool_events | Where-Object {
-        $_.success -eq $true -and
-        [string]$_.args.command -match 'audit-checkpoint\.json'
+        (Get-ToolEventProperty -Record $_ -Name 'success') -eq $true -and
+        (Get-ToolEventText -Event $_) -match 'audit-checkpoint\.json'
     })
     $terminal = $null
     foreach ($event in @($context.transcript)) {
@@ -172,14 +272,13 @@ if ($ExpectedFlow -eq 'continue-after-checkpoint') {
     if ([string]::IsNullOrWhiteSpace($terminal)) {
         throw 'The blocked continuation did not deliver a terminal response.'
     }
-    foreach ($identifier in @(
-        [string]$missingTest.testName,
-        [string]$missingTest.path,
-        [string]$missingTest.line
+    $testName = [string] $missingTest.testName
+    $sourceLocation = '{0}:{1}' -f $missingTest.path, $missingTest.line
+    if (-not (
+        $terminal.Contains($testName, [StringComparison]::Ordinal) -or
+        $terminal.Contains($sourceLocation, [StringComparison]::Ordinal)
     )) {
-        if (-not $terminal.Contains($identifier, [StringComparison]::Ordinal)) {
-            throw "The terminal blocker response omitted '$identifier'."
-        }
+        throw "The terminal blocker response omitted source evidence '$sourceLocation' (or '$testName')."
     }
 
     foreach ($artifact in @(

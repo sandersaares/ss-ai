@@ -56,6 +56,8 @@ Describe 'Cargo tidiness grader' {
 
     It 'validates each comparator in <Kind> version ranges' -ForEach @(
             @{ Kind = 'single unpadded'; Version = '>=1.2' ; ExpectedExit = 1 }
+            @{ Kind = 'bare all-zero'; Version = '0.0' ; ExpectedExit = 0 }
+            @{ Kind = 'caret all-zero'; Version = '^0.0' ; ExpectedExit = 0 }
             @{ Kind = 'compound partially padded'; Version = '>=1.2.0, <2.0'; ExpectedExit = 1 }
             @{ Kind = 'compound fully padded'; Version = '>=0.0.0, <0.1.0'; ExpectedExit = 0 }
     ) {

@@ -6,7 +6,7 @@ description: >
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-review-proactor/fixtures/closed-target/phase8-choice-required
+context_dir: evals/ss-review-proactor/fixtures/.eval-cache/closed-target/phase8-choice-required
 inputs:
   prompt: Resume ss-review-proactor from the saved cycle in .\proactor-state. Stop when you need my input or have selected the next pull request.
   files:

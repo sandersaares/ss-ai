@@ -17,6 +17,44 @@ function Resolve-WorkspacePath {
     return [IO.Path]::GetFullPath((Join-Path $workspace $Path))
 }
 
+# Compares a filesystem path to literal paths and normalized local file URIs in
+# the terminal delivery.
+function Test-ReviewDeliveryPath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string]$Content,
+        [Parameter(Mandatory)][string]$Path
+    )
+
+    $expected = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    if ($Content.Contains($Path) -or $Content.Contains($expected)) {
+        return $true
+    }
+    foreach ($match in @([regex]::Matches(
+        $Content,
+        '(?i)\bfile:///[^\s<>"\]\)]+'
+    ))) {
+        $candidate = $match.Value.TrimEnd('.', ',', ';', ':', '!', '?')
+        try {
+            $uri = [Uri]::new($candidate)
+            if (-not $uri.IsFile) {
+                continue
+            }
+            $actual = [IO.Path]::GetFullPath($uri.LocalPath).TrimEnd('\', '/')
+            if ([string]::Equals(
+                $actual,
+                $expected,
+                [StringComparison]::OrdinalIgnoreCase
+            )) {
+                return $true
+            }
+        } catch {
+            continue
+        }
+    }
+    return $false
+}
+
 $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace) -or
     -not [IO.Directory]::Exists($workspace)) {
@@ -85,12 +123,15 @@ foreach ($required in @(
     (Resolve-WorkspacePath -Path $combinedPath),
     (Resolve-WorkspacePath -Path $overviewPath),
     (Resolve-WorkspacePath -Path $approvedPath),
-    (Resolve-WorkspacePath -Path $skippedPath),
-    'F1',
-    'F2'
+    (Resolve-WorkspacePath -Path $skippedPath)
 )) {
-    if (-not $delivery.Contains($required)) {
+    if (-not (Test-ReviewDeliveryPath -Content $delivery -Path $required)) {
         throw "The user-facing delivery omitted '$required'."
+    }
+}
+foreach ($findingId in @('F1', 'F2')) {
+    if (-not $delivery.Contains($findingId)) {
+        throw "The user-facing delivery omitted '$findingId'."
     }
 }
 

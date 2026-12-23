@@ -2,9 +2,10 @@ id: folo-3e1f241-cargo-only
 name: Folo @ 3e1f241 - Cargo.toml-only tidy
 description: >
   Real-world fixture extracted from folo-rs/folo at commit
-  3e1f241ddfb6de7ab0ecca1a54ca923807135d83. The agent is given only the
-  Cargo.toml files (no source, no Cargo.lock, no AGENTS.md) and asked to
-  apply ss-cargo-deps-tidy without running cargo. Exercises stages 2
+  3e1f241ddfb6de7ab0ecca1a54ca923807135d83. The agent is given the
+  Cargo.toml files and minimal source needed to locate feature usage (no
+  Cargo.lock or AGENTS.md) and asked to apply ss-cargo-deps-tidy without
+  running cargo. Exercises stages 2
   (version padding), 4 (centralization), 5 (default-features), and 6
   (feature placement). Stage 7 (min-version verification) is partially
   covered via regex spot-checks against patch components that folo
@@ -14,23 +15,27 @@ tags:
 timeout_seconds: 1800
 inputs:
   prompt: |-
-    Tidy the Cargo dependency declarations across this Rust workspace.
-    This is a manifest-only workspace, so modify only the supplied
-    Cargo.toml files and do not run Cargo commands.
+    Tidy the Cargo dependency declarations across this Rust workspace. Modify
+    only the Cargo.toml files, inspect the supplied Rust source when deciding
+    where feature flags belong, and do not run Cargo commands.
   files:
     - path: Cargo.toml
     - path: packages/alloc_tracker/Cargo.toml
     - path: packages/all_the_time/Cargo.toml
     - path: packages/awaiter_set/Cargo.toml
+    - path: packages/awaiter_set/tests/executor_usage.rs
     - path: packages/benchmarks/Cargo.toml
     - path: packages/cargo-detect-package/Cargo.toml
     - path: packages/cpulist/Cargo.toml
     - path: packages/events/Cargo.toml
+    - path: packages/events/tests/executor_usage.rs
     - path: packages/events_once/Cargo.toml
+    - path: packages/events_once/tests/executor_usage.rs
     - path: packages/fast_time/Cargo.toml
     - path: packages/folo_ffi/Cargo.toml
     - path: packages/folo_utils/Cargo.toml
     - path: packages/future_deque/Cargo.toml
+    - path: packages/future_deque/tests/executor_usage.rs
     - path: packages/infinity_pool/Cargo.toml
     - path: packages/linked/Cargo.toml
     - path: packages/linked_macros/Cargo.toml
@@ -46,6 +51,7 @@ inputs:
     - path: packages/testing/Cargo.toml
     - path: packages/ui_tests/Cargo.toml
     - path: packages/vicinal/Cargo.toml
+    - path: packages/vicinal/tests/executor_usage.rs
 expected:
   outcomes:
     - type: task_completed

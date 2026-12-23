@@ -17,7 +17,7 @@
       "accountType:User"
     ]
   },
-  "status": "abandoned",
+  "status": "confirmed",
   "target": {
     "platform": "gitHub",
     "collectionUrl": null,
@@ -45,14 +45,6 @@
     {
       "pullRequestId": 41,
       "reason": "soleLiveClaimAfterPreparation"
-    },
-    {
-      "pullRequestId": 41,
-      "reason": "targetClosed"
-    },
-    {
-      "pullRequestId": 41,
-      "reason": "abandonedClosedTarget"
     }
   ],
   "statePath": "confirmed-cycle.json"

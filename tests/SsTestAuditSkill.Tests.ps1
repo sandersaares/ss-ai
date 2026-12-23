@@ -89,18 +89,49 @@ BeforeAll {
                 }
             )
         }
-        $submissionPath = Join-Path $workspace 'submission.json'
+        $submissionPath = Join-Path $workspace 'semantic\submission.json'
         $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
-        & $script:TestAuditBinary test-audit submit `
-            --state-directory (Join-Path $workspace 'semantic\state') `
-            --batch-path (Join-Path $workspace 'semantic\semantic-batch.json') `
-            --submission-path $submissionPath `
-            --output-path (Join-Path $workspace 'semantic\next-batch.json') `
-            --count 25 |
-            Set-Content -LiteralPath (Join-Path $workspace 'submit-receipt.json')
-        & $script:TestAuditBinary test-audit report `
-            --state-directory (Join-Path $workspace 'semantic\state') |
-            Set-Content -LiteralPath (Join-Path $workspace 'report-receipt.json')
+        Push-Location -LiteralPath $workspace
+        try {
+            $submitReceipt = & $script:TestAuditBinary test-audit submit `
+                --state-directory 'semantic\state' `
+                --batch-path 'semantic\semantic-batch.json' `
+                --submission-path 'semantic\submission.json' `
+                --output-path 'semantic\next-batch.json' `
+                --count 25
+        } finally {
+            Pop-Location
+        }
+        $submitReceipt | Set-Content -LiteralPath (
+            Join-Path $workspace 'semantic\submit-result.json'
+        )
+        Push-Location -LiteralPath $workspace
+        try {
+            $reportReceipt = & $script:TestAuditBinary test-audit report `
+                --state-directory 'semantic\state'
+        } finally {
+            Pop-Location
+        }
+        $reportReceipt | Set-Content -LiteralPath (
+            Join-Path $workspace 'semantic\report-result.json'
+        )
+        @{
+            tool_events = @(
+                @{
+                    success = $true
+                    tool_name = 'powershell'
+                    args = @{ command = "ss-ai test-audit submit --state-directory 'semantic\state'" }
+                    result = @{ content = $submitReceipt }
+                }
+                @{
+                    success = $true
+                    tool_name = 'powershell'
+                    args = @{ command = "ss-ai test-audit report --state-directory 'semantic\state'" }
+                    result = @{ content = $reportReceipt }
+                }
+            )
+        } | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath (Join-Path $workspace 'grading-context.json')
         return $workspace
     }
 
@@ -116,6 +147,9 @@ BeforeAll {
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
         $start.Environment['WAZA_WORKSPACE_DIR'] = $Workspace
+        $start.Environment['WAZA_GRADING_CONTEXT'] = (
+            Join-Path $Workspace 'grading-context.json'
+        )
         foreach ($argument in @(
             '-NoProfile', '-NonInteractive', '-File', $script:WorkflowGrader,
             '-Scenario', 'semantic-evidence-boundaries',
@@ -180,41 +214,38 @@ Describe 'ss-test-audit skill contract' {
         $invalid.Output | Should -Match $Message
     }
 
-    It 'rejects scalar citation handles' {
+    It 'rejects persisted citations that no longer resolve to native search evidence' {
         $workspace = New-TestAuditWorkflowWorkspace
-        $submissionPath = Join-Path $workspace 'submission.json'
-        $submission = Get-Content -LiteralPath $submissionPath -Raw |
+        $journalPath = Join-Path $workspace 'semantic\state\classifications.json'
+        $journal = Get-Content -LiteralPath $journalPath -Raw |
             ConvertFrom-Json -AsHashtable
-        $submission.rows[0].labels[0].citationHandles =
-            $submission.rows[0].labels[0].citationHandles[0]
-        $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
+        $journal.classifications[0].labels[0].citations[0].path = 'docs/unknown.md'
+        $journal | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $journalPath
 
         $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
 
         $invalid.ExitCode | Should -Not -Be 0
-        $invalid.Output | Should -Match 'citationHandles must be an array'
+        $invalid.Output | Should -Match 'does not resolve to the native search result'
     }
 
-    It 'rejects citation handle casing changes' {
+    It 'requires a successful native report result' {
         $workspace = New-TestAuditWorkflowWorkspace
-        $submissionPath = Join-Path $workspace 'submission.json'
-        $submission = Get-Content -LiteralPath $submissionPath -Raw |
+        $contextPath = Join-Path $workspace 'grading-context.json'
+        $context = Get-Content -LiteralPath $contextPath -Raw |
             ConvertFrom-Json -AsHashtable
-        $handle = [string] $submission.rows[0].labels[0].citationHandles[0]
-        $submission.rows[0].labels[0].citationHandles =
-            @($handle.ToUpperInvariant())
-        $submission | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $submissionPath
+        $context.tool_events = @($context.tool_events | Select-Object -First 1)
+        $context | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $contextPath
 
         $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
 
         $invalid.ExitCode | Should -Not -Be 0
-        $invalid.Output | Should -Match 'unknown evidence handle'
+        $invalid.Output | Should -Match 'completed native report receipt is required'
     }
 
     It 'rejects module rate tampering in the native summary' {
         $workspace = New-TestAuditWorkflowWorkspace
         $report = Get-Content -LiteralPath (
-            Join-Path $workspace 'report-receipt.json'
+            Join-Path $workspace 'semantic\report-result.json'
         ) -Raw | ConvertFrom-Json -AsHashtable
         $summaryPath = [string] $report.summaryJsonPath
         $summary = Get-Content -LiteralPath $summaryPath -Raw |

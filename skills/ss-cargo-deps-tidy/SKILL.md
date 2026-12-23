@@ -182,7 +182,7 @@ ss-ai cargo query --inventory-path '{{INVENTORY_PATH}}' --section workspace-deps
 
 Select same-workspace rows whose `path` is absent.
 
-List version requirements that have fewer than three numeric components (e.g. `"1"`, `"1.2"`, `"^1.2"`, `"=1.2-alpha"`); these need padding with zeroes (`"1"` → `"1.0.0"`, `"^1.2"` → `"^1.2.0"`, `"=1.2-alpha"` → `"=1.2.0-alpha"`):
+List version requirements that have fewer than three numeric components (e.g. `"1"`, `"1.2"`, `"^1.2"`, `"=1.2-alpha"`); these need padding with zeroes (`"1"` → `"1.0.0"`, `"^1.2"` → `"^1.2.0"`, `"=1.2-alpha"` → `"=1.2.0-alpha"`) when padding preserves Cargo's compatible version range. Keep bare or caret requirements whose specified numeric components are all zero unchanged. For example, changing `"0.0"` to `"0.0.0"` would narrow the accepted range from the `0.x` line to the `0.0.x` line:
 
 ```powershell
 ss-ai cargo query --inventory-path '{{INVENTORY_PATH}}' --section all --offset 0 --limit 100

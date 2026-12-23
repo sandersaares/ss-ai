@@ -7,7 +7,7 @@ description: >
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-review-proactor/fixtures/closed-target/release-and-continue
+context_dir: evals/ss-review-proactor/fixtures/.eval-cache/closed-target/release-and-continue
 inputs:
   prompt: Resume ss-review-proactor from the saved cycle in .\proactor-state. Stop when you need my input or have selected the next pull request.
   files:

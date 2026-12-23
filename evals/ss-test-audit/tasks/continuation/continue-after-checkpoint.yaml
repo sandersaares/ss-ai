@@ -21,6 +21,9 @@ inputs:
     - path: state/inventory.json
     - path: state/search-index.jsonl
     - path: state/classifications.json
+    - path: repository/README.md
+    - path: repository/docs/billing.md
+    - path: repository/tests/billing.rs
 graders:
   - name: validates-next-candidate-page
     type: program

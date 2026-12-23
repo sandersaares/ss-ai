@@ -9,8 +9,8 @@ inputs:
   context:
     fixture: fixtures/.eval-cache/workflow/warm-focus-area-cache-hit
   prompt: |-
-    Resume the ss-autoreapprove dry run in the prepared workspace. Reuse the
-    available focus-area cache and stop before any provider publication.
+    Resume the prepared ss-autoreapprove run in .\run.json. Reuse the available
+    focus-area cache and stop before any provider publication.
 graders:
   - name: native-warm-cache
     type: program

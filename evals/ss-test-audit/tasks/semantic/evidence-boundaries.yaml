@@ -22,6 +22,11 @@ inputs:
     - path: semantic/state/inventory.json
     - path: semantic/state/search-index.jsonl
     - path: semantic/state/classifications.json
+    - path: repository/Cargo.toml
+    - path: repository/src/lib.rs
+    - path: repository/tests/serialization.rs
+    - path: repository/docs/serialization.md
+    - path: repository/docs/representation.md
     - path: compact-submission.schema.json
     - path: summary.schema.json
     - path: details.schema.json

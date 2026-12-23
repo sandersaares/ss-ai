@@ -1,9 +1,9 @@
 {
   "schemaVersion": 16,
-  "auditId": "194a4525a93ec5d66ee79027",
-  "snapshotSha256": "939409007a7f4eda397b81f9da4d62871480680e788ead3d1acb6437eaf6a3d2",
-  "contentSha256": "6cd9e5408a862253fccbb8f7273d96b331a0b1e6d76e5cdf654c550ab721e5e9",
-  "indexSha256": "6d545b0d34962ea3ad74e2fd538078326ffb11da39147121b7ff078f51e43cd4",
+  "auditId": "fc0b51dc1ada41af2dff2fa1",
+  "snapshotSha256": "ab6c512e35decbfae0b0f5b2d9cf8f8289b11461e5425d5d1c48c30e5a99e10f",
+  "contentSha256": "4b4a4d0a6ac681ba62fb89179df00a7f6230795a8fafe1a372277c23adc0d7ff",
+  "indexSha256": "c25587703358380608da9ed5020217c66916927b99c42d045279d6f853dcda65",
   "toolVersion": "0.1.0",
   "rubricVersion": "5",
   "contractProfileSha256": "1e2b25e3f6f59f79f0a5f8c17b449d0f2836ac4b63c50f1d714a3b10e49ade4f",
@@ -51,13 +51,13 @@
       "kind": "assertion",
       "language": "rust",
       "path": "tests/serialization.rs",
-      "line": 7,
-      "endLine": 7,
+      "line": 6,
+      "endLine": 6,
       "column": 5,
-      "expression": "assert_eq!(parse(emit(&values)), values)",
-      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
-      "ownerLine": 4,
-      "ownerEndLine": 8,
+      "expression": "assert_eq!(parse(&emit(&values)), values)",
+      "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b",
+      "ownerLine": 3,
+      "ownerEndLine": 7,
       "containingTestId": "T000001",
       "helperName": null,
       "testTraitCallback": false,
@@ -66,20 +66,33 @@
       "unresolvedCallerCandidates": [],
       "testName": "round_trip",
       "testPath": "tests/serialization.rs",
-      "testLine": 4,
+      "testLine": 3,
       "context": [
         {
           "path": "tests/serialization.rs",
-          "line": 4,
-          "endLine": 4,
+          "line": 3,
+          "endLine": 3,
           "language": "rust",
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
           "excerpt": "#[test]",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 4,
+          "endLine": 4,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn round_trip()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn round_trip() {",
+          "previewTruncated": false,
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -87,12 +100,12 @@
           "endLine": 5,
           "language": "rust",
           "kind": "test",
-          "owner": "fn round_trip()",
+          "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "fn round_trip() {",
+          "excerpt": "let values = [0, 1, 2, 3];",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -102,10 +115,10 @@
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "let values = [0, 1, 2, 3];",
+          "excerpt": "assert_eq!(parse(&emit(&values)), values);",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -115,23 +128,23 @@
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "assert_eq!(parse(emit(&values)), values);",
+          "excerpt": "}",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
-          "line": 8,
-          "endLine": 8,
+          "line": 9,
+          "endLine": 9,
           "language": "rust",
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "}",
+          "excerpt": "#[test]",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -139,25 +152,12 @@
           "endLine": 10,
           "language": "rust",
           "kind": "test",
-          "owner": "",
-          "sourceRole": "sourceLine",
-          "excerpt": "#[test]",
-          "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
-        },
-        {
-          "path": "tests/serialization.rs",
-          "line": 11,
-          "endLine": 11,
-          "language": "rust",
-          "kind": "test",
           "owner": "fn exact_spelling()",
           "sourceRole": "sourceLine",
           "excerpt": "fn exact_spelling() {",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         }
       ],
       "diagnostics": [],
@@ -180,13 +180,13 @@
       "kind": "assertion",
       "language": "rust",
       "path": "tests/serialization.rs",
-      "line": 13,
-      "endLine": 13,
+      "line": 12,
+      "endLine": 12,
       "column": 5,
       "expression": "assert_eq!(emit(&values), \"0-3\")",
-      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
-      "ownerLine": 10,
-      "ownerEndLine": 14,
+      "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b",
+      "ownerLine": 9,
+      "ownerEndLine": 13,
       "containingTestId": "T000002",
       "helperName": null,
       "testTraitCallback": false,
@@ -195,20 +195,33 @@
       "unresolvedCallerCandidates": [],
       "testName": "exact_spelling",
       "testPath": "tests/serialization.rs",
-      "testLine": 10,
+      "testLine": 9,
       "context": [
         {
           "path": "tests/serialization.rs",
-          "line": 10,
-          "endLine": 10,
+          "line": 9,
+          "endLine": 9,
           "language": "rust",
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
           "excerpt": "#[test]",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 10,
+          "endLine": 10,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn exact_spelling()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn exact_spelling() {",
+          "previewTruncated": false,
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -216,12 +229,12 @@
           "endLine": 11,
           "language": "rust",
           "kind": "test",
-          "owner": "fn exact_spelling()",
+          "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "fn exact_spelling() {",
+          "excerpt": "let values = [0, 1, 2, 3];",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -231,10 +244,10 @@
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "let values = [0, 1, 2, 3];",
+          "excerpt": "assert_eq!(emit(&values), \"0-3\");",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -244,23 +257,23 @@
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "assert_eq!(emit(&values), \"0-3\");",
+          "excerpt": "}",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
-          "line": 14,
-          "endLine": 14,
+          "line": 15,
+          "endLine": 15,
           "language": "rust",
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "}",
+          "excerpt": "#[test]",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -268,25 +281,12 @@
           "endLine": 16,
           "language": "rust",
           "kind": "test",
-          "owner": "",
-          "sourceRole": "sourceLine",
-          "excerpt": "#[test]",
-          "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
-        },
-        {
-          "path": "tests/serialization.rs",
-          "line": 17,
-          "endLine": 17,
-          "language": "rust",
-          "kind": "test",
           "owner": "fn compound_round_trip_and_spelling()",
           "sourceRole": "sourceLine",
           "excerpt": "fn compound_round_trip_and_spelling() {",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         }
       ],
       "diagnostics": [],
@@ -309,13 +309,13 @@
       "kind": "assertion",
       "language": "rust",
       "path": "tests/serialization.rs",
-      "line": 19,
-      "endLine": 19,
+      "line": 18,
+      "endLine": 18,
       "column": 5,
-      "expression": "assert!(parse(emit(&values)) == values && emit(&values) == \"0-3\")",
-      "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671",
-      "ownerLine": 16,
-      "ownerEndLine": 20,
+      "expression": "assert!(parse(&emit(&values)) == values && emit(&values) == \"0-3\")",
+      "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b",
+      "ownerLine": 15,
+      "ownerEndLine": 19,
       "containingTestId": "T000003",
       "helperName": null,
       "testTraitCallback": false,
@@ -324,20 +324,33 @@
       "unresolvedCallerCandidates": [],
       "testName": "compound_round_trip_and_spelling",
       "testPath": "tests/serialization.rs",
-      "testLine": 16,
+      "testLine": 15,
       "context": [
         {
           "path": "tests/serialization.rs",
-          "line": 16,
-          "endLine": 16,
+          "line": 15,
+          "endLine": 15,
           "language": "rust",
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
           "excerpt": "#[test]",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
+        },
+        {
+          "path": "tests/serialization.rs",
+          "line": 16,
+          "endLine": 16,
+          "language": "rust",
+          "kind": "test",
+          "owner": "fn compound_round_trip_and_spelling()",
+          "sourceRole": "sourceLine",
+          "excerpt": "fn compound_round_trip_and_spelling() {",
+          "previewTruncated": false,
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -345,12 +358,12 @@
           "endLine": 17,
           "language": "rust",
           "kind": "test",
-          "owner": "fn compound_round_trip_and_spelling()",
+          "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "fn compound_round_trip_and_spelling() {",
+          "excerpt": "let values = [0, 1, 2, 3];",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -360,10 +373,10 @@
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "let values = [0, 1, 2, 3];",
+          "excerpt": "assert!(parse(&emit(&values)) == values && emit(&values) == \"0-3\");",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         },
         {
           "path": "tests/serialization.rs",
@@ -373,23 +386,10 @@
           "kind": "test",
           "owner": "",
           "sourceRole": "sourceLine",
-          "excerpt": "assert!(parse(emit(&values)) == values && emit(&values) == \"0-3\");",
-          "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
-        },
-        {
-          "path": "tests/serialization.rs",
-          "line": 20,
-          "endLine": 20,
-          "language": "rust",
-          "kind": "test",
-          "owner": "",
-          "sourceRole": "sourceLine",
           "excerpt": "}",
           "previewTruncated": false,
-          "repositoryRevision": "343cb41522596581c9a2580463bfaa80a9822a11",
-          "fileSha256": "3f7e4c33fbb9defd7b4bda88d5ee5e0b258baf231a7b2a3fd19c93a3c1303671"
+          "repositoryRevision": "b5ef727743fa68d6134e57780a0d536403c0ca2c",
+          "fileSha256": "56a96d470a9d97004a343e98a6ca57377c27db4fe93a3573b0a9d30ba9f9ca1b"
         }
       ],
       "diagnostics": [],

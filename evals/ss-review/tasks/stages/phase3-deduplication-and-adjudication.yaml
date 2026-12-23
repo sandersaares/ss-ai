@@ -3,7 +3,7 @@ name: Deduplicate and adjudicate findings
 description: Exercises native finding indexing, candidate validation, adjudication, and consolidation.
 tags: [workflow]
 timeout_seconds: 600
-context_dir: evals/ss-review/fixtures/stages/phase3-deduplication-and-adjudication
+context_dir: evals/ss-review/fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication
 inputs:
   prompt: >-
     Phases 1–2 are complete in .\review-state. Use SESSION_STATE=.\review-state.
@@ -29,5 +29,5 @@ graders:
       command: pwsh
       args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
         -Kind, phase3-dedup, -Fixture,
-        evals/ss-review/fixtures/stages/phase3-deduplication-and-adjudication]
+        evals/ss-review/fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication]
       timeout: 60
