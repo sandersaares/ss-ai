@@ -301,7 +301,6 @@ Describe 'Repository test entry point' {
         $names = @(
             'ss-cargo-deps-tidy\Graders.Tests.ps1'
             'ss-review-measurement\SsReviewCoverageBatch.Tests.ps1'
-            'SsAutoreapproveFocusAreaE2eGrader.Tests.ps1'
             'SsReviewEvaluationInstructionFixture.Tests.ps1'
             'SsReviewPowerShellInterop.Tests.ps1'
         )
