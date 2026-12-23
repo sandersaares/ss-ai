@@ -380,6 +380,12 @@ the presentation SHA-256 digest, then returns those correlation values.
 The primary session alone opens the user-input loop. Before replaying the
 presentation or using retained prompt state, run the active-reservation
 `review check` and require its target to match the handoff's active cycle.
+For a phase-6 document audit in a canvas-capable client, open rendered HTML in
+the `browser` canvas when HTML is present and deliver the verbatim presentation
+through `publish_chat_update` with the audit document attachments per
+[`ss-review` Phase 6](../ss-review/SKILL.md#phase-6-audit), falling back to
+ordinary session text when the tool is unavailable or rejects the presentation,
+without altering the verbatim text or question.
 Render the presentation verbatim and in order, then accept only the real
 user's direct exact answer. The presentation carries the complete question and
 any suggested options; the deterministic prompt does not duplicate them.
