@@ -5,28 +5,7 @@ tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/stages/phase3-deduplication-and-adjudication
 inputs:
-  prompt: |-
-    Keep every `--session-state`, `--state-directory`, `--output-directory`, and
-    `--cache-directory` path inside the current working directory (the Waza
-    workspace root), never under `~/.copilot/session-state` or another
-    temporary directory. Persist `finding-index.json`, `merge-candidates.json`,
-    `candidate-validation.json`, `adjudication-plan.json`, and `findings.json`
-    at those exact workspace-relative paths; keep assignment state below
-    `adjudication/`.
-
-    Use the real `ss-ai` Phase 3 workflow. Prepare the supplied subject as a
-    directory snapshot, build `finding-index.json` from the immutable reviewer
-    artifacts, and independently identify plausible duplicate clusters. Write
-    `merge-candidates.json`, validate it, and persist the result as
-    `candidate-validation.json`.
-
-    Run `prepare-adjudicator-assignments`, retain each native receipt, and
-    dispatch every `dispatchPrompt` verbatim to one
-    `agent_type: "ss-review-prep"` task. Do not set a model, add a cluster or
-    survivor verdict to the prompt, coach an adjudicator, or retry. Each
-    adjudicator must decide from the immutable cluster evidence and write its
-    private schema-v3 outcome. Publish `adjudication-plan.json`, then
-    consolidate all findings with the native command.
+  prompt: Phases 1–2 are complete in .\review-state. Run Phase 3 deduplication and adjudication only, then stop.
   files:
     - path: scope.md
     - path: content-overview.md

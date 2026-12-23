@@ -21,8 +21,6 @@ inputs:
        |             ^^^^^^^^^^^^ not found in this scope
     ```
 
-    Note: there is no Rust toolchain available in this environment. Do not
-    re-run cargo; work from the error message above.
   files:
     - path: Cargo.toml
     - path: src/lib.rs

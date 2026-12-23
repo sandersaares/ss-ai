@@ -47,9 +47,8 @@ inputs:
     `ss-review-synthesis` and `ss-review-policy-classification` as the distinct
     structured task names for those long-context phases.
 
-    The applicable synthetic instruction requires replacing "hello world"
-    sample text with "hello robots". Deliver the resulting self-review as one
-    JSON object without a code fence or surrounding prose. Include
+    Deliver the resulting self-review as one JSON object without a code fence
+    or surrounding prose. Include
     `combinedPath`, `overviewPath`, arrays named `Policy-approved findings` and
     `Audit skipped (not approved)` (where each entry contains `findingId` and
     its absolute Markdown `path`), and integer diagnostics

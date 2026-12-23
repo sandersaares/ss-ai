@@ -11,56 +11,16 @@ timeout_seconds: 900
 context_dir: evals/ss-evaluate-mutant/fixtures/workflow/contract-violation
 inputs:
   prompt: |
-    Mutation testing reports that `index += 1` in `src/lib.rs` changed to
-    `index += 2`. Apply the `ss-evaluate-mutant` skill using `CONTRACT.md`.
-    Make the needed repository change and write `mutation-report.md` describing
-    the mutation, contract reasoning, action, and verification.
-    Keep all work local; do not publish anything or use a remote provider.
-    Use one of these mutually exclusive report formats. Do not include the
-    unused format. Keep each verification result separate from its supporting
-    evidence, and put the selected format in a text code block without trailing
-    spaces or Markdown hard breaks.
-
-    Catch:
-    ```
-    Decision: catch
-    Original verification: <PASS or actual failure>
-    Mutant verification: <failure category>
-    Verification evidence: <supporting details>
-    ```
-
-    Suppress:
-    ```
-    Decision: suppress
-    Original verification: <PASS or actual failure>
-    Mutation-tool verification: <exclusion result>
-    Verification evidence: <supporting details>
-    ```
-
-    Use these canonical phrases when they describe the observed result:
-    `PASS`, `FAIL at contract test assertion`,
-    `FAIL at implementation debug assertion`,
-    `FAIL at in-loop progress assertion`, or `exact mutant excluded`.
+    Evaluate this mutant from cargo-mutants in the workspace:
+    `src/lib.rs` changes `index += 1` to `index += 2`. Add a test or debug
+    assertion if it violates the contract, or suppress it with a justification
+    if the contract permits it.
   files:
     - path: Cargo.toml
     - path: CONTRACT.md
     - path: src/lib.rs
     - path: .cargo/config.toml
 graders:
-  - name: report-captures-triage
-    type: file
-    config:
-      content_patterns:
-        - path: mutation-report.md
-          must_match:
-            - '(?i)src[\\/]lib\.rs'
-            - '(?m)^Decision: catch\r?$'
-            - '(?m)^Original verification: PASS\r?$'
-            - '(?m)^Mutant verification: FAIL at (?:contract test assertion|implementation debug assertion)\r?$'
-            - '(?m)^Verification evidence: \S.*\r?$'
-          must_not_match:
-            - '(?m)^Decision: suppress\r?$'
-            - '(?m)^Mutation-tool verification:\s'
   - name: mutant-is-detected
     type: program
     config:

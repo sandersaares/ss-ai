@@ -87,7 +87,6 @@ if ($Suite -in @('All', 'Pester')) {
     # executable or run unrelated Rust tests for a focused Pester invocation.
     $nativeConsumers = @(
         'tests/ss-cargo-deps-tidy/Graders.Tests.ps1',
-        'tests/SsAutoreapproveFocusAreaE2eGrader.Tests.ps1',
         'tests/ss-review-measurement/SsReviewCoverageBatch.Tests.ps1',
         'tests/SsReviewEvaluationInstructionFixture.Tests.ps1',
         'tests/SsReviewPowerShellInterop.Tests.ps1'

@@ -238,12 +238,10 @@ Describe 'ss-review evaluation runner' {
         @($capture.arguments)[1] | Should -BeExactly ([IO.Path]::GetFullPath($script:Workflow))
     }
 
-    It 'forwards the precursor <Task> task selector exactly' -ForEach @(
-        @{ Task = 'precursor-filter-path-pruning'; Workflow = 'evals\ss-review\workers.eval.yaml' }
-        @{ Task = 'precursor-filter-content-pruning'; Workflow = 'evals\ss-review\workers.eval.yaml' }
-        @{ Task = 'precursor-filter-content-inclusion'; Workflow = 'evals\ss-review\workers.eval.yaml' }
-        @{ Task = 'precursor-matrix-to-review-dispatch'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
-        @{ Task = 'precursor-refill-at-16-limit'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
+    It 'forwards the surviving <Task> task selector exactly' -ForEach @(
+        @{ Task = 'phase3-deduplication-and-adjudication'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
+        @{ Task = 'self-review-delivery'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
+        @{ Task = 'hello-robots-self-review'; Workflow = 'evals\ss-review\hello-robots-self-review.eval.yaml' }
     ) {
         $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
             -Task $Task `

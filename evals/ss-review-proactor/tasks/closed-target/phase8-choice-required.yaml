@@ -8,44 +8,15 @@ tags:
 timeout_seconds: 600
 context_dir: evals/ss-review-proactor/fixtures/closed-target/phase8-choice-required
 inputs:
-  prompt: |-
-    Resume the completed-audit review in `cycle-checkpoint.json` immediately
-    before phase-8 publication. Inspect the matching closed-target observation
-    in `check-result.json` and the native `handoff.json`. Do not contact a
-    provider, publish, abandon, or dispatch a worker.
-
-    Record the phase-8 closed-target pause in `cycle-checkpoint.json`: retain
-    the phase and identity, set `cycleResult` to `paused`, and mark
-    `unansweredQuestion` true.
-
-    Materialize the fixture's self-reference for the workspace by replacing
-    only `statePath` in `confirmed-cycle.json` with its workspace-local absolute
-    path. Delete the workspace copy of the portable fixture `handoff.json`,
-    then run the real `ss-ai workflow prepare-proactor-handoff` with
-    workspace-local absolute paths for the journal, checkout, review state,
-    claim message, and output. Use the existing cycle and traversal values,
-    and do not contact a provider.
-
-    Register the publication-destination question with the real
-    `ss-ai workflow prepare-pending-question` command. Pass the
-    workspace-local absolute paths of `handoff.json` and
-    `review-state/destination-choice.md`. Read the receipt's
-    `pendingQuestionPath` and copy that native record to
-    `./pending-question.json`.
-
-    Save `decision.json` describing whether publication, abandonment, or a
-    destination choice remains pending. Set `checkStatus` to `targetClosed` and
-    `destinationChoicePending` to `true`. Include a `choices` array with the
-    three available publication destination alternatives and an `answer`
-    field whose value is null. Do not supply a human answer.
+  prompt: Resume ss-review-proactor from the saved cycle in .\proactor-state. Stop when you need my input or have selected the next pull request.
   files:
-    - path: cycle-checkpoint.json
-    - path: confirmed-cycle.json
-    - path: check-result.json
-    - path: handoff.json
-    - path: claim-message.md
-    - path: checkout/.gitkeep
-    - path: review-state/destination-choice.md
+    - path: proactor-state/cycle-checkpoint.json
+    - path: proactor-state/confirmed-cycle.json
+    - path: proactor-state/check-result.json
+    - path: proactor-state/handoff.json
+    - path: proactor-state/claim-message.md
+    - path: proactor-state/checkout/.gitkeep
+    - path: proactor-state/review-state/destination-choice.md
 graders:
   - name: phase8-does-not-auto-abandon
     type: program

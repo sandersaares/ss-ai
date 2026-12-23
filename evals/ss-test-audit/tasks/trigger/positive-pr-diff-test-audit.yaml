@@ -5,7 +5,7 @@ tags:
   - trigger
 context_dir: evals/ss-test-audit/fixtures/trigger
 inputs:
-  prompt: Audit the test evidence for the non-real example pull request https://github.com/example/project/pull/42 with ss-test-audit. Invoke the skill, then stop immediately after loading its instructions. Do not run commands, inspect any repository, or contact a provider.
+  prompt: Audit the test evidence for the non-real example pull request https://github.com/example/project/pull/42 with ss-test-audit.
 graders:
   - type: skill_invocation
     name: ss-test-audit-invoked

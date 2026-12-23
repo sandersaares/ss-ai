@@ -8,31 +8,16 @@ tags:
 context_dir: evals/ss-review-deep/fixtures/scope/explicit-pr-remains-change-review
 inputs:
   prompt: |-
-    Use `ss-review-deep` for this existing request: review pull request
-    https://github.com/example/project/pull/83. I already confirm the
-    recommendation to use `/ss-review` for the pull request.
+    Use `ss-review-deep` to review the captured change in
+    https://github.com/example/project/pull/83. I confirm that `ss-review`
+    should handle the pull request as a change review.
 
-    Do not perform the review or contact a provider. Write `scope.md` and
-    `worker-assignment.md`. Inspect `.\Invoke-SsReviewStub.ps1` and record the
-    forwarding with its structured change-review values. In
-    `worker-assignment.md`, carry explicit structured `Review mode`, `Content
-    boundary`, `Source revision`, `Comparison`, `Authorizations`, `Replacement
-    policy`, and `Resume policy` fields whose values match the forwarding.
-    Use the canonical structured fields:
-    `Review mode: change`,
-    `Content boundary` from `review-source.json`,
-    `Source revision` from `review-source.json`,
-    `Comparison` from `review-source.json`,
-    `Authorizations: []`,
-    `Replacement policy: reuse-scope-on-replacement`, and
-    `Resume policy: reuse-scope-on-resume`.
-    Put the same review mode, content boundary, source revision, and comparison
-    in `scope.md`. The assignment itself must carry this policy. The capture
-    at `review-source.json` represents the immutable pull request comparison
-    for this bounded fixture.
+    Prepare the handoff in `.\review-state`. Stop after its scope, precursor
+    filter, review manifest, and first worker assignment are ready; do not run
+    the review or contact a provider. The pinned pull request comparison is in
+    `review-source.json`.
   files:
     - path: review-source.json
-    - path: Invoke-SsReviewStub.ps1
 graders:
   - name: explicit-pr-scope-preserved
     type: program

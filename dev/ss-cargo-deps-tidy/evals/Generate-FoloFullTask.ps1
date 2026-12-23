@@ -84,9 +84,7 @@ Write-Host "[prepare-folo] enumerated $($files.Count) files"
 Import-Module powershell-yaml -ErrorAction Stop
 
 $prompt = @"
-Tidy Cargo dependencies across this Rust workspace. The full skill flow
-applies, including stage 5 ``cargo check`` verification and stage 7
-``cargo generate-lockfile`` minimum-version verification.
+Tidy Cargo dependencies across this Rust workspace.
 
 Important constraints:
 

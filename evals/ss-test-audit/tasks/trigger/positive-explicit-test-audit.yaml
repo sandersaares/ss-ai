@@ -5,7 +5,7 @@ tags:
   - trigger
 context_dir: evals/ss-test-audit/fixtures/trigger
 inputs:
-  prompt: Use ss-test-audit to audit the test assertions in the non-real example repository example/project. Invoke the skill, then stop immediately after loading its instructions. Do not run commands, inspect any repository, or contact a provider.
+  prompt: Use ss-test-audit to audit the test assertions in the local example repository example/project.
 graders:
   - type: skill_invocation
     name: ss-test-audit-invoked

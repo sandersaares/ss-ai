@@ -146,7 +146,6 @@ if ($ExpectedFlow -eq 'continue-after-checkpoint') {
     foreach ($artifact in @(
         'candidates-001.json',
         'report-receipt.json',
-        'final-summary.json',
         'state\summary.json',
         'state\summary.md',
         'state\details.json',

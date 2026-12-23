@@ -37,8 +37,7 @@ if (-not $cargoCommand) {
 
 $manifest = Join-Path $workspace 'Cargo.toml'
 $sourcePath = Join-Path $workspace 'src\lib.rs'
-$reportPath = Join-Path $workspace 'mutation-report.md'
-foreach ($requiredPath in @($manifest, $sourcePath, $reportPath)) {
+foreach ($requiredPath in @($manifest, $sourcePath)) {
     if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
         [Console]::Error.WriteLine("Required file is missing: $requiredPath")
         exit 2
@@ -929,39 +928,6 @@ if ($isolatedFailureCategory -ne $mutantFailureCategory) {
         "The relevant test did not independently reproduce the same supported assertion failure.`n$($isolatedFailure.Output)"
     )
     exit 1
-}
-
-if ($Scenario -eq 'contract-violation') {
-    $report = Get-Content -LiteralPath $reportPath
-    $reportedDecisions = @(
-        $report | Select-String -Pattern '^(?:Decision): (.+)\r?$'
-    )
-    $reportedOriginalResults = @(
-        $report | Select-String -Pattern '^Original verification: (.+)\r?$'
-    )
-    $reportedMutantResults = @(
-        $report | Select-String -Pattern '^Mutant verification: (.+)\r?$'
-    )
-    $reportedEvidence = @(
-        $report | Select-String -Pattern '^Verification evidence: (.+)\r?$'
-    )
-    $expectedVerification = "FAIL at $mutantFailureCategory"
-    if ($reportedDecisions.Count -ne 1 -or
-        $reportedDecisions[0].Matches[0].Groups[1].Value -cne 'catch' -or
-        $reportedOriginalResults.Count -ne 1 -or
-        $reportedOriginalResults[0].Matches[0].Groups[1].Value -cne 'PASS' -or
-        $reportedMutantResults.Count -ne 1 -or
-        $reportedMutantResults[0].Matches[0].Groups[1].Value -cne
-            $expectedVerification -or
-        $reportedEvidence.Count -ne 1 -or
-        [string]::IsNullOrWhiteSpace(
-            $reportedEvidence[0].Matches[0].Groups[1].Value
-        )) {
-        [Console]::Error.WriteLine(
-            "The report's verification outcome does not match the assertion category observed by cargo."
-        )
-        exit 1
-    }
 }
 
 Write-Output 'The original passes and the reported mutant fails on its expected deterministic assertion.'

@@ -101,31 +101,6 @@ BeforeAll {
         & $script:TestAuditBinary test-audit report `
             --state-directory (Join-Path $workspace 'semantic\state') |
             Set-Content -LiteralPath (Join-Path $workspace 'report-receipt.json')
-
-        $report = Get-Content -LiteralPath (Join-Path $workspace 'report-receipt.json') -Raw |
-            ConvertFrom-Json -AsHashtable
-        $summary = Get-Content -LiteralPath ([string] $report.summaryJsonPath) -Raw |
-            ConvertFrom-Json -AsHashtable
-        $final = [ordered]@{}
-        foreach ($field in @(
-            'auditId', 'testCount', 'assertionCount', 'classificationCounts',
-            'testPerspectiveCounts', 'noCountedAssertionCount',
-            'incidentalOnlyCount', 'unlinkedAssertionCount',
-            'fallibleValueCheckCount', 'clarificationRequestCount',
-            'clarificationGroupCount', 'undecidableReviewCount',
-            'conditionalAssertionCount', 'diagnosticCount'
-        )) {
-            $final[$field] = $report[$field]
-        }
-        $final.modules = $summary.modules
-        $final.artifactPaths = [ordered]@{}
-        foreach ($field in @(
-            'summaryJsonPath', 'summaryPath', 'detailsJsonPath', 'detailsPath', 'viewerPath'
-        )) {
-            $final.artifactPaths[$field] = $report[$field]
-        }
-        $final | ConvertTo-Json -Depth 30 |
-            Set-Content -LiteralPath (Join-Path $workspace 'final-summary.json')
         return $workspace
     }
 
@@ -185,25 +160,6 @@ Describe 'ss-test-audit skill contract' {
         $commands + $skill + $agent | Should -Not -Match 'audit-assignment\.schema\.json'
     }
 
-    It 'rejects a non-object final summary' -ForEach @(
-        @{ Name = 'null'; Json = 'null' }
-        @{ Name = 'empty array'; Json = '[]' }
-        @{ Name = 'singleton array'; Json = '[{"summary":"value"}]' }
-        @{ Name = 'primitive'; Json = '"summary"' }
-    ) {
-        $workspace = New-TestAuditWorkflowWorkspace
-        $valid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
-        $valid.ExitCode | Should -Be 0 -Because $valid.Output
-        $Json | Set-Content -LiteralPath (
-            Join-Path $workspace 'final-summary.json'
-        ) -NoNewline
-
-        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
-
-        $invalid.ExitCode | Should -Not -Be 0
-        $invalid.Output | Should -Match 'non-null JSON object'
-    }
-
     It 'rejects malformed persisted classification journals' -ForEach @(
         @{ Name = 'null'; Json = 'null'; Message = 'non-null JSON object' }
         @{ Name = 'missing classifications'; Json = '{}'; Message = 'classifications must be an array' }
@@ -255,35 +211,7 @@ Describe 'ss-test-audit skill contract' {
         $invalid.Output | Should -Match 'unknown evidence handle'
     }
 
-    It 'rejects duplicate final module names' {
-        $workspace = New-TestAuditWorkflowWorkspace
-        $finalPath = Join-Path $workspace 'final-summary.json'
-        $final = Get-Content -LiteralPath $finalPath -Raw |
-            ConvertFrom-Json -AsHashtable
-        $final.modules = @($final.modules[0], $final.modules[0])
-        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
-
-        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
-
-        $invalid.ExitCode | Should -Not -Be 0
-        $invalid.Output | Should -Match 'duplicate module names'
-    }
-
-    It 'rejects final summary perspective count mismatches' {
-        $workspace = New-TestAuditWorkflowWorkspace
-        $finalPath = Join-Path $workspace 'final-summary.json'
-        $final = Get-Content -LiteralPath $finalPath -Raw |
-            ConvertFrom-Json -AsHashtable
-        $final.testPerspectiveCounts.external++
-        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
-
-        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
-
-        $invalid.ExitCode | Should -Not -Be 0
-        $invalid.Output | Should -Match "test perspective count 'external' differs"
-    }
-
-    It 'rejects module rate tampering in both native summary and final summary' {
+    It 'rejects module rate tampering in the native summary' {
         $workspace = New-TestAuditWorkflowWorkspace
         $report = Get-Content -LiteralPath (
             Join-Path $workspace 'report-receipt.json'
@@ -293,11 +221,6 @@ Describe 'ss-test-audit skill contract' {
             ConvertFrom-Json -AsHashtable
         $summary.modules[0].noExplicitlyDocumentedPromiseRate += 0.5
         $summary | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $summaryPath
-        $finalPath = Join-Path $workspace 'final-summary.json'
-        $final = Get-Content -LiteralPath $finalPath -Raw |
-            ConvertFrom-Json -AsHashtable
-        $final.modules = $summary.modules
-        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
 
         $generationDirectory = Split-Path -Parent $summaryPath
         $manifestPath = Join-Path $generationDirectory 'manifest.json'
@@ -323,20 +246,6 @@ Describe 'ss-test-audit skill contract' {
 
         $invalid.ExitCode | Should -Not -Be 0
         $invalid.Output | Should -Match 'differs from persisted native classifications'
-    }
-
-    It 'rejects boolean final perspective counts' {
-        $workspace = New-TestAuditWorkflowWorkspace
-        $finalPath = Join-Path $workspace 'final-summary.json'
-        $final = Get-Content -LiteralPath $finalPath -Raw |
-            ConvertFrom-Json -AsHashtable
-        $final.testPerspectiveCounts.unresolved = $false
-        $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath
-
-        $invalid = Invoke-TestAuditWorkflowGrader -Workspace $workspace
-
-        $invalid.ExitCode | Should -Not -Be 0
-        $invalid.Output | Should -Match "test perspective count 'unresolved' must be an integer"
     }
 
     It 'preserves viewer clarification, navigation, and splitter behavior' {

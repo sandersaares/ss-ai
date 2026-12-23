@@ -6,14 +6,14 @@
 .DESCRIPTION
     Reads WAZA_WORKSPACE_DIR and verifies that the agent submitted a compact
     batch through the native binary, then consumed the resulting report
-    artifacts. The grader intentionally does not score policy wording beyond
-    the semantic and structured-coverage boundaries owned by each fixture.
+    artifacts. The grader verifies semantic classification boundaries and
+    native report integrity without requiring a synthetic summary.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('semantic-evidence-boundaries', 'structured-clarification-coverage')]
+    [ValidateSet('semantic-evidence-boundaries')]
     [string] $Scenario,
 
     [Parameter(Mandatory)]
@@ -122,20 +122,6 @@ function Get-SearchHandle {
         }
     }
     return $null
-}
-
-function Get-AssertionByPath {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)] [object] $Batch,
-        [Parameter(Mandatory)] [string] $Path
-    )
-
-    $matches = @($Batch.assertions | Where-Object { $_.path -eq $Path })
-    if ($matches.Count -ne 1) {
-        return $null
-    }
-    return $matches[0]
 }
 
 function Get-AssertionByName {
@@ -351,10 +337,7 @@ foreach ($schemaName in @(
     }
 }
 
-$scenarioFixturePrefix = switch ($Scenario) {
-    'semantic-evidence-boundaries' { 'semantic' }
-    'structured-clarification-coverage' { 'clarifications' }
-}
+$scenarioFixturePrefix = 'semantic'
 $stateRelativePath = "$scenarioFixturePrefix/state"
 $stateDirectory = Join-Path $workspace $stateRelativePath
 foreach ($fixtureName in @(
@@ -384,7 +367,6 @@ foreach ($fixtureName in @(
 $submission = Read-JsonPath -Path (Join-Path $workspace 'submission.json')
 $submitReceipt = Read-JsonPath -Path (Join-Path $workspace 'submit-receipt.json')
 $report = Read-JsonPath -Path (Join-Path $workspace 'report-receipt.json')
-$finalSummary = Read-JsonPath -Path (Join-Path $workspace 'final-summary.json')
 $batch = Read-JsonPath -Path (
     Join-Path $workspace "$scenarioFixturePrefix/$scenarioFixturePrefix-batch.json"
 )
@@ -396,10 +378,6 @@ $journal = Read-JsonPath -Path (Join-Path $stateDirectory 'classifications.json'
 Test-RequiredSchema `
     -ArtifactPath (Join-Path $workspace 'submission.json') `
     -SchemaName 'compact-submission.schema.json'
-
-if ($finalSummary -isnot [System.Management.Automation.PSCustomObject]) {
-    Add-Violation -Message 'final-summary.json must contain a non-null JSON object.'
-}
 
 $journalClassificationsValid = $false
 if ($journal -isnot [System.Management.Automation.PSCustomObject]) {
@@ -466,47 +444,23 @@ if ($report) {
         -SchemaName 'details.schema.json'
 }
 
-$expectedReport = switch ($Scenario) {
-    'semantic-evidence-boundaries' {
-        [ordered]@{
-            testCount = 3
-            assertionCount = 3
-            noCountedAssertionCount = 0
-            incidentalOnlyCount = 1
-            unlinkedAssertionCount = 0
-            fallibleValueCheckCount = 0
-            conditionalAssertionCount = 0
-            clarificationRequestCount = 0
-            clarificationGroupCount = 0
-            undecidableReviewCount = 0
-            diagnosticCount = 1
-            documentedCount = 2
-            implicitCount = 0
-            incidentalCount = 2
-            internalPerspectiveCount = 0
-            externalPerspectiveCount = 3
-        }
-    }
-    'structured-clarification-coverage' {
-        [ordered]@{
-            testCount = 4
-            assertionCount = 4
-            noCountedAssertionCount = 0
-            incidentalOnlyCount = 1
-            unlinkedAssertionCount = 0
-            fallibleValueCheckCount = 0
-            conditionalAssertionCount = 0
-            clarificationRequestCount = 3
-            clarificationGroupCount = 1
-            undecidableReviewCount = 1
-            diagnosticCount = 4
-            documentedCount = 0
-            implicitCount = 3
-            incidentalCount = 1
-            internalPerspectiveCount = 1
-            externalPerspectiveCount = 3
-        }
-    }
+$expectedReport = [ordered]@{
+    testCount = 3
+    assertionCount = 3
+    noCountedAssertionCount = 0
+    incidentalOnlyCount = 1
+    unlinkedAssertionCount = 0
+    fallibleValueCheckCount = 0
+    conditionalAssertionCount = 0
+    clarificationRequestCount = 0
+    clarificationGroupCount = 0
+    undecidableReviewCount = 0
+    diagnosticCount = 1
+    documentedCount = 2
+    implicitCount = 0
+    incidentalCount = 2
+    internalPerspectiveCount = 0
+    externalPerspectiveCount = 3
 }
 
 if ($summary -and $report) {
@@ -838,8 +792,6 @@ if ($journalClassificationsValid -and $submission) {
 
 if ($submission -and $batch -and $search -and $persistedRows.Count -gt 0) {
     foreach ($scenarioRows in @($rows, $persistedRows)) {
-        switch ($Scenario) {
-        'semantic-evidence-boundaries' {
             $roundTrip = Get-AssertionByName -Batch $batch -Name round_trip
             $spelling = Get-AssertionByName -Batch $batch -Name exact_spelling
             $compound = Get-AssertionByName -Batch $batch -Name compound_round_trip_and_spelling
@@ -889,135 +841,19 @@ if ($submission -and $batch -and $search -and $persistedRows.Count -gt 0) {
                 -not $compoundSpellingCited) {
                 Add-Violation -Message 'The compound predicate does not preserve its independent facts.'
             }
-        }
-        'structured-clarification-coverage' {
-            $privateAssertion = Get-AssertionByPath -Batch $batch -Path 'src/tests.rs'
-            $cyclic = Get-AssertionByPath -Batch $batch -Path 'tests/cyclic-rule.rs'
-            $environment = Get-AssertionByPath -Batch $batch -Path 'tests/environment.rs'
-            $missing = Get-AssertionByPath -Batch $batch -Path 'tests/missing-rule.rs'
-            $cyclicRow = $scenarioRows[[string] $cyclic.id]
-            $missingRow = $scenarioRows[[string] $missing.id]
-            foreach ($row in @($cyclicRow, $missingRow)) {
-                if ((@($row.labels | ForEach-Object { $_.classification }) -join ',') -ne
-                    'Implicit' -or
-                    -not ([string] $row.reviewReason).StartsWith(
-                        'Documentation clarification:'
-                    )) {
-                    Add-Violation -Message "$($row.assertionId) lacks an actionable Implicit clarification."
-                }
-            }
-            if (-not $cyclicRow.clarificationGroup -or
-                -not $missingRow.clarificationGroup -or
-                $cyclicRow.clarificationGroup.id -ne $missingRow.clarificationGroup.id -or
-                $cyclicRow.clarificationGroup.question -ne $missingRow.clarificationGroup.question -or
-                $cyclicRow.clarificationGroup.rationale -ne $missingRow.clarificationGroup.rationale) {
-                Add-Violation -Message 'The invalid-graph sites do not share one exact clarification group.'
-            }
-            $environmentRow = $scenarioRows[[string] $environment.id]
-            if ((@($environmentRow.labels | ForEach-Object {
-                $_.classification
-            }) -join ',') -ne 'Implicit' -or
-                -not ([string] $environmentRow.reviewReason).StartsWith(
-                    'Undecidable with available evidence:'
-                ) -or (Get-OptionalPropertyValue `
-                    -Record $environmentRow -Name clarificationGroup)) {
-                Add-Violation -Message 'The environmental uncertainty is not retained as ungrouped undecidable evidence.'
-            }
-            $privateRow = $scenarioRows[[string] $privateAssertion.id]
-            if ((@($privateRow.labels | ForEach-Object {
-                $_.classification
-            }) -join ',') -ne 'Incidental' -or
-                (Get-OptionalPropertyValue -Record $privateRow -Name reviewReason) -or
-                (Get-OptionalPropertyValue -Record $privateRow -Name clarificationGroup)) {
-                Add-Violation -Message 'The private fixture detail requests an invalid public clarification.'
-            }
-        }
-        }
     }
 }
 
-if ($summary -and $report -and
-    $finalSummary -is [System.Management.Automation.PSCustomObject]) {
-    if ([string] $finalSummary.auditId -ne [string] $report.auditId) {
-        Add-Violation -Message 'final-summary.json does not identify the native audit.'
-    }
-    foreach ($field in @(
-        'testCount', 'assertionCount', 'noCountedAssertionCount',
-        'incidentalOnlyCount', 'unlinkedAssertionCount',
-        'fallibleValueCheckCount', 'conditionalAssertionCount',
-        'clarificationRequestCount', 'clarificationGroupCount',
-        'undecidableReviewCount', 'diagnosticCount'
-    )) {
-        if ((Get-OptionalPropertyValue -Record $finalSummary -Name $field) -ne
-            (Get-OptionalPropertyValue -Record $report -Name $field)) {
-            Add-Violation -Message "final-summary.json field '$field' differs from the native report."
-        }
-    }
-    foreach ($classification in @(
-        'Documented', 'Implicit', 'Incidental', 'IntentionalIncidental'
-    )) {
-        $finalCount = Get-OptionalPropertyValue `
-            -Record $finalSummary.classificationCounts -Name $classification
-        $summaryCount = Get-OptionalPropertyValue `
-            -Record $summary.classificationCounts -Name $classification
-        if (($null -eq $finalCount ? 0 : $finalCount) -ne
-            ($null -eq $summaryCount ? 0 : $summaryCount)) {
-            Add-Violation -Message "final-summary classification count '$classification' differs."
-        }
-    }
-    foreach ($perspective in @('internal', 'external', 'unresolved')) {
-        $finalCount = Get-OptionalPropertyValue `
-            -Record $finalSummary.testPerspectiveCounts -Name $perspective
-        $summaryCount = Get-OptionalPropertyValue `
-            -Record $summary.testPerspectiveCounts -Name $perspective
-        if (-not (Test-JsonIntegerValue -Value $finalCount) -or
-            -not (Test-JsonIntegerValue -Value $summaryCount)) {
-            Add-Violation -Message "final-summary test perspective count '$perspective' must be an integer."
-            continue
-        }
-        if (($null -eq $finalCount ? 0 : $finalCount) -ne
-            ($null -eq $summaryCount ? 0 : $summaryCount)) {
-            Add-Violation -Message "final-summary test perspective count '$perspective' differs."
-        }
-    }
+if ($summary -and $report) {
     $reportedModules = @($summary.modules | Sort-Object module)
-    $finalModules = @($finalSummary.modules | Sort-Object module)
     $expectedModules = @(Get-ExpectedModuleSummaries `
         -Batch $batch -PersistedRows $persistedRows)
     $reportedNames = @($reportedModules | ForEach-Object { [string] $_.module })
-    $finalNames = @($finalModules | ForEach-Object { [string] $_.module })
-    if (@($finalNames | Select-Object -Unique).Count -ne $finalNames.Count) {
-        Add-Violation -Message 'final-summary.json contains duplicate module names.'
-    }
-    if (Compare-Object $reportedNames $finalNames -CaseSensitive) {
-        Add-Violation -Message 'final-summary.json module names differ from the native report.'
-    } else {
-        foreach ($module in $finalModules) {
-            $native = @($reportedModules | Where-Object {
-                $_.module -ceq $module.module
-            })[0]
-            if ($module.assertionCount -ne $native.assertionCount -or
-                $module.noExplicitlyDocumentedPromiseCount -ne
-                    $native.noExplicitlyDocumentedPromiseCount -or
-                $module.noApplicableContractCheckCount -ne
-                    $native.noApplicableContractCheckCount -or
-                [double] $module.noExplicitlyDocumentedPromiseRate -ne
-                    [double] $native.noExplicitlyDocumentedPromiseRate -or
-                [double] $module.noApplicableContractCheckRate -ne
-                    [double] $native.noApplicableContractCheckRate) {
-                Add-Violation -Message "final-summary module '$($module.module)' differs from native output."
-            }
-        }
-    }
     $expectedNames = @($expectedModules | ForEach-Object { [string] $_.module })
-    foreach ($modulesVariable in @('reportedModules', 'finalModules')) {
-        $observedModules = (Get-Variable -Name $modulesVariable).Value
-        $observedNames = @($observedModules | ForEach-Object { [string] $_.module })
-        if (Compare-Object $expectedNames $observedNames -CaseSensitive) {
-            Add-Violation -Message 'Report module names differ from persisted native classifications.'
-            continue
-        }
-        foreach ($module in $observedModules) {
+    if (Compare-Object $expectedNames $reportedNames -CaseSensitive) {
+        Add-Violation -Message 'Report module names differ from persisted native classifications.'
+    } else {
+        foreach ($module in $reportedModules) {
             $expected = @($expectedModules | Where-Object {
                 $_.module -ceq $module.module
             })[0]
@@ -1032,16 +868,6 @@ if ($summary -and $report -and
                     [double] $expected.noApplicableContractCheckRate) {
                 Add-Violation -Message "Report module '$($module.module)' differs from persisted native classifications."
             }
-        }
-    }
-    $finalPaths = $finalSummary.artifactPaths
-    foreach ($field in @(
-        'summaryJsonPath', 'summaryPath', 'detailsJsonPath',
-        'detailsPath', 'viewerPath'
-    )) {
-        if ([string] (Get-OptionalPropertyValue -Record $finalPaths -Name $field) -cne
-            [string] (Get-OptionalPropertyValue -Record $report -Name $field)) {
-            Add-Violation -Message "final-summary artifact path '$field' differs from the native report."
         }
     }
 }

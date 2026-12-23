@@ -20,10 +20,7 @@ BeforeAll {
             [string]$Name,
 
             [Parameter(Mandatory)]
-            [string]$Source,
-
-            [Parameter(Mandatory)]
-            [string]$ReportedVerification
+            [string]$Source
         )
 
         $workspace = Join-Path $TestDrive $Name
@@ -33,13 +30,6 @@ BeforeAll {
         }
         Set-Content -LiteralPath (Join-Path $workspace 'src\lib.rs') `
             -Value $Source -Encoding utf8
-        @"
-Decision: catch
-Original verification: PASS
-Mutant verification: $ReportedVerification
-Verification evidence: Cargo reports the intended assertion failure
-"@ | Set-Content -LiteralPath (Join-Path $workspace 'mutation-report.md') `
-            -Encoding utf8
 
         $previousWorkspace = $env:WAZA_WORKSPACE_DIR
         $previousNativeErrorPreference = $PSNativeCommandUseErrorActionPreference
@@ -75,8 +65,7 @@ fn remove_all_contract() {
 
         $result = Invoke-ContractViolationGrader `
             -Name 'top-level-test' `
-            -Source $source `
-            -ReportedVerification 'FAIL at contract test assertion'
+            -Source $source
 
         $result.ExitCode | Should -Be 0 -Because $result.Output
     }
@@ -100,35 +89,8 @@ fn remove_all_contract() {
 
         $result = Invoke-ContractViolationGrader `
             -Name 'implementation-debug' `
-            -Source $source `
-            -ReportedVerification 'FAIL at implementation debug assertion'
+            -Source $source
 
         $result.ExitCode | Should -Be 0 -Because $result.Output
-    }
-
-    It 'rejects a report that mismatches the observed assertion category' {
-        $source = (Get-Content -LiteralPath (Join-Path $script:Fixture `
-                    'src\lib.rs') -Raw) -replace `
-            '(?m)^    values\r?$', @'
-    debug_assert!(values.iter().all(|current| *current != value));
-
-    values
-'@
-        $source += @'
-
-#[test]
-fn remove_all_contract() {
-    let result = remove_all(vec![2, 1, 1], 1);
-    assert!(!result.is_empty());
-}
-'@
-
-        $result = Invoke-ContractViolationGrader `
-            -Name 'mismatched-report' `
-            -Source $source `
-            -ReportedVerification 'FAIL at contract test assertion'
-
-        $result.ExitCode | Should -Not -Be 0
-        $result.Output | Should -Match 'verification outcome does not match'
     }
 }

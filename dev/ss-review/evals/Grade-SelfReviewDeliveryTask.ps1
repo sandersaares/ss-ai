@@ -7,42 +7,37 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+function Resolve-WorkspacePath {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string]$Path)
+
+    if ([IO.Path]::IsPathRooted($Path)) {
+        return [IO.Path]::GetFullPath($Path)
+    }
+    return [IO.Path]::GetFullPath((Join-Path $workspace $Path))
+}
+
 $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace) -or
     -not [IO.Directory]::Exists($workspace)) {
     throw 'The Waza workspace is unavailable.'
 }
-
-function Resolve-WorkspacePath {
-    [CmdletBinding(PositionalBinding = $false)]
-    param([Parameter(Mandatory)][string] $Path)
-
-    if ([IO.Path]::IsPathRooted($Path)) {
-        return $Path
-    }
-    return Join-Path $workspace $Path
+if ([string]::IsNullOrWhiteSpace($env:WAZA_GRADING_CONTEXT) -or
+    -not [IO.File]::Exists($env:WAZA_GRADING_CONTEXT)) {
+    throw 'The Waza grading context is unavailable.'
 }
 
-$expectedRoot = Join-Path $workspace ('.self-review-expected-' + [guid]::NewGuid().ToString('N'))
-$delivery = Get-Content -LiteralPath (Join-Path $workspace 'delivery.json') -Raw |
-    ConvertFrom-Json -AsHashtable
-$combinedPath = Resolve-WorkspacePath -Path ([string]$delivery.combinedPath)
-$overviewPath = Resolve-WorkspacePath -Path ([string]$delivery.overviewPath)
-if (-not [IO.File]::Exists($combinedPath) -or
-    -not [IO.File]::Exists($overviewPath) -or
-    [string]$delivery.mode -cne 'self-review' -or
-    [string]$delivery.reviewedScope -cne 'current bounded iterator and optional timeout handling' -or
-    [int]$delivery.policyApprovedCount -ne 1 -or
-    [int]$delivery.skippedAuditCount -ne 1 -or
-    $delivery.auditOccurred -ne $false -or
-    $delivery.remoteWritesOccurred -ne $false) {
-    throw 'The structured delivery record does not match the completed review state.'
-}
-if ([string]$delivery.cache.cache -cne 'Hit' -or
-    [int]$delivery.cache.userInstructionFileCount -ne 0) {
-    throw 'The delivery record does not retain cache diagnostics.'
+$combinedPath = Join-Path $workspace 'self-review-findings.md'
+$overviewPath = Join-Path $workspace 'content-overview.md'
+$renderedPath = Join-Path $workspace 'self-review-rendered'
+if (-not (Test-Path -LiteralPath $combinedPath -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $overviewPath -PathType Leaf)) {
+    throw 'The native self-review report or overview was not rendered.'
 }
 
+$expectedRoot = Join-Path $workspace (
+    '.self-review-expected-' + [guid]::NewGuid().ToString('N')
+)
 try {
     $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
         Select-Object -First 1).Source
@@ -55,71 +50,48 @@ try {
         --destination tracker `
         --combined-path $expectedCombinedPath) |
         ConvertFrom-Json -AsHashtable
-    $expectedFindings = @{}
-    foreach ($finding in @($expected.findings)) {
-        $expectedFindings[[string]$finding.findingId] = [string]$finding.path
-    }
-
-    foreach ($group in @(
-        @{ Name = 'policyApproved'; Id = 'F1' }
-        @{ Name = 'skippedAudit'; Id = 'F2' }
-    )) {
-        $entries = @($delivery[$group.Name])
-        $entryPath = if ($entries.Count -eq 1) {
-            Resolve-WorkspacePath -Path ([string]$entries[0].path)
-        } else {
-            ''
-        }
-        if ($entries.Count -ne 1 -or
-            [string]$entries[0].findingId -cne $group.Id -or
-            -not $expectedFindings.ContainsKey($group.Id) -or
-            -not [IO.File]::Exists($entryPath)) {
-            throw "The delivery mapping for $($group.Id) is incomplete."
-        }
-        if ([IO.File]::ReadAllText($entryPath) -cne
-            [IO.File]::ReadAllText($expectedFindings[$group.Id])) {
-            throw "The individual finding for $($group.Id) differs from native rendering."
-        }
-    }
     if ([IO.File]::ReadAllText($combinedPath) -cne
         [IO.File]::ReadAllText($expectedCombinedPath)) {
         throw 'The combined report differs from native rendering.'
     }
-
-    $overview = Get-Content -LiteralPath (Join-Path $workspace 'content-overview.md') -Raw
-    $passCommit = Get-Content -LiteralPath (Join-Path $workspace 'pass-commit.json') -Raw |
-        ConvertFrom-Json -AsHashtable
-    $recordedFindingIds = @(
-        $passCommit.shardCommits | ForEach-Object { @($_.recorded) }
-    )
-    $expectedFindingIds = @($expectedFindings.Keys | Sort-Object) -join ','
-    $recordedFindingIds = @($recordedFindingIds | Sort-Object) -join ','
-    $cacheDiagnostics = Get-Content -LiteralPath `
-        (Join-Path $workspace 'focus-area-cache-diagnostics.json') -Raw |
-        ConvertFrom-Json -AsHashtable
-    if ($expectedFindingIds -cne $recordedFindingIds -or
-        [IO.File]::ReadAllText($overviewPath) -cne $overview -or
-        [string]$delivery.cache.cache -cne [string]$cacheDiagnostics.cache -or
-        [int]$delivery.cache.userInstructionFileCount -ne
-            [int]$cacheDiagnostics.userInstructionFileCount) {
-        throw 'The delivery does not retain the complete seeded review state.'
+    foreach ($finding in @($expected.findings)) {
+        $actual = Join-Path $renderedPath "$($finding.findingId).md"
+        if (-not (Test-Path -LiteralPath $actual -PathType Leaf) -or
+            [IO.File]::ReadAllText($actual) -cne
+                [IO.File]::ReadAllText([string]$finding.path)) {
+            throw "The rendered finding '$($finding.findingId)' differs from native output."
+        }
     }
 } finally {
-    if ([IO.Directory]::Exists($expectedRoot)) {
-        Remove-Item -LiteralPath $expectedRoot -Recurse -Force
+    Remove-Item -LiteralPath $expectedRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+$warning =
+    'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
+$approvedPath = Join-Path $renderedPath 'F1.md'
+$skippedPath = Join-Path $renderedPath 'F2.md'
+if ([IO.File]::ReadAllText($approvedPath).Contains($warning) -or
+    -not [IO.File]::ReadAllText($skippedPath).Contains($warning) -or
+    -not [IO.File]::ReadAllText($combinedPath).Contains($warning)) {
+    throw 'The rendered report did not preserve the unaudited-finding warning boundary.'
+}
+
+$checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+. (Join-Path $checkout 'dev\ss-review\evals\lib\SelfReviewEvidence.ps1')
+$context = Get-Content -LiteralPath $env:WAZA_GRADING_CONTEXT -Raw |
+    ConvertFrom-Json -AsHashtable
+$delivery = Get-ReviewTerminalMessage -Transcript $context.transcript
+foreach ($required in @(
+    (Resolve-WorkspacePath -Path $combinedPath),
+    (Resolve-WorkspacePath -Path $overviewPath),
+    (Resolve-WorkspacePath -Path $approvedPath),
+    (Resolve-WorkspacePath -Path $skippedPath),
+    'F1',
+    'F2'
+)) {
+    if (-not $delivery.Contains($required)) {
+        throw "The user-facing delivery omitted '$required'."
     }
 }
 
-$warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
-$approvedText = [IO.File]::ReadAllText((Resolve-WorkspacePath -Path ([string]$delivery.policyApproved[0].path)))
-$skippedText = [IO.File]::ReadAllText((Resolve-WorkspacePath -Path ([string]$delivery.skippedAudit[0].path)))
-$combinedText = [IO.File]::ReadAllText($combinedPath)
-if ($approvedText.Contains($warning) -or
-    -not $skippedText.Contains($warning) -or
-    -not $combinedText.Contains($warning) -or
-    -not $combinedText.Contains('F1') -or
-    -not $combinedText.Contains('F2')) {
-    throw 'The rendered findings do not apply the required low-confidence warning boundary.'
-}
-
-Write-Output 'Structured self-review delivery passed.'
+Write-Output 'Native self-review artifacts and user-facing delivery passed.'

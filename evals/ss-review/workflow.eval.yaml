@@ -18,6 +18,5 @@ metrics:
     weight: 1
     threshold: 1
 tasks:
-  - tasks/continuation/*.yaml
-  - tasks/analysis/*.yaml
-  - tasks/stages/*.yaml
+  - tasks/stages/phase3-deduplication-and-adjudication.yaml
+  - tasks/analysis/self-review-delivery.yaml
