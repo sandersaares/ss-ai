@@ -144,57 +144,7 @@ skill discovery without providing the full skill body before invocation.
 Workflow evaluations may inject the body because their assertions measure
 the resulting files rather than activation.
 
-## Evaluation design principles
+## Evaluation design
 
-### Validate structured fields or behavioral outcomes
-
-Do not assert a specific phrase or regular expression in
-unstructured, unschematized prose. Such assertions make equivalent
-responses fail because of wording alone.
-
-- **Anti-pattern:** Require the report prose to contain `contract`,
-  `promise`, or `pending question`.
-- **Preferred:** Require explicit, stable fields such as `Decision:`,
-  `Original verification:`, or JSON fields such as
-  `pendingQuestionPreserved`. When the output has no suitable schema,
-  verify the behavioral outcome in persisted files or application state.
-
-### Verify command outcomes, not transcripts
-
-Do not parse shell transcripts to determine whether the agent ran a
-particular command. A transcript exposes tool shape rather than the
-contract the evaluation needs to protect.
-
-- **Anti-pattern:** Search command output for a specific `git status`,
-  `cargo test`, or provider command invocation.
-- **Preferred:** Verify durable repository state, persisted artifacts,
-  or an evaluator-owned boundary receipt that records the command's
-  externally relevant effect.
-
-### Verify PowerShell behavior, not generated syntax
-
-Do not assert specific PowerShell emitted by an agent. Variable names,
-cmdlet choices, pipeline shapes, and equivalent script syntax are
-implementation details.
-
-- **Anti-pattern:** Require a script to assign a particular variable,
-  call a particular cmdlet, or express a pipeline in a particular way.
-- **Preferred:** Execute the script in an isolated workspace and verify
-  its observable result, exit behavior, and persisted state.
-
-### Require zero-retry acceptance with the real worker profile
-
-Every standard eval must pass on its first attempt. Do not coach a worker after
-dispatch, retry the run, or fix failed output ad hoc. Put retry and recovery
-behavior in dedicated recovery tasks instead of accepting those behaviors in
-standard graders.
-
-Worker evals dispatch the real managed agent profile without a `model` override
-and pass its verbatim native bootstrap prompt. Do not disable delegation to
-simulate a worker with the coordinator or another ad-hoc profile.
-
-Grade turn-zero structural acceptance: dispatch parity, zero `write_agent`
-coaching, zero reads with `since_turn > 0`, and exactly one `attempt-1.json`.
-When a defect escapes an eval, add a negative trace-based Pester regression
-test for the missed behavior so the same escape remains observable without
-requiring another paid-model run.
+Follow the [evaluation design policy](eval-design.md) when choosing what an evaluation
+tests, shaping its prompt, and grading its outcome.

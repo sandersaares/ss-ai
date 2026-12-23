@@ -166,23 +166,11 @@ waza run evals/<skill>/<lane>.eval.yaml --tags <tag> --output-dir .\eval-results
 
 ### Evaluation design principles
 
-Follow the [evaluation design principles](docs/waza-graders.md#evaluation-design-principles):
-
-- Validate explicit structured fields or behavioral outcomes instead of
-  matching wording or regex phrases in unstructured prose.
-- Verify durable state, persisted artifacts, or evaluator-owned boundary
-  receipts instead of parsing shell transcripts for command execution.
-- Do not assert specific emitted PowerShell variable names, cmdlet names,
-  pipeline shapes, or script syntax.
-- Standard evals must pass on the first attempt without retries, coordinator
-  coaching through `write_agent` challenges, or ad-hoc fixes to failed runs.
-  Test retry and recovery behavior only in dedicated recovery eval tasks.
-  Never relax graders to mask a worker rejection or retry.
-- Worker evaluations must dispatch the real managed agent profile under its
-  declared model. Do not simulate the profile by disabling delegation or by
-  substituting an ad-hoc worker configuration.
-- Keep task prompts blinded: never expose expected case identifiers, verdict
-  counts, accept/reject lists, or pre-authored answer JSON artifacts.
+Follow the canonical [evaluation design policy](docs/eval-design.md) for the
+verification boundary, prompt realism, blinding, grading, and recovery rules.
+Run Waza from the active checkout root. Before opening or finalizing a pull
+request, run the relevant `trigger` eval and every affected non-`heavy`
+`workflow` or `workers` spec.
 
 ## Workflow contract integrity
 
