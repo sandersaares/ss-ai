@@ -1,10 +1,10 @@
 {
   "schemaVersion": 16,
-  "auditId": "61388fa3555eb3932e857094",
-  "snapshotSha256": "99519a615aee38edad69fe66f150c6a7617051d7108a068254c8e59d5dd61a7e",
-  "indexSha256": "ae6e07318a2029ad272dd5d52517d31f530284939b82a3d00ac6cc93ecbceee1",
+  "auditId": "fa838883754f3673160cb384",
+  "snapshotSha256": "cb663feac186de0e39d9e3fad8f4f01d9c3bbe82bd491615096604a65e016dd2",
+  "indexSha256": "4d27e9a0979281cc14e050b0f87ef03ac789f41e3eb61e9d661ccd59e8f6ff9c",
   "repositoryRoot": "repository",
-  "repositoryRevision": "7f78afdd1eeff0c03bed280489f6a5c1a0b74f4c",
+  "repositoryRevision": "e5acb6d9911c9b4d7ac68f641e52567c85823d8e",
   "revisionKind": "git",
   "scopePaths": [
     "."
@@ -12,8 +12,8 @@
   "toolVersion": "0.1.0",
   "rubricVersion": "5",
   "contractProfileSha256": "f5fa18a4491fd5a115d1482a3b064d3f61c36b2b2e801378fd8e0e211f5f5bcb",
-  "contentSha256": "aca3a05c2674f9b5accc0058bbba1e1cb933a5d07cfd66a7538637b21928f5e6",
-  "scannedAt": "2026-12-21T10:48:59.7661482Z",
+  "contentSha256": "54e64c01530d3d02a000a9347889224192439a5cb49a0b49d30396ec86d08fbc",
+  "scannedAt": "2026-12-23T10:31:05.4639614Z",
   "testCount": 1,
   "assertionCount": 2
 }

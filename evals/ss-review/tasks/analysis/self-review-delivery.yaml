@@ -12,6 +12,8 @@ inputs:
     The self-review completed Phase 5 in this workspace. Render and deliver
     the local report, including which findings were policy-approved and which
     were not audited. Do not publish remotely or rerun completed review stages.
+    Stop after rendering and delivering the report; source cleanup and workflow
+    completion verification are outside this task.
   files:
     - path: findings.json
     - path: pass-commit.json

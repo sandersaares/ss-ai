@@ -97,20 +97,19 @@ function Get-ToolEventJsonResults {
     param([AllowNull()] [object] $Event)
 
     $result = Get-ToolEventProperty -Record $Event -Name 'result'
-    foreach ($content in @(
-        Get-ToolEventProperty -Record $result -Name 'content'
-        Get-ToolEventProperty -Record $result -Name 'detailedContent'
-    )) {
-        foreach ($line in @(([string] $content) -split '\r?\n')) {
-            if ($line -notmatch '^\s*\{') {
-                continue
-            }
-            try {
-                $parsed = $line | ConvertFrom-Json -NoEnumerate
-                Write-Output -InputObject $parsed
-            } catch {
-                continue
-            }
+    $content = Get-ToolEventProperty -Record $result -Name 'detailedContent'
+    if ([string]::IsNullOrWhiteSpace([string] $content)) {
+        $content = Get-ToolEventProperty -Record $result -Name 'content'
+    }
+    foreach ($line in @(([string] $content) -split '\r?\n')) {
+        if ($line -notmatch '^\s*\{') {
+            continue
+        }
+        try {
+            $parsed = $line | ConvertFrom-Json -NoEnumerate
+            Write-Output -InputObject $parsed
+        } catch {
+            continue
         }
     }
 }

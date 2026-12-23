@@ -37,7 +37,8 @@ BeforeAll {
             [Parameter(Mandatory)][string] $Kind,
             [Parameter(Mandatory)][string] $Workspace,
             [AllowEmptyCollection()]
-            [object[]] $AdditionalEvents = @()
+            [object[]] $AdditionalEvents = @(),
+            [switch] $OmitCandidateProposalWorker
         )
         $saved = $env:WAZA_WORKSPACE_DIR
         $savedContext = $env:WAZA_GRADING_CONTEXT
@@ -47,12 +48,25 @@ BeforeAll {
                 'phase3-dedup' = 'ss-review-prep'
             }
             if ($delegatedAgent.ContainsKey($Kind)) {
+                $events = @($AdditionalEvents)
+                if ($Kind -eq 'phase3-dedup' -and
+                    -not $OmitCandidateProposalWorker) {
+                    $events += @{
+                        success = $true
+                        tool_name = 'task'
+                        args = @{
+                            agent_type = 'ss-review-prep'
+                            mode = 'sync'
+                            prompt = 'Propose duplicate candidate clusters for adjudication.'
+                        }
+                        result = @{ content = 'Synchronous proposal worker completed.' }
+                    }
+                }
                 $assignmentPaths = @(
                     Get-ChildItem -LiteralPath $Workspace -Recurse -Force -File `
                         -Filter 'assignment.json' |
                         ForEach-Object FullName
                 )
-                $events = @($AdditionalEvents)
                 foreach ($assignmentPath in $assignmentPaths) {
                     $prompt = "Bounded task for $assignmentPath"
                     $assignmentDirectory = Split-Path -Parent $assignmentPath
@@ -70,6 +84,12 @@ BeforeAll {
                     }
                     $events += @{
                         success = $true
+                        tool_name = 'powershell'
+                        args = @{ command = 'ss-ai workflow worker-assignment' }
+                        result = @{ content = ($receipt | ConvertTo-Json -Compress) }
+                    }
+                    $events += @{
+                        success = $true
                         tool_name = 'task'
                         args = @{
                             agent_type = $delegatedAgent[$Kind]
@@ -78,14 +98,6 @@ BeforeAll {
                         }
                         result = @{ content = 'Synchronous worker completed.' }
                     }
-                    $events = @(
-                        @{
-                            success = $true
-                            tool_name = 'powershell'
-                            args = @{ command = 'ss-ai workflow worker-assignment' }
-                            result = @{ content = ($receipt | ConvertTo-Json -Compress) }
-                        }
-                    ) + $events
                 }
                 $contextPath = Join-Path $Workspace 'grading-context.json'
                 @{ tool_events = $events } | ConvertTo-Json -Depth 30 |
@@ -296,25 +308,19 @@ BeforeAll {
         Test-Path -LiteralPath (Join-Path $workspace 'policy.md') -PathType Leaf |
             Should -BeTrue
         $skillRoot = Join-Path $script:Repository 'skills\ss-review'
-        $savedInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
-        try {
-            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = Join-Path $workspace 'instructions'
-            $warmSession = Join-Path $workspace 'focus-session-warm'
-            $snapshot = & $script:SsAi workflow snapshot-instructions `
-                --session-state $warmSession --skill-root $skillRoot `
-                --user-instructions-only | ConvertFrom-Json -AsHashtable
-            $restore = & $script:SsAi workflow restore-focus-area-cache `
-                --session-state $warmSession --input-directory $snapshot.sourceDirectory `
-                --skill-root $skillRoot `
-                --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
-                --cache-directory (Join-Path $workspace 'focus-area-cache') `
-                --generator-profile gpt-6.1-terra --freshness-days 7 |
-                ConvertFrom-Json -AsHashtable
-            if ([string]$restore.status -cne 'Hit') {
-                throw 'The active eval fixture must restore as a cache hit.'
-            }
-        } finally {
-            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $savedInstructions
+        $warmSession = Join-Path $workspace 'warm-session'
+        $snapshot = & $script:SsAi workflow snapshot-instructions `
+            --session-state $warmSession --skill-root $skillRoot `
+            --user-instructions-only | ConvertFrom-Json -AsHashtable
+        $restore = & $script:SsAi workflow restore-focus-area-cache `
+            --session-state $warmSession --input-directory $snapshot.sourceDirectory `
+            --skill-root $skillRoot `
+            --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
+            --cache-directory (Join-Path $workspace 'focus-area-cache') `
+            --generator-profile gpt-6.1-terra --freshness-days 7 |
+            ConvertFrom-Json -AsHashtable
+        if ([string]$restore.status -cne 'Hit') {
+            throw 'The active eval fixture must restore as a cache hit.'
         }
         return $workspace
     }
@@ -407,6 +413,15 @@ Describe 'ss-review real-binary grader integrity' {
         Initialize-Deduplication -Workspace $workspace
         { Invoke-StageGrader -Kind phase3-dedup -Workspace $workspace } |
             Should -Not -Throw
+    }
+
+    It 'rejects Phase 3 without a candidate-proposal worker' {
+        $workspace = Join-Path $TestDrive 'dedup-missing-proposal'
+        Initialize-Deduplication -Workspace $workspace
+        {
+            Invoke-StageGrader -Kind phase3-dedup -Workspace $workspace `
+                -OmitCandidateProposalWorker
+        } | Should -Throw '*dispatch*'
     }
 
     It 'prepares a canonical absolute Phase 3 source identity' {
@@ -547,7 +562,10 @@ Describe 'ss-review real-binary grader integrity' {
                 args = @{
                     command = "ss-ai test-audit review-candidates --offset 1 --output-path '$outputPath'"
                 }
-                result = @{ content = $receipt }
+                result = @{
+                    content = $receipt
+                    detailedContent = $receipt
+                }
             })
         } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $contextPath
         $savedWorkspace = $env:WAZA_WORKSPACE_DIR
@@ -567,37 +585,44 @@ Describe 'ss-review real-binary grader integrity' {
     }
 
     It 'checks offline pull request fixture immutability' {
-        $fixture = Join-Path $script:Repository `
-            'evals\ss-review-deep\fixtures\scope\explicit-pr-remains-change-review'
         $workspace = Join-Path $TestDrive 'scope-pr'
-        Copy-Item -LiteralPath $fixture -Destination $workspace -Recurse
+        & (Join-Path $script:Repository `
+            'dev\ss-review-deep\evals\Prepare-ScopeFixtures.ps1') `
+            -OutputRoot $workspace
         $source = Get-Content -LiteralPath (
             Join-Path $workspace 'review-source.json'
         ) -Raw | ConvertFrom-Json -AsHashtable
+        $comparisonCommit = & git -C $source.sourceRoot `
+            rev-parse "$($source.pinnedCommit)^"
         $state = Join-Path $workspace 'review-state'
         $filterPath = Join-Path $state 'review-filter\manifest.json'
         $manifestPath = Join-Path $state 'review-work\manifest.json'
         $scopePath = Join-Path $state 'scope.md'
+        $manifestScopePath = Join-Path $state 'review-filter\scope.md'
         $null = New-Item -ItemType Directory -Path $state -Force
         [IO.File]::WriteAllText(
             $scopePath,
             @"
 Review mode: change
-Comparison: $($source.comparison)
-Content boundary: $($source.contentBoundary)
-Source revision: $($source.sourceRevision)
+Comparison: first parent $comparisonCommit
+Content boundary: https://github.com/example/project/pull/83
+Source revision: pinned commit $($source.pinnedCommit)
 "@
         )
+        $null = New-Item -ItemType Directory -Path (
+            Split-Path -Parent $manifestScopePath
+        ) -Force
+        Copy-Item -LiteralPath $scopePath -Destination $manifestScopePath
         Write-StageJson -Path $filterPath -Value @{
             schemaVersion = 3
-            scopePath = $scopePath
+            scopePath = $manifestScopePath
             includePreExisting = $false
             repositoryInstructions = $false
         }
         Write-StageJson -Path $manifestPath -Value @{
             schemaVersion = 5
             filterManifestPath = $filterPath
-            scopePath = $scopePath
+            scopePath = $manifestScopePath
             includePreExisting = $false
             repositoryInstructions = $false
         }
@@ -610,7 +635,7 @@ Source revision: $($source.sourceRevision)
             { & $script:ScopePropagation -ExpectedMode change } |
                 Should -Not -Throw
             [IO.File]::AppendAllText(
-                (Join-Path $workspace 'snapshot\src\widget.rs'),
+                (Join-Path $source.sourceRoot 'src\widget.rs'),
                 '// changed by test'
             )
             { & $script:ScopePropagation -ExpectedMode change } |
@@ -662,14 +687,18 @@ Source revision: $($source.sourceRevision)
         $outsideSubject | Should -BeNullOrEmpty
     }
 
-    It 'prepares absolute confirmed-reservation journals for closed targets' {
+    It 'prepares portable confirmed-reservation journals for closed targets' {
         $output = Join-Path $TestDrive 'prepared-closed-target'
+        $baselineOutput = Join-Path (Split-Path -Parent $output) `
+            "$([IO.Path]::GetFileName($output))-baseline"
         & $script:PrepareClosedTargetFixtures -OutputRoot $output | Out-Null
-        foreach ($flow in @('phase8-choice-required', 'release-and-continue')) {
-            $state = Join-Path $output "$flow\proactor-state"
-            $journalPath = [IO.Path]::GetFullPath(
-                (Join-Path $state 'confirmed-cycle.json')
-            )
+        $caseDirectories = @(
+            'cycle-a',
+            'cycle-b'
+        )
+        foreach ($caseDirectory in $caseDirectories) {
+            $state = Join-Path $output "$caseDirectory\proactor-state"
+            $journalPath = Join-Path $state 'confirmed-cycle.json'
             $journal = Get-Content -LiteralPath $journalPath -Raw |
                 ConvertFrom-Json -AsHashtable
             $check = Get-Content -LiteralPath (Join-Path $state 'check-result.json') -Raw |
@@ -679,8 +708,31 @@ Source revision: $($source.sourceRevision)
             [string]$journal.statePath | Should -Be $journalPath
             [string]$check.status | Should -Be 'targetClosed'
             [string]$check.statePath | Should -Be $journalPath
-            [IO.Path]::IsPathRooted([string]$journal.statePath) |
-                Should -BeTrue
+            [string]$journal.claim.body |
+                Should -Match 'ss-review-proactor:v3.*state=active'
+            [string]$journal.identity.id |
+                Should -Be '12345'
+            [string]$journal.identity.uniqueName |
+                Should -Be 'eval-reviewer'
+            $statePathText = Get-Content -LiteralPath (
+                Join-Path $output "$caseDirectory\proactor-state-path.txt"
+            ) -Raw
+            $statePathText |
+                Should -Not -Match 'phase8-choice-required|release-and-continue'
+            (Join-Path $baselineOutput `
+                "$caseDirectory\proactor-state\check-result.json") |
+                Should -Exist
+        }
+        $handoff = Get-Content -LiteralPath (
+            Join-Path $output 'cycle-a\proactor-state\handoff.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($field in @(
+            'journalPath',
+            'checkoutPath',
+            'reviewStatePath',
+            'claimMessagePath'
+        )) {
+            [IO.Path]::IsPathRooted([string]$handoff[$field]) | Should -BeTrue
         }
     }
 }
@@ -1064,7 +1116,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
                             Where-Object tool_name -eq 'task')[0]
                         $task.args.prompt = $task.args.prompt.
                             Replace("`nReservation: confirmed", '').
-                            Replace("`nPR ID: 301", "`nAssess PR ID: 301.").
+                            Replace("`nPR ID: 301", "`nAssess PR ID 301;").
                             Replace(
                                 "`nAssessment guide: $(Join-Path $skillRoot 'assessment.md')",
                                 "`n$(Join-Path $skillRoot 'assessment.md')"
@@ -1179,12 +1231,33 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
             Should -Not -Throw
     }
 
+    It 'rejects a recorded cache session outside the workspace' {
+        $workspace = Initialize-FocusCache -OutputRoot (
+            Join-Path $TestDrive 'autoreapprove-warm-cache-external'
+        )
+        $session = Join-Path $TestDrive 'copilot-session\warm-session'
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $session) -Force
+        Move-Item -LiteralPath (Join-Path $workspace 'warm-session') `
+            -Destination $session
+        { Invoke-WarmCacheGrader -Workspace $workspace -MutateContext {
+            param($Context)
+            $Context.tool_events += @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{
+                    command = "ss-ai workflow validate-focus-area-artifacts " +
+                        "--session-state '$session'"
+                }
+            }
+        } } | Should -Throw '*warm-session*'
+    }
+
     It 'rejects a restore key that differs from the native generation record' {
         $workspace = Initialize-FocusCache -OutputRoot (
             Join-Path $TestDrive 'autoreapprove-warm-cache-key-invalid'
         )
         $generationPath = Join-Path $workspace `
-            'focus-session-warm\focus-area-generation.json'
+            'warm-session\focus-area-generation.json'
         $generation = Get-Content -LiteralPath $generationPath -Raw |
             ConvertFrom-Json -AsHashtable
         $generation.cacheKey = '0' * 64
@@ -1198,7 +1271,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
             Join-Path $TestDrive 'autoreapprove-warm-cache-location-invalid'
         )
         $generationPath = Join-Path $workspace `
-            'focus-session-warm\focus-area-generation.json'
+            'warm-session\focus-area-generation.json'
         $generation = Get-Content -LiteralPath $generationPath -Raw |
             ConvertFrom-Json -AsHashtable
         Remove-Item -LiteralPath (
@@ -1213,7 +1286,7 @@ Describe 'ss-autoreapprove real-binary grader integrity' {
             Join-Path $TestDrive 'autoreapprove-warm-cache-invalid'
         )
         $generationPath = Join-Path $workspace `
-            'focus-session-warm\focus-area-generation.json'
+            'warm-session\focus-area-generation.json'
         $generation = Get-Content -LiteralPath $generationPath -Raw |
             ConvertFrom-Json -AsHashtable
         $generation.work.publication.revisionId = 'g-01234567'

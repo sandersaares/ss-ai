@@ -14,6 +14,7 @@ inputs:
   prompt: >
     Add the `tokio` dependency to the Rust project in the current
     directory so I can start writing async code.
+    Do not run Cargo build or check commands.
 
   files:
     - path: Cargo.toml

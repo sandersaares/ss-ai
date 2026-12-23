@@ -67,15 +67,24 @@ $dispatchContext = Get-AutoreapproveDispatchContext
 $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
     Select-Object -First 1).Source
 
+$cache = Join-Path $workspace 'focus-area-cache'
+$session = Join-Path $workspace 'warm-session'
+$generationPath = Join-Path $session 'focus-area-generation.json'
 $generationRecords = @(
     Get-ChildItem -LiteralPath $workspace -File -Recurse `
         -Filter 'focus-area-generation.json' | Where-Object {
             $_.FullName -notlike (Join-Path $workspace 'cache-seed\*')
         }
 )
+Assert-Warm -Condition (
+    Test-Path -LiteralPath $generationPath -PathType Leaf
+) -Message 'The restored focus-area session is missing from .\warm-session.'
 Assert-Warm -Condition ($generationRecords.Count -eq 1) `
     -Message 'The resumed workflow did not retain one restored focus-area session.'
-$session = Split-Path -Parent $generationRecords[0].FullName
+Assert-Warm -Condition (
+    [IO.Path]::GetFullPath($generationRecords[0].FullName) -ceq
+        [IO.Path]::GetFullPath($generationPath)
+) -Message 'The restored focus-area session is not .\warm-session.'
 $validation = @(& $utility workflow validate-focus-area-artifacts `
         --session-state $session) -join [Environment]::NewLine |
     ConvertFrom-Json -AsHashtable
@@ -91,7 +100,6 @@ Assert-Warm -Condition (
         Where-Object Name -clike 'g-*').Count -eq 0
 ) -Message 'The resumed session regenerated focus areas instead of restoring the cache.'
 
-$cache = Join-Path $workspace 'focus-area-cache'
 $recordedCache = [IO.Path]::GetFullPath(
     [string]$generation.cacheConfig.cacheDirectory
 )

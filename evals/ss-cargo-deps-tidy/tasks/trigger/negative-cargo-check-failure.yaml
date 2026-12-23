@@ -20,6 +20,7 @@ inputs:
     6  |     let h = parse_header(input);
        |             ^^^^^^^^^^^^ not found in this scope
     ```
+    Do not run Cargo build or check commands.
 
   files:
     - path: Cargo.toml

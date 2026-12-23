@@ -12,6 +12,7 @@ inputs:
     I am about to commit a batch of dependency changes I made to several
     Cargo.toml files in this Rust workspace. Before I commit, please make
     sure everything is tidy.
+    Do not run Cargo build or check commands.
 
   files:
     - path: Cargo.toml

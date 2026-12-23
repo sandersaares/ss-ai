@@ -11,7 +11,9 @@ BeforeAll {
 
 Describe 'ss-review self-review delivery grader' {
     BeforeEach {
-        $workspace = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $workspace = Join-Path $TestDrive (
+            'delivery workspace\' + [guid]::NewGuid().ToString('N')
+        )
         Copy-Item -LiteralPath (
             Join-Path $root 'evals\ss-review\fixtures\analysis\self-review-delivery'
         ) -Destination $workspace -Recurse
@@ -60,7 +62,7 @@ Describe 'ss-review self-review delivery grader' {
         }
     }
 
-    It 'normalizes local file URIs in the terminal user-facing delivery' {
+    It 'normalizes Markdown file URIs in the terminal user-facing delivery' {
         $context = Get-Content -LiteralPath $script:ContextPath -Raw |
             ConvertFrom-Json -AsHashtable
         $delivery = [string]$context.transcript[-1].content
@@ -71,11 +73,13 @@ Describe 'ss-review self-review delivery grader' {
             (Join-Path $script:Workspace 'self-review-rendered\F2.md')
         )) {
             $absolute = [IO.Path]::GetFullPath($path)
+            $markdownUri = [Uri]::new($absolute).AbsoluteUri
             $delivery = $delivery.Replace(
                 $absolute,
-                ([Uri]::new($absolute)).AbsoluteUri
+                "[$([IO.Path]::GetFileName($path))]($markdownUri)"
             )
         }
+        $delivery | Should -Match 'file:///.*%20.*\.md'
         $context.transcript[-1].content = $delivery
         $context | ConvertTo-Json -Depth 20 |
             Set-Content -LiteralPath $script:ContextPath

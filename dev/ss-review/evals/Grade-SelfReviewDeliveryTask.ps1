@@ -17,8 +17,8 @@ function Resolve-WorkspacePath {
     return [IO.Path]::GetFullPath((Join-Path $workspace $Path))
 }
 
-# Compares a filesystem path to literal paths and normalized local file URIs in
-# the terminal delivery.
+# Compares a filesystem path to normalized path and local-file-URI candidates
+# extracted from the terminal delivery.
 function Test-ReviewDeliveryPath {
     [CmdletBinding(PositionalBinding = $false)]
     param(
@@ -27,29 +27,47 @@ function Test-ReviewDeliveryPath {
     )
 
     $expected = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
-    if ($Content.Contains($Path) -or $Content.Contains($expected)) {
-        return $true
+    $patterns = @(
+        '(?i)\bfile:///[^\s<>"\]\)]+',
+        '(?i)(?<![A-Za-z0-9])/?[A-Z]:[\\/][^\r\n;"<>\]\)]+?\.[A-Za-z0-9]+',
+        '(?i)(?<![A-Za-z0-9])/?[A-Z]:[\\/][^\s<>"\]\)]+',
+        '(?i)(?<![A-Za-z0-9])/(?![A-Z]:[\\/])[^\r\n;"<>\]\)]+?\.[A-Za-z0-9]+'
+    )
+    $pathComparison = if ($IsWindows) {
+        [StringComparison]::OrdinalIgnoreCase
+    } else {
+        [StringComparison]::Ordinal
     }
-    foreach ($match in @([regex]::Matches(
-        $Content,
-        '(?i)\bfile:///[^\s<>"\]\)]+'
-    ))) {
-        $candidate = $match.Value.TrimEnd('.', ',', ';', ':', '!', '?')
-        try {
-            $uri = [Uri]::new($candidate)
-            if (-not $uri.IsFile) {
+    foreach ($pattern in $patterns) {
+        foreach ($match in @([regex]::Matches($Content, $pattern))) {
+            $candidate = $match.Value.TrimEnd('.', ',', ';', ':', '!', '?')
+            try {
+                if ($candidate.StartsWith('file://', [StringComparison]::OrdinalIgnoreCase)) {
+                    $uri = [Uri]::new($candidate)
+                    if (-not $uri.IsFile) {
+                        continue
+                    }
+                    $candidate = $uri.LocalPath
+                } else {
+                    $candidate = [Uri]::UnescapeDataString($candidate)
+                    if ($IsWindows) {
+                        $candidate = $candidate.Replace('/', '\')
+                    }
+                }
+                if ($candidate -match '^/[A-Za-z]:[\\/]') {
+                    $candidate = $candidate.Substring(1)
+                }
+                $actual = [IO.Path]::GetFullPath($candidate).TrimEnd('\', '/')
+                if ([string]::Equals(
+                    $actual,
+                    $expected,
+                    $pathComparison
+                )) {
+                    return $true
+                }
+            } catch {
                 continue
             }
-            $actual = [IO.Path]::GetFullPath($uri.LocalPath).TrimEnd('\', '/')
-            if ([string]::Equals(
-                $actual,
-                $expected,
-                [StringComparison]::OrdinalIgnoreCase
-            )) {
-                return $true
-            }
-        } catch {
-            continue
         }
     }
     return $false

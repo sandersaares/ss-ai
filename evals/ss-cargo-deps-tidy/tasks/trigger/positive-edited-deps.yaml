@@ -13,6 +13,7 @@ inputs:
     I just added tokio and reqwest to the [workspace.dependencies] table in
     Cargo.toml and referenced them from a couple of packages. Please clean
     up the dependency declarations across the workspace.
+    Do not run Cargo build or check commands.
 
   files:
     - path: Cargo.toml

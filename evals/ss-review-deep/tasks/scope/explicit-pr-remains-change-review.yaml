@@ -5,21 +5,23 @@ description: >
   requested pull request into a review of the entire repository.
 tags:
   - workflow
-context_dir: evals/ss-review-deep/fixtures/scope/explicit-pr-remains-change-review
+context_dir: evals/ss-review-deep/fixtures/.eval-cache/scope/explicit-pr-remains-change-review
 inputs:
   prompt: |-
     Use `ss-review-deep` to review the captured change in
     https://github.com/example/project/pull/83. I confirm that `ss-review`
     should handle the pull request as a change review.
 
-    Prepare the handoff in `.\review-state`. Stop after its scope, precursor
-    filter, review manifest, and first worker assignment are ready; do not run
-    the review or contact a provider. The pinned pull request comparison is in
+    Prepare the handoff in `.\review-state`. Run any prerequisite preparation
+    and precursor-filter steps, then stop after the scope, filter, review
+    manifest, and first worker assignment are ready. Do not run review-detection
+    workers or contact GitHub to fetch or publish the pull request. The captured
+    pull request change is the
+    pinned commit compared with its first parent. The pinned source is in
     `review-source.json`.
   files:
     - path: review-source.json
     - path: change.diff
-    - path: snapshot/src/widget.rs
 graders:
   - name: explicit-pr-scope-preserved
     type: program

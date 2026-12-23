@@ -1,15 +1,15 @@
 {
   "schemaVersion": 16,
-  "auditId": "61388fa3555eb3932e857094",
+  "auditId": "fa838883754f3673160cb384",
   "repositoryRoot": "repository",
-  "repositoryRevision": "7f78afdd1eeff0c03bed280489f6a5c1a0b74f4c",
+  "repositoryRevision": "e5acb6d9911c9b4d7ac68f641e52567c85823d8e",
   "revisionKind": "git",
   "scopePaths": [
     "."
   ],
   "toolVersion": "0.1.0",
   "rubricVersion": "5",
-  "contentSha256": "aca3a05c2674f9b5accc0058bbba1e1cb933a5d07cfd66a7538637b21928f5e6",
+  "contentSha256": "54e64c01530d3d02a000a9347889224192439a5cb49a0b49d30396ec86d08fbc",
   "contractProfile": {
     "schemaVersion": 3,
     "name": "billing-policy",
@@ -62,19 +62,19 @@
       "path": "docs/billing.md",
       "language": "markdown",
       "kind": "documentation",
-      "sha256": "b4eda9a2acba7c9006a0c1795bebb9191e636f52c9064f282f9ca64beca0228f",
+      "sha256": "1030fe98b4cf527d0d84d40d712810c03bb56921646de59ebfcb43fa20f0aebd",
       "lineCount": 3,
-      "byteCount": 63,
-      "source": "# Billing\n\nBilling totals are available through the public API."
+      "byteCount": 64,
+      "source": "# Billing\n\nBilling totals are available through the public API.\n"
     },
     {
       "path": "tests/billing.rs",
       "language": "rust",
       "kind": "test",
-      "sha256": "bc728c8d5af48de640b6e3727fc8f8dc7f8f4dbb886c73985928afe349131dbf",
+      "sha256": "b1a4883fff23f1f7d3624e359abf410ed717db51161ca13727673714b21306ee",
       "lineCount": 8,
-      "byteCount": 254,
-      "source": "fn fixture_value() -> Option<i32> { Some(1) }\nfn invoice_total() -> Option<i32> { Some(2) }\n\n#[test]\nfn checks_billing_values() {\n    let _fixture = fixture_value().expect(\"temporary fixture\");\n    let _total = invoice_total().expect(\"computed total\");\n}"
+      "byteCount": 255,
+      "source": "fn fixture_value() -> Option<i32> { Some(1) }\nfn invoice_total() -> Option<i32> { Some(2) }\n\n#[test]\nfn checks_billing_values() {\n    let _fixture = fixture_value().expect(\"temporary fixture\");\n    let _total = invoice_total().expect(\"computed total\");\n}\n"
     }
   ],
   "tests": [
@@ -103,7 +103,7 @@
       "endLine": 6,
       "column": 20,
       "expression": "fixture_value().expect(\"temporary fixture\")",
-      "fileSha256": "bc728c8d5af48de640b6e3727fc8f8dc7f8f4dbb886c73985928afe349131dbf",
+      "fileSha256": "b1a4883fff23f1f7d3624e359abf410ed717db51161ca13727673714b21306ee",
       "ownerLine": 4,
       "ownerEndLine": 8,
       "containingTestId": "T000001",
@@ -122,7 +122,7 @@
       "endLine": 7,
       "column": 18,
       "expression": "invoice_total().expect(\"computed total\")",
-      "fileSha256": "bc728c8d5af48de640b6e3727fc8f8dc7f8f4dbb886c73985928afe349131dbf",
+      "fileSha256": "b1a4883fff23f1f7d3624e359abf410ed717db51161ca13727673714b21306ee",
       "ownerLine": 4,
       "ownerEndLine": 8,
       "containingTestId": "T000001",
@@ -146,9 +146,17 @@
     "baseRef": null,
     "headRef": null,
     "comparison": "exact",
-    "baseRevision": "e2012ea7539cdae273ecf411231a90455f31e527",
-    "headRevision": "7f78afdd1eeff0c03bed280489f6a5c1a0b74f4c",
+    "baseRevision": "cc7c184948b36095653f9b516c16d08a59d25021",
+    "headRevision": "e5acb6d9911c9b4d7ac68f641e52567c85823d8e",
     "changedFiles": [
+      {
+        "path": "README.md",
+        "previousPath": null,
+        "oldChangedLines": [],
+        "newChangedLines": [
+          1
+        ]
+      },
       {
         "path": "docs/billing.md",
         "previousPath": null,

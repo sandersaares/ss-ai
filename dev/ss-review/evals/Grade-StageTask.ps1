@@ -528,7 +528,12 @@ switch ($Kind) {
             --output-path (Join-Path $workspace 'verified-finding-index.json') | Out-Null
     }
     'phase3-dedup' {
-        $state = Join-Path $workspace 'review-state'
+        $preparedFixture = [IO.Path]::GetFullPath($Fixture)
+        $state = if ([IO.Directory]::Exists($preparedFixture)) {
+            Join-Path $preparedFixture 'review-state'
+        } else {
+            Join-Path $workspace 'review-state'
+        }
         $candidates = Read-Json -Path (Join-Path $state 'merge-candidates.json')
         $index = Read-Json -Path (Join-Path $state 'finding-index.json')
         Assert-Artifact `
@@ -542,8 +547,30 @@ switch ($Kind) {
                 @($index.findings).Count -eq 3 -and
                 @($candidates.clusters).Count -eq 1) `
             -Message 'Native consolidation did not merge only the duplicate cluster.'
+        $duplicateIds = @($index.findings | Where-Object {
+            $title = if ($_.ContainsKey('finding')) {
+                [string]$_.finding.title
+            } else {
+                [string]$_.title
+            }
+            $title -in @(
+                'Record the replaced cache entry',
+                'Preserve replacement provenance'
+            )
+        } | ForEach-Object id)
+        $distinctId = @($index.findings | Where-Object {
+            $title = if ($_.ContainsKey('finding')) {
+                [string]$_.finding.title
+            } else {
+                [string]$_.title
+            }
+            $title -ceq 'Distinguish a cache miss'
+        } | ForEach-Object id)
+        Assert-Artifact `
+            -Condition ($duplicateIds.Count -eq 2 -and $distinctId.Count -eq 1) `
+            -Message 'The Phase 2 checkpoint does not identify the expected duplicate and distinct findings.'
         $merged = @($findings.findings | Where-Object {
-            @(Compare-Object @('R01-001', 'R02-001') @($_.sourceFindingIds) `
+            @(Compare-Object $duplicateIds @($_.sourceFindingIds) `
                 -CaseSensitive).Count -eq 0
         })
         Assert-Artifact `
@@ -551,12 +578,16 @@ switch ($Kind) {
             -Message 'The consolidated artifact does not retain both duplicate source IDs.'
         Assert-Artifact `
             -Condition (@($findings.findings | Where-Object {
-                @($_.sourceFindingIds) -contains 'R01-002'
+                @($_.sourceFindingIds) -contains $distinctId[0]
             }).Count -eq 1) `
             -Message 'The distinct finding was not preserved.'
         $assignmentPaths = @(
-            Get-ChildItem -LiteralPath (Join-Path $state 'adjudication') `
-                -Recurse -Force -File -Filter 'assignment.json'
+            Get-ChildItem -LiteralPath $state `
+                -Recurse -Force -File -Filter 'assignment.json' |
+                Where-Object {
+                    $assignment = Read-Json -Path $_.FullName
+                    [string]$assignment.phase -ceq 'adjudicate'
+                }
         )
         $assignedClusterIndices = @(
             $assignmentPaths | ForEach-Object {
@@ -575,10 +606,47 @@ switch ($Kind) {
                     $assignedClusterIndices -CaseSensitive)
             ) `
             -Message 'Phase 3 assignments do not cover every candidate cluster exactly once.'
+
+        $adjudicationReceiptIndices = @(
+            for ($eventIndex = 0;
+                $eventIndex -lt @($reviewContext.tool_events).Count;
+                $eventIndex++) {
+                $event = $reviewContext.tool_events[$eventIndex]
+                if ($event.success -ne $true) {
+                    continue
+                }
+                $eventReceipts = @(Get-ReviewWorkerAssignmentReceipts `
+                    -Events @($event) | Where-Object {
+                        [string]$assignmentPath = $_.assignmentPath
+                        @($assignmentPaths | Where-Object {
+                            Test-ReviewPathIdentity $assignmentPath $_.FullName
+                        }).Count -gt 0
+                    })
+                if ($eventReceipts.Count -gt 0) {
+                    $eventIndex
+                }
+            }
+        )
+        Assert-Artifact `
+            -Condition ($adjudicationReceiptIndices.Count -eq 1) `
+            -Message 'Phase 3 does not contain one native adjudication preparation receipt.'
+        $adjudicationReceiptIndex = [int]$adjudicationReceiptIndices[0]
+        $directProposalEvents = if ($adjudicationReceiptIndex -gt 0) {
+            @($reviewContext.tool_events[0..($adjudicationReceiptIndex - 1)])
+        } else {
+            @()
+        }
         Assert-ReviewManagedTurnZeroDispatch `
-            -Events $reviewContext.tool_events `
+            -Events @($directProposalEvents) `
             -AgentType 'ss-review-prep' `
-            -ExpectedCount @($candidates.clusters).Count `
+            -ExpectedCount 1 `
+            -AllowReceiptFreeDirectDispatch
+        Assert-ReviewManagedTurnZeroDispatch `
+            -Events @($reviewContext.tool_events[
+                $adjudicationReceiptIndex..(@($reviewContext.tool_events).Count - 1)
+            ]) `
+            -AgentType 'ss-review-prep' `
+            -ExpectedCount $assignmentPaths.Count `
             -AssignmentPaths @($assignmentPaths.FullName)
     }
     'phase4-synthesis' {

@@ -462,7 +462,7 @@ function Get-AutoreapprovePromptPullRequestId {
 
     $matches = [regex]::Matches(
         $Content,
-        '(?im)(?<![A-Za-z0-9_])PR\s+ID\s*:\s*(?<value>[0-9]+)(?![0-9])'
+        '(?im)(?<![A-Za-z0-9_])PR(?:\s+ID)?(?:\s*:\s*|\s+)(?<value>[0-9]+)(?![0-9])'
     )
     if ($matches.Count -ne 1) {
         return $null

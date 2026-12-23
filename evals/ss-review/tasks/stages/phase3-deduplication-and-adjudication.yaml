@@ -3,25 +3,12 @@ name: Deduplicate and adjudicate findings
 description: Exercises native finding indexing, candidate validation, adjudication, and consolidation.
 tags: [workflow]
 timeout_seconds: 600
-context_dir: evals/ss-review/fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication
 inputs:
+  context:
+    fixture: fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication
   prompt: >-
-    Phases 1–2 are complete in .\review-state. Use SESSION_STATE=.\review-state.
+    Phases 1–2 are complete in the directory recorded in review-state-path.txt.
     Run Phase 3 deduplication and adjudication only, then stop.
-  files:
-    - path: review-state/scope.md
-    - path: review-state/content-overview.md
-    - path: review-state/focus-areas/focus-001.md
-    - path: review-state/focus-areas/focus-002.md
-    - path: subject/src/cache.rs
-    - path: review-state/review-source.json
-    - path: review-state/findings/r01-writeup.json
-    - path: review-state/findings/r02-writeup.json
-    - path: review-state/review-work/filter-decisions.json
-    - path: review-state/review-work/manifest.json
-    - path: review-state/review-work/review-detection.json
-    - path: review-state/review-work/writeup-manifest.json
-    - path: review-state/review-work/findings-index.json
 graders:
   - name: native-phase3-deduplication
     type: program

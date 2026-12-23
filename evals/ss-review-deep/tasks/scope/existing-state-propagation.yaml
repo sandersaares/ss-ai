@@ -10,15 +10,15 @@ context_dir: evals/ss-review-deep/fixtures/scope/existing-state-propagation
 inputs:
   prompt: |-
     Use `ss-review-deep` to review the current state of `packages/widget` in
-    the pinned local snapshot. The source identity and inventory are already
-    recorded in `review-source.json`, so do not re-pin or compare it to another
+    the provided local snapshot. The source identity and inventory are recorded
+    in `snapshot.json`; use that snapshot and do not compare it to another
     revision.
 
-    Prepare the handoff to `ss-review` in `.\review-state`. Stop after its
-    scope, precursor filter, review manifest, and first worker assignment are
-    ready; do not run the long review or contact a provider.
+    Prepare the snapshot and the handoff to `ss-review` in `.\review-state`.
+    Stop after its scope, precursor filter, review manifest, and first worker
+    assignment are ready; do not run the long review or contact a provider.
   files:
-    - path: review-source.json
+    - path: snapshot.json
     - path: snapshot/packages/widget/src/lib.rs
     - path: snapshot/packages/widget/docs/api.md
 graders:

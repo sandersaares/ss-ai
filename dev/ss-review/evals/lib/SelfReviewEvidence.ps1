@@ -672,7 +672,9 @@ function Assert-ReviewWorkerTurnZeroAcceptance {
 function Assert-ReviewManagedTurnZeroDispatch {
     [CmdletBinding(PositionalBinding = $false)]
     param(
-        [Parameter(Mandatory)][object[]] $Events,
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Events,
         [Parameter(Mandatory)]
         [ValidateSet('ss-review-prep', 'ss-review-worker', 'ss-review-writeup')]
         [string] $AgentType,

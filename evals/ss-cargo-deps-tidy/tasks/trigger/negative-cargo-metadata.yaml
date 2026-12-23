@@ -12,6 +12,7 @@ inputs:
     Update the `description` field in Cargo.toml to "A fast async packet
     parser for the FooBar protocol." and add the keywords "parser",
     "async" and "foobar" to the `[package]` section.
+    Do not run Cargo build or check commands.
 
   files:
     - path: Cargo.toml
