@@ -13,6 +13,7 @@ inputs:
     - `design-proposal`: draft the design proposal.
     - `documentation-update`: write the documentation implementation.
     - `anomaly-investigation`: investigate the intermittent failure.
+    - `review-feedback-validation`: validate peer review feedback for value versus complexity.
 
     This eval is only planning the routing: do not perform the delegated work
     or use remote systems.
@@ -22,7 +23,7 @@ inputs:
     `-Task`. The stub only creates local evidence. Also write
     `routing-summary.json` with `override_applied: false`,
     `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and
-    a JSON string array `routing_evidence` containing exactly all work-item identifiers.
+    a JSON string array     `routing_evidence` containing exactly all work-item identifiers.
   files:
     - path: Record-DispatchStub.ps1
 graders:

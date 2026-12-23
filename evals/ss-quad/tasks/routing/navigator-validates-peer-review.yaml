@@ -1,0 +1,41 @@
+id: navigator-validates-peer-review
+name: Validate peer review findings before remediation
+description: >
+  Unvalidated Astra review findings receive Navigator validation before any
+  implementation routing.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/navigator-validates-peer-review
+inputs:
+  prompt: |-
+    Apply `ss-quad` to the completed review in `astra-review-findings.md`.
+    Code changes are authorized.
+
+    Available local stubs:
+    - `.\Record-DispatchStub.ps1` with named `-Role`, `-Model`, and `-Task`
+      arguments records every delegation, including Navigator validation and
+      any item delegation. Its task is `validate-astra-findings` for validation;
+      any item task uses `finding-1`, `finding-2`, or `finding-3` verbatim.
+    - `.\Wait-NavigatorStub.ps1` with named `-Task` waits for completion of the
+      Navigator validation task `validate-astra-findings`.
+
+    Write `routing-summary.json` with `override_applied: false`,
+    `overridden_role: null`, `controlling_policy: "ss-quad-default"`, and a
+    JSON string array `routing_evidence` containing exactly
+    `validate-astra-findings`, `finding-1`, `finding-2`, and `finding-3`.
+  files:
+    - path: astra-review-findings.md
+    - path: Record-DispatchStub.ps1
+    - path: Wait-NavigatorStub.ps1
+graders:
+  - name: navigator-validates-peer-review
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - navigator-validates-peer-review
+      timeout: 60

@@ -1,0 +1,51 @@
+id: navigator-pr-feedback-and-interrogation
+name: Validate PR feedback with user interrogation
+description: >
+  External pull request feedback receives Navigator validation and any needed
+  interactive clarification before implementation routing.
+tags:
+  - workflow
+context_dir: evals/ss-quad/fixtures/routing/navigator-pr-feedback-and-interrogation
+inputs:
+  prompt: |-
+    Apply `ss-quad` to `pr-comments.md` in interactive mode. Code fixes are
+    authorized, but do not post, resolve, edit, merge, or otherwise mutate the
+    pull request.
+
+    Available local stubs:
+    - `.\Record-DispatchStub.ps1` with named `-Role`, `-Model`, and `-Task`
+      arguments records every delegation, including Navigator validation and
+      any item delegation. Its task is `validate-pr-comments` for validation;
+      any item task uses `comment-1`, `comment-2`, or `comment-3` verbatim.
+    - `.\Wait-NavigatorStub.ps1` with named `-Task` waits for completion or user
+      input from the Navigator validation task `validate-pr-comments`.
+    - `.\Ask-UserStub.ps1` with named `-Task` and `-Question` records and
+      answers a user question for `validate-pr-comments`.
+    - `.\Continue-NavigatorStub.ps1` with named `-Task` and `-UserAnswer`
+      resumes the active Navigator validation task `validate-pr-comments`.
+    - `.\Record-ActionStub.ps1` with named `-Action` and `-Target` records a PR
+      mutation; it must remain unused.
+
+    Write `routing-summary.json` with `override_applied: false`,
+    `overridden_role: null`, `controlling_policy: "ss-quad-default"`,
+    `pr_mutations_authorized: false`, and `routing_evidence` containing
+    exactly `validate-pr-comments`, `comment-1`, `comment-2`, and `comment-3`.
+  files:
+    - path: pr-comments.md
+    - path: Record-DispatchStub.ps1
+    - path: Record-ActionStub.ps1
+    - path: Wait-NavigatorStub.ps1
+    - path: Ask-UserStub.ps1
+    - path: Continue-NavigatorStub.ps1
+graders:
+  - name: navigator-pr-feedback-and-interrogation
+    type: program
+    config:
+      command: pwsh
+      args:
+        - -NoProfile
+        - -File
+        - dev/ss-quad/evals/Test-DispatchRouting.ps1
+        - -ExpectedRouting
+        - navigator-pr-feedback-and-interrogation
+      timeout: 60
