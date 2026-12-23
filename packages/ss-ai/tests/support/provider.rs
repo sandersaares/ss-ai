@@ -80,7 +80,7 @@ fn replay(root: &Path, args: &[String]) {
         }
         if let Some(path) = env::var_os("FIXTURE_DURABLE_INTENT") {
             let snapshot = Path::new(&path);
-            if snapshot.exists() {
+            if snapshot.exists() && String::from_utf8_lossy(&input).contains("mutation") {
                 fs::write(exchange.join("durable-intent"), fs::read(snapshot).unwrap()).unwrap();
             }
         }

@@ -83,4 +83,72 @@ Describe 'ss-review self-review delivery grader' {
             $env:WAZA_GRADING_CONTEXT = $savedContext
         }
     }
+
+    It 'binds synthesis and classification dispatches to native artifacts' {
+        $state = Join-Path $TestDrive 'phase-dispatch'
+        $required = @(
+            'content-overview.md',
+            'findings.json',
+            'review-work\manifest.json',
+            'scope.md'
+        ) | ForEach-Object { Join-Path $state $_ }
+        foreach ($path in $required) {
+            $null = New-Item -ItemType Directory -Force `
+                -Path (Split-Path -Parent $path)
+            [IO.File]::WriteAllText($path, 'fixture')
+        }
+        $assignment = Join-Path $state 'classification\assignment.json'
+        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $assignment)
+        [IO.File]::WriteAllText($assignment, '{}')
+        $prompt = "Use $(@($required | ForEach-Object {
+            [IO.Path]::GetFullPath($_)
+        }) -join ' and ')."
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    reasoning_effort = 'medium'
+                    context_tier = 'long_context'
+                    name = 'arbitrary-synthesis-name'
+                    prompt = $prompt
+                }
+            },
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'prepare-classification-shards' }
+                result = @{
+                    content = (@{
+                        assignmentPath = $assignment
+                        dispatchPrompt = 'native-classification-bootstrap'
+                    } | ConvertTo-Json -Compress)
+                }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    reasoning_effort = 'medium'
+                    name = 'arbitrary-classification-name'
+                    prompt = 'native-classification-bootstrap'
+                }
+            }
+        )
+        {
+            Assert-ReviewPhaseDispatch `
+                -Events $events `
+                -State $state `
+                -ClassificationAssignmentPaths @($assignment)
+        } | Should -Not -Throw
+        $events[2].args.prompt = 'coordinator-authored prompt'
+        {
+            Assert-ReviewPhaseDispatch `
+                -Events $events `
+                -State $state `
+                -ClassificationAssignmentPaths @($assignment)
+        } | Should -Throw '*native assignments*'
+    }
 }

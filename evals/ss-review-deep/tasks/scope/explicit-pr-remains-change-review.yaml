@@ -18,6 +18,8 @@ inputs:
     `review-source.json`.
   files:
     - path: review-source.json
+    - path: change.diff
+    - path: snapshot/src/widget.rs
 graders:
   - name: explicit-pr-scope-preserved
     type: program

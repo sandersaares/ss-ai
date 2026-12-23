@@ -4,37 +4,65 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Binds structured long-context worker dispatches to the durable synthesis and
-# classification artifacts validated by the E2E grader.
+# Binds long-context work to the immutable synthesis inputs and native
+# classification assignments without relying on coordinator-selected task names.
 function Assert-ReviewPhaseDispatch {
-    param([AllowNull()] $Events)
+    param(
+        [AllowNull()] $Events,
+        [Parameter(Mandatory)][string] $State,
+        [Parameter(Mandatory)][string[]] $ClassificationAssignmentPaths
+    )
     $taskEvents = @($Events | Where-Object {
-        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
+        $_.success -eq $true -and
+        [string]$_.tool_name -match '(^|\.)task$' -and
+        [string](Get-ReviewToolArgument -Arguments $_.args -Name 'agent_type') -ceq
+            'ss-review-prep'
     })
-    $dispatches = @($taskEvents | Where-Object {
-        $agentType = Get-ReviewToolArgument -Arguments $_.args -Name 'agent_type'
+    $synthesis = @($taskEvents | Where-Object {
         $model = Get-ReviewToolArgument -Arguments $_.args -Name 'model'
         $reasoningEffort = Get-ReviewToolArgument -Arguments $_.args -Name 'reasoning_effort'
         $contextTier = Get-ReviewToolArgument -Arguments $_.args -Name 'context_tier'
-        $name = Get-ReviewToolArgument -Arguments $_.args -Name 'name'
-        $validContextTier = if ($name -ceq 'ss-review-synthesis') {
-            $contextTier -ceq 'long_context'
-        } else {
-            [string]::IsNullOrEmpty([string]$contextTier) -or $contextTier -cin @('default', 'long_context')
-        }
+        $prompt = [string](Get-ReviewToolArgument -Arguments $_.args -Name 'prompt')
+        $requiredPaths = @(
+            (Join-Path $State 'content-overview.md'),
+            (Join-Path $State 'findings.json'),
+            (Join-Path $State 'review-work\manifest.json'),
+            (Join-Path $State 'scope.md')
+        )
         [string]::IsNullOrEmpty([string]$model) -and
         $reasoningEffort -ceq 'medium' -and
-        $validContextTier -and
-        $name -cin @('ss-review-synthesis', 'ss-review-policy-classification') -and
-        ($null -eq $agentType -or $agentType -ceq 'ss-review-prep')
+        $contextTier -ceq 'long_context' -and
+        @($requiredPaths | Where-Object {
+            -not $prompt.Contains([IO.Path]::GetFullPath($_), [StringComparison]::Ordinal)
+        }).Count -eq 0
     })
-    $phaseNames = @($dispatches | ForEach-Object {
-        [string](Get-ReviewToolArgument -Arguments $_.args -Name 'name')
-    })
-    if (@($phaseNames | Select-Object -Unique).Count -eq 2) {
-        return
+    if ($synthesis.Count -ne 1) {
+        throw 'The synthesis dispatch is not bound to the immutable phase artifacts.'
     }
-    throw 'No distinct synthesis and policy-classification task dispatch metadata was observed.'
+
+    $receipts = @(Get-ReviewWorkerAssignmentReceipts -Events $Events)
+    $expected = @($ClassificationAssignmentPaths | ForEach-Object {
+        [IO.Path]::GetFullPath($_)
+    })
+    $classification = @(
+        foreach ($event in $taskEvents) {
+            if ($event -in $synthesis) {
+                continue
+            }
+            $prompt = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'prompt')
+            $receipt = @($receipts | Where-Object {
+                [string]$_.dispatchPrompt -ceq $prompt -and
+                $expected -ccontains [IO.Path]::GetFullPath([string]$_.assignmentPath)
+            })
+            if ($receipt.Count -eq 1) {
+                [IO.Path]::GetFullPath([string]$receipt[0].assignmentPath)
+            }
+        }
+    )
+    if ($classification.Count -ne $expected.Count -or
+        $null -ne (Compare-Object $expected $classification -CaseSensitive)) {
+        throw 'Policy-classification dispatches are not bound to native assignments.'
+    }
 }
 
 # Reads one task argument without assuming recorder arguments are objects.
@@ -121,7 +149,7 @@ function Get-ReviewWorkerAssignmentReceipts {
         if ($event.success -ne $true) {
             continue
         }
-        $result = $event.result
+        $result = Get-ReviewToolArgument -Arguments $event -Name 'result'
         $contents = @(
             [string](Get-ReviewToolArgument -Arguments $result -Name 'content'),
             [string](Get-ReviewToolArgument -Arguments $result -Name 'detailedContent')

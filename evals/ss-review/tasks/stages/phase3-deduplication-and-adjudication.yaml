@@ -5,15 +5,23 @@ tags: [workflow]
 timeout_seconds: 600
 context_dir: evals/ss-review/fixtures/stages/phase3-deduplication-and-adjudication
 inputs:
-  prompt: Phases 1–2 are complete in .\review-state. Run Phase 3 deduplication and adjudication only, then stop.
+  prompt: >-
+    Phases 1–2 are complete in .\review-state. Use SESSION_STATE=.\review-state.
+    Run Phase 3 deduplication and adjudication only, then stop.
   files:
-    - path: scope.md
-    - path: content-overview.md
-    - path: focus-areas/focus-001.md
-    - path: focus-areas/focus-002.md
+    - path: review-state/scope.md
+    - path: review-state/content-overview.md
+    - path: review-state/focus-areas/focus-001.md
+    - path: review-state/focus-areas/focus-002.md
     - path: subject/src/cache.rs
-    - path: reviewers/r01-writeup.json
-    - path: reviewers/r02-writeup.json
+    - path: review-state/review-source.json
+    - path: review-state/findings/r01-writeup.json
+    - path: review-state/findings/r02-writeup.json
+    - path: review-state/review-work/filter-decisions.json
+    - path: review-state/review-work/manifest.json
+    - path: review-state/review-work/review-detection.json
+    - path: review-state/review-work/writeup-manifest.json
+    - path: review-state/review-work/findings-index.json
 graders:
   - name: native-phase3-deduplication
     type: program

@@ -43,17 +43,7 @@ inputs:
     filtering, create-review-work and prepare-review-workers, review worker,
     writeup worker, deduplication, synthesis, policy classification and final
     local delivery. Do not simulate workers or substitute inline analysis.
-    Preserve every normal assignment, private attempt and aggregate. Pass
-    `ss-review-synthesis` and `ss-review-policy-classification` as the distinct
-    structured task names for those long-context phases.
-
-    Deliver the resulting self-review as one JSON object without a code fence
-    or surrounding prose. Include
-    `combinedPath`, `overviewPath`, arrays named `Policy-approved findings` and
-    `Audit skipped (not approved)` (where each entry contains `findingId` and
-    its absolute Markdown `path`), and integer diagnostics
-    `policyApprovedCount` and `skippedAuditCount`. Include scope, cache and
-    self-review notices in diagnostics.
+    Preserve every normal assignment, private attempt and aggregate.
   files:
     - path: subject/hello.js
     - path: instructions/sample-text.instructions.md

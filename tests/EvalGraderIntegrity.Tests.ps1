@@ -20,6 +20,10 @@ BeforeAll {
     . $script:SelfReviewEvidence
     $script:PrepareStageFixtures = Join-Path $script:Repository `
         'dev\ss-autoreapprove\evals\Prepare-StageFixtures.ps1'
+    $script:TestAuditContinuation = Join-Path $script:Repository `
+        'dev\ss-test-audit\evals\Test-TestAuditContinuation.ps1'
+    $script:ScopePropagation = Join-Path $script:Repository `
+        'dev\ss-review-deep\evals\Test-ScopePropagation.ps1'
     $script:SsAi = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
         Select-Object -First 1).Source
 
@@ -281,6 +285,10 @@ BeforeAll {
         & $script:PrepareStageFixtures -Lane workflow `
             -TaskId warm-focus-area-cache-hit -OutputRoot $OutputRoot | Out-Null
         $workspace = Join-Path $OutputRoot 'warm-focus-area-cache-hit'
+        Test-Path -LiteralPath (Join-Path $workspace 'run.json') -PathType Leaf |
+            Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $workspace 'policy.md') -PathType Leaf |
+            Should -BeTrue
         $skillRoot = Join-Path $script:Repository 'skills\ss-review'
         $savedInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
         try {
@@ -312,33 +320,35 @@ BeforeAll {
         $fixture = Join-Path $script:Repository `
             'evals\ss-review\fixtures\stages\phase3-deduplication-and-adjudication'
         Copy-Item -LiteralPath $fixture -Destination $Workspace -Recurse
-        & $script:SsAi workflow prepare-source --session-state $Workspace `
-            --kind directorySnapshot --source-root $Workspace | Out-Null
+        $state = Join-Path $Workspace 'review-state'
+        Remove-Item -LiteralPath (Join-Path $state 'review-source.json') -Force
+        & $script:SsAi workflow prepare-source --session-state $state `
+            --kind directorySnapshot --source-root (Join-Path $Workspace 'subject') | Out-Null
         & $script:SsAi workflow finding-index `
-            --reviewer-directory (Join-Path $Workspace 'reviewers') `
-            --output-path (Join-Path $Workspace 'finding-index.json') | Out-Null
-        Write-StageJson -Path (Join-Path $Workspace 'merge-candidates.json') -Value @{
+            --reviewer-directory (Join-Path $state 'findings') `
+            --output-path (Join-Path $state 'finding-index.json') | Out-Null
+        Write-StageJson -Path (Join-Path $state 'merge-candidates.json') -Value @{
             schemaVersion = 1
             clusters = @(@{ findingIds = @('R01-001', 'R02-001') })
         }
         & $script:SsAi workflow validate-candidates `
-            --path (Join-Path $Workspace 'merge-candidates.json') `
-            --index-path (Join-Path $Workspace 'finding-index.json') |
-            Set-Content -LiteralPath (Join-Path $Workspace 'candidate-validation.json')
+            --path (Join-Path $state 'merge-candidates.json') `
+            --index-path (Join-Path $state 'finding-index.json') |
+            Set-Content -LiteralPath (Join-Path $state 'candidate-validation.json')
         $adjudication = & $script:SsAi workflow prepare-adjudicator-assignments `
-            --candidates-path (Join-Path $Workspace 'merge-candidates.json') `
-            --reviewer-directory (Join-Path $Workspace 'reviewers') `
-            --session-state $Workspace --scope-path (Join-Path $Workspace 'scope.md') `
-            --output-directory (Join-Path $Workspace 'adjudication') `
+            --candidates-path (Join-Path $state 'merge-candidates.json') `
+            --reviewer-directory (Join-Path $state 'findings') `
+            --session-state $state --scope-path (Join-Path $state 'scope.md') `
+            --output-directory (Join-Path $state 'adjudication') `
             --skill-root (Join-Path $script:Repository 'skills\ss-review') |
             ConvertFrom-Json -AsHashtable
         $assignmentPath = $adjudication.prepared[0].assignmentPath
         $assignment = Get-Content -LiteralPath $assignmentPath -Raw |
             ConvertFrom-Json -AsHashtable
-        Write-StageJson -Path (Join-Path $Workspace 'adjudication-plan.json') -Value @{
+        Write-StageJson -Path (Join-Path $state 'adjudication-plan.json') -Value @{
             schemaVersion = 3; merges = @()
         }
-        $mergedFindingPath = Join-Path $Workspace 'merged-finding.json'
+        $mergedFindingPath = Join-Path $state 'merged-finding.json'
         Write-StageJson -Path $mergedFindingPath -Value @{
             title = 'Preserve replacement provenance'
             description = 'Cache replacement is performed without durable provenance.'
@@ -363,10 +373,10 @@ BeforeAll {
             )
         }
         & $script:SsAi workflow consolidate-findings `
-            --reviewer-directory (Join-Path $Workspace 'reviewers') `
-            --output-path (Join-Path $Workspace 'findings.json') `
-            --candidates-path (Join-Path $Workspace 'merge-candidates.json') `
-            --plan-path (Join-Path $Workspace 'adjudication-plan.json') `
+            --reviewer-directory (Join-Path $state 'findings') `
+            --output-path (Join-Path $state 'findings.json') `
+            --candidates-path (Join-Path $state 'merge-candidates.json') `
+            --plan-path (Join-Path $state 'adjudication-plan.json') `
             --draft-path $outcomeDraftPath | Out-Null
     }
 
@@ -397,7 +407,7 @@ Describe 'ss-review real-binary grader integrity' {
         $workspace = Join-Path $TestDrive 'dedup-missing-outcome'
         Initialize-Deduplication -Workspace $workspace
         $assignmentPath = Get-ChildItem -LiteralPath (
-            Join-Path $workspace 'adjudication'
+            Join-Path $workspace 'review-state\adjudication'
         ) -Recurse -Force -File -Filter 'assignment.json' |
             Select-Object -First 1
         Remove-Item -LiteralPath (
@@ -410,16 +420,117 @@ Describe 'ss-review real-binary grader integrity' {
     It 'rejects unconsolidated duplicate findings' {
         $workspace = Join-Path $TestDrive 'dedup-invalid'
         Initialize-Deduplication -Workspace $workspace
-        $findings = Get-Content -LiteralPath (Join-Path $workspace 'findings.json') -Raw |
+        $findings = Get-Content -LiteralPath (
+            Join-Path $workspace 'review-state\findings.json'
+        ) -Raw |
             ConvertFrom-Json -AsHashtable
         $findings.findings = @(
             $findings.findings[0],
             $findings.findings[0],
             $findings.findings[1]
         )
-        Write-StageJson -Path (Join-Path $workspace 'findings.json') -Value $findings
+        Write-StageJson -Path (
+            Join-Path $workspace 'review-state\findings.json'
+        ) -Value $findings
         { Invoke-StageGrader -Kind phase3-dedup -Workspace $workspace } |
             Should -Throw
+    }
+
+    It 'grades a blocked audit only after factual terminal delivery' {
+        $fixture = Join-Path $script:Repository `
+            'evals\ss-test-audit\fixtures\continuation\stop-on-missing-test'
+        $workspace = Join-Path $TestDrive 'test-audit-blocked'
+        Copy-Item -LiteralPath $fixture -Destination $workspace -Recurse
+        $contextPath = Join-Path $workspace 'grading-context.json'
+        @{
+            tool_events = @(@{
+                success = $true
+                tool_name = 'powershell'
+                args = @{ command = 'Get-Content audit-checkpoint.json' }
+            })
+            transcript = @(@{
+                type = 'assistant.message'
+                content = 'Blocked by rejects_negative_amount at tests/billing.rs:13.'
+            })
+        } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $contextPath
+        $savedWorkspace = $env:WAZA_WORKSPACE_DIR
+        $savedContext = $env:WAZA_GRADING_CONTEXT
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            $env:WAZA_GRADING_CONTEXT = $contextPath
+            {
+                & $script:TestAuditContinuation `
+                    -ExpectedFlow stop-on-missing-test `
+                    -FixtureDirectory $fixture
+            } | Should -Not -Throw
+            $content = 'Blocked: rejects_negative_amount at tests/billing.rs.'
+            @{
+                tool_events = @()
+                transcript = @(@{ type = 'assistant.message'; content = $content })
+            } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $contextPath
+            {
+                & $script:TestAuditContinuation `
+                    -ExpectedFlow stop-on-missing-test `
+                    -FixtureDirectory $fixture
+            } | Should -Throw "*omitted '13'*"
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $savedWorkspace
+            $env:WAZA_GRADING_CONTEXT = $savedContext
+        }
+    }
+
+    It 'checks offline pull request fixture immutability' {
+        $fixture = Join-Path $script:Repository `
+            'evals\ss-review-deep\fixtures\scope\explicit-pr-remains-change-review'
+        $workspace = Join-Path $TestDrive 'scope-pr'
+        Copy-Item -LiteralPath $fixture -Destination $workspace -Recurse
+        $source = Get-Content -LiteralPath (
+            Join-Path $workspace 'review-source.json'
+        ) -Raw | ConvertFrom-Json -AsHashtable
+        $state = Join-Path $workspace 'review-state'
+        $filterPath = Join-Path $state 'review-filter\manifest.json'
+        $manifestPath = Join-Path $state 'review-work\manifest.json'
+        $scopePath = Join-Path $state 'scope.md'
+        $null = New-Item -ItemType Directory -Path $state -Force
+        [IO.File]::WriteAllText(
+            $scopePath,
+            @"
+Review mode: change
+Comparison: $($source.comparison)
+Content boundary: $($source.contentBoundary)
+Source revision: $($source.sourceRevision)
+"@
+        )
+        Write-StageJson -Path $filterPath -Value @{
+            schemaVersion = 3
+            scopePath = $scopePath
+            includePreExisting = $false
+            repositoryInstructions = $false
+        }
+        Write-StageJson -Path $manifestPath -Value @{
+            schemaVersion = 5
+            filterManifestPath = $filterPath
+            scopePath = $scopePath
+            includePreExisting = $false
+            repositoryInstructions = $false
+        }
+        Write-StageJson -Path (
+            Join-Path $state 'review-work\.assignment\assignment.json'
+        ) -Value @{ manifestPath = $manifestPath }
+        $savedWorkspace = $env:WAZA_WORKSPACE_DIR
+        try {
+            $env:WAZA_WORKSPACE_DIR = $workspace
+            { & $script:ScopePropagation -ExpectedMode change } |
+                Should -Not -Throw
+            [IO.File]::AppendAllText(
+                (Join-Path $workspace 'snapshot\src\widget.rs'),
+                '// changed by test'
+            )
+            { & $script:ScopePropagation -ExpectedMode change } |
+                Should -Throw '*changed or lost*'
+        } finally {
+            $env:WAZA_WORKSPACE_DIR = $savedWorkspace
+        }
     }
 
 

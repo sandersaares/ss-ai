@@ -932,9 +932,10 @@ try {
             } finally {
                 $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $savedInstructions
             }
-            continue
+            $scenarioDirectory = Join-Path $scenarioRoot 'github-self-authored-request'
+        } else {
+            $scenarioDirectory = Join-Path $scenarioRoot $id
         }
-        $scenarioDirectory = Join-Path $scenarioRoot $id
         $scenario = Read-StageJson -Path (Join-Path $scenarioDirectory 'scenario.json')
         $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) "ss-autoreapprove-stage-$PID-$id"
         Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -969,6 +970,9 @@ try {
                     'autoreapprove', 'inspect', '--state-path', $runPath,
                     '--pull-request-id', [int]$scenario.pullRequestId
                 )
+                if ($id -ceq 'warm-focus-area-cache-hit') {
+                    continue
+                }
                 if ([string]$scenario.platform -ceq 'azureDevOps') {
                     $null = Convert-InspectedRunToAdo `
                         -RunPath $runPath -Scenario $scenario -Git $git

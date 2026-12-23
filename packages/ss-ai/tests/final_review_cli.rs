@@ -208,6 +208,7 @@ struct ProcessRecording<'a> {
     provider: &'a dyn Process,
     root: PathBuf,
     next: Cell<usize>,
+    durable_intent_path: Option<PathBuf>,
 }
 
 impl Process for ProcessRecording<'_> {
@@ -228,6 +229,12 @@ impl Process for ProcessRecording<'_> {
         fs::write(exchange.join("input"), input)?;
         fs::write(exchange.join("stdout"), &output.stdout)?;
         fs::write(exchange.join("stderr"), &output.stderr)?;
+        if let Some(path) = &self.durable_intent_path
+            && path.exists()
+            && String::from_utf8_lossy(input).contains("mutation")
+        {
+            fs::write(exchange.join("durable-intent"), fs::read(path)?)?;
+        }
         Ok(output)
     }
 
@@ -255,6 +262,53 @@ fn exchange_count(root: &Path) -> usize {
         .filter_map(Result::ok)
         .filter(|entry| entry.path().join("arguments").exists())
         .count()
+}
+
+/// Preserves journal structure while ignoring process-specific failure prose.
+fn contractual_journal(bytes: &[u8]) -> Value {
+    fn replace_messages(value: &mut Value) {
+        match value {
+            Value::Array(values) => {
+                for value in values {
+                    replace_messages(value);
+                }
+            }
+            Value::Object(values) => {
+                for (name, value) in values {
+                    if (name == "message" || name.ends_with("Message"))
+                        && let Value::String(message) = value
+                    {
+                        assert!(!message.is_empty(), "{name} must carry failure prose");
+                        "<error message>".clone_into(message);
+                    } else {
+                        replace_messages(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut journal: Value = from_slice(bytes).unwrap();
+    replace_messages(&mut journal);
+    journal
+}
+
+/// Reads durable journal snapshots associated with recorded provider requests.
+fn durable_intents(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path().join("durable-intent");
+            path.exists().then(|| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    fs::read(path).unwrap(),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Installs the provider replay fixture into a private launcher directory.
@@ -294,6 +348,7 @@ fn executable_emits_json_and_fails_after_published_follow_up_failure() {
         provider: &provider,
         root: fixture.path("exchanges"),
         next: Cell::new(0),
+        durable_intent_path: None,
     };
     let result: Value = from_str(&run(&args, &recording, &provider, &FixedClock).unwrap()).unwrap();
     assert_eq!(result["status"], "publishedWithFollowUpFailure", "{result}");
@@ -1931,12 +1986,11 @@ impl Http for NativeGithubScenario {
     clippy::cognitive_complexity,
     reason = "One scenario keeps the migrated setup and its publication assertions synchronized"
 )]
-fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
+fn run_github_publication_scenario(mode: &'static str, fail_second: bool, replay_executable: bool) {
     let fixture = Fixture::new();
     let output = fixture.path("output");
     let mut provider =
         NativeGithubScenario::new(mode, fail_second, output.join("publication-result.json"));
-    let exchanges = fixture.path("exchanges");
     let capture_args: Vec<OsString> = [
         "ss-ai",
         "context",
@@ -1960,11 +2014,6 @@ fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
     let created: Value =
         from_str(&run(&capture_args, &provider, &provider, &FixedClock).unwrap()).unwrap();
     provider.apply_live_changes();
-    let recording = ProcessRecording {
-        provider: &provider,
-        root: exchanges.clone(),
-        next: Cell::new(0),
-    };
     let context_path = PathBuf::from(created["contextPath"].as_str().unwrap());
     let context: Value = from_slice(&fs::read(&context_path).unwrap()).unwrap();
     assert_eq!(
@@ -1991,6 +2040,9 @@ fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
         .collect::<Vec<_>>();
     if mode == "unicode" {
         findings[0]["description"] = json!("Quoted ‘widget’ — 🤖");
+    }
+    if replay_executable {
+        findings.truncate(1);
     }
     let approved_path = fixture.path("approved.json");
     fixture.write(
@@ -2064,7 +2116,20 @@ fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
         args.push(fixture.path("merge.json").into_os_string());
     }
 
-    let result = run(&args, &recording, &provider, &FixedClock);
+    let journal_path = output.join("publication-result.json");
+    let exchanges = fixture.path("exchanges");
+    let recording = replay_executable.then(|| ProcessRecording {
+        provider: &provider,
+        root: exchanges.clone(),
+        next: Cell::new(0),
+        durable_intent_path: Some(journal_path.clone()),
+    });
+    let process: &dyn Process = if let Some(recording) = &recording {
+        recording
+    } else {
+        &provider
+    };
+    let result = run(&args, process, &provider, &FixedClock);
     let expected_error_code = match mode {
         "submitFailure" => Some("ambiguousWrite"),
         "missingCompleted" | "pendingCompleted" => Some("service"),
@@ -2081,13 +2146,18 @@ fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
         "badAnchorPending" | "badFindingPending" => Some("invalidInput"),
         _ => None,
     };
-    let journal_path = output.join("publication-result.json");
     match mode {
         "normal" | "closedAllowed" | "pending" | "pendingAllowed" => {
             let outcome: Value = from_str(&result.unwrap()).unwrap();
             assert_eq!(outcome["status"], "publishedWithFollowUpFailure", "{mode}");
-            assert_eq!(outcome["publishedFindingCount"], 2);
-            assert_eq!(provider.snapshots.borrow().len(), 6);
+            assert_eq!(
+                outcome["publishedFindingCount"],
+                if replay_executable { 1 } else { 2 }
+            );
+            assert_eq!(
+                provider.snapshots.borrow().len(),
+                if replay_executable { 3 } else { 6 }
+            );
             let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
             let reopen = journal["followUpOperations"]
                 .as_array()
@@ -2095,7 +2165,11 @@ fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
                 .iter()
                 .filter(|operation| operation["operation"] == "reopenThread")
                 .collect::<Vec<_>>();
-            assert_eq!(reopen.len(), 2, "{mode}");
+            assert_eq!(
+                reopen.len(),
+                if replay_executable { 1 } else { 2 },
+                "{mode}"
+            );
             assert_eq!(reopen[0]["threadId"], "PRRT_1", "{mode}");
             assert_eq!(reopen[1]["threadId"], "PRRT_2", "{mode}");
             assert_eq!(reopen[0]["outcome"], "ambiguous", "{mode}");
@@ -2153,11 +2227,12 @@ fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
                         .iter()
                         .filter(|event| event.starts_with("reopen:"))
                         .count(),
-                    2
+                    if replay_executable { 1 } else { 2 }
                 );
-                assert_eq!(
-                    *provider.events.borrow(),
-                    [
+                let expected = if replay_executable {
+                    vec!["start", "reply:PRRT_1", "submit", "reopen:PRRT_1"]
+                } else {
+                    vec![
                         "start",
                         "reply:PRRT_1",
                         "reply:PRRT_2",
@@ -2165,7 +2240,8 @@ fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
                         "reopen:PRRT_1",
                         "reopen:PRRT_2",
                     ]
-                );
+                };
+                assert_eq!(*provider.events.borrow(), expected);
             } else if mode == "openFollowups" {
                 assert!(
                     !provider
@@ -2305,6 +2381,128 @@ fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
             "{mode}: {snapshot}"
         );
     }
+    if ["normal", "closedAllowed", "pendingAllowed", "unicode"].contains(&mode) {
+        let journal_bytes = fs::read(&journal_path).unwrap();
+        let events = provider.events.borrow().clone();
+        let replay = run(&args, &provider, &provider, &FixedClock)
+            .expect_err("unchanged publication must refuse replay");
+        assert_eq!(error_code(&replay.to_string()), "invalidState", "{mode}");
+        assert_eq!(*provider.events.borrow(), events, "{mode}");
+        assert_eq!(fs::read(&journal_path).unwrap(), journal_bytes, "{mode}");
+    }
+    if replay_executable {
+        assert_real_executable_replay(&fixture, mode, &args, &journal_path, &exchanges);
+    }
+}
+
+/// Replays one in-process scenario through the actual CLI and replay launcher.
+fn assert_real_executable_replay(
+    fixture: &Fixture,
+    mode: &str,
+    args: &[OsString],
+    journal_path: &Path,
+    exchanges: &Path,
+) {
+    let expected_journal = journal_path
+        .exists()
+        .then(|| fs::read(journal_path).unwrap());
+    let expected_intents = durable_intents(exchanges);
+    let tools = fixture.path("tools");
+    install_replay_tools(&tools);
+    let launch = || {
+        command()
+            .current_dir(fixture.directory.path())
+            .env("PATH", &tools)
+            .env("FIXTURE_PROCESS_REPLAY", exchanges)
+            .env("FIXTURE_DURABLE_INTENT", journal_path)
+            .args(&args[1..])
+            .output()
+            .unwrap()
+    };
+    if mode == "submitFailure" {
+        assert!(!expected_intents.is_empty());
+        assert_eq!(
+            contractual_journal(&expected_journal.unwrap())["status"],
+            "failed"
+        );
+        return;
+    }
+    if mode == "closed" {
+        assert!(expected_journal.is_none());
+        assert!(expected_intents.is_empty());
+        return;
+    }
+    if mode != "successReopen" {
+        assert!(expected_journal.is_some());
+        assert!(!expected_intents.is_empty());
+        return;
+    }
+    if journal_path.exists() {
+        fs::remove_file(journal_path).unwrap();
+    }
+    let output = launch();
+    assert_eq!(
+        output.status.success(),
+        mode == "successReopen",
+        "{mode}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        consumed_exchange_count(exchanges),
+        exchange_count(exchanges),
+        "{mode}: executable did not consume the recorded publication exchanges"
+    );
+    assert_eq!(
+        durable_intents(exchanges),
+        expected_intents,
+        "{mode}: durable intent parity changed across the CLI boundary"
+    );
+    let actual_journal = journal_path
+        .exists()
+        .then(|| fs::read(journal_path).unwrap());
+    match (&expected_journal, &actual_journal) {
+        (Some(expected), Some(actual)) => {
+            assert_eq!(
+                contractual_journal(actual),
+                contractual_journal(expected),
+                "{mode}: contractual journal changed across the CLI boundary"
+            );
+        }
+        (None, None) => {}
+        _ => panic!("{mode}: journal existence changed across the CLI boundary"),
+    }
+
+    if mode == "closed" {
+        assert!(!journal_path.exists());
+        return;
+    }
+    let calls_before_retry = fs::read_dir(exchanges.join("calls")).unwrap().count();
+    let retry = launch();
+    assert!(
+        !retry.status.success(),
+        "{mode}: unchanged journal replay succeeded"
+    );
+    assert!(
+        retry.stdout.is_empty(),
+        "{mode}: unchanged journal replay emitted an outcome"
+    );
+    assert_eq!(
+        fs::read_dir(exchanges.join("calls")).unwrap().count(),
+        calls_before_retry,
+        "{mode}: unchanged journal replay crossed the provider boundary"
+    );
+    if let Some(expected) = expected_journal {
+        assert_eq!(
+            fs::read(journal_path).unwrap(),
+            expected,
+            "{mode}: unchanged journal replay rewrote the journal"
+        );
+    } else {
+        assert!(
+            !journal_path.exists(),
+            "{mode}: unchanged refusal created a journal"
+        );
+    }
 }
 
 /// Creates independently scheduled native-publication contract tests.
@@ -2317,7 +2515,7 @@ macro_rules! github_publication_scenario {
             ignore = "provider-fixture process replay can block under mutation"
         )]
         fn $name() {
-            run_github_publication_scenario($mode, $fail_second);
+            run_github_publication_scenario($mode, $fail_second, false);
         }
     };
 }
@@ -2373,6 +2571,19 @@ github_publication_scenario!(
     false
 );
 
+/// Exercises the real CLI without multiplying the full publication matrix.
+#[test]
+#[cfg_attr(miri, ignore = "requires native subprocesses")]
+#[cfg_attr(
+    mutants,
+    ignore = "provider-fixture process replay can block under mutation"
+)]
+fn github_representative_modes_preserve_real_binary_contracts() {
+    // The adjacent matrix tests cover normal, submit-failure, closed, and Unicode
+    // variants in process. The real executable adds its launcher and retry contract.
+    run_github_publication_scenario("successReopen", false, true);
+}
+
 /// Acknowledge and verify a review before the independent reopen fails.
 #[test]
 #[cfg_attr(miri, ignore = "requires native subprocesses and loopback sockets")]
@@ -2404,6 +2615,7 @@ fn executable_partial_outcome_preserves_receipts_and_refuses_replay() {
         provider: &provider,
         root: exchanges.clone(),
         next: Cell::new(0),
+        durable_intent_path: None,
     };
     let args: Vec<OsString> = [
         "ss-ai",

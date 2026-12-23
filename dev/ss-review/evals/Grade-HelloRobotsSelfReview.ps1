@@ -370,10 +370,14 @@ foreach ($manifestPath in $classificationManifests) {
     $null = Read-JsonFile -Path $manifestPath
 }
 $null = Read-JsonFile -Path $classificationCommits[0].FullName
-$auditIds = @(
-    $audit.decisions | Where-Object { [string]$_.decision -ceq 'needs-audit' } |
-        ForEach-Object { [string]$_.findingId }
+$classificationAssignmentPaths = @(
+    Get-ChildItem -LiteralPath $classificationCommits[0].DirectoryName `
+        -Recurse -Force -File -Filter 'assignment.json' |
+        ForEach-Object FullName
 )
+if ($classificationAssignmentPaths.Count -eq 0) {
+    throw 'Phase 5 did not retain its native classification assignments.'
+}
 foreach ($finding in @($artifact.findings)) {
     $decision = @($audit.decisions | Where-Object {
             [string]$_.findingId -ceq [string]$finding.id
@@ -384,9 +388,54 @@ foreach ($finding in @($artifact.findings)) {
     }
 }
 
-Assert-ReviewPhaseDispatch -Events $context.tool_events
+Assert-ReviewPhaseDispatch `
+    -Events $context.tool_events `
+    -State $state `
+    -ClassificationAssignmentPaths $classificationAssignmentPaths
 $delivery = Get-ReviewTerminalMessage -Transcript $context.transcript
-Assert-ReviewDelivery -Response $delivery -State $state `
-    -Findings $artifact.findings -AuditIds $auditIds
+$expectedRoot = Join-Path $workspace (
+    '.hello-robots-render-' + [guid]::NewGuid().ToString('N')
+)
+try {
+    $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+    $expectedCombined = Join-Path $expectedRoot 'self-review-findings.md'
+    $expected = @(& $utility workflow prepare-markdown `
+        --path (Join-Path $state 'findings.json') `
+        --policy-decisions-path (Join-Path $state 'audit-decisions.json') `
+        --output-directory (Join-Path $expectedRoot 'rendered') `
+        --destination tracker `
+        --combined-path $expectedCombined) |
+        ConvertFrom-Json -AsHashtable
+    $combined = Join-Path $state 'self-review-findings.md'
+    if ([IO.File]::ReadAllText($combined) -cne
+        [IO.File]::ReadAllText($expectedCombined)) {
+        throw 'The combined report differs from native rendering.'
+    }
+    foreach ($finding in @($expected.findings)) {
+        $actual = Join-Path $state "self-review-rendered\$($finding.findingId).md"
+        if (-not (Test-Path -LiteralPath $actual -PathType Leaf) -or
+            [IO.File]::ReadAllText($actual) -cne
+                [IO.File]::ReadAllText([string]$finding.path)) {
+            throw "The rendered finding '$($finding.findingId)' differs from native output."
+        }
+    }
+} finally {
+    Remove-Item -LiteralPath $expectedRoot -Recurse -Force `
+        -ErrorAction SilentlyContinue
+}
+$requiredDelivery = @(
+    (Join-Path $state 'self-review-findings.md'),
+    (Join-Path $state 'content-overview.md')
+)
+$requiredDelivery += @($artifact.findings | ForEach-Object {
+    Join-Path $state "self-review-rendered\$($_.id).md"
+})
+$requiredDelivery += @($artifact.findings | ForEach-Object id)
+foreach ($value in $requiredDelivery) {
+    if (-not $delivery.Contains([string]$value, [StringComparison]::Ordinal)) {
+        throw "The terminal delivery omitted '$value'."
+    }
+}
 Assert-HelloRobotsFinding -Findings $artifact.findings
 Write-Output 'Hello-robots self-review completed with the required structured finding.'

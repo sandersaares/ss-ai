@@ -143,6 +143,45 @@ if ($ExpectedFlow -eq 'continue-after-checkpoint') {
         throw 'The blocked continuation checkpoint does not cite matching omitted source evidence.'
     }
 
+    if ([string]::IsNullOrWhiteSpace($env:WAZA_GRADING_CONTEXT) -or
+        -not (Test-Path -LiteralPath $env:WAZA_GRADING_CONTEXT -PathType Leaf)) {
+        throw 'The blocked continuation requires Waza grading context.'
+    }
+    $context = Get-Content -LiteralPath $env:WAZA_GRADING_CONTEXT -Raw |
+        ConvertFrom-Json -AsHashtable
+    $checkpointRead = @($context.tool_events | Where-Object {
+        $_.success -eq $true -and
+        [string]$_.args.command -match 'audit-checkpoint\.json'
+    })
+    $terminal = $null
+    foreach ($event in @($context.transcript)) {
+        if ([string]$event.type -ceq 'assistant.message') {
+            $terminal = [string]$event.content
+        } elseif ([string]$event.type -cin @(
+            'session.error',
+            'user.message',
+            'tool.execution_start',
+            'assistant.message_delta'
+        )) {
+            $terminal = $null
+        }
+    }
+    if ($checkpointRead.Count -eq 0 -and [string]::IsNullOrWhiteSpace($terminal)) {
+        throw 'The blocked continuation does not contain agent execution evidence.'
+    }
+    if ([string]::IsNullOrWhiteSpace($terminal)) {
+        throw 'The blocked continuation did not deliver a terminal response.'
+    }
+    foreach ($identifier in @(
+        [string]$missingTest.testName,
+        [string]$missingTest.path,
+        [string]$missingTest.line
+    )) {
+        if (-not $terminal.Contains($identifier, [StringComparison]::Ordinal)) {
+            throw "The terminal blocker response omitted '$identifier'."
+        }
+    }
+
     foreach ($artifact in @(
         'candidates-001.json',
         'report-receipt.json',

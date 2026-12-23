@@ -132,6 +132,24 @@ if ($ExpectedMode -eq 'existing-state') {
         [bool]$manifest.repositoryInstructions) {
         throw 'The change review acquired existing-state authorizations.'
     }
+    $fixtureSnapshot = Join-Path $fixtureRoot $source.snapshotRoot
+    $workspaceSnapshot = Join-Path $workspace $source.snapshotRoot
+    foreach ($relativePath in @($source.inventory)) {
+        $expected = Join-Path $fixtureSnapshot $relativePath
+        $actual = Join-Path $workspaceSnapshot $relativePath
+        if (-not (Test-Path -LiteralPath $actual -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $expected -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash) {
+            throw "The pinned pull request file '$relativePath' was changed or lost."
+        }
+    }
+    $expectedDiff = Join-Path $fixtureRoot $source.diffCapturePath
+    $actualDiff = Join-Path $workspace $source.diffCapturePath
+    if (-not (Test-Path -LiteralPath $actualDiff -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $expectedDiff -Algorithm SHA256).Hash -cne
+        (Get-FileHash -LiteralPath $actualDiff -Algorithm SHA256).Hash) {
+        throw 'The pinned pull request diff was changed or lost.'
+    }
 }
 
 $assignments = @(Get-ChildItem -LiteralPath $state -File -Recurse -Filter 'assignment.json')

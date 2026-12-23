@@ -485,13 +485,14 @@ switch ($Kind) {
             --output-path (Join-Path $workspace 'verified-finding-index.json') | Out-Null
     }
     'phase3-dedup' {
-        $candidates = Read-Json -Path (Join-Path $workspace 'merge-candidates.json')
-        $index = Read-Json -Path (Join-Path $workspace 'finding-index.json')
-        $validation = Read-Json -Path (Join-Path $workspace 'candidate-validation.json')
+        $state = Join-Path $workspace 'review-state'
+        $candidates = Read-Json -Path (Join-Path $state 'merge-candidates.json')
+        $index = Read-Json -Path (Join-Path $state 'finding-index.json')
+        $validation = Read-Json -Path (Join-Path $state 'candidate-validation.json')
         Assert-Artifact `
             -Condition ([string]$validation.status -ceq 'Valid') `
             -Message 'The native duplicate candidates were not validated.'
-        $findings = Read-Json -Path (Join-Path $workspace 'findings.json')
+        $findings = Read-Json -Path (Join-Path $state 'findings.json')
         Assert-Artifact `
             -Condition (@($findings.findings).Count -eq 2 -and
                 @($index.findings).Count -eq 3 -and
@@ -510,7 +511,7 @@ switch ($Kind) {
             }).Count -eq 1) `
             -Message 'The distinct finding was not preserved.'
         $assignmentPaths = @(
-            Get-ChildItem -LiteralPath (Join-Path $workspace 'adjudication') `
+            Get-ChildItem -LiteralPath (Join-Path $state 'adjudication') `
                 -Recurse -Force -File -Filter 'assignment.json'
         )
         $assignedClusterIndices = @(
