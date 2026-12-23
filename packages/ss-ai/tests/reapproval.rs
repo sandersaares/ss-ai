@@ -152,7 +152,7 @@ impl RecordedSources {
 
     /// Restores one complete recording or rejects an incomplete cache entry.
     fn deserialize(bytes: &[u8]) -> Result<Self, ()> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|_| ())?;
+        let value: Value = serde_json::from_slice(bytes).map_err(|_error| ())?;
         if value["schemaVersion"] != 1 {
             return Err(());
         }
@@ -406,7 +406,7 @@ impl RecordedProjectedSources {
 
     /// Restores both projected shapes or rejects a partial cache entry.
     fn deserialize(bytes: &[u8]) -> Result<Self, ()> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|_| ())?;
+        let value: Value = serde_json::from_slice(bytes).map_err(|_error| ())?;
         if value["schemaVersion"] != 1 {
             return Err(());
         }
@@ -3620,9 +3620,9 @@ fn expired_edited_notices_do_not_block_new_notice_readback(repository: &Sources)
                 let root = scope.path().join("first");
                 // This family reverses source endpoints after an independent approval.
                 let provider = if ado {
-                    Provider::ado(repository.path(), &old, &new)
+                    Provider::ado(repository.path(), old, new)
                 } else {
-                    Provider::new(repository.path(), &old, &new)
+                    Provider::new(repository.path(), old, new)
                 };
                 let (snapshot, prepared) = prepare(&root, &provider, false);
                 assess_as(&root, &provider, &snapshot, &prepared, "significant");

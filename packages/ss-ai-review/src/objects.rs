@@ -1688,8 +1688,9 @@ mod tests {
         let mut stream = child.stdin.take().unwrap();
         for (index, (reference, parent, message, additions, changes)) in commits.iter().enumerate()
         {
+            let mark = index.checked_add(1).unwrap();
             writeln!(stream, "commit {reference}").unwrap();
-            writeln!(stream, "mark :{}", index + 1).unwrap();
+            writeln!(stream, "mark :{mark}").unwrap();
             writeln!(stream, "author Test <test@example.com> 1760000000 +0000").unwrap();
             writeln!(stream, "committer Test <test@example.com> 1760000000 +0000").unwrap();
             writeln!(stream, "data {}", message.len()).unwrap();
@@ -1733,7 +1734,7 @@ mod tests {
             .lines()
             .map(|line| line.split_once(' ').unwrap().1.to_owned())
             .collect::<Vec<_>>();
-        std::array::from_fn(|index| values[index].clone())
+        std::array::from_fn(|index| values.get(index).unwrap().clone())
     }
 
     fn process(repo: &TempDir) -> CountingGit {

@@ -446,9 +446,13 @@ fn local_branch_fixture() -> (TempDir, PathBuf) {
     let config_path = repository.join(".git/config");
     let mut config = fs::read_to_string(&config_path).unwrap();
     let remote_start = config.find("[remote \"origin\"]").unwrap();
-    let remote_end = config[remote_start..]
+    let remote_end = config
+        .get(remote_start..)
+        .unwrap()
         .find("\n[")
-        .map_or(config.len(), |offset| remote_start + offset);
+        .map_or(config.len(), |offset| {
+            remote_start.checked_add(offset).unwrap()
+        });
     config.replace_range(remote_start..remote_end, "");
     fs::write(config_path, config).unwrap();
     fs::remove_dir_all(repository.join(".git/refs/remotes")).unwrap();
@@ -694,8 +698,9 @@ fn fast_import_repository<const N: usize>(
         .unwrap();
     let mut stream = child.stdin.take().unwrap();
     for (index, (reference, parent, message, additions, changes)) in commits.iter().enumerate() {
+        let mark = index.checked_add(1).unwrap();
         writeln!(stream, "commit {reference}").unwrap();
-        writeln!(stream, "mark :{}", index + 1).unwrap();
+        writeln!(stream, "mark :{mark}").unwrap();
         writeln!(
             stream,
             "author Fixture <fixture@example.invalid> 1760000000 +0000"

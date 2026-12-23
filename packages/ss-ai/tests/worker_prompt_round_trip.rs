@@ -541,8 +541,7 @@ fn assert_cli_failure_owned(arguments: &[OsString], diagnostic: &str) {
         .expect_err("command unexpectedly succeeded");
     assert!(
         error.to_string().contains(diagnostic),
-        "missing diagnostic {diagnostic:?}: {}",
-        error
+        "missing diagnostic {diagnostic:?}: {error}"
     );
 }
 
@@ -956,9 +955,10 @@ fn prepare_filter_with_groups(
             if let Some((path, contents)) = ordinary.get(index) {
                 ((*path).to_owned(), (*contents).to_owned())
             } else {
+                let number = index.checked_add(1).expect("group number");
                 (
-                    format!("src/additional-{}.rs", index + 1),
-                    format!("pub fn additional_{}() {{}}\n", index + 1),
+                    format!("src/additional-{number}.rs"),
+                    format!("pub fn additional_{number}() {{}}\n"),
                 )
             }
         })
@@ -979,7 +979,10 @@ fn prepare_filter_with_groups(
     let groups = inventory
         .iter()
         .enumerate()
-        .map(|(index, file)| json!({"groupId":format!("group-{}", index + 1),"files":[file]}))
+        .map(|(index, file)| {
+            let number = index.checked_add(1).expect("group number");
+            json!({"groupId":format!("group-{number}"),"files":[file]})
+        })
         .collect::<Vec<_>>();
     let scope = workspace.write(
         "filter inputs/scope.md",
@@ -989,13 +992,11 @@ fn prepare_filter_with_groups(
         "filter inputs/content-overview.md",
         "# Overview\n\nReview every changed file.\n",
     );
-    let inventory_path = workspace.write_json(
-        "filter inputs/file-inventory.json",
-        &Value::Array(inventory.clone()),
-    );
+    let inventory_path =
+        workspace.write_json("filter inputs/file-inventory.json", &Value::Array(inventory));
     let groups_path = workspace.write_json(
         "filter inputs/file-inventory-grouped.json",
-        &Value::Array(groups.clone()),
+        &Value::Array(groups),
     );
     let created = review_filter::create(
         &review_filter::CreateOptions {
@@ -1054,7 +1055,10 @@ fn prepare_filter_with_groups(
         Some(group_count)
     );
     let drafts = (0..group_count)
-        .map(|index| (format!("group-{}", index + 1), index < relevant_count))
+        .map(|index| {
+            let number = index.checked_add(1).expect("group number");
+            (format!("group-{number}"), index < relevant_count)
+        })
         .collect::<Vec<_>>();
     for item in prepared["items"]
         .as_array()

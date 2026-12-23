@@ -274,8 +274,9 @@ fn fast_import_repository<const N: usize>(
         .unwrap();
     let mut stream = child.stdin.take().unwrap();
     for (index, (reference, parent, message, files)) in commits.iter().enumerate() {
+        let mark = index.checked_add(1).unwrap();
         writeln!(stream, "commit {reference}").unwrap();
-        writeln!(stream, "mark :{}", index + 1).unwrap();
+        writeln!(stream, "mark :{mark}").unwrap();
         writeln!(
             stream,
             "author Tests <tests@example.invalid> 1760000000 +0000"
@@ -995,10 +996,14 @@ fn initialized_origin_can_reuse_source_with_gitlinks() {
         .join("source-checkout-module.bundle");
     let config_path = fixture.origin.join(".git").join("config");
     let mut config = fs::read_to_string(&config_path).unwrap();
-    config.push_str(&format!(
-        "\n[submodule \"vendor/module\"]\n\turl = {}\n",
-        module_bundle.to_string_lossy().replace('\\', "/")
-    ));
+    std::fmt::Write::write_fmt(
+        &mut config,
+        format_args!(
+            "\n[submodule \"vendor/module\"]\n\turl = {}\n",
+            module_bundle.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
     fs::write(config_path, config).unwrap();
     git(
         &fixture.origin,
