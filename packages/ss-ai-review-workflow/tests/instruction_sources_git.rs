@@ -15,8 +15,9 @@
 )]
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -102,21 +103,29 @@ fn permits_only_verified_repository_files_inside_session_state() {
     let session = workspace.0.join("session");
     fs::create_dir_all(&origin).unwrap();
     fs::create_dir_all(&session).unwrap();
-    git(&origin, &["init", "--quiet"]);
-    git(&origin, &["config", "user.email", "tests@example.invalid"]);
-    git(&origin, &["config", "user.name", "Tests"]);
-    workspace.put(
-        "origin/.github/instructions/review.instructions.md",
-        b"repository guidance\n",
+    let [first_commit, pinned_commit] = fast_import_repository(
+        &origin,
+        &[
+            (
+                "refs/heads/main",
+                None,
+                "first",
+                &[
+                    (
+                        ".github/instructions/review.instructions.md",
+                        b"repository guidance\n".as_slice(),
+                    ),
+                    ("tracked.txt", b"first\n".as_slice()),
+                ],
+            ),
+            (
+                "refs/heads/main",
+                Some(":1"),
+                "second",
+                &[("tracked.txt", b"second\n".as_slice())],
+            ),
+        ],
     );
-    workspace.put("origin/tracked.txt", b"first\n");
-    git(&origin, &["add", "."]);
-    git(&origin, &["commit", "--quiet", "-m", "first"]);
-    let first_commit = git_stdout(&origin, &["rev-parse", "HEAD"]);
-    workspace.put("origin/tracked.txt", b"second\n");
-    git(&origin, &["add", "tracked.txt"]);
-    git(&origin, &["commit", "--quiet", "-m", "second"]);
-    let pinned_commit = git_stdout(&origin, &["rev-parse", "HEAD"]);
     let process = NativeProcess::new(&workspace.0);
     let worktree_root = workspace.0.join("worktrees");
     let record = prepare_source(
@@ -224,13 +233,15 @@ fn rejects_repository_root_other_than_the_verified_source_root() {
     let worktree_root = workspace.0.join("worktrees");
     fs::create_dir_all(&origin).unwrap();
     fs::create_dir_all(&session).unwrap();
-    git(&origin, &["init", "--quiet"]);
-    git(&origin, &["config", "user.email", "tests@example.invalid"]);
-    git(&origin, &["config", "user.name", "Tests"]);
-    workspace.put("origin/AGENTS.md", b"pinned guidance\n");
-    git(&origin, &["add", "AGENTS.md"]);
-    git(&origin, &["commit", "--quiet", "-m", "fixture"]);
-    let commit = git_stdout(&origin, &["rev-parse", "HEAD"]);
+    let [commit] = fast_import_repository(
+        &origin,
+        &[(
+            "refs/heads/main",
+            None,
+            "fixture",
+            &[("AGENTS.md", b"pinned guidance\n".as_slice())],
+        )],
+    );
     let record = prepare_source(
         &PrepareSourceOptions {
             worktree_root_override: Some(&worktree_root),
@@ -293,23 +304,82 @@ fn git(repository: &Path, arguments: &[&str]) {
         .arg("-C")
         .arg(repository)
         .args(arguments)
+        .env("GIT_AUTHOR_NAME", "Tests")
+        .env("GIT_AUTHOR_EMAIL", "tests@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Tests")
+        .env("GIT_COMMITTER_EMAIL", "tests@example.invalid")
         .status()
         .unwrap();
     assert!(status.success(), "git {arguments:?} failed");
 }
 
-/// Reads one deterministic textual Git fixture result.
-fn git_stdout(repository: &Path, arguments: &[&str]) -> String {
-    String::from_utf8(
-        Command::new("git")
-            .arg("-C")
-            .arg(repository)
-            .args(arguments)
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_owned()
+type ImportedFile<'a> = (&'a str, &'a [u8]);
+type ImportedCommit<'a> = (&'a str, Option<&'a str>, &'a str, &'a [ImportedFile<'a>]);
+
+/// Builds an entire fixture history in one Git process.
+fn fast_import_repository<const N: usize>(
+    repository: &Path,
+    commits: &[ImportedCommit<'_>; N],
+) -> [String; N] {
+    git(
+        repository,
+        &["-c", "init.defaultBranch=main", "init", "--quiet"],
+    );
+    let marks_path = repository.join(".git").join("fixture-fast-import-marks");
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["fast-import", "--quiet", "--export-marks"])
+        .arg(&marks_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = child.stdin.take().unwrap();
+    for (index, (reference, parent, message, files)) in commits.iter().enumerate() {
+        writeln!(stream, "commit {reference}").unwrap();
+        writeln!(stream, "mark :{}", index + 1).unwrap();
+        writeln!(
+            stream,
+            "author Tests <tests@example.invalid> 1760000000 +0000"
+        )
+        .unwrap();
+        writeln!(
+            stream,
+            "committer Tests <tests@example.invalid> 1760000000 +0000"
+        )
+        .unwrap();
+        writeln!(stream, "data {}", message.len()).unwrap();
+        stream.write_all(message.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        if let Some(parent) = parent {
+            writeln!(stream, "from {parent}").unwrap();
+        }
+        for (path, contents) in *files {
+            writeln!(stream, "M 100644 inline {path}").unwrap();
+            writeln!(stream, "data {}", contents.len()).unwrap();
+            stream.write_all(contents).unwrap();
+            stream.write_all(b"\n").unwrap();
+        }
+        stream.write_all(b"\n").unwrap();
+    }
+    stream.write_all(b"done\n").unwrap();
+    drop(stream);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "git fast-import failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    git(
+        repository,
+        &["reset", "--quiet", "--hard", "refs/heads/main"],
+    );
+    let marks = fs::read_to_string(marks_path).unwrap();
+    let values = marks
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        .collect::<Vec<_>>();
+    std::array::from_fn(|index| values[index].clone())
 }

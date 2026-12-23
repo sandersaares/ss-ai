@@ -8,9 +8,9 @@ use std::collections::BTreeSet;
 use std::env::{temp_dir, var_os};
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -310,21 +310,17 @@ mod tests {
 fn base_inference_uses_custom_refspecs_and_ignores_same_name_mirror_ancestors() {
     let (root, repository) = local_branch_fixture();
     let process = NativeProcess::new(&repository);
-    git(&repository, &["remote", "add", "origin", "."]);
-    git(
-        &repository,
-        &[
-            "config",
-            "--replace-all",
-            "remote.origin.fetch",
-            "+refs/heads/*:refs/custom/*",
-        ],
-    );
-    git(&repository, &["update-ref", "refs/custom/main", "main"]);
-    git(
-        &repository,
-        &["update-ref", "refs/remotes/origin/feature", "main"],
-    );
+    let git_dir = repository.join(".git");
+    let main = fs::read_to_string(git_dir.join("refs/heads/main")).unwrap();
+    let feature = fs::read_to_string(git_dir.join("refs/heads/feature")).unwrap();
+    fs::create_dir_all(git_dir.join("refs/custom")).unwrap();
+    fs::create_dir_all(git_dir.join("refs/remotes/origin")).unwrap();
+    fs::write(git_dir.join("refs/custom/main"), &main).unwrap();
+    fs::write(git_dir.join("refs/remotes/origin/feature"), &main).unwrap();
+    let config_path = git_dir.join("config");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    config.push_str("\n[remote \"origin\"]\n\turl = .\n\tfetch = +refs/heads/*:refs/custom/*\n");
+    fs::write(&config_path, &config).unwrap();
     let mirror_state = root.path().join("mirror-state");
     initialize_from_refs(
         &repository,
@@ -343,15 +339,9 @@ fn base_inference_uses_custom_refspecs_and_ignores_same_name_mirror_ancestors() 
         from_slice(&fs::read(mirror_state.join("inventory.json")).unwrap()).unwrap();
     assert_eq!(mirror["selection"]["baseRef"], "refs/heads/main");
 
-    git(&repository, &["config", "branch.feature.remote", "origin"]);
-    git(
-        &repository,
-        &["update-ref", "refs/custom/feature", "feature"],
-    );
-    git(
-        &repository,
-        &["config", "branch.feature.merge", "refs/heads/feature"],
-    );
+    fs::write(git_dir.join("refs/custom/feature"), &feature).unwrap();
+    config.push_str("\n[branch \"feature\"]\n\tremote = origin\n\tmerge = refs/heads/feature\n");
+    fs::write(&config_path, &config).unwrap();
     let configured_mirror_state = root.path().join("configured-mirror-state");
     initialize_from_refs(
         &repository,
@@ -370,10 +360,8 @@ fn base_inference_uses_custom_refspecs_and_ignores_same_name_mirror_ancestors() 
         from_slice(&fs::read(configured_mirror_state.join("inventory.json")).unwrap()).unwrap();
     assert_eq!(configured_mirror["selection"]["baseRef"], "refs/heads/main");
 
-    git(
-        &repository,
-        &["config", "branch.feature.merge", "refs/heads/main"],
-    );
+    config = config.replace("merge = refs/heads/feature", "merge = refs/heads/main");
+    fs::write(config_path, &config).unwrap();
     let state = root.path().join("state");
     initialize_from_refs(
         &repository,
@@ -400,26 +388,39 @@ fn git_fixture(
     let root = fixture_root();
     let repository = root.path().join("repository");
     fs::create_dir_all(&repository).unwrap();
-    git(&repository, &["init", "--quiet"]);
-    git(&repository, &["branch", "-M", "main"]);
-    git(&repository, &["config", "user.name", "Fixture"]);
-    git(
-        &repository,
-        &["config", "user.email", "fixture@example.invalid"],
-    );
-    write_fixture_files(&repository, old_files);
-    git(&repository, &["add", "--all"]);
-    git(&repository, &["commit", "--quiet", "-m", "old"]);
-    let old = git_output(&repository, &["rev-parse", "HEAD"]);
-    for (path, _) in old_files {
-        if !head_files.iter().any(|(head_path, _)| head_path == path) {
-            fs::remove_file(repository.join(path)).unwrap();
+    let mut head_snapshot = old_files.to_vec();
+    head_snapshot.retain(|(path, _)| head_files.iter().any(|(head_path, _)| head_path == path));
+    for (path, contents) in head_files {
+        if let Some(entry) = head_snapshot
+            .iter_mut()
+            .find(|(head_path, _)| head_path == path)
+        {
+            entry.1 = contents;
+        } else {
+            head_snapshot.push((*path, *contents));
         }
     }
-    write_fixture_files(&repository, head_files);
-    git(&repository, &["add", "--all"]);
-    git(&repository, &["commit", "--quiet", "-m", "head"]);
-    let head = git_output(&repository, &["rev-parse", "HEAD"]);
+    let old_files = old_files
+        .iter()
+        .map(|(path, contents)| (*path, contents.as_bytes()))
+        .collect::<Vec<_>>();
+    let deleted_files = old_files
+        .iter()
+        .filter(|(path, _)| !head_files.iter().any(|(head_path, _)| head_path == path))
+        .map(|(path, _)| (*path, None))
+        .collect::<Vec<_>>();
+    let head_files = head_snapshot
+        .iter()
+        .map(|(path, contents)| (*path, Some(contents.as_bytes())))
+        .chain(deleted_files)
+        .collect::<Vec<_>>();
+    let [old, head] = fast_import_repository(
+        &repository,
+        &[
+            ("refs/heads/main", None, "old", &old_files, &[]),
+            ("refs/heads/main", Some(":1"), "head", &[], &head_files),
+        ],
+    );
     (root, repository, old, head)
 }
 
@@ -427,33 +428,47 @@ fn git_fixture(
 fn local_branch_fixture() -> (TempDir, PathBuf) {
     let root = fixture_root();
     let repository = root.path().join("repository");
-    fs::create_dir_all(&repository).unwrap();
-    git(&repository, &["init", "--quiet"]);
-    git(&repository, &["branch", "-M", "main"]);
-    git(&repository, &["config", "user.name", "Fixture"]);
+    let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("local-branch.bundle");
     git(
-        &repository,
-        &["config", "user.email", "fixture@example.invalid"],
+        root.path(),
+        &[
+            "clone",
+            "--quiet",
+            bundle.to_str().unwrap(),
+            repository.to_str().unwrap(),
+        ],
     );
-    write_fixture_files(
-        &repository,
-        &[(
-            "tests/cases.rs",
-            "#[test]\nfn changed() {\n    assert!(true);\n}\n",
-        )],
-    );
-    git(&repository, &["add", "--all"]);
-    git(&repository, &["commit", "--quiet", "-m", "base"]);
-    git(&repository, &["checkout", "--quiet", "-b", "feature"]);
-    fs::write(
-        repository.join("tests/cases.rs"),
-        "#[test]\nfn changed() {\n    let prepared = true;\n    assert!(prepared);\n}\n",
-    )
-    .unwrap();
-    git(&repository, &["add", "--all"]);
-    git(&repository, &["commit", "--quiet", "-m", "feature"]);
-    git(&repository, &["checkout", "--quiet", "main"]);
+    let feature = read_git_ref(&repository, "refs/remotes/origin/feature");
+    fs::write(repository.join(".git/refs/heads/feature"), feature).unwrap();
+    let config_path = repository.join(".git/config");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    let remote_start = config.find("[remote \"origin\"]").unwrap();
+    let remote_end = config[remote_start..]
+        .find("\n[")
+        .map_or(config.len(), |offset| remote_start + offset);
+    config.replace_range(remote_start..remote_end, "");
+    fs::write(config_path, config).unwrap();
+    fs::remove_dir_all(repository.join(".git/refs/remotes")).unwrap();
     (root, repository)
+}
+
+/// Reads one cloned fixture ref without launching another Git process.
+fn read_git_ref(repository: &Path, reference: &str) -> String {
+    let loose = repository.join(".git").join(reference);
+    if loose.exists() {
+        return fs::read_to_string(loose).unwrap().trim().to_owned();
+    }
+    fs::read_to_string(repository.join(".git").join("packed-refs"))
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let (object, name) = line.split_once(' ')?;
+            (name == reference).then(|| object.to_owned())
+        })
+        .unwrap()
 }
 
 #[test]
@@ -635,6 +650,10 @@ fn git(repository: &Path, arguments: &[&str]) {
         .arg("-C")
         .arg(repository)
         .args(arguments)
+        .env("GIT_AUTHOR_NAME", "Fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
         .output()
         .unwrap();
     assert!(
@@ -642,6 +661,93 @@ fn git(repository: &Path, arguments: &[&str]) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+type ImportedFile<'a> = (&'a str, &'a [u8]);
+type ImportedCommit<'a> = (
+    &'a str,
+    Option<&'a str>,
+    &'a str,
+    &'a [ImportedFile<'a>],
+    &'a [(&'a str, Option<&'a [u8]>)],
+);
+
+/// Creates all fixture refs and commits with one fast-import stream.
+fn fast_import_repository<const N: usize>(
+    repository: &Path,
+    commits: &[ImportedCommit<'_>; N],
+) -> [String; N] {
+    git(
+        repository,
+        &["-c", "init.defaultBranch=main", "init", "--quiet"],
+    );
+    let marks_path = repository.join(".git").join("fixture-fast-import-marks");
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["fast-import", "--quiet", "--export-marks"])
+        .arg(&marks_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = child.stdin.take().unwrap();
+    for (index, (reference, parent, message, additions, changes)) in commits.iter().enumerate() {
+        writeln!(stream, "commit {reference}").unwrap();
+        writeln!(stream, "mark :{}", index + 1).unwrap();
+        writeln!(
+            stream,
+            "author Fixture <fixture@example.invalid> 1760000000 +0000"
+        )
+        .unwrap();
+        writeln!(
+            stream,
+            "committer Fixture <fixture@example.invalid> 1760000000 +0000"
+        )
+        .unwrap();
+        writeln!(stream, "data {}", message.len()).unwrap();
+        stream.write_all(message.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        if let Some(parent) = parent {
+            writeln!(stream, "from {parent}").unwrap();
+        }
+        for (path, contents) in *additions {
+            writeln!(stream, "M 100644 inline {path}").unwrap();
+            writeln!(stream, "data {}", contents.len()).unwrap();
+            stream.write_all(contents).unwrap();
+            stream.write_all(b"\n").unwrap();
+        }
+        for (path, contents) in *changes {
+            if let Some(contents) = contents {
+                writeln!(stream, "M 100644 inline {path}").unwrap();
+                writeln!(stream, "data {}", contents.len()).unwrap();
+                stream.write_all(contents).unwrap();
+                stream.write_all(b"\n").unwrap();
+            } else {
+                writeln!(stream, "D {path}").unwrap();
+            }
+        }
+        stream.write_all(b"\n").unwrap();
+    }
+    stream.write_all(b"done\n").unwrap();
+    drop(stream);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "git fast-import failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    git(
+        repository,
+        &["reset", "--quiet", "--hard", "refs/heads/main"],
+    );
+    let marks = fs::read_to_string(marks_path).unwrap();
+    let values = marks
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        .collect::<Vec<_>>();
+    std::array::from_fn(|index| values[index].clone())
 }
 
 /// Returns trimmed successful Git command output for exact revision assertions.
@@ -1318,15 +1424,6 @@ fn out_of_line_rust_mod_does_not_capture_the_following_test_owner() {
             .unwrap()
             .is_empty()
     );
-}
-
-/// Writes one complete named fixture file set.
-fn write_fixture_files(repository: &Path, files: &[(&str, &str)]) {
-    for (path, source) in files {
-        let path = repository.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, source).unwrap();
-    }
 }
 
 #[test]

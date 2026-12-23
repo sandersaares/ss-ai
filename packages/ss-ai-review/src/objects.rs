@@ -1501,9 +1501,9 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::fmt::Write as _;
     use std::fs;
-    use std::io;
+    use std::io::{self, Write as _};
     use std::path::{Path, PathBuf};
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     use sha2::{Digest, Sha256};
     use ss_ai_assessment::{
@@ -1618,17 +1618,122 @@ mod tests {
     /// Creates a repository with a configurable target branch and one approved PR commit.
     fn projection_repo() -> (TempDir, String, String) {
         let repo = TempDir::new().unwrap();
-        run_git(repo.path(), &["init", "--quiet", "--initial-branch=main"]);
-        fs::write(repo.path().join("shared.txt"), "base\n").unwrap();
-        fs::write(repo.path().join("worker.rs"), "base\n").unwrap();
-        run_git(repo.path(), &["add", "."]);
-        run_git(repo.path(), &["commit", "--quiet", "-m", "base"]);
-        let base = run_git(repo.path(), &["rev-parse", "HEAD"]);
-        run_git(repo.path(), &["branch", "target", &base]);
-        fs::write(repo.path().join("worker.rs"), "pr\n").unwrap();
-        run_git(repo.path(), &["commit", "--quiet", "-am", "pr"]);
-        let old = run_git(repo.path(), &["rev-parse", "HEAD"]);
+        let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("projection.bundle");
+        fs::remove_dir(repo.path()).unwrap();
+        let output = Command::new("git")
+            .args(["clone", "--quiet"])
+            .arg(&bundle)
+            .arg(repo.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git clone failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let base = read_ref(repo.path(), "refs/tags/base");
+        let old = read_ref(repo.path(), "refs/heads/main");
+        let target = read_ref(repo.path(), "refs/remotes/origin/target");
+        fs::write(repo.path().join(".git/refs/heads/target"), target).unwrap();
         (repo, base, old)
+    }
+
+    /// Reads one cloned fixture ref without launching another Git process.
+    fn read_ref(repository: &Path, reference: &str) -> String {
+        let loose = repository.join(".git").join(reference);
+        if loose.exists() {
+            return fs::read_to_string(loose).unwrap().trim().to_owned();
+        }
+        fs::read_to_string(repository.join(".git").join("packed-refs"))
+            .unwrap()
+            .lines()
+            .find_map(|line| {
+                let (object, name) = line.split_once(' ')?;
+                (name == reference).then(|| object.to_owned())
+            })
+            .unwrap()
+    }
+
+    type ImportedFile<'a> = (&'a str, &'a [u8]);
+    type ImportedCommit<'a> = (
+        &'a str,
+        Option<&'a str>,
+        &'a str,
+        &'a [ImportedFile<'a>],
+        &'a [(&'a str, Option<&'a [u8]>)],
+    );
+
+    /// Builds complete repository histories without spawning Git for each commit.
+    fn fast_import_repository<const N: usize>(
+        repository: &Path,
+        commits: &[ImportedCommit<'_>; N],
+    ) -> [String; N] {
+        run_git(
+            repository,
+            &["-c", "init.defaultBranch=main", "init", "--quiet"],
+        );
+        let marks_path = repository.join(".git").join("fixture-fast-import-marks");
+        let mut child = Command::new("git")
+            .current_dir(repository)
+            .args(["fast-import", "--quiet", "--export-marks"])
+            .arg(&marks_path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = child.stdin.take().unwrap();
+        for (index, (reference, parent, message, additions, changes)) in commits.iter().enumerate()
+        {
+            writeln!(stream, "commit {reference}").unwrap();
+            writeln!(stream, "mark :{}", index + 1).unwrap();
+            writeln!(stream, "author Test <test@example.com> 1760000000 +0000").unwrap();
+            writeln!(stream, "committer Test <test@example.com> 1760000000 +0000").unwrap();
+            writeln!(stream, "data {}", message.len()).unwrap();
+            stream.write_all(message.as_bytes()).unwrap();
+            stream.write_all(b"\n").unwrap();
+            if let Some(parent) = parent {
+                writeln!(stream, "from {parent}").unwrap();
+            }
+            for (path, contents) in *additions {
+                writeln!(stream, "M 100644 inline {path}").unwrap();
+                writeln!(stream, "data {}", contents.len()).unwrap();
+                stream.write_all(contents).unwrap();
+                stream.write_all(b"\n").unwrap();
+            }
+            for (path, contents) in *changes {
+                if let Some(contents) = contents {
+                    writeln!(stream, "M 100644 inline {path}").unwrap();
+                    writeln!(stream, "data {}", contents.len()).unwrap();
+                    stream.write_all(contents).unwrap();
+                    stream.write_all(b"\n").unwrap();
+                } else {
+                    writeln!(stream, "D {path}").unwrap();
+                }
+            }
+            stream.write_all(b"\n").unwrap();
+        }
+        stream.write_all(b"done\n").unwrap();
+        drop(stream);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "git fast-import failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        run_git(
+            repository,
+            &["reset", "--quiet", "--hard", "refs/heads/main"],
+        );
+        let marks = fs::read_to_string(marks_path).unwrap();
+        let values = marks
+            .lines()
+            .map(|line| line.split_once(' ').unwrap().1.to_owned())
+            .collect::<Vec<_>>();
+        std::array::from_fn(|index| values[index].clone())
     }
 
     fn process(repo: &TempDir) -> CountingGit {
@@ -1792,60 +1897,66 @@ mod tests {
         assert!(process_output.invocations.get() <= 18);
     }
 
-    #[test]
-    fn target_merge_and_rebase_edits_show_only_pull_request_work() {
-        for merge in [false, true] {
-            let (repo, base, old) = projection_repo();
-            run_git(repo.path(), &["checkout", "--quiet", "target"]);
-            fs::write(repo.path().join("target.txt"), "target\n").unwrap();
+    fn assert_target_updates_show_only_pull_request_work(merge: bool) {
+        let (repo, base, old) = projection_repo();
+        run_git(repo.path(), &["checkout", "--quiet", "target"]);
+        fs::write(repo.path().join("target.txt"), "target\n").unwrap();
+        run_git(repo.path(), &["add", "."]);
+        run_git(repo.path(), &["commit", "--quiet", "-m", "target"]);
+        let target = run_git(repo.path(), &["rev-parse", "HEAD"]);
+        if merge {
+            run_git(repo.path(), &["checkout", "--quiet", "main"]);
+            run_git(
+                repo.path(),
+                &["merge", "--no-ff", "target", "-m", "merge target"],
+            );
+            fs::write(repo.path().join("pr.txt"), "merge edit\n").unwrap();
             run_git(repo.path(), &["add", "."]);
-            run_git(repo.path(), &["commit", "--quiet", "-m", "target"]);
-            let target = run_git(repo.path(), &["rev-parse", "HEAD"]);
-            if merge {
-                run_git(repo.path(), &["checkout", "--quiet", "main"]);
-                run_git(
-                    repo.path(),
-                    &["merge", "--no-ff", "target", "-m", "merge target"],
-                );
-                fs::write(repo.path().join("pr.txt"), "merge edit\n").unwrap();
-                run_git(repo.path(), &["add", "."]);
-                run_git(repo.path(), &["commit", "--quiet", "-m", "merge edit"]);
-            } else {
-                run_git(repo.path(), &["checkout", "--quiet", "-b", "rebased"]);
-                run_git(repo.path(), &["cherry-pick", &old]);
-                fs::write(repo.path().join("pr.txt"), "rebase edit\n").unwrap();
-                run_git(repo.path(), &["add", "."]);
-                run_git(repo.path(), &["commit", "--quiet", "-m", "rebase edit"]);
-            }
-            let new = run_git(repo.path(), &["rev-parse", "HEAD"]);
-            let process = process(&repo);
-            let (inventory, _) =
-                prepare_projection(&process, &old, &new, Some("refs/heads/target"));
-            assert!(inventory.changes.iter().all(|change| {
-                !change
-                    .old
-                    .iter()
-                    .chain(change.new.iter())
-                    .any(|side| side.path == "target.txt")
-            }));
-            assert_eq!(inventory.changes.len(), 1);
-            assert_eq!(
-                inventory
-                    .target_projection
-                    .as_ref()
-                    .unwrap()
-                    .new_base_commit,
-                target
-            );
-            assert_eq!(
-                inventory
-                    .target_projection
-                    .as_ref()
-                    .unwrap()
-                    .old_base_commit,
-                base
-            );
+            run_git(repo.path(), &["commit", "--quiet", "-m", "merge edit"]);
+        } else {
+            run_git(repo.path(), &["checkout", "--quiet", "-b", "rebased"]);
+            run_git(repo.path(), &["cherry-pick", &old]);
+            fs::write(repo.path().join("pr.txt"), "rebase edit\n").unwrap();
+            run_git(repo.path(), &["add", "."]);
+            run_git(repo.path(), &["commit", "--quiet", "-m", "rebase edit"]);
         }
+        let new = run_git(repo.path(), &["rev-parse", "HEAD"]);
+        let process = process(&repo);
+        let (inventory, _) = prepare_projection(&process, &old, &new, Some("refs/heads/target"));
+        assert!(inventory.changes.iter().all(|change| {
+            !change
+                .old
+                .iter()
+                .chain(change.new.iter())
+                .any(|side| side.path == "target.txt")
+        }));
+        assert_eq!(inventory.changes.len(), 1);
+        assert_eq!(
+            inventory
+                .target_projection
+                .as_ref()
+                .unwrap()
+                .new_base_commit,
+            target
+        );
+        assert_eq!(
+            inventory
+                .target_projection
+                .as_ref()
+                .unwrap()
+                .old_base_commit,
+            base
+        );
+    }
+
+    #[test]
+    fn target_rebase_edits_show_only_pull_request_work() {
+        assert_target_updates_show_only_pull_request_work(false);
+    }
+
+    #[test]
+    fn target_merge_edits_show_only_pull_request_work() {
+        assert_target_updates_show_only_pull_request_work(true);
     }
 
     #[test]
@@ -2014,7 +2125,14 @@ mod tests {
             empty_self_authored_requests("snapshot", "discussion"),
         )
         .unwrap();
+    }
 
+    #[test]
+    fn kept_modify_delete_conflict_restores_direct_comparison() {
+        let (repo, _, old) = projection_repo();
+        run_git(repo.path(), &["checkout", "--quiet", "target"]);
+        fs::remove_file(repo.path().join("worker.rs")).unwrap();
+        run_git(repo.path(), &["commit", "--quiet", "-am", "delete worker"]);
         run_git(
             repo.path(),
             &["checkout", "--quiet", "-b", "kept", "target"],
@@ -2030,68 +2148,74 @@ mod tests {
         assert!(inventory.changes.is_empty());
     }
 
-    #[test]
-    fn unsafe_delete_restore_and_binary_conflicts_fall_back() {
-        for binary in [false, true] {
-            let (repo, _, _) = projection_repo();
-            if !binary {
-                run_git(
-                    repo.path(),
-                    &["checkout", "--quiet", "-b", "deleted", "target"],
-                );
-                fs::remove_file(repo.path().join("worker.rs")).unwrap();
-                run_git(repo.path(), &["commit", "--quiet", "-am", "pr delete"]);
-                let deleted = run_git(repo.path(), &["rev-parse", "HEAD"]);
-                run_git(repo.path(), &["checkout", "--quiet", "target"]);
-                fs::write(repo.path().join("worker.rs"), "target modified\n").unwrap();
-                run_git(repo.path(), &["commit", "--quiet", "-am", "target modify"]);
-                run_git(repo.path(), &["checkout", "--quiet", "-b", "restored"]);
-                fs::write(repo.path().join("worker.rs"), "restored with edit\n").unwrap();
-                run_git(repo.path(), &["commit", "--quiet", "-am", "restore edit"]);
-                let new = run_git(repo.path(), &["rev-parse", "HEAD"]);
-                let process = process(&repo);
-                let (inventory, _) =
-                    prepare_projection(&process, &deleted, &new, Some("refs/heads/target"));
-                assert!(inventory.target_projection.is_none());
-                assert_eq!(inventory.changes.first().unwrap().kind, "A");
-                continue;
-            }
-            run_git(repo.path(), &["checkout", "--quiet", "target"]);
-            if binary {
-                fs::write(repo.path().join("worker.rs"), b"target\0binary").unwrap();
-            } else {
-                fs::remove_file(repo.path().join("worker.rs")).unwrap();
-                run_git(repo.path(), &["commit", "--quiet", "-am", "target"]);
-                fs::write(repo.path().join("worker.rs"), "restored\nedited\n").unwrap();
-            }
-            run_git(repo.path(), &["add", "."]);
-            if binary {
-                run_git(repo.path(), &["commit", "--quiet", "-m", "binary target"]);
-            }
-            let target = run_git(repo.path(), &["rev-parse", "HEAD"]);
-            run_git(repo.path(), &["checkout", "--quiet", "-b", "current"]);
-            if binary {
-                fs::write(repo.path().join("worker.rs"), b"resolved\0binary").unwrap();
-            } else {
-                fs::write(repo.path().join("worker.rs"), "restored\nedited\nnew\n").unwrap();
-            }
-            run_git(repo.path(), &["add", "."]);
+    fn assert_unsafe_conflict_falls_back(binary: bool) {
+        let (repo, _, _) = projection_repo();
+        if !binary {
             run_git(
                 repo.path(),
-                &["commit", "--quiet", "-m", "current resolution"],
+                &["checkout", "--quiet", "-b", "deleted", "target"],
             );
+            fs::remove_file(repo.path().join("worker.rs")).unwrap();
+            run_git(repo.path(), &["commit", "--quiet", "-am", "pr delete"]);
+            let deleted = run_git(repo.path(), &["rev-parse", "HEAD"]);
+            run_git(repo.path(), &["checkout", "--quiet", "target"]);
+            fs::write(repo.path().join("worker.rs"), "target modified\n").unwrap();
+            run_git(repo.path(), &["commit", "--quiet", "-am", "target modify"]);
+            run_git(repo.path(), &["checkout", "--quiet", "-b", "restored"]);
+            fs::write(repo.path().join("worker.rs"), "restored with edit\n").unwrap();
+            run_git(repo.path(), &["commit", "--quiet", "-am", "restore edit"]);
             let new = run_git(repo.path(), &["rev-parse", "HEAD"]);
-            let old_branch = run_git(repo.path(), &["rev-parse", "main"]);
-            let old = if old_branch == target {
-                run_git(repo.path(), &["rev-list", "--max-parents=0", "HEAD"])
-            } else {
-                old_branch
-            };
             let process = process(&repo);
             let (inventory, _) =
-                prepare_projection(&process, &old, &new, Some("refs/heads/target"));
+                prepare_projection(&process, &deleted, &new, Some("refs/heads/target"));
             assert!(inventory.target_projection.is_none());
+            assert_eq!(inventory.changes.first().unwrap().kind, "A");
+            return;
         }
+        run_git(repo.path(), &["checkout", "--quiet", "target"]);
+        if binary {
+            fs::write(repo.path().join("worker.rs"), b"target\0binary").unwrap();
+        } else {
+            fs::remove_file(repo.path().join("worker.rs")).unwrap();
+            run_git(repo.path(), &["commit", "--quiet", "-am", "target"]);
+            fs::write(repo.path().join("worker.rs"), "restored\nedited\n").unwrap();
+        }
+        run_git(repo.path(), &["add", "."]);
+        if binary {
+            run_git(repo.path(), &["commit", "--quiet", "-m", "binary target"]);
+        }
+        let target = run_git(repo.path(), &["rev-parse", "HEAD"]);
+        run_git(repo.path(), &["checkout", "--quiet", "-b", "current"]);
+        if binary {
+            fs::write(repo.path().join("worker.rs"), b"resolved\0binary").unwrap();
+        } else {
+            fs::write(repo.path().join("worker.rs"), "restored\nedited\nnew\n").unwrap();
+        }
+        run_git(repo.path(), &["add", "."]);
+        run_git(
+            repo.path(),
+            &["commit", "--quiet", "-m", "current resolution"],
+        );
+        let new = run_git(repo.path(), &["rev-parse", "HEAD"]);
+        let old_branch = run_git(repo.path(), &["rev-parse", "main"]);
+        let old = if old_branch == target {
+            run_git(repo.path(), &["rev-list", "--max-parents=0", "HEAD"])
+        } else {
+            old_branch
+        };
+        let process = process(&repo);
+        let (inventory, _) = prepare_projection(&process, &old, &new, Some("refs/heads/target"));
+        assert!(inventory.target_projection.is_none());
+    }
+
+    #[test]
+    fn unsafe_delete_restore_conflict_falls_back() {
+        assert_unsafe_conflict_falls_back(false);
+    }
+
+    #[test]
+    fn binary_conflict_falls_back() {
+        assert_unsafe_conflict_falls_back(true);
     }
 
     #[test]
@@ -2425,48 +2549,76 @@ mod tests {
         }));
     }
 
-    #[test]
-    fn invalid_diverged_and_missing_targets_use_direct_comparison() {
+    fn assert_invalid_target_uses_direct_comparison(target_ref: Option<&str>) {
         let (repo, _, old) = projection_repo();
         fs::write(repo.path().join("shared.txt"), "new source\n").unwrap();
         run_git(repo.path(), &["commit", "--quiet", "-am", "new source"]);
         let new = run_git(repo.path(), &["rev-parse", "HEAD"]);
-        for target_ref in [
-            Some("main"),
-            Some("refs/heads/missing"),
-            Some("refs/heads/bad:ref"),
-            None,
-        ] {
-            let process = process(&repo);
-            assert!(
-                prepare_projection(&process, &old, &new, target_ref)
-                    .0
-                    .target_projection
-                    .is_none()
-            );
-        }
+        let process = process(&repo);
+        assert!(
+            prepare_projection(&process, &old, &new, target_ref)
+                .0
+                .target_projection
+                .is_none()
+        );
+    }
 
+    #[test]
+    fn observed_source_branch_uses_direct_comparison() {
+        assert_invalid_target_uses_direct_comparison(Some("main"));
+    }
+
+    #[test]
+    fn missing_target_observation_uses_direct_comparison() {
+        assert_invalid_target_uses_direct_comparison(Some("refs/heads/missing"));
+    }
+
+    #[test]
+    fn malformed_target_observation_uses_direct_comparison() {
+        assert_invalid_target_uses_direct_comparison(Some("refs/heads/bad:ref"));
+    }
+
+    #[test]
+    fn absent_target_observation_uses_direct_comparison() {
+        assert_invalid_target_uses_direct_comparison(None);
+    }
+
+    #[test]
+    fn diverged_target_uses_direct_comparison() {
         let repo = TempDir::new().unwrap();
-        run_git(repo.path(), &["init", "--quiet"]);
-        fs::write(repo.path().join("base.txt"), "base\n").unwrap();
-        run_git(repo.path(), &["add", "."]);
-        run_git(repo.path(), &["commit", "--quiet", "-m", "base"]);
-        let base = run_git(repo.path(), &["rev-parse", "HEAD"]);
-        run_git(repo.path(), &["checkout", "--quiet", "-b", "target"]);
-        fs::write(repo.path().join("left.txt"), "left\n").unwrap();
-        run_git(repo.path(), &["add", "."]);
-        run_git(repo.path(), &["commit", "--quiet", "-m", "left target"]);
-        let left = run_git(repo.path(), &["rev-parse", "HEAD"]);
-        run_git(repo.path(), &["checkout", "--quiet", "-b", "old-pr", &left]);
-        fs::write(repo.path().join("old-pr.txt"), "old pr\n").unwrap();
-        run_git(repo.path(), &["add", "."]);
-        run_git(repo.path(), &["commit", "--quiet", "-m", "old pr"]);
-        let old = run_git(repo.path(), &["rev-parse", "HEAD"]);
-        run_git(repo.path(), &["checkout", "--quiet", "-b", "right", &base]);
-        fs::write(repo.path().join("right.txt"), "right\n").unwrap();
-        run_git(repo.path(), &["add", "."]);
-        run_git(repo.path(), &["commit", "--quiet", "-m", "right target"]);
-        let right = run_git(repo.path(), &["rev-parse", "HEAD"]);
+        let [_base, _left, old, right] = fast_import_repository(
+            repo.path(),
+            &[
+                (
+                    "refs/heads/main",
+                    None,
+                    "base",
+                    &[("base.txt", b"base\n".as_slice())],
+                    &[],
+                ),
+                (
+                    "refs/heads/target",
+                    Some(":1"),
+                    "left target",
+                    &[("left.txt", b"left\n".as_slice())],
+                    &[],
+                ),
+                (
+                    "refs/heads/old-pr",
+                    Some(":2"),
+                    "old pr",
+                    &[("old-pr.txt", b"old pr\n".as_slice())],
+                    &[],
+                ),
+                (
+                    "refs/heads/right",
+                    Some(":1"),
+                    "right target",
+                    &[("right.txt", b"right\n".as_slice())],
+                    &[],
+                ),
+            ],
+        );
         run_git(repo.path(), &["checkout", "--quiet", "target"]);
         run_git(
             repo.path(),

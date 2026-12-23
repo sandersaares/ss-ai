@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -25,6 +25,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use ohno::AppError;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use ss_ai::{Clock, Http, HttpResponse, NativeProcess, Process, ProcessOutput, run_in};
 use ss_ai_review_workflow::focus_area_consumer::load_verified_user_focus_areas;
 use ss_ai_review_workflow::focus_area_generation;
@@ -91,9 +92,17 @@ struct RecordedSources {
 }
 
 impl RecordedSources {
-    /// Records each provider's complete Git sequence once, then releases all fixture files.
+    /// Records each provider's complete Git sequence once across test processes.
     fn get() -> &'static Self {
         RECORDED_SOURCES.get_or_init(|| {
+            let cache_path = fixture_cache_path("recorded-sources.json");
+            let transaction = FileTransaction::open(&cache_path, &FixtureCacheClock).unwrap();
+            if let Some(bytes) = transaction.read_bytes().unwrap()
+                && let Ok(recorded) = Self::deserialize(&bytes)
+            {
+                return recorded;
+            }
+
             let temporary = TempDir::new().unwrap();
             let repository = SOURCE_REPOSITORY_TEMPLATE.materialize();
 
@@ -116,12 +125,51 @@ impl RecordedSources {
                 assert!(replies.iter().all(|reply| reply.output.success));
             }
 
-            Self {
+            let recorded = Self {
                 old: SOURCE_REPOSITORY_TEMPLATE.old.clone(),
                 new: SOURCE_REPOSITORY_TEMPLATE.new.clone(),
                 github: github.recorded_git.into_inner().into(),
                 ado: ado.recorded_git.into_inner().into(),
-            }
+            };
+            transaction
+                .write_bytes(&recorded.serialize())
+                .expect("publish recorded source cache");
+            recorded
+        })
+    }
+
+    /// Serializes exact Git replies without exposing production process internals.
+    fn serialize(&self) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "old": self.old,
+            "new": self.new,
+            "github": self.github.iter().map(git_reply_to_json).collect::<Vec<_>>(),
+            "ado": self.ado.iter().map(git_reply_to_json).collect::<Vec<_>>()
+        }))
+        .expect("serialize recorded source replies")
+    }
+
+    /// Restores one complete recording or rejects an incomplete cache entry.
+    fn deserialize(bytes: &[u8]) -> Result<Self, ()> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|_| ())?;
+        if value["schemaVersion"] != 1 {
+            return Err(());
+        }
+        let replies = |key: &str| {
+            value[key]
+                .as_array()
+                .ok_or(())?
+                .iter()
+                .map(git_reply_from_json)
+                .collect::<Result<Vec<_>, _>>()
+                .map(Arc::from)
+        };
+        Ok(Self {
+            old: value["old"].as_str().ok_or(())?.to_owned(),
+            new: value["new"].as_str().ok_or(())?.to_owned(),
+            github: replies("github")?,
+            ado: replies("ado")?,
         })
     }
 
@@ -216,6 +264,76 @@ impl RepositorySnapshot {
                 .expect("Projected fixtures retain their target commit"),
         )
     }
+
+    /// Encodes repository bytes for the cross-process test-fixture cache.
+    fn to_json(&self) -> Value {
+        json!({
+            "directories": self.directories,
+            "files": self.files.iter().map(RepositorySnapshotFile::to_json).collect::<Vec<_>>(),
+            "old": self.old,
+            "new": self.new,
+            "projectedTarget": self.projected_target
+        })
+    }
+
+    /// Decodes a complete cached repository without touching source checkout state.
+    fn from_json(value: &Value) -> Result<Self, ()> {
+        Ok(Self {
+            directories: value["directories"]
+                .as_array()
+                .ok_or(())?
+                .iter()
+                .map(|item| item.as_str().map(PathBuf::from).ok_or(()))
+                .collect::<Result<_, _>>()?,
+            files: value["files"]
+                .as_array()
+                .ok_or(())?
+                .iter()
+                .map(RepositorySnapshotFile::from_json)
+                .collect::<Result<_, _>>()?,
+            old: value["old"].as_str().ok_or(())?.to_owned(),
+            new: value["new"].as_str().ok_or(())?.to_owned(),
+            projected_target: match &value["projectedTarget"] {
+                Value::Null => None,
+                Value::String(value) => Some(value.clone()),
+                _ => return Err(()),
+            },
+        })
+    }
+}
+
+impl RepositorySnapshotFile {
+    /// Encodes one relative file and its materialized bytes.
+    fn to_json(&self) -> Value {
+        #[cfg(unix)]
+        let executable = json!(self.executable);
+        #[cfg(not(unix))]
+        let executable = Value::Null;
+        json!({
+            "path": self.path,
+            "contents": self.contents,
+            "executable": executable
+        })
+    }
+
+    /// Decodes one cached repository file with platform-local permission metadata.
+    fn from_json(value: &Value) -> Result<Self, ()> {
+        Ok(Self {
+            path: PathBuf::from(value["path"].as_str().ok_or(())?),
+            contents: value["contents"]
+                .as_array()
+                .ok_or(())?
+                .iter()
+                .map(|byte| {
+                    byte.as_u64()
+                        .and_then(|byte| u8::try_from(byte).ok())
+                        .ok_or(())
+                })
+                .collect::<Result<_, _>>()?,
+            #[cfg(unix)]
+            executable: value["executable"].as_bool().ok_or(())?,
+        })
+    }
 }
 
 /// Captures a directory tree as owned relative paths and file bytes.
@@ -255,11 +373,46 @@ struct RecordedProjectedSources {
 }
 
 impl RecordedProjectedSources {
-    /// Seeds both projected shapes once, retaining only owned in-memory snapshots.
+    /// Seeds both projected shapes once across test processes.
     fn get() -> &'static Self {
-        RECORDED_PROJECTED_SOURCES.get_or_init(|| Self {
-            rebased: RepositorySnapshot::projected(projected_sources),
-            modify_delete: RepositorySnapshot::projected(projected_delete_sources),
+        RECORDED_PROJECTED_SOURCES.get_or_init(|| {
+            let cache_path = fixture_cache_path("projected-sources.json");
+            let transaction = FileTransaction::open(&cache_path, &FixtureCacheClock).unwrap();
+            if let Some(bytes) = transaction.read_bytes().unwrap()
+                && let Ok(recorded) = Self::deserialize(&bytes)
+            {
+                return recorded;
+            }
+            let recorded = Self {
+                rebased: RepositorySnapshot::projected(projected_sources),
+                modify_delete: RepositorySnapshot::projected(projected_delete_sources),
+            };
+            transaction
+                .write_bytes(&recorded.serialize())
+                .expect("publish projected source cache");
+            recorded
+        })
+    }
+
+    /// Serializes complete repository snapshots for process-local materialization.
+    fn serialize(&self) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "rebased": self.rebased.to_json(),
+            "modifyDelete": self.modify_delete.to_json()
+        }))
+        .expect("serialize projected source snapshots")
+    }
+
+    /// Restores both projected shapes or rejects a partial cache entry.
+    fn deserialize(bytes: &[u8]) -> Result<Self, ()> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|_| ())?;
+        if value["schemaVersion"] != 1 {
+            return Err(());
+        }
+        Ok(Self {
+            rebased: RepositorySnapshot::from_json(&value["rebased"])?,
+            modify_delete: RepositorySnapshot::from_json(&value["modifyDelete"])?,
         })
     }
 }
@@ -269,6 +422,94 @@ struct GitReply {
     arguments: Vec<String>,
     input: Vec<u8>,
     output: ProcessOutput,
+}
+
+/// Serializes one exact injected Git exchange.
+fn git_reply_to_json(reply: &GitReply) -> Value {
+    json!({
+        "arguments": reply.arguments,
+        "input": reply.input,
+        "success": reply.output.success,
+        "exitCode": reply.output.exit_code,
+        "stdout": reply.output.stdout,
+        "stderr": reply.output.stderr
+    })
+}
+
+/// Restores one exact injected Git exchange while rejecting incomplete bytes.
+fn git_reply_from_json(value: &Value) -> Result<GitReply, ()> {
+    let strings = |field: &str| {
+        value[field]
+            .as_array()
+            .ok_or(())?
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned).ok_or(()))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let bytes = |field: &str| {
+        value[field]
+            .as_array()
+            .ok_or(())?
+            .iter()
+            .map(|byte| {
+                byte.as_u64()
+                    .and_then(|byte| u8::try_from(byte).ok())
+                    .ok_or(())
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let success = value["success"].as_bool().ok_or(())?;
+    let exit_code = match &value["exitCode"] {
+        Value::Null => None,
+        Value::Number(code) => Some(
+            code.as_i64()
+                .and_then(|code| i32::try_from(code).ok())
+                .ok_or(())?,
+        ),
+        _ => return Err(()),
+    };
+    let output = ProcessOutput::from_exit_code(exit_code, bytes("stdout")?, bytes("stderr")?);
+    if output.success != success {
+        return Err(());
+    }
+    Ok(GitReply {
+        arguments: strings("arguments")?,
+        input: bytes("input")?,
+        output,
+    })
+}
+
+/// Waits for another nextest process to publish a content-addressed fixture.
+struct FixtureCacheClock;
+
+impl Clock for FixtureCacheClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::now()
+    }
+
+    fn wait(&self, duration: Duration) -> Result<(), AppError> {
+        thread::sleep(duration);
+        Ok(())
+    }
+}
+
+/// Resolves one fixture cache file from the generator and input fixtures.
+fn fixture_cache_path(name: &str) -> PathBuf {
+    let digest = format!(
+        "{:x}",
+        Sha256::new()
+            .chain_update(include_bytes!("reapproval.rs"))
+            .chain_update(include_bytes!(
+                "../../ss-ai-review/tests/fixtures/github-approval.json"
+            ))
+            .chain_update(include_bytes!(
+                "../../ss-ai-review/tests/fixtures/ado-no-approval-policy.json"
+            ))
+            .finalize()
+    );
+    std::env::temp_dir()
+        .join(format!("ss-ai-reapproval-{digest}"))
+        .join(name)
 }
 
 /// Retains one immutable recording while allowing every replay scenario to run concurrently.
@@ -1520,66 +1761,171 @@ fn seeded_repository_copies_are_mutation_isolated() {
 
 /// Creates the editorial-only change shared by publication scenarios.
 fn sources(root: &Path) -> (String, String) {
-    git(root, &["init", "--quiet", "--template="]);
-    fs::write(root.join("notes.txt"), "An ordinary sentnce.\n").unwrap();
-    git(root, &["add", "--", "notes.txt"]);
-    git(root, &["commit", "--quiet", "-m", "Original source"]);
-    let old = git(root, &["rev-parse", "HEAD"]);
-    git(root, &["branch", "fixture-target", &old]);
-    if git(root, &["branch", "--show-current"]) != "main" {
-        git(root, &["branch", "main", &old]);
-    }
-
-    fs::write(root.join("notes.txt"), "An ordinary sentence.\n").unwrap();
-    git(root, &["add", "--", "notes.txt"]);
-    git(root, &["commit", "--quiet", "-m", "Editorial correction"]);
-    (old, git(root, &["rev-parse", "HEAD"]))
+    let marks = fast_import_repository(
+        root,
+        concat!(
+            "commit refs/heads/main\n",
+            "mark :1\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 15\nOriginal source\n",
+            "M 100644 inline notes.txt\n",
+            "data 21\nAn ordinary sentnce.\n\n",
+            "commit refs/heads/main\n",
+            "mark :2\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 20\nEditorial correction\n",
+            "from :1\n",
+            "M 100644 inline notes.txt\n",
+            "data 22\nAn ordinary sentence.\n\n",
+            "reset refs/heads/fixture-target\n",
+            "from :1\n",
+            "\n",
+            "done\n"
+        ),
+        "main",
+    );
+    (marks[0].clone(), marks[1].clone())
 }
 
 /// Builds a PR whose source content was rebased onto independently advanced target branches.
 fn projected_sources(root: &Path) -> (String, String, String) {
-    git(root, &["init", "--quiet", "--template="]);
-    fs::write(root.join("notes.txt"), "base\n").unwrap();
-    git(root, &["add", "."]);
-    git(root, &["commit", "--quiet", "-m", "base"]);
-    git(root, &["branch", "fixture-target"]);
-    if git(root, &["branch", "--show-current"]) != "main" {
-        git(root, &["branch", "main"]);
-    }
-    fs::write(root.join("notes.txt"), "approved edit\n").unwrap();
-    git(root, &["commit", "--quiet", "-am", "approved edit"]);
-    let old = git(root, &["rev-parse", "HEAD"]);
-
-    git(root, &["checkout", "--quiet", "fixture-target"]);
-    fs::write(root.join("target.txt"), "target advancement\n").unwrap();
-    git(root, &["add", "."]);
-    git(root, &["commit", "--quiet", "-m", "target advancement"]);
-    let target = git(root, &["rev-parse", "HEAD"]);
-    git(root, &["branch", "-f", "main", &target]);
-    git(root, &["checkout", "--quiet", "-b", "rebased"]);
-    git(root, &["cherry-pick", &old]);
-    (old, git(root, &["rev-parse", "HEAD"]), target)
+    let marks = fast_import_repository(
+        root,
+        concat!(
+            "commit refs/heads/fixture-target\n",
+            "mark :1\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 4\nbase\n",
+            "M 100644 inline notes.txt\n",
+            "data 5\nbase\n\n",
+            "commit refs/heads/main\n",
+            "mark :2\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 13\napproved edit\n",
+            "from :1\n",
+            "M 100644 inline notes.txt\n",
+            "data 14\napproved edit\n\n",
+            "commit refs/heads/fixture-target\n",
+            "mark :3\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 18\ntarget advancement\n",
+            "from :1\n",
+            "M 100644 inline target.txt\n",
+            "data 19\ntarget advancement\n\n",
+            "reset refs/heads/main\n",
+            "from :3\n",
+            "\n",
+            "commit refs/heads/rebased\n",
+            "mark :4\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 13\napproved edit\n",
+            "from :3\n",
+            "M 100644 inline notes.txt\n",
+            "data 14\napproved edit\n\n",
+            "done\n"
+        ),
+        "rebased",
+    );
+    (marks[1].clone(), marks[3].clone(), marks[2].clone())
 }
 
 /// Reproduces the accepted modify/delete shape from the target projection contract.
 fn projected_delete_sources(root: &Path) -> (String, String, String) {
-    git(root, &["init", "--quiet", "--template="]);
-    fs::write(root.join("worker.rs"), "original\n").unwrap();
-    git(root, &["add", "."]);
-    git(root, &["commit", "--quiet", "-m", "base"]);
-    git(root, &["branch", "fixture-target"]);
-    if git(root, &["branch", "--show-current"]) != "main" {
-        git(root, &["branch", "main"]);
-    }
-    fs::write(root.join("worker.rs"), "approved change\n").unwrap();
-    git(root, &["commit", "--quiet", "-am", "approved change"]);
-    let old = git(root, &["rev-parse", "HEAD"]);
-    git(root, &["checkout", "--quiet", "fixture-target"]);
-    fs::remove_file(root.join("worker.rs")).unwrap();
-    git(root, &["commit", "--quiet", "-am", "target deletion"]);
-    let target = git(root, &["rev-parse", "HEAD"]);
-    git(root, &["branch", "-f", "main", &target]);
-    (old, target.clone(), target)
+    let marks = fast_import_repository(
+        root,
+        concat!(
+            "commit refs/heads/fixture-target\n",
+            "mark :1\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 4\nbase\n",
+            "M 100644 inline worker.rs\n",
+            "data 9\noriginal\n\n",
+            "commit refs/heads/main\n",
+            "mark :2\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 15\napproved change\n",
+            "from :1\n",
+            "M 100644 inline worker.rs\n",
+            "data 16\napproved change\n\n",
+            "commit refs/heads/fixture-target\n",
+            "mark :3\n",
+            "author Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "committer Fixture <fixture@example.invalid> 1790510400 +0000\n",
+            "data 15\ntarget deletion\n",
+            "from :1\n",
+            "D worker.rs\n",
+            "\n",
+            "reset refs/heads/main\n",
+            "from :3\n",
+            "\n",
+            "done\n"
+        ),
+        "main",
+    );
+    (marks[1].clone(), marks[2].clone(), marks[2].clone())
+}
+
+/// Imports a complete bounded fixture history in one Git subprocess.
+fn fast_import_repository(root: &Path, stream: &str, checked_out: &str) -> Vec<String> {
+    git(
+        root,
+        &[
+            "-c",
+            "init.defaultBranch=main",
+            "init",
+            "--quiet",
+            "--template=",
+        ],
+    );
+    let marks_path = root.join(".git").join("fixture-marks");
+    let output = {
+        let _process_launch_guard = process_launch_write();
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "fast-import",
+                "--quiet",
+                &format!("--export-marks={}", marks_path.display()),
+            ])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stream.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(
+        output.status.success(),
+        "git fast-import failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    git(root, &["reset", "--quiet", "--hard", checked_out]);
+    fs::read_to_string(marks_path)
+        .unwrap()
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        .collect()
 }
 
 /// Writes inline test JSON to scope-local files for path-only command coverage.
@@ -1793,6 +2139,15 @@ fn empty_instruction_batches(root: &Path, provider: &Provider) -> String {
 
 /// Creates a published user-only preparation with one focus area per identifier.
 fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
+    prepared_focus_areas_with_degradation(root, focus_area_ids, false)
+}
+
+/// Publishes focus areas that may deliberately retain unresolved normative evidence.
+fn prepared_focus_areas_with_degradation(
+    root: &Path,
+    focus_area_ids: &[&str],
+    degraded: bool,
+) -> String {
     let instructions = root.join("focus-instructions");
     let skill = root.join("focus-review-skill");
     let session = root.join("focus-session");
@@ -1866,7 +2221,11 @@ fn prepared_focus_areas(root: &Path, focus_area_ids: &[&str]) -> String {
         serde_json::to_vec(&json!({
             "schemaVersion": 1,
             "normativeLinks": [],
-            "unresolvedNormativeImports": [],
+            "unresolvedNormativeImports": if degraded {
+                json!(["Unresolved fixture instruction"])
+            } else {
+                json!([])
+            },
             "focusAreas": areas,
             "excludedSectionIds": []
         }))
@@ -2263,95 +2622,106 @@ fn stale_preflight_recovery_reassesses_source_before_any_effect() {
         &["commit", "--quiet", "-m", "Further source"],
     );
     let changed = git(repository.path(), &["rev-parse", "HEAD"]);
-    for ado in [false, true] {
-        for disposition in ["insignificant", "significant", "uncertain"] {
-            let scope = TempDir::new().unwrap();
-            let root = scope.path().join("run");
-            let provider = if ado {
-                Provider::ado(repository.path(), old, new)
-            } else {
-                Provider::new(repository.path(), old, new)
-            };
-            let (snapshot, prepared) = prepare(&root, &provider, false);
-            // Recovery tests target freshness, so use the native default evidence page size.
-            assess_as(&root, &provider, &snapshot, &prepared, disposition);
-            let unchanged = fs::read(root.join("run.json")).unwrap();
-            assert_eq!(
-                ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
-                ss_ai_runtime::ErrorKind::InvalidState
-            );
-            assert_eq!(fs::read(root.join("run.json")).unwrap(), unchanged);
-            assert_eq!(provider.writes.get(), 0);
-            if ado {
-                provider.ado_push();
-                let mut evidence = provider.evidence.borrow_mut();
-                evidence["sourceCommit"] = json!(changed);
-                evidence["iterations"][2]["sourceRefCommit"]["commitId"] = json!(changed);
-                // The new iteration must precede the fixture's later renewal vote.
-                evidence["iterations"][2]["createdDate"] = json!("2026-09-28T08:59:00Z");
-            } else {
-                provider.evidence.borrow_mut()["pullRequest"]["head"]["sha"] = json!(changed);
-            }
-            if disposition == "insignificant" {
+    let repository_path = repository.path();
+    let changed = &changed;
+    thread::scope(|scope| {
+        for (ado, disposition) in [
+            (false, "insignificant"),
+            (false, "significant"),
+            (false, "uncertain"),
+            (true, "insignificant"),
+            (true, "significant"),
+            (true, "uncertain"),
+        ] {
+            scope.spawn(move || {
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("run");
+                let provider = if ado {
+                    Provider::ado(repository_path, old, new)
+                } else {
+                    Provider::new(repository_path, old, new)
+                };
+                let (snapshot, prepared) = prepare(&root, &provider, false);
+                // Recovery tests target freshness, so use the native default evidence page size.
+                assess_as(&root, &provider, &snapshot, &prepared, disposition);
+                let unchanged = fs::read(root.join("run.json")).unwrap();
                 assert_eq!(
-                    publish(&root, &provider, &snapshot).unwrap()["items"][0]["status"],
-                    "staleDuringExecution"
+                    ss_ai::classification(&refresh(&root, &provider).unwrap_err()),
+                    ss_ai_runtime::ErrorKind::InvalidState
                 );
-            } else {
-                assert_eq!(
-                    ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                    ss_ai_runtime::ErrorKind::StaleEvidence
-                );
-            }
-            assert_eq!(provider.writes.get(), 0);
-            let stale = invoke(&root, &provider, "results", &[]).unwrap();
-            assert_eq!(stale["items"][0]["status"], "staleDuringExecution");
-            if disposition == "uncertain" {
-                let record: Value =
-                    serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
-                assert_eq!(record["inventory"][0]["executionError"]["kind"], "service");
-            }
-            let refreshed = refresh(&root, &provider).unwrap();
-            assert_eq!(refreshed["items"][0]["status"], "assessmentRequired");
-            assert_eq!(refreshed["items"][0]["staleRecovery"]["attempts"], 1);
-            assert!(refreshed["items"][0]["assessmentDigest"].is_null());
-            assert!(refreshed["items"][0]["publication"].is_null());
-            let current = refreshed["items"][0]["snapshotDigest"].as_str().unwrap();
-            assert_ne!(current, snapshot);
-            let prepared = prepare_inventory(&root, &provider, current);
-            assert_eq!(prepared["oldCommit"], old.as_str());
-            assert_eq!(prepared["newCommit"], changed);
-            work(&root, &provider, "complete", current, &[]).unwrap_err();
-            assess_as(&root, &provider, current, &prepared, disposition);
-            assert_eq!(provider.writes.get(), 0);
-            let result = if disposition == "insignificant" {
-                publish(&root, &provider, current).unwrap()
-            } else {
-                notify(&root, &provider, current).unwrap()
-            };
-            let writes = provider.writes.get();
-            assert_eq!(writes, 1);
-            if disposition == "insignificant" {
-                assert_eq!(
-                    result["items"][0]["status"], "reapproved",
-                    "{ado}: {result}"
-                );
-                publish(&root, &provider, current).unwrap();
-            } else {
-                assert_eq!(
-                    result["items"][0]["status"],
-                    if disposition == "uncertain" {
-                        "failed"
-                    } else {
-                        "needsReview"
-                    }
-                );
-                notify(&root, &provider, current).unwrap();
-            }
-            assert_eq!(provider.writes.get(), writes);
-            refresh(&root, &provider).unwrap_err();
+                assert_eq!(fs::read(root.join("run.json")).unwrap(), unchanged);
+                assert_eq!(provider.writes.get(), 0);
+                if ado {
+                    provider.ado_push();
+                    let mut evidence = provider.evidence.borrow_mut();
+                    evidence["sourceCommit"] = json!(changed);
+                    evidence["iterations"][2]["sourceRefCommit"]["commitId"] = json!(changed);
+                    // The new iteration must precede the fixture's later renewal vote.
+                    evidence["iterations"][2]["createdDate"] = json!("2026-09-28T08:59:00Z");
+                } else {
+                    provider.evidence.borrow_mut()["pullRequest"]["head"]["sha"] = json!(changed);
+                }
+                if disposition == "insignificant" {
+                    assert_eq!(
+                        publish(&root, &provider, &snapshot).unwrap()["items"][0]["status"],
+                        "staleDuringExecution"
+                    );
+                } else {
+                    assert_eq!(
+                        ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
+                        ss_ai_runtime::ErrorKind::StaleEvidence
+                    );
+                }
+                assert_eq!(provider.writes.get(), 0);
+                let stale = invoke(&root, &provider, "results", &[]).unwrap();
+                assert_eq!(stale["items"][0]["status"], "staleDuringExecution");
+                if disposition == "uncertain" {
+                    let record: Value =
+                        serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
+                    assert_eq!(record["inventory"][0]["executionError"]["kind"], "service");
+                }
+                let refreshed = refresh(&root, &provider).unwrap();
+                assert_eq!(refreshed["items"][0]["status"], "assessmentRequired");
+                assert_eq!(refreshed["items"][0]["staleRecovery"]["attempts"], 1);
+                assert!(refreshed["items"][0]["assessmentDigest"].is_null());
+                assert!(refreshed["items"][0]["publication"].is_null());
+                let current = refreshed["items"][0]["snapshotDigest"].as_str().unwrap();
+                assert_ne!(current, snapshot);
+                let prepared = prepare_inventory(&root, &provider, current);
+                assert_eq!(prepared["oldCommit"], old.as_str());
+                assert_eq!(prepared["newCommit"], changed.as_str());
+                work(&root, &provider, "complete", current, &[]).unwrap_err();
+                assess_as(&root, &provider, current, &prepared, disposition);
+                assert_eq!(provider.writes.get(), 0);
+                let result = if disposition == "insignificant" {
+                    publish(&root, &provider, current).unwrap()
+                } else {
+                    notify(&root, &provider, current).unwrap()
+                };
+                let writes = provider.writes.get();
+                assert_eq!(writes, 1);
+                if disposition == "insignificant" {
+                    assert_eq!(
+                        result["items"][0]["status"], "reapproved",
+                        "{ado}: {result}"
+                    );
+                    publish(&root, &provider, current).unwrap();
+                } else {
+                    assert_eq!(
+                        result["items"][0]["status"],
+                        if disposition == "uncertain" {
+                            "failed"
+                        } else {
+                            "needsReview"
+                        }
+                    );
+                    notify(&root, &provider, current).unwrap();
+                }
+                assert_eq!(provider.writes.get(), writes);
+                refresh(&root, &provider).unwrap_err();
+            });
         }
-    }
+    });
 }
 
 /// Continuous discussion movement consumes the persisted budget, including uncertainty.
@@ -2634,20 +3004,23 @@ fn needs_review_notices_short_circuit_and_expire_only_after_external_approval(
 
 /// Clears retained approvals without replacing independent later decisions or replaying writes.
 fn refusal_resets_only_captured_positive_approvals(repository: &Sources) {
-    for ado in [false, true] {
-        for fault in [
-            "",
-            "dryRun",
-            "lostResetReply",
-            "resetUnknown",
-            "resetRefused",
-            "concurrentApproval",
-            "concurrentNegative",
-            "concurrentFlag",
-            "approvalHistoryDeleted",
-            "historyNegative",
-            "historyWithdrawal",
-        ] {
+    thread::scope(|scope| {
+        for (ado, fault) in [false, true].into_iter().flat_map(|ado| {
+            [
+                "",
+                "dryRun",
+                "lostResetReply",
+                "resetUnknown",
+                "resetRefused",
+                "concurrentApproval",
+                "concurrentNegative",
+                "concurrentFlag",
+                "approvalHistoryDeleted",
+                "historyNegative",
+                "historyWithdrawal",
+            ]
+            .map(move |fault| (ado, fault))
+        }) {
             if !ado
                 && matches!(
                     fault,
@@ -2659,97 +3032,99 @@ fn refusal_resets_only_captured_positive_approvals(repository: &Sources) {
             {
                 continue;
             }
-            let scope = TempDir::new().unwrap();
-            let root = scope.path().join("reset");
-            let provider = repository.provider(ado);
-            if !ado {
-                let mut evidence = provider.evidence.borrow_mut();
-                evidence["reviews"][1]["state"] = json!("APPROVED");
-                evidence["timeline"][1]["state"] = json!("APPROVED");
-                evidence["timeline"].as_array_mut().unwrap().remove(2);
-                evidence["policy"]["requireLastPushApproval"] = json!(true);
-                // Another account's positive decision is not part of this account's reset.
-                evidence["reviews"][0]["state"] = json!("APPROVED");
-                evidence["timeline"][0]["state"] = json!("APPROVED");
-            }
-            let (snapshot, prepared) = prepare(&root, &provider, fault == "dryRun");
-            assess_as(&root, &provider, &snapshot, &prepared, "significant");
-            provider.fault.set(fault);
-            let result = notify(&root, &provider, &snapshot);
-            if matches!(
-                fault,
-                "dryRun" | "resetUnknown" | "resetRefused" | "approvalHistoryDeleted"
-            ) {
-                result.unwrap_err();
-                notify(&root, &provider, &snapshot).unwrap_err();
-            } else {
-                assert!(result.unwrap()["items"][0]["reviewNotice"].is_object());
-                notify(&root, &provider, &snapshot).unwrap();
-            }
-            let should_reset = !matches!(fault, "dryRun" | "approvalHistoryDeleted")
-                && !(ado
-                    && matches!(
-                        fault,
-                        "concurrentApproval"
-                            | "concurrentNegative"
-                            | "concurrentFlag"
-                            | "historyNegative"
-                            | "historyWithdrawal"
-                    ));
-            assert_eq!(
-                provider.reset_writes.get(),
-                usize::from(should_reset),
-                "ADO={ado}: {fault}"
-            );
-            assert_eq!(
-                provider.writes.get(),
-                usize::from(fault != "dryRun"),
-                "Comments must not repeat: ADO={ado}: {fault}"
-            );
-            assert_refusal_reset_standing(&provider, fault);
-            if matches!(fault, "resetUnknown" | "resetRefused") {
-                // Removing the transport fault must not turn a previous write into retry permission.
-                provider.fault.set("");
-                notify(&root, &provider, &snapshot).unwrap_err();
-                assert_eq!(provider.reset_writes.get(), 1);
-                let run = invoke(&root, &provider, "results", &[]).unwrap();
-                assert_eq!(run["state"], "failed");
-                let path = host_journal(&scope.path().join("host-store/review-notices"));
-                let before = fs::read(&path).unwrap();
-                let mut incompatible: Value = serde_json::from_slice(&before).unwrap();
-                incompatible["schemaVersion"] = json!(1);
-                let incompatible = serde_json::to_vec(&incompatible).unwrap();
-                fs::write(&path, &incompatible).unwrap();
-                let calls = provider.service_calls.get();
-                assert_eq!(
-                    ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
-                    ss_ai_runtime::ErrorKind::InvalidState
-                );
-                assert_eq!(provider.service_calls.get(), calls);
-                assert_eq!(fs::read(&path).unwrap(), incompatible);
-                fs::write(&path, before).unwrap();
-                // Manual clearing settles a failed reset without replaying the refused request.
-                if ado {
-                    provider.ado_remove_reviewer();
-                } else {
+            scope.spawn(move || {
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("reset");
+                let provider = repository.provider(ado);
+                if !ado {
                     let mut evidence = provider.evidence.borrow_mut();
-                    evidence["reviews"][1]["state"] = json!("DISMISSED");
-                    evidence["timeline"][1]["state"] = json!("DISMISSED");
-                    evidence["timeline"].as_array_mut().unwrap().push(json!({
-                        "__typename": "ReviewDismissedEvent", "id": "manual-reset",
-                        "review": {"id": "review-2"}, "previousReviewState": "APPROVED",
-                        "createdAt": "2026-09-28T09:07:00Z", "pullRequestCommit": null
-                    }));
+                    evidence["reviews"][1]["state"] = json!("APPROVED");
+                    evidence["timeline"][1]["state"] = json!("APPROVED");
+                    evidence["timeline"].as_array_mut().unwrap().remove(2);
+                    evidence["policy"]["requireLastPushApproval"] = json!(true);
+                    // Another account's positive decision is not part of this account's reset.
+                    evidence["reviews"][0]["state"] = json!("APPROVED");
+                    evidence["timeline"][0]["state"] = json!("APPROVED");
                 }
-                assert!(
-                    notify(&root, &provider, &snapshot).unwrap()["items"][0]["reviewNotice"]
-                        .is_object()
+                let (snapshot, prepared) = prepare(&root, &provider, fault == "dryRun");
+                assess_as(&root, &provider, &snapshot, &prepared, "significant");
+                provider.fault.set(fault);
+                let result = notify(&root, &provider, &snapshot);
+                if matches!(
+                    fault,
+                    "dryRun" | "resetUnknown" | "resetRefused" | "approvalHistoryDeleted"
+                ) {
+                    result.unwrap_err();
+                    notify(&root, &provider, &snapshot).unwrap_err();
+                } else {
+                    assert!(result.unwrap()["items"][0]["reviewNotice"].is_object());
+                    notify(&root, &provider, &snapshot).unwrap();
+                }
+                let should_reset = !matches!(fault, "dryRun" | "approvalHistoryDeleted")
+                    && !(ado
+                        && matches!(
+                            fault,
+                            "concurrentApproval"
+                                | "concurrentNegative"
+                                | "concurrentFlag"
+                                | "historyNegative"
+                                | "historyWithdrawal"
+                        ));
+                assert_eq!(
+                    provider.reset_writes.get(),
+                    usize::from(should_reset),
+                    "ADO={ado}: {fault}"
                 );
-                assert_eq!(provider.reset_writes.get(), 1);
-                assert_eq!(provider.writes.get(), 1);
-            }
+                assert_eq!(
+                    provider.writes.get(),
+                    usize::from(fault != "dryRun"),
+                    "Comments must not repeat: ADO={ado}: {fault}"
+                );
+                assert_refusal_reset_standing(&provider, fault);
+                if matches!(fault, "resetUnknown" | "resetRefused") {
+                    // Removing the transport fault must not turn a previous write into retry permission.
+                    provider.fault.set("");
+                    notify(&root, &provider, &snapshot).unwrap_err();
+                    assert_eq!(provider.reset_writes.get(), 1);
+                    let run = invoke(&root, &provider, "results", &[]).unwrap();
+                    assert_eq!(run["state"], "failed");
+                    let path = host_journal(&scope.path().join("host-store/review-notices"));
+                    let before = fs::read(&path).unwrap();
+                    let mut incompatible: Value = serde_json::from_slice(&before).unwrap();
+                    incompatible["schemaVersion"] = json!(1);
+                    let incompatible = serde_json::to_vec(&incompatible).unwrap();
+                    fs::write(&path, &incompatible).unwrap();
+                    let calls = provider.service_calls.get();
+                    assert_eq!(
+                        ss_ai::classification(&notify(&root, &provider, &snapshot).unwrap_err()),
+                        ss_ai_runtime::ErrorKind::InvalidState
+                    );
+                    assert_eq!(provider.service_calls.get(), calls);
+                    assert_eq!(fs::read(&path).unwrap(), incompatible);
+                    fs::write(&path, before).unwrap();
+                    // Manual clearing settles a failed reset without replaying the refused request.
+                    if ado {
+                        provider.ado_remove_reviewer();
+                    } else {
+                        let mut evidence = provider.evidence.borrow_mut();
+                        evidence["reviews"][1]["state"] = json!("DISMISSED");
+                        evidence["timeline"][1]["state"] = json!("DISMISSED");
+                        evidence["timeline"].as_array_mut().unwrap().push(json!({
+                            "__typename": "ReviewDismissedEvent", "id": "manual-reset",
+                            "review": {"id": "review-2"}, "previousReviewState": "APPROVED",
+                            "createdAt": "2026-09-28T09:07:00Z", "pullRequestCommit": null
+                        }));
+                    }
+                    assert!(
+                        notify(&root, &provider, &snapshot).unwrap()["items"][0]["reviewNotice"]
+                            .is_object()
+                    );
+                    assert_eq!(provider.reset_writes.get(), 1);
+                    assert_eq!(provider.writes.get(), 1);
+                }
+            });
         }
-    }
+    });
 }
 
 /// Provider standing distinguishes a cleared old approval from a preserved independent decision.
@@ -2842,80 +3217,92 @@ fn flagged_reviewer_is_preserved_during_pending_reset_recovery(repository: &Sour
 
 /// Verifies that dry runs and uncertain comment effects never issue another POST.
 fn notice_dry_runs_refusals_and_uncertain_effects_do_not_duplicate_writes(repository: &Sources) {
-    for ado in [false, true] {
-        for fault in [
-            "dryRun",
-            "uncertain",
-            "noticeRefused",
-            "lostNoticeReply",
-            "noticeUnknown",
-            "postReadFailure",
-            "prePush",
-        ] {
-            let scope = TempDir::new().unwrap();
-            let root = scope.path().join("first");
-            let provider = repository.provider(ado);
-            let (snapshot, prepared) = prepare(&root, &provider, fault == "dryRun");
-            assess_as(
-                &root,
-                &provider,
-                &snapshot,
-                &prepared,
-                if fault == "uncertain" {
-                    "uncertain"
-                } else {
-                    "significant"
-                },
-            );
-            provider.fault.set(fault);
-            if fault == "prePush" {
-                if ado {
-                    provider.ado_push();
-                } else {
-                    provider.evidence.borrow_mut()["pullRequest"]["head"]["sha"] =
-                        json!("f".repeat(40));
+    thread::scope(|scope| {
+        for (ado, fault) in [false, true].into_iter().flat_map(|ado| {
+            [
+                "dryRun",
+                "uncertain",
+                "noticeRefused",
+                "lostNoticeReply",
+                "noticeUnknown",
+                "postReadFailure",
+                "prePush",
+            ]
+            .map(move |fault| (ado, fault))
+        }) {
+            scope.spawn(move || {
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("first");
+                let provider = repository.provider(ado);
+                let (snapshot, prepared) = prepare(&root, &provider, fault == "dryRun");
+                assess_as(
+                    &root,
+                    &provider,
+                    &snapshot,
+                    &prepared,
+                    if fault == "uncertain" {
+                        "uncertain"
+                    } else {
+                        "significant"
+                    },
+                );
+                provider.fault.set(fault);
+                if fault == "prePush" {
+                    if ado {
+                        provider.ado_push();
+                    } else {
+                        provider.evidence.borrow_mut()["pullRequest"]["head"]["sha"] =
+                            json!("f".repeat(40));
+                    }
                 }
-            }
-            let result = notify(&root, &provider, &snapshot);
-            if fault == "lostNoticeReply" {
-                assert_eq!(result.unwrap()["items"][0]["status"], "needsReview");
-                notify(&root, &provider, &snapshot).unwrap();
-            } else if fault == "uncertain" {
-                let result = result.unwrap();
-                assert_eq!(result["items"][0]["status"], "failed");
-                assert_eq!(result["items"][0]["error"]["kind"], "service");
-                assert_eq!(result["state"], "partial");
-                let later = discover_inspect(&scope.path().join("later"), &provider, false);
-                assert_eq!(later["items"][0]["status"], "needsReview");
-                notify(&root, &provider, &snapshot).unwrap();
-            } else if fault == "postReadFailure" {
+                let result = notify(&root, &provider, &snapshot);
+                if fault == "lostNoticeReply" {
+                    assert_eq!(result.unwrap()["items"][0]["status"], "needsReview");
+                    notify(&root, &provider, &snapshot).unwrap();
+                } else if fault == "uncertain" {
+                    let result = result.unwrap();
+                    assert_eq!(result["items"][0]["status"], "failed");
+                    assert_eq!(result["items"][0]["error"]["kind"], "service");
+                    assert_eq!(result["state"], "partial");
+                    let later = discover_inspect(&scope.path().join("later"), &provider, false);
+                    assert_eq!(later["items"][0]["status"], "needsReview");
+                    notify(&root, &provider, &snapshot).unwrap();
+                } else if fault == "postReadFailure" {
+                    assert_eq!(
+                        ss_ai::classification(&result.unwrap_err()),
+                        ss_ai_runtime::ErrorKind::AmbiguousWrite
+                    );
+                    provider.fault.set("");
+                    assert_eq!(
+                        notify(&root, &provider, &snapshot).unwrap()["items"][0]["status"],
+                        "needsReview"
+                    );
+                } else {
+                    result.unwrap_err();
+                    notify(&root, &provider, &snapshot).unwrap_err();
+                }
                 assert_eq!(
-                    ss_ai::classification(&result.unwrap_err()),
-                    ss_ai_runtime::ErrorKind::AmbiguousWrite
+                    provider.writes.get(),
+                    usize::from(!matches!(fault, "dryRun" | "prePush")),
+                    "{ado}: {fault}"
                 );
-                provider.fault.set("");
-                assert_eq!(
-                    notify(&root, &provider, &snapshot).unwrap()["items"][0]["status"],
-                    "needsReview"
-                );
-            } else {
-                result.unwrap_err();
-                notify(&root, &provider, &snapshot).unwrap_err();
-            }
-            assert_eq!(
-                provider.writes.get(),
-                usize::from(!matches!(fault, "dryRun" | "prePush")),
-                "{ado}: {fault}"
-            );
+            });
         }
-    }
+    });
 }
 
 /// Closing or drafting a PR cannot settle pending, refused, or uncertain approval resets.
 fn inactive_approvals_remain_unverified(repository: &Sources) {
-    for ado in [false, true] {
-        for fault in ["noticeClosed", "noticeDraft"] {
-            for reset_fault in ["postReadFailure", "resetUnknown", "resetRefused"] {
+    thread::scope(|scope| {
+        for (ado, fault, reset_fault) in [false, true].into_iter().flat_map(|ado| {
+            ["noticeClosed", "noticeDraft"]
+                .into_iter()
+                .flat_map(move |fault| {
+                    ["postReadFailure", "resetUnknown", "resetRefused"]
+                        .map(move |reset_fault| (ado, fault, reset_fault))
+                })
+        }) {
+            scope.spawn(move || {
                 let scope = TempDir::new().unwrap();
                 let root = scope.path().join("inactive-reset");
                 let provider = repository.provider(ado);
@@ -2972,9 +3359,9 @@ fn inactive_approvals_remain_unverified(repository: &Sources) {
                 let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
                 assert_eq!(record["attempts"][0]["state"], "verified");
                 assert_eq!(provider.writes.get(), 1);
-            }
+            });
         }
-    }
+    });
 }
 
 /// Failed terminal saves must retain recoverable intent in both journals.
@@ -3111,12 +3498,18 @@ fn ado_notice_recovery_does_not_require_current_approval_eligibility(repository:
 
 /// Accepted comments remain recoverable after state changes without weakening ownership checks.
 fn notice_readback_survives_closure_and_draft_conversion(repository: &Sources) {
-    for ado in [false, true] {
-        for fault in ["noticeClosed", "noticeDraft", "noticeAbandoned"] {
+    thread::scope(|scope| {
+        for (ado, fault, interrupted) in [false, true].into_iter().flat_map(|ado| {
+            ["noticeClosed", "noticeDraft", "noticeAbandoned"]
+                .into_iter()
+                .flat_map(move |fault| {
+                    [false, true].map(move |interrupted| (ado, fault, interrupted))
+                })
+        }) {
             if !ado && fault == "noticeAbandoned" {
                 continue;
             }
-            for interrupted in [false, true] {
+            scope.spawn(move || {
                 let scope = TempDir::new().unwrap();
                 let root = scope.path().join("run");
                 let provider = repository.provider(ado);
@@ -3153,9 +3546,9 @@ fn notice_readback_survives_closure_and_draft_conversion(repository: &Sources) {
                     serde_json::from_slice(&fs::read(root.join("run.json")).unwrap()).unwrap();
                 assert!(record["errorPullRequestId"].is_null());
                 assert_eq!(provider.writes.get(), 1);
-            }
+            });
         }
-    }
+    });
 }
 
 /// Recovery of an inactive PR still requires a unique, exact, account-owned effect.
@@ -3218,88 +3611,95 @@ fn assert_notice_readback_ownership(
 /// Superseded edited notices cannot obstruct a later operation's exact readback.
 fn expired_edited_notices_do_not_block_new_notice_readback(repository: &Sources) {
     let (old, new) = repository.commits();
-    for ado in [false, true] {
-        let scope = TempDir::new().unwrap();
-        let root = scope.path().join("first");
-        // This family reverses source endpoints after an independent approval.
-        let provider = if ado {
-            Provider::ado(repository.path(), &old, &new)
-        } else {
-            Provider::new(repository.path(), &old, &new)
-        };
-        let (snapshot, prepared) = prepare(&root, &provider, false);
-        assess_as(&root, &provider, &snapshot, &prepared, "significant");
-        let original = notify(&root, &provider, &snapshot).unwrap();
-        if ado {
-            provider.ado_vote(10, 40, "2026-09-28T09:06:00Z");
-            let mut evidence = provider.evidence.borrow_mut();
-            evidence["threads"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|thread| thread["comments"][0]["commentType"] == "text")
-                .unwrap()["comments"][0]["lastContentUpdatedDate"] = json!("2026-09-28T09:07:00Z");
-            drop(evidence);
-            provider.ado_push();
-            let mut evidence = provider.evidence.borrow_mut();
-            evidence["sourceCommit"] = json!(old);
-            evidence["iterations"][2]["sourceRefCommit"]["commitId"] = json!(old);
-            evidence["iterations"][2]["createdDate"] = json!("2026-09-28T09:08:00Z");
-        } else {
-            provider.later("APPROVED");
-            let mut evidence = provider.evidence.borrow_mut();
-            let review = evidence["reviews"]
-                .as_array_mut()
-                .unwrap()
-                .last_mut()
-                .unwrap();
-            review["submitted_at"] = json!("2026-09-28T09:06:00Z");
-            review["state"] = json!("DISMISSED");
-            evidence["comments"]
-                .as_array_mut()
-                .unwrap()
-                .last_mut()
-                .unwrap()["updated_at"] = json!("2026-09-28T09:07:00Z");
-            evidence["pullRequest"]["head"]["sha"] = json!(old);
-            evidence["timeline"]
-                .as_array_mut()
-                .unwrap()
-                .last_mut()
-                .unwrap()["state"] = json!("DISMISSED");
-            evidence["timeline"].as_array_mut().unwrap().push(json!({
-                "__typename": "ReviewDismissedEvent", "id": "later-dismissal",
-                "review": {"id": "later-review"}, "previousReviewState": "APPROVED",
-                "createdAt": "2026-09-28T09:08:00Z",
-                "pullRequestCommit": {"commit": {"oid": old}}
-            }));
-        }
-        let later = scope.path().join("later");
-        let (snapshot, prepared) = prepare(&later, &provider, false);
-        assess_as(&later, &provider, &snapshot, &prepared, "significant");
-        let result = notify(&later, &provider, &snapshot).unwrap();
-        assert_eq!(result["items"][0]["status"], "needsReview");
-        assert_ne!(
-            result["items"][0]["reviewNotice"],
-            original["items"][0]["reviewNotice"]
-        );
-        notify(&later, &provider, &snapshot).unwrap();
-        // Even an approval that expires this notice cannot prevent its readback.
-        if ado {
-            provider.ado_vote(10, 41, "2026-09-28T09:09:00Z");
-        } else {
-            let mut evidence = provider.evidence.borrow_mut();
-            evidence["reviews"].as_array_mut().unwrap().push(json!({
+    thread::scope(|scope| {
+        for ado in [false, true] {
+            let old = &old;
+            let new = &new;
+            scope.spawn(move || {
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("first");
+                // This family reverses source endpoints after an independent approval.
+                let provider = if ado {
+                    Provider::ado(repository.path(), &old, &new)
+                } else {
+                    Provider::new(repository.path(), &old, &new)
+                };
+                let (snapshot, prepared) = prepare(&root, &provider, false);
+                assess_as(&root, &provider, &snapshot, &prepared, "significant");
+                let original = notify(&root, &provider, &snapshot).unwrap();
+                if ado {
+                    provider.ado_vote(10, 40, "2026-09-28T09:06:00Z");
+                    let mut evidence = provider.evidence.borrow_mut();
+                    evidence["threads"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|thread| thread["comments"][0]["commentType"] == "text")
+                        .unwrap()["comments"][0]["lastContentUpdatedDate"] =
+                        json!("2026-09-28T09:07:00Z");
+                    drop(evidence);
+                    provider.ado_push();
+                    let mut evidence = provider.evidence.borrow_mut();
+                    evidence["sourceCommit"] = json!(old);
+                    evidence["iterations"][2]["sourceRefCommit"]["commitId"] = json!(old);
+                    evidence["iterations"][2]["createdDate"] = json!("2026-09-28T09:08:00Z");
+                } else {
+                    provider.later("APPROVED");
+                    let mut evidence = provider.evidence.borrow_mut();
+                    let review = evidence["reviews"]
+                        .as_array_mut()
+                        .unwrap()
+                        .last_mut()
+                        .unwrap();
+                    review["submitted_at"] = json!("2026-09-28T09:06:00Z");
+                    review["state"] = json!("DISMISSED");
+                    evidence["comments"]
+                        .as_array_mut()
+                        .unwrap()
+                        .last_mut()
+                        .unwrap()["updated_at"] = json!("2026-09-28T09:07:00Z");
+                    evidence["pullRequest"]["head"]["sha"] = json!(old);
+                    evidence["timeline"]
+                        .as_array_mut()
+                        .unwrap()
+                        .last_mut()
+                        .unwrap()["state"] = json!("DISMISSED");
+                    evidence["timeline"].as_array_mut().unwrap().push(json!({
+                        "__typename": "ReviewDismissedEvent", "id": "later-dismissal",
+                        "review": {"id": "later-review"}, "previousReviewState": "APPROVED",
+                        "createdAt": "2026-09-28T09:08:00Z",
+                        "pullRequestCommit": {"commit": {"oid": old}}
+                    }));
+                }
+                let later = scope.path().join("later");
+                let (snapshot, prepared) = prepare(&later, &provider, false);
+                assess_as(&later, &provider, &snapshot, &prepared, "significant");
+                let result = notify(&later, &provider, &snapshot).unwrap();
+                assert_eq!(result["items"][0]["status"], "needsReview");
+                assert_ne!(
+                    result["items"][0]["reviewNotice"],
+                    original["items"][0]["reviewNotice"]
+                );
+                notify(&later, &provider, &snapshot).unwrap();
+                // Even an approval that expires this notice cannot prevent its readback.
+                if ado {
+                    provider.ado_vote(10, 41, "2026-09-28T09:09:00Z");
+                } else {
+                    let mut evidence = provider.evidence.borrow_mut();
+                    evidence["reviews"].as_array_mut().unwrap().push(json!({
                 "id": 99, "node_id": "final-approval", "user": {"id": 42, "node_id": "user-42"},
                 "state": "APPROVED", "submitted_at": "2026-09-28T09:09:00Z",
                 "commit_id": old, "body": "Independent approval."
             }));
-            evidence["timeline"].as_array_mut().unwrap().push(json!({
+                    evidence["timeline"].as_array_mut().unwrap().push(json!({
                 "__typename": "PullRequestReview", "id": "final-approval", "state": "APPROVED"
             }));
+                }
+                notify(&later, &provider, &snapshot).unwrap();
+                assert_eq!(provider.writes.get(), 2);
+            });
         }
-        notify(&later, &provider, &snapshot).unwrap();
-        assert_eq!(provider.writes.get(), 2);
-    }
+    });
 }
 
 /// Exercises guarded approval publication with the same attribution as notice writes.
@@ -3316,69 +3716,78 @@ fn publish(root: &Path, provider: &Provider, snapshot: &str) -> Result<Value, Ap
 #[test]
 fn projected_target_ancestry_guards_reapproval_on_both_providers() {
     let sources = RecordedProjectedSources::get();
-    for ado in [false, true] {
-        for ancestor in [true, false] {
-            let (repository, old, new, target) = sources.rebased.materialize_projected();
-            let provider = if ado {
-                Provider::ado(repository.path(), old, new)
-            } else {
-                Provider::new(repository.path(), old, new)
-            };
-            provider.project_target(
-                &if ancestor {
-                    target.to_owned()
+    thread::scope(|scope| {
+        for (ado, ancestor) in [false, true]
+            .into_iter()
+            .flat_map(|ado| [true, false].map(move |ancestor| (ado, ancestor)))
+        {
+            scope.spawn(move || {
+                let (repository, old, new, target) = sources.rebased.materialize_projected();
+                let provider = if ado {
+                    Provider::ado(repository.path(), old, new)
                 } else {
-                    "d".repeat(40)
-                },
-                ancestor,
-            );
-            let scope = TempDir::new().unwrap();
-            let root = scope.path().join("projected");
-            let (snapshot, prepared) = prepare(&root, &provider, false);
-            assert!(prepared["targetProjection"].is_object(), "{prepared}");
-            assert!(prepared["changes"].as_array().unwrap().is_empty());
-            assess(&root, &provider, &snapshot, &prepared);
-            if ancestor {
-                let result = publish(&root, &provider, &snapshot).unwrap();
-                assert_eq!(result["items"][0]["status"], "reapproved");
-                assert_eq!(provider.writes.get(), 1);
-            } else {
-                let error = publish(&root, &provider, &snapshot).unwrap_err();
-                assert_eq!(
-                    ss_ai::classification(&error),
-                    ss_ai::ErrorKind::StaleEvidence
+                    Provider::new(repository.path(), old, new)
+                };
+                provider.project_target(
+                    &if ancestor {
+                        target.to_owned()
+                    } else {
+                        "d".repeat(40)
+                    },
+                    ancestor,
                 );
-                assert_eq!(provider.writes.get(), 0);
-            }
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("projected");
+                let (snapshot, prepared) = prepare(&root, &provider, false);
+                assert!(prepared["targetProjection"].is_object(), "{prepared}");
+                assert!(prepared["changes"].as_array().unwrap().is_empty());
+                assess(&root, &provider, &snapshot, &prepared);
+                if ancestor {
+                    let result = publish(&root, &provider, &snapshot).unwrap();
+                    assert_eq!(result["items"][0]["status"], "reapproved");
+                    assert_eq!(provider.writes.get(), 1);
+                } else {
+                    let error = publish(&root, &provider, &snapshot).unwrap_err();
+                    assert_eq!(
+                        ss_ai::classification(&error),
+                        ss_ai::ErrorKind::StaleEvidence
+                    );
+                    assert_eq!(provider.writes.get(), 0);
+                }
+            });
         }
-    }
+    });
 }
 
 #[test]
 fn projected_target_ancestry_guards_new_needs_review_notices() {
     let sources = RecordedProjectedSources::get();
-    for ado in [false, true] {
-        let (repository, old, new, target) = sources.rebased.materialize_projected();
-        let provider = if ado {
-            Provider::ado(repository.path(), old, new)
-        } else {
-            Provider::new(repository.path(), old, new)
-        };
-        provider.project_target(target, true);
-        let scope = TempDir::new().unwrap();
-        let root = scope.path().join("projected-notice");
-        let (snapshot, prepared) = prepare(&root, &provider, false);
-        assess_as(&root, &provider, &snapshot, &prepared, "significant");
-        provider.project_target(&"d".repeat(40), false);
+    thread::scope(|scope| {
+        for ado in [false, true] {
+            scope.spawn(move || {
+                let (repository, old, new, target) = sources.rebased.materialize_projected();
+                let provider = if ado {
+                    Provider::ado(repository.path(), old, new)
+                } else {
+                    Provider::new(repository.path(), old, new)
+                };
+                provider.project_target(target, true);
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("projected-notice");
+                let (snapshot, prepared) = prepare(&root, &provider, false);
+                assess_as(&root, &provider, &snapshot, &prepared, "significant");
+                provider.project_target(&"d".repeat(40), false);
 
-        let error = notify(&root, &provider, &snapshot).unwrap_err();
-        assert_eq!(
-            ss_ai::classification(&error),
-            ss_ai::ErrorKind::StaleEvidence
-        );
-        assert_eq!(provider.writes.get(), 0);
-        assert_eq!(provider.reset_writes.get(), 0);
-    }
+                let error = notify(&root, &provider, &snapshot).unwrap_err();
+                assert_eq!(
+                    ss_ai::classification(&error),
+                    ss_ai::ErrorKind::StaleEvidence
+                );
+                assert_eq!(provider.writes.get(), 0);
+                assert_eq!(provider.reset_writes.get(), 0);
+            });
+        }
+    });
 }
 
 #[test]
@@ -3407,52 +3816,60 @@ fn projected_target_movement_does_not_block_started_notice_readback() {
 #[test]
 fn unrecognized_github_comparison_status_is_a_service_error() {
     let sources = RecordedProjectedSources::get();
-    for fault in ["compareStatusEmpty", "compareStatusUnexpected"] {
-        let (repository, old, new, target) = sources.rebased.materialize_projected();
-        let provider = Provider::new(repository.path(), old, new);
-        provider.project_target(target, true);
-        let scope = TempDir::new().unwrap();
-        let root = scope.path().join("projected-comparison");
-        let (snapshot, prepared) = prepare(&root, &provider, false);
-        assess(&root, &provider, &snapshot, &prepared);
-        provider.project_target(&"d".repeat(40), true);
-        provider.fault.set(fault);
+    thread::scope(|scope| {
+        for fault in ["compareStatusEmpty", "compareStatusUnexpected"] {
+            scope.spawn(move || {
+                let (repository, old, new, target) = sources.rebased.materialize_projected();
+                let provider = Provider::new(repository.path(), old, new);
+                provider.project_target(target, true);
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("projected-comparison");
+                let (snapshot, prepared) = prepare(&root, &provider, false);
+                assess(&root, &provider, &snapshot, &prepared);
+                provider.project_target(&"d".repeat(40), true);
+                provider.fault.set(fault);
 
-        let error = publish(&root, &provider, &snapshot).unwrap_err();
-        assert_eq!(ss_ai::classification(&error), ss_ai::ErrorKind::Service);
-        assert_eq!(provider.writes.get(), 0);
-    }
+                let error = publish(&root, &provider, &snapshot).unwrap_err();
+                assert_eq!(ss_ai::classification(&error), ss_ai::ErrorKind::Service);
+                assert_eq!(provider.writes.get(), 0);
+            });
+        }
+    });
 }
 
 #[test]
 fn missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error() {
     let sources = RecordedProjectedSources::get();
-    for fault in ["targetRefMissing", "targetRefFailure"] {
-        let (repository, old, new, target) = sources.rebased.materialize_projected();
-        let provider = Provider::ado(repository.path(), old, new);
-        provider.project_target(target, true);
-        let scope = TempDir::new().unwrap();
-        let root = scope.path().join("projected");
-        let (snapshot, prepared) = prepare(&root, &provider, false);
-        assert!(prepared["targetProjection"].is_object());
-        assess(&root, &provider, &snapshot, &prepared);
-        provider.fault.set(fault);
+    thread::scope(|scope| {
+        for fault in ["targetRefMissing", "targetRefFailure"] {
+            scope.spawn(move || {
+                let (repository, old, new, target) = sources.rebased.materialize_projected();
+                let provider = Provider::ado(repository.path(), old, new);
+                provider.project_target(target, true);
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("projected");
+                let (snapshot, prepared) = prepare(&root, &provider, false);
+                assert!(prepared["targetProjection"].is_object());
+                assess(&root, &provider, &snapshot, &prepared);
+                provider.fault.set(fault);
 
-        let error = publish(&root, &provider, &snapshot).unwrap_err();
-        assert_eq!(
-            ss_ai::classification(&error),
-            if fault == "targetRefMissing" {
-                ss_ai::ErrorKind::StaleEvidence
-            } else {
-                ss_ai::ErrorKind::Service
-            }
-        );
-        assert_eq!(provider.writes.get(), 0);
-        if fault == "targetRefMissing" {
-            let stale = invoke(&root, &provider, "results", &[]).unwrap();
-            assert_eq!(stale["items"][0]["status"], "staleDuringExecution");
+                let error = publish(&root, &provider, &snapshot).unwrap_err();
+                assert_eq!(
+                    ss_ai::classification(&error),
+                    if fault == "targetRefMissing" {
+                        ss_ai::ErrorKind::StaleEvidence
+                    } else {
+                        ss_ai::ErrorKind::Service
+                    }
+                );
+                assert_eq!(provider.writes.get(), 0);
+                if fault == "targetRefMissing" {
+                    let stale = invoke(&root, &provider, "results", &[]).unwrap();
+                    assert_eq!(stale["items"][0]["status"], "staleDuringExecution");
+                }
+            });
         }
-    }
+    });
 }
 
 #[test]
@@ -3476,23 +3893,27 @@ fn malformed_ado_mergebase_item_is_a_service_error() {
 #[test]
 fn projected_modify_delete_conflict_reapproves_on_both_providers() {
     let sources = RecordedProjectedSources::get();
-    for ado in [false, true] {
-        let (repository, old, new, target) = sources.modify_delete.materialize_projected();
-        let provider = if ado {
-            Provider::ado(repository.path(), old, new)
-        } else {
-            Provider::new(repository.path(), old, new)
-        };
-        provider.project_target(target, true);
-        let scope = TempDir::new().unwrap();
-        let root = scope.path().join("delete-projection");
-        let (snapshot, prepared) = prepare(&root, &provider, false);
-        assert_eq!(prepared["targetProjection"]["conflictedPathCount"], 1);
-        assert_eq!(prepared["changes"][0]["kind"], "D");
-        assess(&root, &provider, &snapshot, &prepared);
-        let result = publish(&root, &provider, &snapshot).unwrap();
-        assert_eq!(result["items"][0]["status"], "reapproved");
-    }
+    thread::scope(|scope| {
+        for ado in [false, true] {
+            scope.spawn(move || {
+                let (repository, old, new, target) = sources.modify_delete.materialize_projected();
+                let provider = if ado {
+                    Provider::ado(repository.path(), old, new)
+                } else {
+                    Provider::new(repository.path(), old, new)
+                };
+                provider.project_target(target, true);
+                let scope = TempDir::new().unwrap();
+                let root = scope.path().join("delete-projection");
+                let (snapshot, prepared) = prepare(&root, &provider, false);
+                assert_eq!(prepared["targetProjection"]["conflictedPathCount"], 1);
+                assert_eq!(prepared["changes"][0]["kind"], "D");
+                assess(&root, &provider, &snapshot, &prepared);
+                let result = publish(&root, &provider, &snapshot).unwrap();
+                assert_eq!(result["items"][0]["status"], "reapproved");
+            });
+        }
+    });
 }
 
 #[test]
@@ -5708,6 +6129,40 @@ fn first_inspection_has_no_budget_and_bad_focus_preparation_does_not_start_one()
     assert_eq!(after["inventory"][0]["assessment"], Value::Null);
 }
 
+/// A degraded published instruction catalog cannot authorize any reapproval work.
+#[test]
+fn degraded_published_instruction_catalog_refuses_reapproval() {
+    let repository = RecordedSources::get();
+    let scope = TempDir::new().unwrap();
+    let root = scope.path().join("degraded-instruction-catalog");
+    let provider = repository.provider(false);
+    let inspected = discover_inspect(&root, &provider, false);
+    let snapshot = inspected["items"][0]["snapshotDigest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let focus_session = prepared_focus_areas_with_degradation(&root, &["alpha"], true);
+
+    let error = work(
+        &root,
+        &provider,
+        "prepare",
+        &snapshot,
+        &["--focus-areas-session".to_owned(), focus_session],
+    )
+    .expect_err("degraded instruction publication must block preparation");
+    assert_eq!(
+        ss_ai::classification(&error),
+        ss_ai::ErrorKind::InvalidState
+    );
+    assert_eq!(provider.writes.get(), 0);
+    let state: Value = fs::read(root.join("run.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .expect("persisted run state");
+    assert!(state["inventory"][0]["assessment"].is_null());
+}
+
 #[test]
 fn exit_time_exhaustion_is_persisted_before_returning() {
     let repository = RecordedSources::get();
@@ -5819,23 +6274,38 @@ fn clock_regression_is_persisted_before_returning() {
 #[test]
 fn incompatible_notice_recovery_preserves_records_without_provider_access() {
     let repository = RecordedSources::get();
-    for ado in [false, true] {
-        for (version, present) in [
-            (14, false),
-            (14, true),
-            (15, false),
-            (15, true),
-            (16, false),
-            (16, true),
-            (17, false),
-            (17, true),
-            (18, false),
-            (18, true),
-            (19, false),
-            (19, true),
-            (20, false),
-            (20, true),
+    thread::scope(|scope| {
+        for (ado, version, present) in [
+            (false, 14, false),
+            (false, 14, true),
+            (false, 15, false),
+            (false, 15, true),
+            (false, 16, false),
+            (false, 16, true),
+            (false, 17, false),
+            (false, 17, true),
+            (false, 18, false),
+            (false, 18, true),
+            (false, 19, false),
+            (false, 19, true),
+            (false, 20, false),
+            (false, 20, true),
+            (true, 14, false),
+            (true, 14, true),
+            (true, 15, false),
+            (true, 15, true),
+            (true, 16, false),
+            (true, 16, true),
+            (true, 17, false),
+            (true, 17, true),
+            (true, 18, false),
+            (true, 18, true),
+            (true, 19, false),
+            (true, 19, true),
+            (true, 20, false),
+            (true, 20, true),
         ] {
+            scope.spawn(move || {
             let scope = TempDir::new().unwrap();
             let root = scope.path().join("run");
             let provider = repository.provider(ado);
@@ -5892,8 +6362,9 @@ fn incompatible_notice_recovery_preserves_records_without_provider_access() {
             );
             assert_eq!(fs::read(&run_path).unwrap(), before);
             assert_eq!(fs::read(&notice_path).unwrap(), notice_before);
+            });
         }
-    }
+    });
 }
 
 #[test]

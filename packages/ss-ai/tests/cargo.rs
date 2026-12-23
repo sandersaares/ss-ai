@@ -4,7 +4,6 @@
     reason = "Test fixtures assert known JSON fields"
 )]
 
-#[cfg(unix)]
 use std::ffi::OsString;
 use std::fs;
 #[cfg(unix)]
@@ -13,9 +12,26 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::Duration;
 
+use jiff::Timestamp;
+use ohno::AppError;
 use serde_json::Value;
+use ss_ai::Clock;
 use tempfile::TempDir;
+
+/// Gives virtual-workspace inventory tests a stable scan timestamp.
+struct InventoryClock;
+
+impl Clock for InventoryClock {
+    fn now(&self) -> Timestamp {
+        "2026-12-23T07:00:00Z".parse().expect("inventory timestamp")
+    }
+
+    fn wait(&self, _duration: Duration) -> Result<(), AppError> {
+        Ok(())
+    }
+}
 
 /// Runs the installed command with no usable provider executable.
 fn inventory(root: &Path, arguments: &[&str]) -> Output {
@@ -77,6 +93,93 @@ fn stdout_contains_inventory_without_provider_authentication() {
     assert_eq!(record["memberManifests"].as_array().unwrap().len(), 1);
     assert_eq!(record["dependencies"].as_array().unwrap().len(), 1);
     assert!(record["scannedAt"].as_str().unwrap().ends_with('Z'));
+}
+
+/// Virtual-workspace inheritance is reported without rewriting any manifest.
+#[test]
+fn inventory_section_all_reports_virtual_workspace_inheritance_without_modifying_manifests() {
+    let root = TempDir::new().unwrap();
+    let workspace_manifest = b"[workspace]\nmembers = [\"alpha\", \"beta\"]\nresolver = \"3\"\n\n[workspace.dependencies]\nserde = { version = \"1\", default-features = false }\nbeta = { version = \"0.1.0\", path = \"beta\" }\n";
+    let alpha_manifest = b"[package]\nname = \"alpha\"\nversion = \"0.1.0\"\n\n[dependencies]\nserde = { workspace = true }\n\n[dev-dependencies]\nbeta = { workspace = true }\n";
+    let beta_manifest = b"[package]\nname = \"beta\"\nversion = \"0.1.0\"\n\n[dependencies]\nserde.workspace = true\n";
+    fs::write(root.path().join("Cargo.toml"), workspace_manifest).unwrap();
+    for (member, manifest) in [
+        ("alpha", alpha_manifest.as_slice()),
+        ("beta", beta_manifest.as_slice()),
+    ] {
+        fs::create_dir_all(root.path().join(member)).unwrap();
+        fs::write(root.path().join(member).join("Cargo.toml"), manifest).unwrap();
+    }
+    let inventory_path = root.path().join("inventory.json");
+    ss_ai::run_cargo(
+        [
+            OsString::from("ss-ai"),
+            OsString::from("inventory"),
+            OsString::from("--workspace-manifest"),
+            root.path().join("Cargo.toml").into_os_string(),
+            OsString::from("--output-path"),
+            inventory_path.as_os_str().to_owned(),
+        ],
+        &InventoryClock,
+    )
+    .expect("inventory virtual workspace");
+    let query = ss_ai::run_cargo(
+        [
+            OsString::from("ss-ai"),
+            OsString::from("query"),
+            OsString::from("--inventory-path"),
+            inventory_path.as_os_str().to_owned(),
+            OsString::from("--section"),
+            OsString::from("all"),
+        ],
+        &InventoryClock,
+    )
+    .expect("query every inventory section");
+    let page: Value = serde_json::from_str(&query).unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 7);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item["section"] == "crates")
+            .count(),
+        2
+    );
+    let workspace_dependencies = items
+        .iter()
+        .filter(|item| item["section"] == "workspace-deps")
+        .collect::<Vec<_>>();
+    assert_eq!(workspace_dependencies.len(), 2);
+    assert!(workspace_dependencies.iter().any(|item| {
+        item["name"] == "beta" && item["path"] == "beta" && item["sameWorkspace"] == true
+    }));
+    let inherited = items
+        .iter()
+        .filter(|item| item["section"] == "crate-deps" && item["workspace"] == true)
+        .collect::<Vec<_>>();
+    assert_eq!(inherited.len(), 3);
+    assert!(
+        inherited
+            .iter()
+            .any(|item| item["name"] == "beta" && item["dependencySection"] == "dev-dependencies")
+    );
+    assert!(
+        inherited
+            .iter()
+            .all(|item| item["defaultFeatures"].is_null())
+    );
+    assert_eq!(
+        fs::read(root.path().join("Cargo.toml")).unwrap(),
+        workspace_manifest
+    );
+    assert_eq!(
+        fs::read(root.path().join("alpha/Cargo.toml")).unwrap(),
+        alpha_manifest
+    );
+    assert_eq!(
+        fs::read(root.path().join("beta/Cargo.toml")).unwrap(),
+        beta_manifest
+    );
 }
 
 #[test]

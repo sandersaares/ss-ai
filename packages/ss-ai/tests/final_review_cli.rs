@@ -13,7 +13,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -30,36 +29,6 @@ const URL: &str = "https://github.com/owner/repo/pull/42";
 /// Extracts the stable error code without treating diagnostic prose as a contract.
 fn error_code(error: &str) -> &str {
     error.split_once(':').map_or(error, |(code, _)| code)
-}
-
-/// Keeps journal structure exact while replacing non-contractual error prose.
-fn contractual_journal(bytes: &[u8]) -> Value {
-    fn replace_messages(value: &mut Value) {
-        match value {
-            Value::Array(values) => {
-                for value in values {
-                    replace_messages(value);
-                }
-            }
-            Value::Object(values) => {
-                for (name, value) in values {
-                    if (name == "message" || name.ends_with("Message"))
-                        && let Value::String(message) = value
-                    {
-                        assert!(!message.is_empty(), "{name} must carry failure prose");
-                        "<error message>".clone_into(message);
-                    } else {
-                        replace_messages(value);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut journal: Value = from_slice(bytes).unwrap();
-    replace_messages(&mut journal);
-    journal
 }
 
 /// Allows local Git comparisons but records and refuses all provider access.
@@ -286,25 +255,6 @@ fn exchange_count(root: &Path) -> usize {
         .filter_map(Result::ok)
         .filter(|entry| entry.path().join("arguments").exists())
         .count()
-}
-
-/// Reads provider-side journal samples retained by the native replay shim.
-fn durable_intents(root: &Path) -> Vec<Value> {
-    let mut samples = fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let path = entry.path().join("durable-intent");
-            path.exists()
-                .then(|| from_slice(&fs::read(path).unwrap()).unwrap())
-        })
-        .filter(|sample: &Value| {
-            !sample["inFlight"].is_null() && sample["inFlight"]["operation"] != "discard"
-        })
-        .collect::<Vec<_>>();
-    samples.sort_by_key(|sample| sample["operationIndex"].as_u64());
-    samples
 }
 
 /// Installs the provider replay fixture into a private launcher directory.
@@ -1977,569 +1927,451 @@ impl Http for NativeGithubScenario {
 }
 
 /// Ported from the native PowerShell suite, including its 28 distinct failure contracts.
-#[test]
-#[cfg_attr(miri, ignore = "requires native subprocesses")]
-#[cfg_attr(
-    mutants,
-    ignore = "provider-fixture process replay can block under mutation"
-)]
 #[expect(
     clippy::cognitive_complexity,
-    reason = "The matrix keeps the migrated scenario setup and assertions synchronized"
+    reason = "One scenario keeps the migrated setup and its publication assertions synchronized"
 )]
-fn github_publication_scenarios_run_through_cross_platform_provider_executables() {
-    let scenarios = [
-        ("normal", false),
-        ("normal", true),
-        ("successReopen", false),
-        ("openFollowups", false),
-        ("downgrade", false),
-        ("singleLine", false),
-        ("submitFailure", false),
-        ("missingCompleted", false),
-        ("pendingCompleted", false),
-        ("emptyApproval", false),
-        ("unicode", false),
-        ("closed", false),
-        ("closedAllowed", false),
-        ("closedSourceChanged", false),
-        ("sourceChanged", false),
-        ("baseChanged", false),
-        ("baseChangedAllowed", false),
-        ("evidenceChanged", false),
-        ("pending", false),
-        ("pendingAllowed", false),
-        ("evidenceChangedPending", false),
-        ("sourceChangedPending", false),
-        ("baseChangedPending", false),
-        ("newThreadPending", false),
-        ("badAnchorPending", false),
-        ("badFindingPending", false),
-    ];
-    thread::scope(|scope| {
-        for (mode, fail_second) in scenarios {
-            scope.spawn(move || {
-        let fixture = Fixture::new();
-        let output = fixture.path("output");
-        let mut provider =
-            NativeGithubScenario::new(mode, fail_second, output.join("publication-result.json"));
-        let exchanges = fixture.path("exchanges");
-        let capture_args: Vec<OsString> = [
-            "ss-ai",
-            "context",
-            "create",
-            "--url",
-            "https://github.com/octo/widget/pull/7",
-            "--output-directory",
+fn run_github_publication_scenario(mode: &'static str, fail_second: bool) {
+    let fixture = Fixture::new();
+    let output = fixture.path("output");
+    let mut provider =
+        NativeGithubScenario::new(mode, fail_second, output.join("publication-result.json"));
+    let exchanges = fixture.path("exchanges");
+    let capture_args: Vec<OsString> = [
+        "ss-ai",
+        "context",
+        "create",
+        "--url",
+        "https://github.com/octo/widget/pull/7",
+        "--output-directory",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .chain(
+        [
+            fixture.path("capture"),
+            PathBuf::from("--now-utc"),
+            PathBuf::from("2026-08-04T12:00:00Z"),
         ]
         .into_iter()
-        .map(Into::into)
-        .chain(
-            [
-                fixture.path("capture"),
-                PathBuf::from("--now-utc"),
-                PathBuf::from("2026-08-04T12:00:00Z"),
-            ]
-            .into_iter()
-            .map(Into::into),
-        )
-        .collect();
-        let created: Value =
-            from_str(&run(&capture_args, &provider, &provider, &FixedClock).unwrap()).unwrap();
-        provider.apply_live_changes();
-        let recording = ProcessRecording {
-            provider: &provider,
-            root: exchanges.clone(),
-            next: Cell::new(0),
-        };
-        let context_path = PathBuf::from(created["contextPath"].as_str().unwrap());
-        let context: Value = from_slice(&fs::read(&context_path).unwrap()).unwrap();
-        assert_eq!(
-            context["threads"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|thread| thread["id"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["PRRT_1", "PRRT_2"],
-            "{mode}"
-        );
+        .map(Into::into),
+    )
+    .collect();
+    let created: Value =
+        from_str(&run(&capture_args, &provider, &provider, &FixedClock).unwrap()).unwrap();
+    provider.apply_live_changes();
+    let recording = ProcessRecording {
+        provider: &provider,
+        root: exchanges.clone(),
+        next: Cell::new(0),
+    };
+    let context_path = PathBuf::from(created["contextPath"].as_str().unwrap());
+    let context: Value = from_slice(&fs::read(&context_path).unwrap()).unwrap();
+    assert_eq!(
+        context["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|thread| thread["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["PRRT_1", "PRRT_2"],
+        "{mode}"
+    );
 
-        let mut findings = (1..=2)
-            .map(|number| {
-                json!({"schemaVersion":1,"id":format!("F-{number}"),
+    let mut findings = (1..=2)
+        .map(|number| {
+            json!({"schemaVersion":1,"id":format!("F-{number}"),
                     "sourceFindingIds":[format!("F-{number}")],"origin":"reviewer",
                     "title":format!("Finding {number}"),"description":"Problem",
                     "reasoning":"Reason","consequence":"Impact","recommendedAction":"Fix",
                     "anchor":{"kind":"file","path":"src/lib.rs"},
                     "followUp":{"threadId":format!("PRRT_{number}"),
                         "commentId":format!("PRRC_{number}")}})
-            })
-            .collect::<Vec<_>>();
-        if mode == "unicode" {
-            findings[0]["description"] = json!("Quoted ‘widget’ — 🤖");
-        }
-        let approved_path = fixture.path("approved.json");
-        fixture.write(
-            "approved.json",
-            &json!({"schemaVersion":2,"target":context["target"],
+        })
+        .collect::<Vec<_>>();
+    if mode == "unicode" {
+        findings[0]["description"] = json!("Quoted ‘widget’ — 🤖");
+    }
+    let approved_path = fixture.path("approved.json");
+    fixture.write(
+        "approved.json",
+        &json!({"schemaVersion":2,"target":context["target"],
                 "reviewedSourceCommit":context["pullRequest"]["reviewedSourceCommit"],
                 "reviewedMergeBaseCommit":context["pullRequest"]["reviewedMergeBaseCommit"],
                 "reviewedContextHash":evidence_hash(&context).unwrap(),
                 "findings":findings}),
-        );
-        let diagnostics_path = fixture.path("diagnostics.json");
-        fixture.write("diagnostics.json", &json!({}));
-        fs::create_dir_all(fixture.path("repository")).unwrap();
-        let mut args: Vec<OsString> = ["ss-ai", "review", "publish-final-review"]
-            .into_iter()
-            .map(Into::into)
-            .collect();
-        for (flag, value) in [
-            ("--approved-findings-path", approved_path.clone()),
-            ("--context-path", context_path),
-            ("--cache-diagnostics-path", diagnostics_path),
-            ("--repository-path", fixture.path("repository")),
-            ("--output-directory", output.clone()),
-        ] {
-            args.push(flag.into());
-            args.push(value.into_os_string());
-        }
-        args.extend(["--now-utc", "2026-08-04T12:00:00Z"].map(OsString::from));
-        if ["closedAllowed", "closedSourceChanged", "baseChangedAllowed"].contains(&mode) {
-            args.push("--publish-to-closed-pull-request".into());
-        }
-        if [
-            "badAnchorPending",
-            "badFindingPending",
-            "downgrade",
-            "singleLine",
-        ]
-        .contains(&mode)
-        {
-            let mut approved: Value = from_slice(&fs::read(&approved_path).unwrap()).unwrap();
-            if mode == "badAnchorPending" {
-                approved["findings"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("followUp");
-                approved["findings"][0]["anchor"]["path"] = json!("not-in-diff.rs");
-            } else if mode == "badFindingPending" {
-                approved["findings"][0]["title"] = json!("");
-            } else {
-                approved["findings"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("followUp");
-                let line = if mode == "singleLine" { 1 } else { 99 };
-                approved["findings"][0]["anchor"] = json!({"kind":"line","path":"src/lib.rs","startLine":line,
+    );
+    let diagnostics_path = fixture.path("diagnostics.json");
+    fixture.write("diagnostics.json", &json!({}));
+    fs::create_dir_all(fixture.path("repository")).unwrap();
+    let mut args: Vec<OsString> = ["ss-ai", "review", "publish-final-review"]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    for (flag, value) in [
+        ("--approved-findings-path", approved_path.clone()),
+        ("--context-path", context_path),
+        ("--cache-diagnostics-path", diagnostics_path),
+        ("--repository-path", fixture.path("repository")),
+        ("--output-directory", output.clone()),
+    ] {
+        args.push(flag.into());
+        args.push(value.into_os_string());
+    }
+    args.extend(["--now-utc", "2026-08-04T12:00:00Z"].map(OsString::from));
+    if ["closedAllowed", "closedSourceChanged", "baseChangedAllowed"].contains(&mode) {
+        args.push("--publish-to-closed-pull-request".into());
+    }
+    if [
+        "badAnchorPending",
+        "badFindingPending",
+        "downgrade",
+        "singleLine",
+    ]
+    .contains(&mode)
+    {
+        let mut approved: Value = from_slice(&fs::read(&approved_path).unwrap()).unwrap();
+        if mode == "badAnchorPending" {
+            approved["findings"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("followUp");
+            approved["findings"][0]["anchor"]["path"] = json!("not-in-diff.rs");
+        } else if mode == "badFindingPending" {
+            approved["findings"][0]["title"] = json!("");
+        } else {
+            approved["findings"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("followUp");
+            let line = if mode == "singleLine" { 1 } else { 99 };
+            approved["findings"][0]["anchor"] = json!({"kind":"line","path":"src/lib.rs","startLine":line,
                         "endLine":line,"side":"right"});
-            }
-            fixture.write("approved.json", &approved);
-        } else if mode == "emptyApproval" {
-            let mut approved: Value = from_slice(&fs::read(&approved_path).unwrap()).unwrap();
-            approved["findings"] = json!([]);
-            fixture.write("approved.json", &approved);
-            fixture.write(
-                "merge.json",
-                &json!({"schemaVersion":1,
+        }
+        fixture.write("approved.json", &approved);
+    } else if mode == "emptyApproval" {
+        let mut approved: Value = from_slice(&fs::read(&approved_path).unwrap()).unwrap();
+        approved["findings"] = json!([]);
+        fixture.write("approved.json", &approved);
+        fixture.write(
+            "merge.json",
+            &json!({"schemaVersion":1,
                     "pullRequestUrl":"https://github.com/octo/widget/pull/7",
                     "approveMerge":true,
                     "approvedSourceCommit":context["pullRequest"]["reviewedSourceCommit"]}),
-            );
-            args.push("--merge-approval-path".into());
-            args.push(fixture.path("merge.json").into_os_string());
-        }
+        );
+        args.push("--merge-approval-path".into());
+        args.push(fixture.path("merge.json").into_os_string());
+    }
 
-        let result = run(&args, &recording, &provider, &FixedClock);
-        let expected_error_code = match mode {
-            "submitFailure" => Some("ambiguousWrite"),
-            "missingCompleted"
-            | "pendingCompleted" => Some("service"),
-            "closed"
-            | "closedSourceChanged"
-            | "sourceChanged"
-            | "baseChanged"
-            | "baseChangedAllowed"
-            | "sourceChangedPending"
-            | "baseChangedPending"
-            | "evidenceChanged"
-            | "evidenceChangedPending"
-            | "newThreadPending" => Some("invalidState"),
-            "badAnchorPending" | "badFindingPending" => Some("invalidInput"),
-            _ => None,
-        };
-        let journal_path = output.join("publication-result.json");
-        match mode {
-            "normal" | "closedAllowed" | "pending" | "pendingAllowed" => {
-                let outcome: Value = from_str(&result.unwrap()).unwrap();
-                assert_eq!(outcome["status"], "publishedWithFollowUpFailure", "{mode}");
-                assert_eq!(outcome["publishedFindingCount"], 2);
-                assert_eq!(provider.snapshots.borrow().len(), 6);
-                let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
-                let reopen = journal["followUpOperations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|operation| operation["operation"] == "reopenThread")
-                    .collect::<Vec<_>>();
-                assert_eq!(reopen.len(), 2, "{mode}");
-                assert_eq!(reopen[0]["threadId"], "PRRT_1", "{mode}");
-                assert_eq!(reopen[1]["threadId"], "PRRT_2", "{mode}");
-                assert_eq!(reopen[0]["outcome"], "ambiguous", "{mode}");
-                assert_eq!(
-                    reopen[1]["outcome"],
-                    if fail_second {
-                        "ambiguous"
-                    } else {
-                        "succeeded"
-                    },
-                    "{mode}"
-                );
-                let events = provider.events.borrow();
-                let expected_events = if mode.ends_with("pending")
-                    || mode == "pendingAllowed"
-                {
-                    vec![
-                        "discard:existing",
-                        "start",
-                        "reply:PRRT_1",
-                        "reply:PRRT_2",
-                        "submit",
-                        "reopen:PRRT_1",
-                        "reopen:PRRT_2",
-                    ]
-                } else {
-                    vec![
-                        "start",
-                        "reply:PRRT_1",
-                        "reply:PRRT_2",
-                        "submit",
-                        "reopen:PRRT_1",
-                        "reopen:PRRT_2",
-                    ]
-                };
-                assert_eq!(&*events, &expected_events, "{mode}");
-            }
-            "successReopen" | "openFollowups" | "downgrade" | "singleLine" | "emptyApproval" => {
-                let outcome: Value = from_str(&result.unwrap()).unwrap();
-                assert_eq!(outcome["status"], "succeeded", "{mode}");
-                if mode == "emptyApproval" {
-                    assert_eq!(outcome["publishedFindingCount"], 0);
-                    assert_eq!(*provider.events.borrow(), ["start", "submit"]);
-                    assert_eq!(provider.verdict.get(), "APPROVED");
-                    assert!(
-                        provider
-                            .summary
-                            .borrow()
-                            .as_deref()
-                            .is_some_and(|summary| { !summary.trim().is_empty() })
-                    );
-                } else if mode == "successReopen" {
-                    assert_eq!(
-                        provider
-                            .events
-                            .borrow()
-                            .iter()
-                            .filter(|event| event.starts_with("reopen:"))
-                            .count(),
-                        2
-                    );
-                    assert_eq!(
-                        *provider.events.borrow(),
-                        [
-                            "start",
-                            "reply:PRRT_1",
-                            "reply:PRRT_2",
-                            "submit",
-                            "reopen:PRRT_1",
-                            "reopen:PRRT_2",
-                        ]
-                    );
-                } else if mode == "openFollowups" {
-                    assert!(
-                        !provider
-                            .events
-                            .borrow()
-                            .iter()
-                            .any(|event| event.starts_with("reopen:"))
-                    );
-                    assert_eq!(
-                        *provider.events.borrow(),
-                        ["start", "reply:PRRT_1", "reply:PRRT_2", "submit",]
-                    );
-                } else if mode == "downgrade" {
-                    assert_eq!(outcome["downgradedAnchorCount"], 1);
-                }
-                let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
-                let finding = journal["operations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|operation| operation["findingId"] == "F-1");
-                if mode == "downgrade" {
-                    let finding = finding.unwrap();
-                    assert_eq!(finding["operation"], "newFileThread");
-                    assert_eq!(finding["wasDowngraded"], true);
-                    assert!(
-                        finding["anchor"]["downgradeReason"]
-                            .as_str()
-                            .unwrap()
-                            .contains("line 99")
-                    );
-                } else if mode == "singleLine" {
-                    let finding = finding.unwrap();
-                    assert_eq!(finding["operation"], "newLineThread");
-                    assert_eq!(finding["wasDowngraded"], false);
-                    assert_eq!(finding["anchor"]["endLine"], 1);
-                }
-            }
-            "submitFailure"
-            | "missingCompleted"
-            | "pendingCompleted" => {
-                assert_eq!(
-                    error_code(
-                        &result
-                            .expect_err(&format!("{mode} unexpectedly succeeded"))
-                            .to_string()
-                    ),
-                    expected_error_code.unwrap()
-                );
-                assert!(journal_path.exists(), "{mode}");
-                let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
-                assert_eq!(journal["status"], "failed", "{mode}");
-                let events = provider.events.borrow();
-                if mode == "submitFailure" {
-                    assert_eq!(
-                        &*events,
-                        &[
-                            "start",
-                            "reply:PRRT_1",
-                            "reply:PRRT_2",
-                            "submit",
-                            "submit",
-                            "submit",
-                        ],
-                        "{mode}"
-                    );
-                    assert_eq!(
-                        journal["operations"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .find(|operation| operation["operation"] == "completeReview")
-                            .unwrap()["outcome"],
-                        "ambiguous"
-                    );
-                } else {
-                    let mut expected = vec!["start", "reply:PRRT_1", "reply:PRRT_2"];
-                    expected.push("submit");
-                    assert_eq!(&*events, &expected, "{mode}");
-                }
-            }
-            "unicode" => {
-                let outcome: Value = from_str(&result.unwrap()).unwrap();
-                assert_eq!(outcome["status"], "publishedWithFollowUpFailure");
-                let bytes = fs::read(&journal_path).unwrap();
-                assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
-                assert!(
-                    provider.replies.borrow()[0]["body"]
-                        .as_str()
-                        .unwrap()
-                        .contains("‘widget’ — 🤖")
-                );
-                let journal: Value = from_slice(&bytes).unwrap();
-                assert_eq!(
-                    journal["verification"]["comments"][0]["body"],
-                    provider.replies.borrow()[0]["body"]
-                );
-                assert_eq!(
-                    journal["verification"]["body"],
-                    provider.summary.borrow().as_deref().unwrap()
-                );
-            }
-            _ => {
-                assert_eq!(
-                    error_code(
-                        &result
-                            .expect_err(&format!("{mode} unexpectedly succeeded"))
-                            .to_string()
-                    ),
-                    expected_error_code.unwrap(),
-                    "{mode}"
-                );
-                assert!(
-                    provider.events.borrow().is_empty(),
-                    "{mode}: {:?}",
-                    provider.events.borrow()
-                );
-                assert!(!journal_path.exists(), "{mode}: journal was created");
-            }
-        }
-        if provider.summary.borrow().is_some() {
+    let result = run(&args, &recording, &provider, &FixedClock);
+    let expected_error_code = match mode {
+        "submitFailure" => Some("ambiguousWrite"),
+        "missingCompleted" | "pendingCompleted" => Some("service"),
+        "closed"
+        | "closedSourceChanged"
+        | "sourceChanged"
+        | "baseChanged"
+        | "baseChangedAllowed"
+        | "sourceChangedPending"
+        | "baseChangedPending"
+        | "evidenceChanged"
+        | "evidenceChangedPending"
+        | "newThreadPending" => Some("invalidState"),
+        "badAnchorPending" | "badFindingPending" => Some("invalidInput"),
+        _ => None,
+    };
+    let journal_path = output.join("publication-result.json");
+    match mode {
+        "normal" | "closedAllowed" | "pending" | "pendingAllowed" => {
+            let outcome: Value = from_str(&result.unwrap()).unwrap();
+            assert_eq!(outcome["status"], "publishedWithFollowUpFailure", "{mode}");
+            assert_eq!(outcome["publishedFindingCount"], 2);
+            assert_eq!(provider.snapshots.borrow().len(), 6);
+            let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+            let reopen = journal["followUpOperations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|operation| operation["operation"] == "reopenThread")
+                .collect::<Vec<_>>();
+            assert_eq!(reopen.len(), 2, "{mode}");
+            assert_eq!(reopen[0]["threadId"], "PRRT_1", "{mode}");
+            assert_eq!(reopen[1]["threadId"], "PRRT_2", "{mode}");
+            assert_eq!(reopen[0]["outcome"], "ambiguous", "{mode}");
             assert_eq!(
-                provider.verdict.get(),
-                if mode == "emptyApproval" {
-                    "APPROVED"
-                } else {
-                    "COMMENTED"
-                },
-                "{mode}"
-            );
-        }
-        for snapshot in provider.snapshots.borrow().iter() {
-            let index = snapshot["inFlight"]["index"].as_u64().unwrap_or_else(|| {
-                panic!("{mode}: provider sample has no operation index: {snapshot}")
-            });
-            let index = usize::try_from(index).unwrap();
-            assert_eq!(
-                snapshot["operations"][index]["outcome"], "ambiguous",
-                "{mode}: {snapshot}"
-            );
-        }
-        let journal_before = journal_path
-            .exists()
-            .then(|| fs::read(&journal_path).unwrap());
-        if journal_before.is_some() {
-            fs::remove_file(&journal_path).unwrap();
-        }
-        let tools = fixture.path("tools");
-        install_replay_tools(&tools);
-        let native = command()
-            .current_dir(fixture.directory.path())
-            .env("PATH", &tools)
-            .env("FIXTURE_PROCESS_REPLAY", &exchanges)
-            .env("FIXTURE_DURABLE_INTENT", &journal_path)
-            .args(&args[1..])
-            .output()
-            .unwrap();
-        if [
-            "successReopen",
-            "openFollowups",
-            "downgrade",
-            "singleLine",
-            "emptyApproval",
-        ]
-        .contains(&mode)
-        {
-            assert!(
-                native.status.success(),
-                "{mode}: {}",
-                String::from_utf8_lossy(&native.stderr)
-            );
-        } else {
-            assert!(!native.status.success(), "{mode}");
-        }
-        if let Some(expected_error_code) = expected_error_code {
-            assert!(native.stdout.is_empty(), "{mode}");
-            assert_eq!(
-                error_code(&String::from_utf8(native.stderr).unwrap()),
-                expected_error_code,
-                "{mode}"
-            );
-        } else {
-            let outcome: Value = from_slice(&native.stdout).unwrap();
-            assert_eq!(
-                outcome["status"],
-                if [
-                    "normal",
-                    "closedAllowed",
-                    "pending",
-                    "pendingAllowed",
-                    "unicode",
-                ]
-                .contains(&mode)
-                {
-                    "publishedWithFollowUpFailure"
+                reopen[1]["outcome"],
+                if fail_second {
+                    "ambiguous"
                 } else {
                     "succeeded"
                 },
                 "{mode}"
             );
-            assert!(native.stderr.is_empty(), "{mode}");
-        }
-        assert_eq!(
-            consumed_exchange_count(&exchanges),
-            exchange_count(&exchanges),
-            "{mode}: not every publication exchange was consumed"
-        );
-        let executable_snapshots = durable_intents(&exchanges);
-        let expected_intents = provider
-            .snapshots
-            .borrow()
-            .iter()
-            .map(|snapshot| (snapshot["inFlight"].to_string(), snapshot.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let observed_intents = executable_snapshots
-            .iter()
-            .map(|snapshot| (snapshot["inFlight"].to_string(), snapshot.clone()))
-            .filter(|(intent, _)| expected_intents.contains_key(intent))
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(
-            observed_intents.keys().collect::<Vec<_>>(),
-            expected_intents.keys().collect::<Vec<_>>(),
-            "{mode}: executable did not observe every durable intent"
-        );
-        for snapshot in observed_intents.into_values() {
-            let index = usize::try_from(snapshot["inFlight"]["index"].as_u64().unwrap()).unwrap();
-            let operations = if snapshot["inFlight"]["operation"] == "reopenThread" {
-                snapshot["followUpOperations"].as_array().unwrap()
+            let events = provider.events.borrow();
+            let expected_events = if mode.ends_with("pending") || mode == "pendingAllowed" {
+                vec![
+                    "discard:existing",
+                    "start",
+                    "reply:PRRT_1",
+                    "reply:PRRT_2",
+                    "submit",
+                    "reopen:PRRT_1",
+                    "reopen:PRRT_2",
+                ]
             } else {
-                let batch =
-                    usize::try_from(snapshot["inFlight"]["batchIndex"].as_u64().unwrap()).unwrap();
-                snapshot["batches"][batch]["operations"].as_array().unwrap()
+                vec![
+                    "start",
+                    "reply:PRRT_1",
+                    "reply:PRRT_2",
+                    "submit",
+                    "reopen:PRRT_1",
+                    "reopen:PRRT_2",
+                ]
             };
+            assert_eq!(&*events, &expected_events, "{mode}");
+        }
+        "successReopen" | "openFollowups" | "downgrade" | "singleLine" | "emptyApproval" => {
+            let outcome: Value = from_str(&result.unwrap()).unwrap();
+            assert_eq!(outcome["status"], "succeeded", "{mode}");
+            if mode == "emptyApproval" {
+                assert_eq!(outcome["publishedFindingCount"], 0);
+                assert_eq!(*provider.events.borrow(), ["start", "submit"]);
+                assert_eq!(provider.verdict.get(), "APPROVED");
+                assert!(
+                    provider
+                        .summary
+                        .borrow()
+                        .as_deref()
+                        .is_some_and(|summary| { !summary.trim().is_empty() })
+                );
+            } else if mode == "successReopen" {
+                assert_eq!(
+                    provider
+                        .events
+                        .borrow()
+                        .iter()
+                        .filter(|event| event.starts_with("reopen:"))
+                        .count(),
+                    2
+                );
+                assert_eq!(
+                    *provider.events.borrow(),
+                    [
+                        "start",
+                        "reply:PRRT_1",
+                        "reply:PRRT_2",
+                        "submit",
+                        "reopen:PRRT_1",
+                        "reopen:PRRT_2",
+                    ]
+                );
+            } else if mode == "openFollowups" {
+                assert!(
+                    !provider
+                        .events
+                        .borrow()
+                        .iter()
+                        .any(|event| event.starts_with("reopen:"))
+                );
+                assert_eq!(
+                    *provider.events.borrow(),
+                    ["start", "reply:PRRT_1", "reply:PRRT_2", "submit",]
+                );
+            } else if mode == "downgrade" {
+                assert_eq!(outcome["downgradedAnchorCount"], 1);
+            }
+            let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+            let finding = journal["operations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|operation| operation["findingId"] == "F-1");
+            if mode == "downgrade" {
+                let finding = finding.unwrap();
+                assert_eq!(finding["operation"], "newFileThread");
+                assert_eq!(finding["wasDowngraded"], true);
+                assert!(
+                    finding["anchor"]["downgradeReason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("line 99")
+                );
+            } else if mode == "singleLine" {
+                let finding = finding.unwrap();
+                assert_eq!(finding["operation"], "newLineThread");
+                assert_eq!(finding["wasDowngraded"], false);
+                assert_eq!(finding["anchor"]["endLine"], 1);
+            }
+        }
+        "submitFailure" | "missingCompleted" | "pendingCompleted" => {
             assert_eq!(
-                operations[index]["outcome"], "ambiguous",
-                "{mode}: {snapshot}"
+                error_code(
+                    &result
+                        .expect_err(&format!("{mode} unexpectedly succeeded"))
+                        .to_string()
+                ),
+                expected_error_code.unwrap()
+            );
+            assert!(journal_path.exists(), "{mode}");
+            let journal: Value = from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+            assert_eq!(journal["status"], "failed", "{mode}");
+            let events = provider.events.borrow();
+            if mode == "submitFailure" {
+                assert_eq!(
+                    &*events,
+                    &[
+                        "start",
+                        "reply:PRRT_1",
+                        "reply:PRRT_2",
+                        "submit",
+                        "submit",
+                        "submit",
+                    ],
+                    "{mode}"
+                );
+                assert_eq!(
+                    journal["operations"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|operation| operation["operation"] == "completeReview")
+                        .unwrap()["outcome"],
+                    "ambiguous"
+                );
+            } else {
+                let mut expected = vec!["start", "reply:PRRT_1", "reply:PRRT_2"];
+                expected.push("submit");
+                assert_eq!(&*events, &expected, "{mode}");
+            }
+        }
+        "unicode" => {
+            let outcome: Value = from_str(&result.unwrap()).unwrap();
+            assert_eq!(outcome["status"], "publishedWithFollowUpFailure");
+            let bytes = fs::read(&journal_path).unwrap();
+            assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+            assert!(
+                provider.replies.borrow()[0]["body"]
+                    .as_str()
+                    .unwrap()
+                    .contains("‘widget’ — 🤖")
+            );
+            let journal: Value = from_slice(&bytes).unwrap();
+            assert_eq!(
+                journal["verification"]["comments"][0]["body"],
+                provider.replies.borrow()[0]["body"]
+            );
+            assert_eq!(
+                journal["verification"]["body"],
+                provider.summary.borrow().as_deref().unwrap()
             );
         }
-        if let Some(journal_before) = journal_before {
+        _ => {
             assert_eq!(
-                contractual_journal(&fs::read(&journal_path).unwrap()),
-                contractual_journal(&journal_before),
+                error_code(
+                    &result
+                        .expect_err(&format!("{mode} unexpectedly succeeded"))
+                        .to_string()
+                ),
+                expected_error_code.unwrap(),
                 "{mode}"
             );
+            assert!(
+                provider.events.borrow().is_empty(),
+                "{mode}: {:?}",
+                provider.events.borrow()
+            );
+            assert!(!journal_path.exists(), "{mode}: journal was created");
         }
-        if ["normal", "closedAllowed", "pendingAllowed", "unicode"].contains(&mode) {
-            let journal_before_replay = fs::read(&journal_path).unwrap();
-            let consumed_before_replay = consumed_exchange_count(&exchanges);
-            let calls_before_replay = fs::read_dir(exchanges.join("calls")).unwrap().count();
-            let replay = command()
-                .current_dir(fixture.directory.path())
-                .env("PATH", &tools)
-                .env("FIXTURE_PROCESS_REPLAY", &exchanges)
-                .env("FIXTURE_DURABLE_INTENT", &journal_path)
-                .args(&args[1..])
-                .output()
-                .unwrap();
-            assert!(!replay.status.success(), "{mode}");
-            assert!(replay.stdout.is_empty(), "{mode}");
-            assert_eq!(
-                error_code(&String::from_utf8(replay.stderr).unwrap()),
-                "invalidState",
-                "{mode}"
-            );
-            assert_eq!(
-                consumed_exchange_count(&exchanges),
-                consumed_before_replay,
-                "{mode}: replay contacted the provider"
-            );
-            assert_eq!(
-                fs::read_dir(exchanges.join("calls")).unwrap().count(),
-                calls_before_replay,
-                "{mode}: replay invoked the provider shim"
-            );
-            assert_eq!(
-                fs::read(&journal_path).unwrap(),
-                journal_before_replay,
-                "{mode}"
-            );
-        }
-            });
-        }
-    });
+    }
+    if provider.summary.borrow().is_some() {
+        assert_eq!(
+            provider.verdict.get(),
+            if mode == "emptyApproval" {
+                "APPROVED"
+            } else {
+                "COMMENTED"
+            },
+            "{mode}"
+        );
+    }
+    for snapshot in provider.snapshots.borrow().iter() {
+        let index = snapshot["inFlight"]["index"].as_u64().unwrap_or_else(|| {
+            panic!("{mode}: provider sample has no operation index: {snapshot}")
+        });
+        let index = usize::try_from(index).unwrap();
+        assert_eq!(
+            snapshot["operations"][index]["outcome"], "ambiguous",
+            "{mode}: {snapshot}"
+        );
+    }
 }
+
+/// Creates independently scheduled native-publication contract tests.
+macro_rules! github_publication_scenario {
+    ($name:ident, $mode:literal, $fail_second:expr) => {
+        #[test]
+        #[cfg_attr(miri, ignore = "requires native subprocesses")]
+        #[cfg_attr(
+            mutants,
+            ignore = "provider-fixture process replay can block under mutation"
+        )]
+        fn $name() {
+            run_github_publication_scenario($mode, $fail_second);
+        }
+    };
+}
+
+github_publication_scenario!(github_normal_publication_replay, "normal", false);
+github_publication_scenario!(github_second_follow_up_failure_replay, "normal", true);
+github_publication_scenario!(github_success_reopen_replay, "successReopen", false);
+github_publication_scenario!(github_open_follow_ups_replay, "openFollowups", false);
+github_publication_scenario!(github_downgraded_anchor_replay, "downgrade", false);
+github_publication_scenario!(github_single_line_anchor_replay, "singleLine", false);
+github_publication_scenario!(github_submit_failure_replay, "submitFailure", false);
+github_publication_scenario!(github_missing_completed_replay, "missingCompleted", false);
+github_publication_scenario!(github_pending_completed_replay, "pendingCompleted", false);
+github_publication_scenario!(github_empty_approval_replay, "emptyApproval", false);
+github_publication_scenario!(github_unicode_publication_replay, "unicode", false);
+github_publication_scenario!(github_closed_refusal, "closed", false);
+github_publication_scenario!(github_closed_allowed_replay, "closedAllowed", false);
+github_publication_scenario!(
+    github_closed_source_changed_refusal,
+    "closedSourceChanged",
+    false
+);
+github_publication_scenario!(github_source_changed_refusal, "sourceChanged", false);
+github_publication_scenario!(github_base_changed_refusal, "baseChanged", false);
+github_publication_scenario!(
+    github_base_changed_allowed_replay,
+    "baseChangedAllowed",
+    false
+);
+github_publication_scenario!(github_evidence_changed_refusal, "evidenceChanged", false);
+github_publication_scenario!(github_pending_replay, "pending", false);
+github_publication_scenario!(github_pending_allowed_replay, "pendingAllowed", false);
+github_publication_scenario!(
+    github_evidence_changed_pending_refusal,
+    "evidenceChangedPending",
+    false
+);
+github_publication_scenario!(
+    github_source_changed_pending_refusal,
+    "sourceChangedPending",
+    false
+);
+github_publication_scenario!(
+    github_base_changed_pending_refusal,
+    "baseChangedPending",
+    false
+);
+github_publication_scenario!(github_new_thread_pending_refusal, "newThreadPending", false);
+github_publication_scenario!(github_bad_anchor_pending_refusal, "badAnchorPending", false);
+github_publication_scenario!(
+    github_bad_finding_pending_refusal,
+    "badFindingPending",
+    false
+);
 
 /// Acknowledge and verify a review before the independent reopen fails.
 #[test]

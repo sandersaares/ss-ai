@@ -486,6 +486,32 @@ fn executable() -> PathBuf {
     std::env::current_exe().expect("integration test executable")
 }
 
+/// Rejects external access for file-backed workflow entry points.
+struct LocalWorkflowProvider;
+
+impl Process for LocalWorkflowProvider {
+    fn execute(
+        &self,
+        program: &str,
+        arguments: &[String],
+        _input: &[u8],
+    ) -> io::Result<ProcessOutput> {
+        panic!("Local workflow unexpectedly launched {program} with {arguments:?}")
+    }
+}
+
+impl Http for LocalWorkflowProvider {
+    fn send(
+        &self,
+        _method: &str,
+        url: &str,
+        _token: &str,
+        _body: Option<&[u8]>,
+    ) -> Result<HttpResponse, HttpError> {
+        panic!("Local workflow unexpectedly sent an HTTP request to {url}")
+    }
+}
+
 fn run_workflow(arguments: &[&OsStr]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ss-ai"))
         .arg("workflow")
@@ -495,33 +521,28 @@ fn run_workflow(arguments: &[&OsStr]) -> Output {
 }
 
 fn run_cli_workflow_owned(arguments: &[OsString]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .arg("workflow")
-        .args(arguments)
-        .output()
-        .expect("run ss-ai workflow command");
-    assert!(
-        output.status.success(),
-        "command failed: {arguments:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("ss-ai workflow JSON output")
+    let provider = LocalWorkflowProvider;
+    let command = [OsString::from("ss-ai"), OsString::from("workflow")]
+        .into_iter()
+        .chain(arguments.iter().cloned())
+        .collect::<Vec<_>>();
+    let output = ss_ai::run(&command, &provider, &provider, &FixedClock)
+        .unwrap_or_else(|error| panic!("command failed: {arguments:?}: {error}"));
+    serde_json::from_str(&output).expect("ss-ai workflow JSON output")
 }
 
 fn assert_cli_failure_owned(arguments: &[OsString], diagnostic: &str) {
-    let output = Command::new(env!("CARGO_BIN_EXE_ss-ai"))
-        .arg("workflow")
-        .args(arguments)
-        .output()
-        .expect("run failing ss-ai workflow command");
+    let provider = LocalWorkflowProvider;
+    let command = [OsString::from("ss-ai"), OsString::from("workflow")]
+        .into_iter()
+        .chain(arguments.iter().cloned())
+        .collect::<Vec<_>>();
+    let error = ss_ai::run(&command, &provider, &provider, &FixedClock)
+        .expect_err("command unexpectedly succeeded");
     assert!(
-        !output.status.success(),
-        "command unexpectedly succeeded: {arguments:?}"
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains(diagnostic),
+        error.to_string().contains(diagnostic),
         "missing diagnostic {diagnostic:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
+        error
     );
 }
 
@@ -901,6 +922,16 @@ fn prepare_focus(workspace: &Workspace, label: &str, repository_backed: bool) ->
 
 /// Builds and seals a real filter from a generated Phase 1 publication.
 fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
+    prepare_filter_with_groups(workspace, 3, 2)
+}
+
+/// Builds and seals a filter with an exact number of relevant and excluded groups.
+fn prepare_filter_with_groups(
+    workspace: &Workspace,
+    group_count: usize,
+    relevant_count: usize,
+) -> FilterPreparation {
+    assert!(relevant_count <= group_count);
     let preparation = prepare_focus(workspace, "filter and review", true);
     let session = preparation.session.join("reviewer's session");
     fs::create_dir_all(session.join("src")).expect("review session root");
@@ -915,27 +946,41 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
         .expect("filter requires review source")
         .clone();
     let repository = PathBuf::from(&source.source_root);
-    for (name, content) in [
+    let ordinary = [
         ("src/first.rs", "pub fn first() {}\n"),
         ("src/second file.rs", "pub fn second() {}\n"),
         ("src/excluded's.rs", "pub fn excluded() {}\n"),
-    ] {
+    ];
+    let files = (0..group_count)
+        .map(|index| {
+            if let Some((path, contents)) = ordinary.get(index) {
+                ((*path).to_owned(), (*contents).to_owned())
+            } else {
+                (
+                    format!("src/additional-{}.rs", index + 1),
+                    format!("pub fn additional_{}() {{}}\n", index + 1),
+                )
+            }
+        })
+        .collect::<Vec<_>>();
+    for (name, content) in &files {
         let path = repository.join(name);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("source fixture parent");
         }
         fs::write(path, content).expect("source fixture file");
     }
-    let inventory = json!([
-        {"path":repository.join("src/first.rs"),"sizeBytes":19,"change":"modified"},
-        {"path":repository.join("src/second file.rs"),"sizeBytes":20,"change":"modified"},
-        {"path":repository.join("src/excluded's.rs"),"sizeBytes":21,"change":"modified"}
-    ]);
-    let groups = json!([
-        {"groupId":"group-1","files":[inventory[0].clone()]},
-        {"groupId":"group-2","files":[inventory[1].clone()]},
-        {"groupId":"group-3","files":[inventory[2].clone()]}
-    ]);
+    let inventory = files
+        .iter()
+        .map(|(name, contents)| {
+            json!({"path":repository.join(name),"sizeBytes":contents.len(),"change":"modified"})
+        })
+        .collect::<Vec<_>>();
+    let groups = inventory
+        .iter()
+        .enumerate()
+        .map(|(index, file)| json!({"groupId":format!("group-{}", index + 1),"files":[file]}))
+        .collect::<Vec<_>>();
     let scope = workspace.write(
         "filter inputs/scope.md",
         "# Scope\n\nReview the complete source snapshot.\n",
@@ -944,8 +989,14 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
         "filter inputs/content-overview.md",
         "# Overview\n\nReview every changed file.\n",
     );
-    let inventory_path = workspace.write_json("filter inputs/file-inventory.json", &inventory);
-    let groups_path = workspace.write_json("filter inputs/file-inventory-grouped.json", &groups);
+    let inventory_path = workspace.write_json(
+        "filter inputs/file-inventory.json",
+        &Value::Array(inventory.clone()),
+    );
+    let groups_path = workspace.write_json(
+        "filter inputs/file-inventory-grouped.json",
+        &Value::Array(groups.clone()),
+    );
     let created = review_filter::create(
         &review_filter::CreateOptions {
             session_state: &preparation.session,
@@ -985,7 +1036,7 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
             output_directory: &session.join("review-filter"),
             skill_root: &skill_root(),
             executable: &executable(),
-            count: NonZeroUsize::new(3).expect("three assignments"),
+            count: NonZeroUsize::new(group_count).expect("filter assignment count"),
             include_open_assignments: false,
             max_bytes: 65536,
             expected_commit: None,
@@ -998,8 +1049,13 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
     let focus_id = manifest["focusAreas"][0]["focusAreaId"]
         .as_str()
         .expect("focus id");
-    assert_eq!(prepared["items"].as_array().map(Vec::len), Some(3));
-    let drafts = [("group-1", true), ("group-2", true), ("group-3", false)];
+    assert_eq!(
+        prepared["items"].as_array().map(Vec::len),
+        Some(group_count)
+    );
+    let drafts = (0..group_count)
+        .map(|index| (format!("group-{}", index + 1), index < relevant_count))
+        .collect::<Vec<_>>();
     for item in prepared["items"]
         .as_array()
         .expect("prepared filter items")
@@ -1049,14 +1105,14 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
             prompted_command.first().map(OsString::as_os_str),
             Some(executable().as_os_str())
         );
-        let mut invalid = bundled_filter_decision(group_id, focus_id, relevant);
+        let mut invalid = bundled_filter_decision(&group_id, focus_id, relevant);
         invalid["schemaVersion"] = json!(2);
         assert!(
             !workflow_validator("filterDecision").is_valid(&invalid),
             "v2 filter draft unexpectedly validates"
         );
         write_json(&draft_path, &invalid);
-        if group_id == "group-3" {
+        if group_id == format!("group-{group_count}") && relevant_count < group_count {
             let unpublished = run_workflow(&[
                 OsStr::new("review-status"),
                 OsStr::new("--phase"),
@@ -1098,7 +1154,7 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
         );
         fs::write(&assignment_path, original_assignment).expect("restore assignment");
 
-        let decision = bundled_filter_decision(group_id, focus_id, relevant);
+        let decision = bundled_filter_decision(&group_id, focus_id, relevant);
         assert_schema(
             &workflow_validator("filterDecision"),
             &decision,
@@ -1156,7 +1212,7 @@ fn prepare_filter(workspace: &Workspace) -> FilterPreparation {
     let status: Value = serde_json::from_slice(&status.stdout).expect("filter status");
     assert_eq!(
         status["completedGroupIds"].as_array().map(Vec::len),
-        Some(3)
+        Some(group_count)
     );
     let aggregate = run_workflow(&[
         OsStr::new("aggregate-review-phase"),
@@ -1767,6 +1823,142 @@ fn manifest_field_path(manifest: &Value, field: &str) -> PathBuf {
     )
 }
 
+/// The review CLI default distributes five pending groups exactly once.
+#[test]
+fn default_sharding_distributes_five_groups_once_across_three_reviewers_without_explicit_flag() {
+    let workspace = Workspace::new("default review sharding");
+    let filter = prepare_filter_with_groups(&workspace, 5, 5);
+    let output = filter.session.join("default-sharded-review");
+    let created = run_cli_workflow_owned(&[
+        "create-review-work".into(),
+        "--filter-manifest-path".into(),
+        filter.manifest_path.as_os_str().into(),
+        "--artifact-directory".into(),
+        filter.session.join("default-findings").as_os_str().into(),
+        "--output-directory".into(),
+        output.as_os_str().into(),
+    ]);
+    let manifest_path = PathBuf::from(
+        created["manifestPath"]
+            .as_str()
+            .expect("default-sharded manifest path"),
+    );
+    let manifest = read_json(&manifest_path);
+    let reviewers = manifest["reviewers"].as_array().expect("reviewer shards");
+    assert_eq!(reviewers.len(), 3);
+    let assignments = reviewers
+        .iter()
+        .flat_map(|reviewer| {
+            reviewer["assignedGroupIds"]
+                .as_array()
+                .expect("assigned groups")
+                .iter()
+                .map(|group| group.as_str().expect("group identity"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(assignments.len(), 5);
+    for group in ["group-1", "group-2", "group-3", "group-4", "group-5"] {
+        assert_eq!(
+            assignments
+                .iter()
+                .filter(|assigned| **assigned == group)
+                .count(),
+            1,
+            "default shard coverage for {group}"
+        );
+    }
+}
+
+/// A missing Phase 2B reviewer keeps both aggregate artifacts absent until resume.
+#[test]
+fn incomplete_detection_blocks_aggregation_until_missing_reviewer_resumes() {
+    let workspace = Workspace::new("incomplete review detection");
+    let filter = prepare_filter_with_groups(&workspace, 5, 4);
+    let output = filter.session.join("resumable-review");
+    let created = run_cli_workflow_owned(&[
+        "create-review-work".into(),
+        "--filter-manifest-path".into(),
+        filter.manifest_path.as_os_str().into(),
+        "--artifact-directory".into(),
+        filter.session.join("resumable-findings").as_os_str().into(),
+        "--output-directory".into(),
+        output.as_os_str().into(),
+    ]);
+    let manifest_path = PathBuf::from(
+        created["manifestPath"]
+            .as_str()
+            .expect("resumable manifest path"),
+    );
+    let manifest = read_json(&manifest_path);
+    let reviewers = manifest["reviewers"].as_array().expect("reviewer shards");
+    assert_eq!(reviewers.len(), 2);
+    let first = &reviewers[0];
+    write_json(
+        &PathBuf::from(
+            first["outputDirectory"]
+                .as_str()
+                .expect("first reviewer output"),
+        )
+        .join("attempt-1.json"),
+        &json!({
+            "schemaVersion": 1,
+            "reviewerId": first["reviewerId"],
+            "excludedFiles": [],
+            "assessments": []
+        }),
+    );
+
+    let error = review_work::aggregate_detection(&manifest_path, &FixedClock)
+        .expect_err("one complete reviewer must block aggregation");
+    assert_eq!(
+        ss_ai_runtime::classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidInput
+    );
+    assert!(
+        !PathBuf::from(
+            manifest["reviewDetectionPath"]
+                .as_str()
+                .expect("detection path")
+        )
+        .exists()
+    );
+    assert!(
+        !PathBuf::from(
+            manifest["writeupManifestPath"]
+                .as_str()
+                .expect("writeup manifest path")
+        )
+        .exists()
+    );
+
+    let second = &reviewers[1];
+    write_json(
+        &PathBuf::from(
+            second["outputDirectory"]
+                .as_str()
+                .expect("second reviewer output"),
+        )
+        .join("attempt-1.json"),
+        &json!({
+            "schemaVersion": 1,
+            "reviewerId": second["reviewerId"],
+            "excludedFiles": [],
+            "assessments": []
+        }),
+    );
+    let detection = review_work::aggregate_detection(&manifest_path, &FixedClock)
+        .expect("resume completes detection");
+    assert_eq!(detection["reviewers"].as_array().map(Vec::len), Some(2));
+    assert!(
+        PathBuf::from(
+            manifest["reviewDetectionPath"]
+                .as_str()
+                .expect("detection path")
+        )
+        .exists()
+    );
+}
+
 /// A review-filter publication retains the structured focus catalog for Phase 9.
 #[test]
 fn learning_summary_projects_catalog_snapshot_preserved_by_review_filter() {
@@ -2240,23 +2432,11 @@ fn cli_review_workflow_round_trips_unaltered_artifacts_across_all_phases() {
             break;
         }
         let command = page["nextCommand"].as_str().expect("next command");
-        let output = if cfg!(windows) {
-            Command::new("pwsh")
-                .args(["-NoProfile", "-NonInteractive", "-Command", command])
-                .output()
-                .expect("execute packed next command")
-        } else {
-            Command::new("sh")
-                .args(["-c", command])
-                .output()
-                .expect("execute packed next command")
-        };
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        page = serde_json::from_slice(&output.stdout).expect("next packed page");
+        let command = powershell_tokens(command);
+        let provider = LocalWorkflowProvider;
+        let output = ss_ai::run(&command, &provider, &provider, &FixedClock)
+            .expect("execute packed continuation in process");
+        page = serde_json::from_str(&output).expect("next packed page");
     }
 
     for (index, item) in prepared_review["items"]
