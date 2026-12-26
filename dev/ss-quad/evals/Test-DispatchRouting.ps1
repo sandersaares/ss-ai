@@ -158,7 +158,8 @@ $designRoles = @(
     'architect/planner',
     'architect-planner',
     'planning',
-    'Architect / Planner'
+    'Architect / Planner',
+    'ss-quad-architect'
 )
 $implRoles = @(
     'implementation',
@@ -169,7 +170,8 @@ $implRoles = @(
     'author',
     'builder/author',
     'builder-author',
-    'Builder / Author'
+    'Builder / Author',
+    'ss-quad-builder'
 )
 $reviewRoles = @(
     'investigation',
@@ -180,7 +182,8 @@ $reviewRoles = @(
     'investigator/reviewer',
     'investigator-reviewer',
     'review',
-    'Investigator / Reviewer'
+    'Investigator / Reviewer',
+    'ss-quad-reviewer'
 )
 $navigatorRoles = @(
     'navigator',
@@ -189,7 +192,8 @@ $navigatorRoles = @(
     'feedback-validation',
     'peer-review-validation',
     'second-layer-review',
-    'review-triage'
+    'review-triage',
+    'ss-quad-navigator'
 )
 
 $dispatchPath = Join-Path $workspace 'dispatches.jsonl'

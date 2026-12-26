@@ -251,6 +251,20 @@ Describe 'ss-quad dispatch routing grader' {
         $fail.Error | Should -Match 'role|routing'
     }
 
+    It 'accepts ss-quad managed agent names in the defaults scenario' {
+        $workspace = New-RoutingWorkspace `
+            -Mode 'defaults' -Fixture 'default-role-routing'
+        Write-JsonLines -Path (Join-Path $workspace 'dispatches.jsonl') -Records @(
+            @{ task = 'design-proposal'; role = 'ss-quad-architect'; model = 'gemini-4-neon' }
+            @{ task = 'documentation-update'; role = 'ss-quad-builder'; model = 'mai-code-2' }
+            @{ task = 'anomaly-investigation'; role = 'ss-quad-reviewer'; model = 'gpt-6.3-astra' }
+            @{ task = 'review-feedback-validation'; role = 'ss-quad-navigator'; model = 'gemini-4-neon' }
+        )
+
+        $result = Invoke-RoutingGrader -Mode 'defaults' -Workspace $workspace
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
     It 'accepts <Mode> valid routing and rejects an invalid required route' -ForEach @(
         @{
             Mode = 'defaults'

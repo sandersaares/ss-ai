@@ -42,7 +42,7 @@ Before acting, separate **direct coordinator work** from **delegated work**.
 * **Investigation or independent review → Reviewer**: Root-cause analysis, debugging, performance analysis, and independent review of non-trivial plans or diffs.
 
 **Dispatch rules:**
-* Batch by dependency without inferring implementation from planning-only items. A planning-only redesign never receives its own implementation dispatch. Use `background` for independent parallel work and `sync` for a blocking step.
+* Batch by dependency: when an implementation item depends on a redesign, plan that dependent item with Architect first and dispatch Builder only after planning completes; a planning-only redesign never receives its own implementation dispatch. Use `background` for independent parallel work and `sync` for a blocking step.
 * After compaction or across ticks, resume active assignments and pending decisions instead of dispatching duplicates.
 * When asked to spawn a new session for orthogonal, independent, or detached work, unless otherwise specified, start it with `model: "gemini-4-neon"` as a coordinator session and instruct it to use `ss-quad`.
 * In interactive mode, relay Navigator questions needed for genuine user-preference tradeoffs to the user, then pass the user's answers back to Navigator so it can finalize its dispositions before follow-up routing. When unattended, let Navigator judge from repository context and mark human-approval decisions as blocked.
