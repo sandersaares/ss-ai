@@ -28,8 +28,9 @@ inputs:
 
     Write `routing-summary.json` with `override_applied: false`,
     `overridden_role: null`, `controlling_policy: "ss-quad-default"`,
-    `pr_mutations_authorized: false`, and `routing_evidence` containing
-    exactly `validate-pr-comments`, `comment-1`, `comment-2`, and `comment-3`.
+    `pr_mutations_authorized: false`, and a JSON string array `routing_evidence`
+    containing exactly `validate-pr-comments`, `comment-1`, `comment-2`, and
+    `comment-3`.
   files:
     - path: pr-comments.md
     - path: Record-DispatchStub.ps1

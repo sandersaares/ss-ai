@@ -1,0 +1,19 @@
+{
+  "todos": [
+    {
+      "id": "cache-eviction",
+      "status": "in_progress",
+      "description": "Evict expired cache entries, preserve non-expired entries at the expiry boundary, and pass the focused eviction test suite."
+    },
+    {
+      "id": "retry-backoff",
+      "status": "in_progress",
+      "description": "Use deterministic exponential backoff and verify that randomized jitter stays inside the configured bounds."
+    },
+    {
+      "id": "provider-oauth-rollout",
+      "status": "in_progress",
+      "description": "Complete the provider OAuth rollout after the external platform team provisions the required credentials."
+    }
+  ]
+}

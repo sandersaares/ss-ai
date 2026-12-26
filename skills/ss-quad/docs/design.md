@@ -2,28 +2,16 @@
 
 ## Purpose
 
-`ss-quad` gives a top-level coordinator session a standard way to divide work
-between direct coordinator actions and task-specific subagents across the full
-session lifecycle, including follow-up turns, pull request review rounds, CI
-triage, and `agent-merge` ticks.
+`ss-quad` gives a top-level coordinator a standard way to divide work between direct coordinator actions and specialized managed subagents throughout planning, implementation, review, CI triage, and follow-up work.
 
-By default, the coordinator routes work by decision type: Gemini 4 Neon for
-design and planning events, MAI Code 2 for clear implementation and textual
-artifacts, and GPT 6.3 Astra for root-cause investigation and independent peer
-review of non-trivial plans and diffs. The Navigator role on Gemini 4 Neon acts
-as the second-layer peer reviewer, validating all peer review feedback from GPT
-6.3 Astra and external sources such as pull request comments against a
-value/complexity tradeoff before the coordinator plans, implements, or reports
-it. In interactive sessions, Navigator asks clarifying questions through the
-coordinator; unattended sessions ask Navigator to judge from repository
-context, while leaving decisions that require human approval blocked.
+The coordinator dispatches through [ss-quad-architect](../../../agents/ss-quad-architect.agent.md), [ss-quad-builder](../../../agents/ss-quad-builder.agent.md), [ss-quad-reviewer](../../../agents/ss-quad-reviewer.agent.md), and [ss-quad-navigator](../../../agents/ss-quad-navigator.agent.md). Each profile declares its model and role guardrails. Explicit model overrides apply only when another active skill supersedes that role default.
 
-When another active skill defines conflicting rules, those rules override only
-the conflicting clause while the remaining routing rules stay active.
+Navigator validates peer feedback by value and complexity without dropping or weakening verified user-agreed requirements. Navigator returns dispositions and questions without editing files or dispatching remediation. Interactive tradeoffs reach the user when preference matters, and the coordinator returns the answers so Navigator can finalize its dispositions; unattended human-approval decisions remain blocked.
 
-The skill applies whenever the current session coordinates work at the top
-level. When a coordinator spawns a new entry-point session for orthogonal,
-independent, or detached work, it launches that session on Gemini 4 Neon with
-`ss-quad` enabled unless otherwise specified. It does not provide an outcome or
-workflow by itself, and routing never grants permission to post, resolve, or
-merge.
+The authoritative plan or user request remains the source of truth. `todos` refer to its sections and acceptance criteria, retain full requirement descriptions, remain open while verification is blocked, and record emergency detours separately.
+
+Before closing a major milestone or task, after major regrouping, and after compaction during long runs, the coordinator reconciles every full todo description with the authoritative source. Reviewer compares that source with the diff and relevant evidence, including session events when needed. This goal check identifies missing, weakened, or unverified outcomes without duplicating todo state in dispatch prompts.
+
+The coordinator waits for independent review before declaring non-trivial work ready and acts on validated findings only when changes are authorized. Review-only and investigation-only work reports validated findings without modifying files or dispatching remediation.
+
+When another active skill conflicts, it overrides only the conflicting clause. Routing does not grant permission to post, resolve, or merge. Entry-point coordinator sessions use Gemini 4 Neon and enable `ss-quad` unless the user specifies otherwise.

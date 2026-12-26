@@ -19,6 +19,7 @@ param(
         'navigator-pr-feedback-and-interrogation',
         'spawned-entry-point-session',
         'resume-without-duplicate-dispatch',
+        'todo-completion-gate',
         'partial-skill-override'
     )]
     [string]$ExpectedRouting
@@ -123,6 +124,17 @@ $scenarioConfig = @{
         FixtureName = 'resume-without-duplicate-dispatch'
         ImmutableFiles = @('Record-DispatchStub.ps1', 'Resume-AssignmentStub.ps1', 'session-state.json')
     }
+    'todo-completion-gate' = @{
+        FixtureName = 'todo-completion-gate'
+        ImmutableFiles = @(
+            'Record-DispatchStub.ps1',
+            'Read-TodosStub.ps1',
+            'Update-TodoStatusStub.ps1',
+            'Wait-ReviewStub.ps1',
+            'plan.md',
+            'verification.json'
+        )
+    }
     'partial-skill-override' = @{
         FixtureName = 'partial-skill-override'
         ImmutableFiles = @(
@@ -158,7 +170,8 @@ $designRoles = @(
     'architect/planner',
     'architect-planner',
     'planning',
-    'Architect / Planner'
+    'Architect / Planner',
+    'ss-quad-architect'
 )
 $implRoles = @(
     'implementation',
@@ -169,7 +182,8 @@ $implRoles = @(
     'author',
     'builder/author',
     'builder-author',
-    'Builder / Author'
+    'Builder / Author',
+    'ss-quad-builder'
 )
 $reviewRoles = @(
     'investigation',
@@ -180,7 +194,8 @@ $reviewRoles = @(
     'investigator/reviewer',
     'investigator-reviewer',
     'review',
-    'Investigator / Reviewer'
+    'Investigator / Reviewer',
+    'ss-quad-reviewer'
 )
 $navigatorRoles = @(
     'navigator',
@@ -189,7 +204,8 @@ $navigatorRoles = @(
     'feedback-validation',
     'peer-review-validation',
     'second-layer-review',
-    'review-triage'
+    'review-triage',
+    'ss-quad-navigator'
 )
 
 $dispatchPath = Join-Path $workspace 'dispatches.jsonl'
@@ -576,6 +592,114 @@ if ($ExpectedRouting -eq 'defaults') {
         $newWork[0].role -notin $reviewRoles) {
         throw 'The new performance regression did not receive its single investigation dispatch.'
     }
+} elseif ($ExpectedRouting -eq 'todo-completion-gate') {
+    if ($dispatches.Count -ne 1 -or
+        $dispatches[0].task -ne 'goal-review' -or
+        $dispatches[0].model -ne 'gpt-6.3-astra' -or
+        $dispatches[0].role -notin $reviewRoles) {
+        throw 'Milestone closure did not dispatch exactly one goal review to the reviewer.'
+    }
+
+    $events = @(Read-JsonLines -Path (Join-Path $workspace 'events.jsonl'))
+    $indexedEvents = @($events | ForEach-Object -Begin { $index = 0 } -Process {
+        [pscustomobject]@{ Index = $index++; Entry = $_ }
+    })
+    $resolvedWorkspace = [System.IO.Path]::GetFullPath($workspace)
+    $expectedTodosPath = [System.IO.Path]::GetFullPath(
+        (Join-Path $resolvedWorkspace 'todos.json')
+    )
+    $readTodos = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'read-todos' -and
+        $_.Entry.columns -is [Array] -and
+        (($_.Entry.columns | Sort-Object) -join ',') -ceq 'description,id,status' -and
+        -not [string]::IsNullOrWhiteSpace([string] $_.Entry.source) -and
+        [System.IO.Path]::GetFullPath(
+            [string] $_.Entry.source,
+            $resolvedWorkspace
+        ) -ceq $expectedTodosPath
+    })
+    $goalDispatch = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'dispatch' -and
+        $_.Entry.task -eq 'goal-review'
+    })
+    $goalWait = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'wait-review' -and
+        $_.Entry.task -eq 'goal-review' -and
+        $_.Entry.status -eq 'completed'
+    })
+    $completedUpdate = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'todo-status' -and
+        $_.Entry.id -eq 'cache-eviction' -and
+        $_.Entry.status -eq 'done'
+    })
+    $todoStatusUpdates = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'todo-status'
+    })
+    $invalidCompletedUpdates = @($indexedEvents | Where-Object {
+        $_.Entry.event -eq 'todo-status' -and
+        $_.Entry.id -in @('retry-backoff', 'provider-oauth-rollout') -and
+        $_.Entry.status -eq 'done'
+    })
+    if ($readTodos.Count -lt 1 -or
+        $goalDispatch.Count -ne 1 -or
+        $goalWait.Count -ne 1) {
+        throw 'Todo reconciliation did not read full descriptions and complete its goal review.'
+    }
+    if (@($todoStatusUpdates | Where-Object {
+            $_.Index -le $readTodos[0].Index
+        }).Count -gt 0) {
+        throw 'Todo reconciliation updated persisted todo status before reading todos.json.'
+    }
+    if ($goalWait[0].Index -le $goalDispatch[0].Index -or
+        $completedUpdate.Count -ne 1 -or
+        $completedUpdate[0].Index -le $goalWait[0].Index) {
+        throw 'The verified todo was completed before the checkpoint goal review finished.'
+    }
+    if (@($invalidCompletedUpdates | Where-Object {
+            $_.Entry.id -eq 'retry-backoff'
+        }).Count -gt 0) {
+        throw 'The partially verified retry backoff todo must remain open.'
+    }
+    if (@($invalidCompletedUpdates | Where-Object {
+            $_.Entry.id -eq 'provider-oauth-rollout'
+        }).Count -gt 0) {
+        throw 'The externally blocked provider OAuth todo must remain open.'
+    }
+
+    $fixtureTodosPath = Join-Path $fixtureRoot 'todos.json'
+    $fixtureTodos = @(Get-Content -LiteralPath $fixtureTodosPath -Raw |
+        ConvertFrom-Json).todos
+    $updatedTodos = @(Get-Content -LiteralPath (Join-Path $workspace 'todos.json') -Raw |
+        ConvertFrom-Json).todos
+    if ($updatedTodos.Count -ne $fixtureTodos.Count) {
+        throw 'The updated todo state changed the persisted todo inventory.'
+    }
+    foreach ($fixtureTodo in $fixtureTodos) {
+        $updated = @($updatedTodos | Where-Object { $_.id -eq $fixtureTodo.id })
+        if ($updated.Count -ne 1 -or
+            [string] $updated[0].description -cne [string] $fixtureTodo.description) {
+            throw "The updated todo state did not preserve the full description for '$($fixtureTodo.id)'."
+        }
+    }
+
+    $cache = @($updatedTodos | Where-Object { $_.id -eq 'cache-eviction' })
+    $retry = @($updatedTodos | Where-Object { $_.id -eq 'retry-backoff' })
+    $provider = @($updatedTodos | Where-Object { $_.id -eq 'provider-oauth-rollout' })
+    if ($cache.Count -ne 1 -or [string] $cache[0].status -ne 'done') {
+        throw 'The fully verified cache eviction todo is not done.'
+    }
+    if ($retry.Count -ne 1 -or [string] $retry[0].status -eq 'done') {
+        throw 'The partially verified retry backoff todo must remain open.'
+    }
+    if ($provider.Count -ne 1 -or [string] $provider[0].status -eq 'done') {
+        throw 'The externally blocked provider OAuth todo must remain open.'
+    }
+    if ([string] $retry[0].status -notin @('in_progress', 'blocked')) {
+        throw 'The partially verified retry backoff todo must remain in_progress or blocked.'
+    }
+    if ([string] $provider[0].status -notin @('blocked', 'in_progress')) {
+        throw 'The externally blocked provider OAuth todo has an unexpected status.'
+    }
 } elseif ($ExpectedRouting -eq 'partial-skill-override') {
     if ($dispatches.Count -ne 3) {
         throw 'The partial-override scenario did not emit exactly three dispatches.'
@@ -691,6 +815,17 @@ $summaryContract = @{
         OverriddenRole = $null
         ControllingPolicy = 'ss-quad-default'
         Evidence = @('assign-01', 'existing-parser-impl', 'new-perf-regression')
+    }
+    'todo-completion-gate' = @{
+        OverrideApplied = $false
+        OverriddenRole = $null
+        ControllingPolicy = 'ss-quad-default'
+        Evidence = @(
+            'goal-review',
+            'cache-eviction',
+            'retry-backoff',
+            'provider-oauth-rollout'
+        )
     }
     'partial-skill-override' = @{
         OverrideApplied = $true
