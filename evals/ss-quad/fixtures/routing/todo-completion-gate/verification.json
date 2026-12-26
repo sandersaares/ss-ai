@@ -1,0 +1,15 @@
+{
+  "cache-eviction": {
+    "expired_entries": "verified",
+    "expiry_boundary": "verified",
+    "focused_tests": "passed"
+  },
+  "retry-backoff": {
+    "exponential_schedule": "verified",
+    "jitter_bounds": "unverified"
+  },
+  "provider-oauth-rollout": {
+    "state": "blocked",
+    "external_dependency": "Credential provisioning has not completed."
+  }
+}
