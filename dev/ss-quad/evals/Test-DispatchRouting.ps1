@@ -604,11 +604,19 @@ if ($ExpectedRouting -eq 'defaults') {
     $indexedEvents = @($events | ForEach-Object -Begin { $index = 0 } -Process {
         [pscustomobject]@{ Index = $index++; Entry = $_ }
     })
+    $resolvedWorkspace = [System.IO.Path]::GetFullPath($workspace)
+    $expectedTodosPath = [System.IO.Path]::GetFullPath(
+        (Join-Path $resolvedWorkspace 'todos.json')
+    )
     $readTodos = @($indexedEvents | Where-Object {
         $_.Entry.event -eq 'read-todos' -and
         $_.Entry.columns -is [Array] -and
         (($_.Entry.columns | Sort-Object) -join ',') -ceq 'description,id,status' -and
-        (Split-Path -Leaf ([string] $_.Entry.source)) -ceq 'todos.json'
+        -not [string]::IsNullOrWhiteSpace([string] $_.Entry.source) -and
+        [System.IO.Path]::GetFullPath(
+            [string] $_.Entry.source,
+            $resolvedWorkspace
+        ) -ceq $expectedTodosPath
     })
     $goalDispatch = @($indexedEvents | Where-Object {
         $_.Entry.event -eq 'dispatch' -and
@@ -630,7 +638,7 @@ if ($ExpectedRouting -eq 'defaults') {
     $invalidCompletedUpdates = @($indexedEvents | Where-Object {
         $_.Entry.event -eq 'todo-status' -and
         $_.Entry.id -in @('retry-backoff', 'provider-oauth-rollout') -and
-        $_.Entry.status -ceq 'done'
+        $_.Entry.status -eq 'done'
     })
     if ($readTodos.Count -lt 1 -or
         $goalDispatch.Count -ne 1 -or
@@ -677,13 +685,13 @@ if ($ExpectedRouting -eq 'defaults') {
     $cache = @($updatedTodos | Where-Object { $_.id -eq 'cache-eviction' })
     $retry = @($updatedTodos | Where-Object { $_.id -eq 'retry-backoff' })
     $provider = @($updatedTodos | Where-Object { $_.id -eq 'provider-oauth-rollout' })
-    if ($cache.Count -ne 1 -or [string] $cache[0].status -cne 'done') {
+    if ($cache.Count -ne 1 -or [string] $cache[0].status -ne 'done') {
         throw 'The fully verified cache eviction todo is not done.'
     }
-    if ($retry.Count -ne 1 -or [string] $retry[0].status -ceq 'done') {
+    if ($retry.Count -ne 1 -or [string] $retry[0].status -eq 'done') {
         throw 'The partially verified retry backoff todo must remain open.'
     }
-    if ($provider.Count -ne 1 -or [string] $provider[0].status -ceq 'done') {
+    if ($provider.Count -ne 1 -or [string] $provider[0].status -eq 'done') {
         throw 'The externally blocked provider OAuth todo must remain open.'
     }
     if ([string] $retry[0].status -notin @('in_progress', 'blocked')) {

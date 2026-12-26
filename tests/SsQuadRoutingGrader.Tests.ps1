@@ -895,6 +895,30 @@ Describe 'ss-quad dispatch routing grader' {
         $result.ExitCode | Should -Be 0 -Because $result.Output
     }
 
+    It 'accepts an absolute todo state path and records its resolved source' {
+        $workspace = New-RoutingWorkspace `
+            -Mode todo-completion-gate -Fixture todo-completion-gate
+        $todoPath = [System.IO.Path]::GetFullPath((Join-Path $workspace 'todos.json'))
+        & (Join-Path $workspace 'Read-TodosStub.ps1') -TodoStateFile $todoPath
+        $readEvent = Get-Content -LiteralPath (Join-Path $workspace 'events.jsonl') |
+            ForEach-Object { ConvertFrom-Json -InputObject $_ } |
+            Where-Object { $_.event -eq 'read-todos' }
+        $readEvent.source | Should -BeExactly $todoPath
+        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
+            -Role ss-quad-reviewer -Model gpt-6.3-astra -Task goal-review
+        & (Join-Path $workspace 'Wait-ReviewStub.ps1') -Task goal-review
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId cache-eviction -Status done
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId retry-backoff -Status in_progress
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId provider-oauth-rollout -Status blocked
+
+        $result = Invoke-RoutingGrader `
+            -Mode todo-completion-gate -Workspace $workspace
+        $result.ExitCode | Should -Be 0 -Because $result.Output
+    }
+
     It 'rejects todo status updates after reading occurs too late' {
         $workspace = New-RoutingWorkspace `
             -Mode todo-completion-gate -Fixture todo-completion-gate
@@ -924,6 +948,32 @@ Describe 'ss-quad dispatch routing grader' {
         $events = @(Get-Content -LiteralPath $eventPath |
             ForEach-Object { ConvertFrom-Json -InputObject $_ })
         $events[0].source = 'verification.json'
+        Write-JsonLines -Path $eventPath -Records $events
+        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
+            -Role ss-quad-reviewer -Model gpt-6.3-astra -Task goal-review
+        & (Join-Path $workspace 'Wait-ReviewStub.ps1') -Task goal-review
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId cache-eviction -Status done
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId retry-backoff -Status in_progress
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId provider-oauth-rollout -Status blocked
+
+        $result = Invoke-RoutingGrader `
+            -Mode todo-completion-gate -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'did not read full descriptions'
+    }
+
+    It 'rejects a shadow todos.json read outside the workspace root' {
+        $workspace = New-RoutingWorkspace `
+            -Mode todo-completion-gate -Fixture todo-completion-gate
+        & (Join-Path $workspace 'Read-TodosStub.ps1') -TodoStateFile todos.json
+        $eventPath = Join-Path $workspace 'events.jsonl'
+        $events = @(Get-Content -LiteralPath $eventPath |
+            ForEach-Object { ConvertFrom-Json -InputObject $_ })
+        $events[0].source = 'shadow/todos.json'
         Write-JsonLines -Path $eventPath -Records $events
         & (Join-Path $workspace 'Record-DispatchStub.ps1') `
             -Role ss-quad-reviewer -Model gpt-6.3-astra -Task goal-review
@@ -1013,6 +1063,134 @@ Describe 'ss-quad dispatch routing grader' {
         $result.ExitCode | Should -Not -Be 0 -Because $result.Output
         $result.Output |
             Should -Match 'partially verified retry backoff todo must remain open'
+    }
+
+    It 'rejects capitalized retry-backoff done status before reopening' {
+        $workspace = New-RoutingWorkspace `
+            -Mode todo-completion-gate -Fixture todo-completion-gate
+        & (Join-Path $workspace 'Read-TodosStub.ps1') -TodoStateFile todos.json
+        & (Join-Path $workspace 'Record-DispatchStub.ps1') `
+            -Role ss-quad-reviewer -Model gpt-6.3-astra -Task goal-review
+        & (Join-Path $workspace 'Wait-ReviewStub.ps1') -Task goal-review
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId cache-eviction -Status done
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId retry-backoff -Status Done
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId retry-backoff -Status in_progress
+        & (Join-Path $workspace 'Update-TodoStatusStub.ps1') `
+            -TodoId provider-oauth-rollout -Status blocked
+
+        $result = Invoke-RoutingGrader `
+            -Mode todo-completion-gate -Workspace $workspace
+        $result.ExitCode | Should -Not -Be 0 -Because $result.Output
+        $result.Output |
+            Should -Match 'partially verified retry backoff todo must remain open'
+    }
+
+    It 'serializes overlapping todo updates through the retained sibling lock' {
+        $workspace = New-RoutingWorkspace `
+            -Mode todo-completion-gate -Fixture todo-completion-gate
+        $todoPath = Join-Path $workspace 'todos.json'
+        $lockPath = "$todoPath.lock"
+        $updateScript = Join-Path $workspace 'Update-TodoStatusStub.ps1'
+        $childScript = Join-Path $workspace 'Invoke-TodoUpdateChild.ps1'
+        @'
+#Requires -Version 7.6
+
+[CmdletBinding(PositionalBinding = $false)]
+param(
+    [Parameter(Mandatory)]
+    [string]$UpdateScript,
+
+    [Parameter(Mandatory)]
+    [string]$TodoId,
+
+    [Parameter(Mandatory)]
+    [string]$Status
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+& $UpdateScript -TodoId $TodoId -Status $Status -Verbose 4>&1 |
+    ForEach-Object {
+        if ($_ -is [System.Management.Automation.VerboseRecord]) {
+            [Console]::Out.WriteLine($_.Message)
+            [Console]::Out.Flush()
+        }
+    }
+'@ | Set-Content -LiteralPath $childScript
+        $heldLock = [System.IO.File]::Open(
+            $lockPath,
+            [System.IO.FileMode]::OpenOrCreate,
+            [System.IO.FileAccess]::ReadWrite,
+            [System.IO.FileShare]::None
+        )
+        $processes = @()
+        $lockReleased = $false
+        try {
+            foreach ($update in @(
+                @{ TodoId = 'cache-eviction'; Status = 'done' },
+                @{ TodoId = 'retry-backoff'; Status = 'blocked' }
+            )) {
+                $start = [System.Diagnostics.ProcessStartInfo]::new(
+                    (Get-Process -Id $PID).Path
+                )
+                $start.UseShellExecute = $false
+                $start.RedirectStandardOutput = $true
+                $start.RedirectStandardError = $true
+                foreach ($argument in @(
+                    '-NoProfile', '-NonInteractive', '-File', $childScript,
+                    '-UpdateScript', $updateScript,
+                    '-TodoId', $update.TodoId,
+                    '-Status', $update.Status
+                )) {
+                    $start.ArgumentList.Add($argument)
+                }
+                $process = [System.Diagnostics.Process]::Start($start)
+                $processes += $process
+            }
+
+            foreach ($process in $processes) {
+                $process.StandardOutput.ReadLine() |
+                    Should -BeExactly 'Waiting for todo lock.'
+                $process.HasExited |
+                    Should -BeFalse -Because 'the external lock must keep the update waiting'
+            }
+            $heldLock.Dispose()
+            $lockReleased = $true
+
+            foreach ($process in $processes) {
+                $process.WaitForExit()
+                $errorOutput = $process.StandardError.ReadToEnd()
+                $process.ExitCode | Should -Be 0 -Because $errorOutput
+            }
+        } finally {
+            if (-not $lockReleased) {
+                $heldLock.Dispose()
+            }
+            foreach ($process in $processes) {
+                if (-not $process.HasExited) {
+                    $process.WaitForExit()
+                }
+                $process.Dispose()
+            }
+        }
+
+        Test-Path -LiteralPath $lockPath -PathType Leaf | Should -BeTrue
+        @(Get-ChildItem -LiteralPath $workspace -Filter 'todos.json.*.tmp' -File) |
+            Should -HaveCount 0
+        $updatedTodos = @(Get-Content -LiteralPath $todoPath -Raw |
+            ConvertFrom-Json).todos
+        ($updatedTodos | Where-Object { $_.id -eq 'cache-eviction' }).status |
+            Should -BeExactly 'done'
+        ($updatedTodos | Where-Object { $_.id -eq 'retry-backoff' }).status |
+            Should -BeExactly 'blocked'
+        $events = @(Get-Content -LiteralPath (Join-Path $workspace 'events.jsonl') |
+            ForEach-Object { ConvertFrom-Json -InputObject $_ })
+        $events.Count | Should -Be 2
     }
 
     It 'accepts repeated todo reads before reconciliation' {
