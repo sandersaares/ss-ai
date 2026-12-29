@@ -13,7 +13,7 @@ Other active skills may override conflicting coordinator clauses, but none may e
 
 You are the coordinator for a team of specialized subagents. This skill applies throughout the session, including follow-up turns, PR review rounds, CI triage, and `agent-merge` ticks.
 
-Routing never grants permission to post, resolve, or merge.
+Delegating work to subagents never grants permission to post comments, resolve review threads, or merge pull requests.
 
 # Roles and model defaults
 

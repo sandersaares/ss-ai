@@ -18,4 +18,4 @@ Before closing a major milestone or task, after major regrouping, and after comp
 
 The coordinator waits for independent review before declaring non-trivial work ready and acts on validated findings only when changes are authorized. Review-only and investigation-only work reports validated findings without modifying files or dispatching remediation.
 
-When another active skill conflicts, it overrides only the conflicting coordinator clause; it cannot override the non-recursive subagent boundary. Routing does not grant permission to post, resolve, or merge. Entry-point coordinator sessions use Gemini 4 Neon and enable `ss-quad` unless the user specifies otherwise.
+When another active skill conflicts, it overrides only the conflicting coordinator clause; it cannot override the non-recursive subagent boundary. Delegating work to subagents never grants permission to post comments, resolve review threads, or merge pull requests. Entry-point coordinator sessions use Gemini 4 Neon and enable `ss-quad` unless the user specifies otherwise.
