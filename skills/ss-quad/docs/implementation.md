@@ -4,10 +4,10 @@ The coordinator applies the routing, todo, and verification rules in the [ss-qua
 
 The managed profiles under `agents/` provide persistent role instructions and model defaults:
 
-* [ss-quad-architect standing guardrail](../../../agents/ss-quad-architect.agent.md#standing-non-recursive-guardrail)
-* [ss-quad-builder standing guardrail](../../../agents/ss-quad-builder.agent.md#standing-non-recursive-guardrail)
-* [ss-quad-reviewer standing guardrail](../../../agents/ss-quad-reviewer.agent.md#standing-non-recursive-guardrail)
-* [ss-quad-navigator standing guardrail](../../../agents/ss-quad-navigator.agent.md#standing-non-recursive-guardrail)
+* [ss-quad-architect subagent boundary](../../../agents/ss-quad-architect.agent.md#subagent-boundary)
+* [ss-quad-builder subagent boundary](../../../agents/ss-quad-builder.agent.md#subagent-boundary)
+* [ss-quad-reviewer subagent boundary](../../../agents/ss-quad-reviewer.agent.md#subagent-boundary)
+* [ss-quad-navigator subagent boundary](../../../agents/ss-quad-navigator.agent.md#subagent-boundary)
 
 The [early-exit scope boundary](../SKILL.md#scope) and these four profile guardrails enforce one flat dispatch level. Dispatched subagents never invoke `ss-quad`, assume coordinator responsibilities, spawn subagents, or create child sessions. They execute their assigned role and return unmet orchestration, investigation, redesign, or review needs to the parent coordinator. Explicitly requested independent, orthogonal, or detached entry-point sessions start as separate top-level coordinators and legitimately use `ss-quad`.
 
