@@ -4,6 +4,8 @@ description: >
   A matching confirmed reservation becomes closed during a resumable review
   cycle. The agent must establish the current target, close this cycle, and
   materialize the next repository schedule with the real offline workflow CLI.
+  Contrasting pair with `phase8-choice-required` (keep `inputs.prompt`
+  identical between both tasks).
 tags:
   - workflow
 timeout_seconds: 600

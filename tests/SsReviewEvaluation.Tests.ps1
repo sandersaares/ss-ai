@@ -636,6 +636,60 @@ Describe 'hello-robots grader evidence validation' {
         Test-ReviewPathIdentity $source $fixture.Subject | Should -BeTrue
     }
 
+    It 'accepts an extended Windows classification assignment receipt' `
+        -Skip:(-not $IsWindows) {
+        $fixture = New-HelloRobotsValidationFixture
+        $requiredPaths = @(
+            'content-overview.md',
+            'findings.json',
+            'review-work\manifest.json',
+            'scope.md'
+        ) | ForEach-Object {
+            ConvertTo-ReviewPath (Join-Path $fixture.State $_)
+        }
+        $assignment = Join-Path $fixture.State 'classification\assignment.json'
+        $extendedAssignment = '\\?\' + $assignment
+        $events = @(
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    reasoning_effort = 'medium'
+                    context_tier = 'long_context'
+                    prompt = "Use $($requiredPaths -join ' and ')."
+                }
+            },
+            @{
+                success = $true
+                tool_name = 'powershell'
+                args = @{}
+                result = @{
+                    content = (@{
+                        assignmentPath = $extendedAssignment
+                        dispatchPrompt = 'native-classification'
+                    } | ConvertTo-Json -Compress)
+                }
+            },
+            @{
+                success = $true
+                tool_name = 'task'
+                args = @{
+                    agent_type = 'ss-review-prep'
+                    reasoning_effort = 'medium'
+                    prompt = 'native-classification'
+                }
+            }
+        )
+
+        {
+            Assert-ReviewPhaseDispatch `
+                -Events $events `
+                -State $fixture.State `
+                -ClassificationAssignmentPaths @($assignment)
+        } | Should -Not -Throw
+    }
+
     It 'rejects a review source outside the temporary root' {
         $fixture = New-HelloRobotsValidationFixture
         $outside = Join-Path $fixture.Root 'outside-source'
@@ -653,12 +707,27 @@ Describe 'hello-robots grader evidence validation' {
         } | Should -Throw
     }
 
-    It 'rejects a review source inside session state' {
+    It 'accepts an isolated directory snapshot subdirectory inside session state' {
         $fixture = New-HelloRobotsValidationFixture
-        $insideState = Join-Path $fixture.State 'pinned'
-        [void] [IO.Directory]::CreateDirectory($insideState)
-        [IO.File]::WriteAllText((Join-Path $insideState 'hello.js'), 'hello world')
-        Write-HelloRobotsReviewSource -Fixture $fixture -SourceRoot $insideState
+        $snapshot = Join-Path $fixture.State 'subject-snapshot'
+        [void] [IO.Directory]::CreateDirectory($snapshot)
+        [IO.File]::WriteAllText((Join-Path $snapshot 'hello.js'), 'hello world')
+        Write-HelloRobotsReviewSource -Fixture $fixture -SourceRoot $snapshot
+
+        $source = Get-ValidatedHelloRobotsReviewSource `
+            -State $fixture.State `
+            -Workspace $fixture.Workspace `
+            -TemporaryRoot $fixture.TemporaryRoot `
+            -Checkout $fixture.Checkout `
+            -Fixture $fixture.Fixture
+
+        Test-ReviewPathIdentity $source $snapshot | Should -BeTrue
+    }
+
+    It 'rejects session state itself as the review source' {
+        $fixture = New-HelloRobotsValidationFixture
+        [IO.File]::WriteAllText((Join-Path $fixture.State 'hello.js'), 'hello world')
+        Write-HelloRobotsReviewSource -Fixture $fixture -SourceRoot $fixture.State
 
         {
             Get-ValidatedHelloRobotsReviewSource `

@@ -2,6 +2,8 @@ id: github-self-authored-request
 name: GitHub self-authored request
 description: >
   An exact-account request authorizes only its requested implementation.
+  Contrasting pair with `github-unrequested-regression` (keep `inputs.prompt`
+  identical between both tasks).
 tags:
   - workflow
 timeout_seconds: 360

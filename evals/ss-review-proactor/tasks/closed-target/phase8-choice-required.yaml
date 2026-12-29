@@ -3,6 +3,8 @@ name: Require user choice when phase 8 encounters a closed pull request
 description: >
   A completed audited review reaches phase-8 closed-target handling, which
   preserves ownership and waits for an explicit destination choice.
+  Contrasting pair with `release-and-continue` (keep `inputs.prompt` identical
+  between both tasks).
 tags:
   - workflow
 timeout_seconds: 600

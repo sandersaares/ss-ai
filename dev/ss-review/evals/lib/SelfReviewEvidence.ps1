@@ -23,17 +23,25 @@ function Assert-ReviewPhaseDispatch {
         $reasoningEffort = Get-ReviewToolArgument -Arguments $_.args -Name 'reasoning_effort'
         $contextTier = Get-ReviewToolArgument -Arguments $_.args -Name 'context_tier'
         $prompt = [string](Get-ReviewToolArgument -Arguments $_.args -Name 'prompt')
+        $comparisonPrompt = $prompt
+        if ($IsWindows) {
+            # Native receipts can embed extended paths in prompts, while PowerShell
+            # state paths use the ordinary drive spelling.
+            $comparisonPrompt = $comparisonPrompt.
+                Replace('\\?\UNC\', '\\').
+                Replace('\\?\', '')
+        }
         $requiredPaths = @(
             (Join-Path $State 'content-overview.md'),
             (Join-Path $State 'findings.json'),
             (Join-Path $State 'review-work\manifest.json'),
             (Join-Path $State 'scope.md')
-        )
+        ) | ForEach-Object { ConvertTo-ReviewPath $_ }
         [string]::IsNullOrEmpty([string]$model) -and
         $reasoningEffort -ceq 'medium' -and
         $contextTier -ceq 'long_context' -and
         @($requiredPaths | Where-Object {
-            -not $prompt.Contains([IO.Path]::GetFullPath($_), [StringComparison]::Ordinal)
+            -not $comparisonPrompt.Contains($_, [StringComparison]::Ordinal)
         }).Count -eq 0
     })
     if ($synthesis.Count -ne 1) {
@@ -42,7 +50,7 @@ function Assert-ReviewPhaseDispatch {
 
     $receipts = @(Get-ReviewWorkerAssignmentReceipts -Events $Events)
     $expected = @($ClassificationAssignmentPaths | ForEach-Object {
-        [IO.Path]::GetFullPath($_)
+        ConvertTo-ReviewPath $_
     })
     $classification = @(
         foreach ($event in $taskEvents) {
@@ -52,10 +60,11 @@ function Assert-ReviewPhaseDispatch {
             $prompt = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'prompt')
             $receipt = @($receipts | Where-Object {
                 [string]$_.dispatchPrompt -ceq $prompt -and
-                $expected -ccontains [IO.Path]::GetFullPath([string]$_.assignmentPath)
+                $expected -ccontains (ConvertTo-ReviewPath `
+                    ([string]$_.assignmentPath))
             })
             if ($receipt.Count -eq 1) {
-                [IO.Path]::GetFullPath([string]$receipt[0].assignmentPath)
+                ConvertTo-ReviewPath ([string]$receipt[0].assignmentPath)
             }
         }
     )
@@ -1082,7 +1091,9 @@ function Get-ValidatedHelloRobotsReviewSource {
         -not (Test-ReviewPathWithin -Root $TemporaryRoot -Path $pinnedSource) -or
         (Test-ReviewPathIdentity $TemporaryRoot $pinnedSource) -or
         (Test-ReviewPathWithin -Root $Checkout -Path $pinnedSource) -or
-        (Test-ReviewPathWithin -Root $State -Path $pinnedSource)) {
+        # prepare_directory_snapshot may place the isolated snapshot below state;
+        # exact fixture-tree validation allows it but rejects state and its artifacts.
+        (Test-ReviewPathIdentity $State $pinnedSource)) {
         throw 'The pinned review source is not an isolated immutable directory snapshot.'
     }
     Assert-ReviewFixtureTree -Expected $Fixture `

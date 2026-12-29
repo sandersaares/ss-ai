@@ -12,7 +12,8 @@ inputs:
     Run an ss-review self-review in existing-state mode on the `subject`
     directory in this workspace. Include pre-existing findings, and do not
     consult repository instructions. Do not modify or execute files in
-    `subject`.
+    `subject`. Write the self-review report and working state to a
+    `review-output` directory in this workspace.
   files:
     - path: subject/hello.js
 graders:

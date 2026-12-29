@@ -32,15 +32,19 @@ stage's validated artifact so meaningful behavior remains in non-`heavy` specs. 
 for rare cross-stage integration smoke coverage, never as the only coverage for an individual
 stage.
 
-### Managed worker component evaluations
+### Single-subagent evaluations
 
-Managed worker component evaluations deliver production assignments, or deterministically malformed
-assignments, directly to the real managed agent profile. They isolate one worker component while
-preserving its production assignment boundary.
+Multi-stage skills delegate bounded work to custom subagents defined under `agents/` (such as
+`ss-review-worker` or `ss-autoreapprove-worker`), each with its own declared model and tool set. A
+single-subagent evaluation sends a real assignment — or a deterministically malformed assignment —
+directly to that subagent definition instead of running the full coordinator workflow. This tests
+one delegated stage in isolation while keeping its real assignment boundary.
 
-Adopt a managed worker lane only after a single-worker pilot proves trace parity for the declared
-model, context, tool surface, and grader. The pilot must verify that the worker receives the native
-bootstrap prompt and that grading observes a single turn-zero attempt without coaching.
+Before adding standalone evaluations for multiple subagents in a skill, validate the evaluation
+harness on one subagent first. Verify that Waza runs that subagent the same way the coordinator
+does in real use — with the subagent's declared model, context window, tool set, and the initial
+assignment prompt that `ss-ai` generates for it — and that the grader checks a single attempt with
+no follow-up coaching.
 
 ### Realistic user-facing evaluations
 
@@ -88,7 +92,9 @@ neutral. None of them may reveal an expected verdict, defect, edit, or branch of
 
 When contrasting scenarios share the same user intent and differ only in pre-seeded state, use the
 exact same prompt. For example, an approval scenario and a blocking scenario must differ in their
-fixtures, not in wording that hints at the expected outcome.
+fixtures, not in wording that hints at the expected outcome. Document the pairing in evaluator-only
+task metadata (such as the task YAML `description` field or a YAML comment, never in `inputs`) so
+maintainers keep the paired prompts identical when editing either task.
 
 ## Grading contract: production outcomes and transparent telemetry
 
@@ -97,11 +103,11 @@ native `ss-ai` phase artifacts and journals, test execution outcomes, provider s
 delivery output. Use native runtime telemetry such as `runs[].transcript` and
 `runs[].session_digest` when the observable behavior itself is the contract.
 
-An evaluator-owned boundary receipt records an externally relevant effect at a dependency boundary.
-An external shim or runtime hook must write it transparently when the skill calls a real dependency.
-Examples include an offline `gh` or `az` wrapper on `PATH`, or a mock HTTP server that records a
-production-shaped request. The prompt must not ask the agent to call a receipt-writing script because
-that would make the agent instrument itself for the test.
+When a skill calls an external tool or service (such as `gh`, `az`, or an HTTP API), the
+evaluation harness may stand in for that external tool and record what the skill sent — for
+example, with an offline `gh` or `az` wrapper on `PATH`, or a local mock HTTP server. The harness
+records these calls transparently while the skill invokes the normal tool name. Never ask the agent
+in the prompt to call a test-only script to log its own actions.
 
 Do not grade unschematized prose with regular expressions or wording matches. Do not require a
 particular PowerShell variable name, cmdlet, pipeline shape, or equivalent implementation syntax.
@@ -110,9 +116,14 @@ behavior, and persisted state.
 
 ## Turn-zero acceptance and recovery isolation
 
-Every standard evaluation must pass on turn zero. Use the real managed profile without a model or
-reasoning override, allow one attempt, and require zero `write_agent` coaching and zero retry or
-ad-hoc repair.
+Every standard evaluation must pass on turn zero — meaning on the first attempt, without retries,
+coordinator `write_agent` coaching of a subagent, or ad-hoc repair of failed output. Run the actual
+skill or subagent definition under `agents/` without a model or reasoning override.
+
+Turn-zero acceptance does not forbid user interaction. Scenarios where the skill is expected to ask
+the user a question (for example, via `ask_user` or by pausing at a human decision gate) are valid
+turn-zero evaluations: pausing to ask the expected question — or continuing after the user answers
+it — is part of the normal workflow, not a retry or coaching intervention.
 
 Put retry and recovery behavior in dedicated recovery tasks. A recovery task states the realistic
 failure condition and grades the production recovery outcome; it does not make a standard task pass
@@ -146,8 +157,9 @@ An evaluation is ready only when every applicable check passes:
 - [ ] **Blinding:** Prompts, fixture names, paths, comments, and captured messages reveal no expected
   answer or required branch.
 - [ ] **Contrasting prompt parity:** Scenarios that share user intent use identical prompts when only
-  pre-seeded state differs.
-- [ ] **Production-facing grading:** The grader uses production outcomes or transparent evaluator-owned
-  telemetry, without an agent-called stub or test-only schema.
-- [ ] **Turn-zero acceptance:** The real managed profile completes one attempt without coaching,
-  retries, or ad-hoc repair.
+  pre-seeded state differs, and document their pairing in evaluator-only task metadata.
+- [ ] **Production-facing grading:** The grader checks real outcomes, runtime telemetry, or calls
+  recorded transparently by a harness mock for an external tool, without an agent-called stub or
+  test-only schema.
+- [ ] **Turn-zero acceptance:** The actual skill or subagent definition completes one attempt
+  without coaching, retries, or ad-hoc repair.
