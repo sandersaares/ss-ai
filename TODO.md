@@ -36,6 +36,14 @@ Improvement ideas to revisit when the repo matures.
   `skills/ss-autoreapprove/SKILL.md` into
   `skills/ss-autoreapprove/focus-area-preparation.md` with explicit cache,
   generation, and ready-artifact handoffs.
+- **Add non-recursive `ss-quad` coordination evals.** Once the concurrent eval
+  redesign lands, add a negative trigger eval proving that a dispatched
+  subagent prompt does not invoke `ss-quad`. Add a non-`heavy` real-worker
+  eval that dispatches the managed `ss-quad-builder` on `mai-code-2` without
+  model overrides or disabled delegation, verifies direct completion with
+  zero `ss-quad` invocations and zero nested `task` or `create_session`
+  dispatches from structured events, and pairs negative traces with grader
+  regression tests.
 - **Add pre-seeded synthesis and classification evals.** Once the Phase 4 and
   Phase 5 stage modules have independent artifact boundaries, add focused
   non-`heavy` evals for synthesis and classification. Keep `heavy` for rare
