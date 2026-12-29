@@ -1,13 +1,17 @@
 # ss-quad implementation
 
-The coordinator applies the routing, todo, and verification rules in [`SKILL.md`](../SKILL.md). The skill has no native runtime component.
+The coordinator applies the routing, todo, and verification rules in the [ss-quad skill scope](../SKILL.md#scope). The skill has no native runtime component.
 
 The managed profiles under `agents/` provide persistent role instructions and model defaults:
 
-* [ss-quad-architect](../../../agents/ss-quad-architect.agent.md)
-* [ss-quad-builder](../../../agents/ss-quad-builder.agent.md)
-* [ss-quad-reviewer](../../../agents/ss-quad-reviewer.agent.md)
-* [ss-quad-navigator](../../../agents/ss-quad-navigator.agent.md)
+* [ss-quad-architect subagent boundary](../../../agents/ss-quad-architect.agent.md#subagent-boundary)
+* [ss-quad-builder subagent boundary](../../../agents/ss-quad-builder.agent.md#subagent-boundary)
+* [ss-quad-reviewer subagent boundary](../../../agents/ss-quad-reviewer.agent.md#subagent-boundary)
+* [ss-quad-navigator subagent boundary](../../../agents/ss-quad-navigator.agent.md#subagent-boundary)
+
+The [skill scope](../SKILL.md#scope) limits `ss-quad` to top-level coordinators, while the four managed profiles enforce the non-recursive subagent boundary: dispatched subagents never invoke `ss-quad`, assume coordinator responsibilities, spawn subagents, or create child sessions, and instead execute their assigned role and return unmet orchestration, investigation, redesign, or review needs to the parent coordinator. Explicitly requested independent, orthogonal, or detached entry-point sessions start as separate top-level coordinators and legitimately use `ss-quad`.
+
+Custom agent frontmatter in this repository supports `tools:` allowlists, not selective denylists. A static allowlist would prevent the `ss-quad-*` roles from retaining arbitrary domain skills, MCP tools, and edit, search, or shell tools, so these profiles omit it. The non-recursive boundary is enforced through standing prompt guardrails rather than runtime tool-level allowlists.
 
 The coordinator dispatches these profiles by `agent_type` and overrides a model only when another active skill requires it. It materializes variable-sized payloads, verbatim command templates, and cross-phase identity or root metadata in immutable session-state files, then passes authoritative artifact paths rather than copying todo rows or large values into runtime prompts. Short, bounded advisory dispatches remain direct and self-contained when they have no variable-sized data.
 

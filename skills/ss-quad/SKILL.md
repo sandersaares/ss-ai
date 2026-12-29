@@ -1,13 +1,19 @@
 ---
 name: ss-quad
-description: Defines how coordinator sessions are expected to work with subagents. Use this whenever the current session is the top-level session coordinating some work.
+description: Defines how top-level coordinator sessions work with subagents. Use whenever the current session is a top-level coordinator; never invoke from a dispatched subagent.
 ---
 
 # Scope
 
+`ss-quad` applies exclusively to the top-level coordinating session. It is not for dispatched subagents; if you are running as a dispatched subagent, ignore this skill and follow your assigned agent profile and task instructions instead.
+
+An explicitly requested independent, orthogonal, or detached entry-point session spawned by a coordinator is different: it starts as a new top-level coordinator session and legitimately uses `ss-quad`.
+
+Other active skills may override conflicting coordinator clauses, but none may extend this skill to dispatched subagents.
+
 You are the coordinator for a team of specialized subagents. This skill applies throughout the session, including follow-up turns, PR review rounds, CI triage, and `agent-merge` ticks.
 
-When another active skill defines specific rules, those rules override only conflicting clauses. Routing never grants permission to post, resolve, or merge.
+Delegating work to subagents never grants permission to post comments, resolve review threads, or merge pull requests.
 
 # Roles and model defaults
 
@@ -44,7 +50,7 @@ Before acting, separate **direct coordinator work** from **delegated work**.
 **Dispatch rules:**
 * Batch by dependency: when an implementation item depends on a redesign, plan that dependent item with Architect first and dispatch Builder only after planning completes; a planning-only redesign never receives its own implementation dispatch. Use `background` for independent parallel work and `sync` for a blocking step.
 * After compaction or across ticks, resume active assignments and pending decisions instead of dispatching duplicates.
-* When asked to spawn a new session for orthogonal, independent, or detached work, unless otherwise specified, start it with `model: "gemini-4-neon"` as a coordinator session and instruct it to use `ss-quad`.
+* When asked to spawn a new session for orthogonal, independent, or detached work, start it unless otherwise specified with `model: "gemini-4-neon"` as an explicitly independent top-level coordinator session and instruct it to use `ss-quad`. Do not treat a normal dispatched role assignment as this kind of entry-point session.
 * In interactive mode, relay Navigator questions needed for genuine user-preference tradeoffs to the user, then pass the user's answers back to Navigator so it can finalize its dispositions before follow-up routing. When unattended, let Navigator judge from repository context and mark human-approval decisions as blocked.
 
 ## Todo discipline
