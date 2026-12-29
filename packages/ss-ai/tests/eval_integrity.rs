@@ -165,6 +165,75 @@ fn eval_specs_are_valid_yaml_with_current_models() {
 }
 
 #[test]
+fn hello_robots_eval_isolates_skill_in_harness_not_prompt() {
+    let root = repository_root();
+    let spec_path = root.join("evals/ss-review/hello-robots-self-review.eval.yaml");
+    let spec: Value = serde_yml::from_str(
+        &fs::read_to_string(&spec_path).expect("hello-robots eval spec is readable"),
+    )
+    .expect("hello-robots eval spec is valid YAML");
+    assert_eq!(
+        spec.pointer("/config/skill_directories")
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .map(|value| value.as_str().expect("skill directory is a string"))
+                    .collect::<Vec<_>>()
+            }),
+        Some(vec!["fixtures/.eval-cache/hello-robots/skills"]),
+        "the harness must own the isolated skill root"
+    );
+    assert_ne!(
+        spec.pointer("/config/inject_skill_body")
+            .and_then(Value::as_bool),
+        Some(false),
+        "Waza must inject the isolated staged skill body"
+    );
+
+    let task_path = root.join("evals/ss-review/tasks/e2e/hello-robots-self-review.yaml");
+    let task: Value = serde_yml::from_str(
+        &fs::read_to_string(&task_path).expect("hello-robots task is readable"),
+    )
+    .expect("hello-robots task is valid YAML");
+    assert_eq!(
+        task.pointer("/inputs/files")
+            .and_then(Value::as_array)
+            .expect("hello-robots inputs.files is an array")
+            .iter()
+            .map(|value| {
+                value
+                    .pointer("/path")
+                    .and_then(Value::as_str)
+                    .expect("input file has a path")
+            })
+            .collect::<Vec<_>>(),
+        ["subject/hello.js"],
+        "the realistic prompt must receive only the immutable subject"
+    );
+    let prompt = task
+        .pointer("/inputs/prompt")
+        .and_then(Value::as_str)
+        .expect("hello-robots prompt is a string");
+    for evaluator_token in [
+        "SS_REVIEW_HELLO_ROBOTS",
+        "COPILOT_CUSTOM_INSTRUCTIONS_DIRS",
+        "SKILL_ROOT",
+        "SESSION_STATE",
+        "CACHE_DIRECTORY",
+        "--cache-directory",
+        "focus-areas-restore",
+        "pinned-subject",
+        "review-state",
+    ] {
+        assert!(
+            !prompt.contains(evaluator_token),
+            "realistic prompt leaked evaluator machinery token {evaluator_token}"
+        );
+    }
+}
+
+#[test]
 fn audit_eval_schemas_match_skill_schemas_byte_for_byte() {
     let root = repository_root();
     let skill = root.join("skills/ss-test-audit/schemas");

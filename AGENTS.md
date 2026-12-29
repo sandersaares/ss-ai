@@ -168,9 +168,6 @@ waza run evals/<skill>/<lane>.eval.yaml --tags <tag> --output-dir .\eval-results
 
 Follow the canonical [evaluation design policy](docs/eval-design.md) for the
 verification boundary, prompt realism, blinding, grading, and recovery rules.
-Run Waza from the active checkout root. Before opening or finalizing a pull
-request, run the relevant `trigger` eval and every affected non-`heavy`
-`workflow` or `workers` spec.
 
 ## Workflow contract integrity
 
@@ -216,18 +213,9 @@ Keep tasks cheap enough to run before every pull request: one trial per task,
 parallel execution, focused fixtures, short stage timeouts, and no unrelated
 provider or build setup.
 
-Standard evals are turn-zero acceptance tests: they must pass without retries,
-`write_agent` coaching, or ad-hoc repair of the worker or its output. Dedicated
-recovery tasks alone may exercise retry behavior, and no grader change may turn
-a rejection or retried run into an accepted result. Worker evals exercise the
-managed profile and its declared model rather than a delegation-disabled
-simulation.
-
-Decompose workflows into bounded, independently evaluable stage modules or
-subagents with explicit immutable file handoffs. Pre-seed each fast stage eval
-with the prior stage's deterministic artifact so meaningful behavior remains in
-non-`heavy` specs. Reserve `heavy` for rare cross-stage integration smoke tests,
-not for the only coverage of an individual stage.
+Follow the canonical [evaluation design policy](docs/eval-design.md) for
+turn-zero acceptance, recovery isolation, managed-worker evaluation, and stage
+module rules.
 
 - Upstream Waza docs:
   - [Writing eval specs](https://microsoft.github.io/waza/guides/eval-yaml/)

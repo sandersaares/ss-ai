@@ -12,8 +12,9 @@ config:
   parallel: false
   executor: copilot-sdk
   model: gpt-6.1-terra
+  skill_directories:
+    - fixtures/.eval-cache/hello-robots/skills
   agent_directories: [../../agents]
-  inject_skill_body: false
 metrics:
   - name: pass_rate
     weight: 1

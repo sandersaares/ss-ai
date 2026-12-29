@@ -33,10 +33,13 @@ Improvement ideas to revisit when the repo matures.
   dispatch and write-tool arguments.
 - **`ss-review`.** Add focused stage, managed-worker, and heavy end-to-end
   scenarios after the methodology is proven. Add adverse worker-boundary
-  scenarios when deterministic harness fault injection is available.
+  scenarios, including partial detection recovery, when deterministic harness
+  fault injection is available.
 - **`ss-autoreapprove`.** Add workflow variants, managed-worker scenarios, and
   heavy cache-reuse end-to-end coverage after the direct-dispatch pilot is
-  proven.
+  proven. Specifically retain Azure DevOps self-authored requests, excess
+  scope, external-bot-only changes, and freshness revalidation as deferred
+  scenarios.
 - **`ss-test-audit`.** Add a multi-clarification structured coverage audit
   graded through native reports and journals.
 - **`ss-review-proactor`.** Add an optional LLM-level pending-question
@@ -89,8 +92,6 @@ Improvement ideas to revisit when the repo matures.
 - **Evaluate model-driven focus-area preparation.** Use the fixed instruction
   fixture to exercise preparation with a temporary cache, checking preserved
   scope and relevant references without loading personal instruction roots.
-  Keep this separate from the implemented one-focus reduced-guidance workflow
-  evaluation, which intentionally does not provide full guidance coverage.
 - **Type remaining workflow errors.** Distinguish invariant failures at coverage,
   worker-input and focus preparation boundaries when a caller needs to identify
   them without matching diagnostic text.

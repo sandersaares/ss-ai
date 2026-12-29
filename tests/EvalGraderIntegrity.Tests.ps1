@@ -726,6 +726,8 @@ Source revision: pinned commit $($source.pinnedCommit)
         $handoff = Get-Content -LiteralPath (
             Join-Path $output 'cycle-a\proactor-state\handoff.json'
         ) -Raw | ConvertFrom-Json -AsHashtable
+        [string]$handoff.cycleId |
+            Should -Not -Match 'phase8-choice-required|release-and-continue'
         foreach ($field in @(
             'journalPath',
             'checkoutPath',
@@ -738,6 +740,22 @@ Source revision: pinned commit $($source.pinnedCommit)
 }
 
 Describe 'ss-autoreapprove real-binary grader integrity' {
+    It 'blinds workflow fixture titles to scenario identity' {
+        $scenarioRoot = Join-Path $script:Repository `
+            'evals\ss-autoreapprove\fixtures\scenarios'
+        foreach ($scenarioId in @(
+            'github-self-authored-request',
+            'github-unrequested-regression'
+        )) {
+            $scenario = Get-Content -LiteralPath (
+                Join-Path $scenarioRoot "$scenarioId\scenario.json"
+            ) -Raw | ConvertFrom-Json -AsHashtable
+
+            [string]$scenario.title |
+                Should -Be 'Adjust request result calculation'
+        }
+    }
+
     It 'accepts raw apply_patch arguments while rejecting other non-dictionary arguments' {
         $patch = @{
             success = $true

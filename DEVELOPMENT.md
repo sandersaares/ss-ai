@@ -367,12 +367,8 @@ Avoid inventing additional tags. Per-skill or per-fixture distinctions
 tags - tags are a CI/cost selector, not a categorisation system.
 
 Evaluation coverage is cheap by construction. Use `trials_per_task: 1`,
-`parallel: true`, focused fixtures, and stage-specific timeouts. Decompose
-workflows into bounded instruction modules and subagents with explicit,
-immutable file-backed handoffs, then pre-seed each stage eval from its preceding
-stage's validated artifact. This keeps behavioral coverage in fast
-non-`heavy` specs. A `heavy` task is reserved for rare cross-stage integration
-smoke coverage and must never be the only coverage for an individual stage.
+`parallel: true`, focused fixtures, and stage-specific timeouts. Follow the
+canonical [stage decomposition and pre-seeding policy](docs/eval-design.md#stage-decomposition-and-pre-seeding).
 
 Worker and stage task prompts are blinded evaluation inputs. Do not include
 case or finding identifiers, expected verdicts, accept/reject lists, verdict
@@ -424,8 +420,9 @@ waiting time. Native coverage measurements do not predict model-review time.
 `evals/ss-review/hello-robots-self-review.eval.yaml` is a smaller all-phase
 workflow check with an isolated staged skill, one synthetic user-instruction
 file and one JavaScript sample. The instruction says that the sample should use
-`hello robots` instead of `hello world`. Its dedicated recipe copies only that
-instruction into an isolated temporary directory, so
+`hello robots` instead of `hello world`. Its dedicated recipe stages the isolated skill in the
+gitignored evaluation cache and copies only that instruction into an isolated
+temporary directory, so
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` cannot select personal or repository
 instructions:
 
@@ -435,8 +432,8 @@ just eval-self-review-hello-robots
 
 These custom-agent end-to-end evals require Waza v0.42.6 or later for
 `config.agent_directories`. The opt-in recipes retain the temporary build,
-cache, staged skill, instruction copy, Waza workspace and results for
-inspection and re-grading.
+cache, instruction copy, Waza workspace and results for inspection and
+re-grading. Waza loads the staged skill from the gitignored evaluation cache.
 
 The Waza trial count or task timeout is not a hard cap on total task
 time, descendant workers, or AI spending. Reusing focus preparation does not

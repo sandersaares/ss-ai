@@ -327,3 +327,372 @@ Describe 'ss-review evaluation runner' {
         Test-Path -LiteralPath $script:Capture | Should -BeTrue
     }
 }
+
+Describe 'hello-robots harness isolation' {
+    BeforeAll {
+        $script:HelloRoot = Join-Path $script:TemporaryRoot 'hello-robots'
+        $script:HelloCheckout = Join-Path $script:HelloRoot 'checkout'
+        $script:HelloCache = Join-Path $script:HelloRoot 'cache'
+        $script:HelloInstructions = Join-Path $script:HelloRoot 'instructions'
+        $script:HelloBin = Join-Path $script:HelloRoot 'bin'
+        [void] [IO.Directory]::CreateDirectory($script:HelloCheckout)
+        [void] [IO.Directory]::CreateDirectory($script:HelloCache)
+        [void] [IO.Directory]::CreateDirectory($script:HelloInstructions)
+        [void] [IO.Directory]::CreateDirectory($script:HelloBin)
+
+        foreach ($relativeDirectory in @(
+            'dev\ss-review\evals\lib',
+            'evals\ss-review\fixtures\e2e\hello-robots',
+            'skills\ss-review'
+        )) {
+            $destination = Join-Path $script:HelloCheckout $relativeDirectory
+            [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+            Copy-Item -LiteralPath (Join-Path $script:RepoRoot $relativeDirectory) `
+                -Destination $destination -Recurse -Force
+        }
+        foreach ($scriptName in @(
+            'Prepare-HelloRobotsSelfReview.ps1',
+            'Grade-HelloRobotsSelfReview.ps1'
+        )) {
+            $source = Join-Path $script:RepoRoot "dev\ss-review\evals\$scriptName"
+            $destination = Join-Path $script:HelloCheckout "dev\ss-review\evals\$scriptName"
+            [void] [IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+            Copy-Item -LiteralPath $source -Destination $destination -Force
+        }
+        $instructionSource = Join-Path $script:RepoRoot `
+            'evals\ss-review\fixtures\e2e\hello-robots\instructions'
+        foreach ($entry in Get-ChildItem -LiteralPath $instructionSource -Force) {
+            Copy-Item -LiteralPath $entry.FullName `
+                -Destination $script:HelloInstructions -Recurse -Force
+        }
+
+        if ($IsWindows) {
+            [IO.File]::WriteAllText(
+                (Join-Path $script:HelloBin 'ss-ai.cmd'),
+                "@echo off`r`nexit /b 0`r`n"
+            )
+        } else {
+            $fakeSsAi = Join-Path $script:HelloBin 'ss-ai'
+            [IO.File]::WriteAllText($fakeSsAi, "#!/bin/sh`nexit 0`n")
+            & chmod +x $fakeSsAi
+        }
+
+        $script:HelloOriginalEnvironment = [ordered]@{
+            Checkout = $env:SS_REVIEW_E2E_CHECKOUT
+            Cache = $env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR
+            Instructions = $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR
+            CustomInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+            CargoTarget = $env:CARGO_TARGET_DIR
+            Path = $env:PATH
+        }
+        $env:SS_REVIEW_E2E_CHECKOUT = $script:HelloCheckout
+        $env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR = $script:HelloCache
+        $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR = $script:HelloInstructions
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $script:HelloInstructions
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        $env:PATH = $script:HelloBin + [IO.Path]::PathSeparator + $env:PATH
+
+        function Invoke-HelloHarnessScript {
+            [CmdletBinding(PositionalBinding = $false)]
+            param(
+                [Parameter(Mandatory)][string] $Path,
+                [switch] $Preflight
+            )
+
+            Push-Location -LiteralPath $script:HelloCheckout
+            try {
+                if ($Preflight) {
+                    & $Path -Preflight
+                } else {
+                    & $Path
+                }
+            } finally {
+                Pop-Location
+            }
+        }
+
+        $script:HelloPrepare = Join-Path $script:HelloCheckout `
+            'dev\ss-review\evals\Prepare-HelloRobotsSelfReview.ps1'
+        $script:HelloGrade = Join-Path $script:HelloCheckout `
+            'dev\ss-review\evals\Grade-HelloRobotsSelfReview.ps1'
+        $script:HelloStaged = Join-Path $script:HelloCheckout `
+            'evals\ss-review\fixtures\.eval-cache\hello-robots\skills\ss-review'
+    }
+
+    BeforeEach {
+        Invoke-HelloHarnessScript -Path $script:HelloPrepare | Out-Null
+    }
+
+    AfterAll {
+        $env:SS_REVIEW_E2E_CHECKOUT = $script:HelloOriginalEnvironment.Checkout
+        $env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR = $script:HelloOriginalEnvironment.Cache
+        $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR = `
+            $script:HelloOriginalEnvironment.Instructions
+        $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = `
+            $script:HelloOriginalEnvironment.CustomInstructions
+        if ($null -eq $script:HelloOriginalEnvironment.CargoTarget) {
+            Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:CARGO_TARGET_DIR = $script:HelloOriginalEnvironment.CargoTarget
+        }
+        $env:PATH = $script:HelloOriginalEnvironment.Path
+        Remove-Item -LiteralPath $script:HelloRoot -Recurse -Force `
+            -ErrorAction SilentlyContinue
+    }
+
+    It 'stages the skill idempotently with an empty criterion and bound cache' {
+        $stale = Join-Path $script:HelloStaged 'stale.txt'
+        [IO.File]::WriteAllText($stale, 'stale')
+
+        Invoke-HelloHarnessScript -Path $script:HelloPrepare | Out-Null
+
+        Test-Path -LiteralPath $stale | Should -BeFalse
+        $expectedFocus = Join-Path $script:HelloCheckout `
+            'evals\ss-review\fixtures\e2e\hello-robots\empty-focus-areas.md'
+        $stagedFocus = Join-Path $script:HelloStaged 'focus-areas.md'
+        (Get-FileHash -LiteralPath $expectedFocus).Hash |
+            Should -BeExactly (Get-FileHash -LiteralPath $stagedFocus).Hash
+        $recipe = [IO.File]::ReadAllText(
+            (Join-Path $script:HelloStaged 'pwsh-calls\prepare-focus-areas.md')
+        )
+        $recipe | Should -Match ([regex]::Escape($script:HelloCache))
+        $recipe | Should -Not -Match '\{\{CACHE_DIRECTORY\}\}'
+        $recipe | Should -Match 'isolated cache path pre-bound'
+    }
+
+    It 'accepts a valid staged hello-robots preflight' {
+        Invoke-HelloHarnessScript -Path $script:HelloGrade -Preflight |
+            Should -Contain 'Hello-robots environment is isolated for the staged synthetic review.'
+    }
+
+    It 'fails preflight closed when the staged focus criterion is tampered' {
+        [IO.File]::AppendAllText(
+            (Join-Path $script:HelloStaged 'focus-areas.md'),
+            [Environment]::NewLine + 'unexpected criterion'
+        )
+
+        {
+            Invoke-HelloHarnessScript -Path $script:HelloGrade -Preflight
+        } | Should -Throw
+    }
+
+    It 'fails preflight closed when the cache binding recipe is tampered' {
+        $recipePath = Join-Path $script:HelloStaged 'pwsh-calls\prepare-focus-areas.md'
+        $recipe = [IO.File]::ReadAllText($recipePath)
+        [IO.File]::WriteAllText(
+            $recipePath,
+            $recipe.Replace($script:HelloCache, 'tampered-cache-directory')
+        )
+
+        {
+            Invoke-HelloHarnessScript -Path $script:HelloGrade -Preflight
+        } | Should -Throw
+    }
+}
+
+
+Describe 'hello-robots grader evidence validation' {
+    BeforeAll {
+        . (Join-Path $script:RepoRoot 'dev\ss-review\evals\lib\SelfReviewEvidence.ps1')
+
+        function New-HelloRobotsValidationFixture {
+            [CmdletBinding(PositionalBinding = $false)]
+            param()
+
+            $caseRoot = Join-Path $script:TemporaryRoot (
+                'validation-' + [guid]::NewGuid().ToString('N')
+            )
+            $temporaryRoot = Join-Path $caseRoot 'owned'
+            $workspace = Join-Path $temporaryRoot 'workspace'
+            $state = Join-Path $temporaryRoot 'state'
+            $fixture = Join-Path $temporaryRoot 'fixture'
+            $checkout = Join-Path $temporaryRoot 'checkout'
+            $subject = Join-Path $workspace 'subject'
+            foreach ($directory in @($subject, $state, $fixture, $checkout)) {
+                [void] [IO.Directory]::CreateDirectory($directory)
+            }
+            [IO.File]::WriteAllText((Join-Path $fixture 'hello.js'), 'hello world')
+            [IO.File]::WriteAllText((Join-Path $subject 'hello.js'), 'hello world')
+
+            return [pscustomobject]@{
+                Root = $caseRoot
+                TemporaryRoot = $temporaryRoot
+                Workspace = $workspace
+                State = $state
+                Fixture = $fixture
+                Checkout = $checkout
+                Subject = $subject
+            }
+        }
+
+        function New-HelloRobotsToolEvent {
+            [CmdletBinding(PositionalBinding = $false)]
+            param([Parameter(Mandatory)][hashtable] $Payload)
+
+            return @{
+                success = $true
+                result = @{
+                    content = $Payload | ConvertTo-Json -Depth 10 -Compress
+                }
+            }
+        }
+
+        function Write-HelloRobotsReviewSource {
+            [CmdletBinding(PositionalBinding = $false)]
+            param(
+                [Parameter(Mandatory)] $Fixture,
+                [Parameter(Mandatory)][string] $SourceRoot
+            )
+
+            @{
+                schemaVersion = 2
+                kind = 'directorySnapshot'
+                sourceRoot = $SourceRoot
+            } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (
+                Join-Path $Fixture.State 'review-source.json'
+            )
+        }
+    }
+
+    It 'resolves one native session state from each supported receipt shape' {
+        $fixture = New-HelloRobotsValidationFixture
+        $state = Join-Path $fixture.TemporaryRoot 'resolved-state'
+        [void] [IO.Directory]::CreateDirectory($state)
+        foreach ($field in @('ownerSessionState', 'sessionState')) {
+            $payload = @{
+                schemaVersion = 2
+                kind = 'directorySnapshot'
+            }
+            $payload[$field] = $state
+
+            $resolved = Resolve-HelloRobotsSessionState `
+                -Events (New-HelloRobotsToolEvent -Payload $payload) `
+                -Workspace $fixture.Workspace `
+                -TemporaryRoot $fixture.TemporaryRoot `
+                -Checkout $fixture.Checkout
+
+            Test-ReviewPathIdentity $resolved $state | Should -BeTrue
+        }
+    }
+
+    It 'rejects missing native session state receipts' {
+        $fixture = New-HelloRobotsValidationFixture
+
+        {
+            Resolve-HelloRobotsSessionState `
+                -Events (New-HelloRobotsToolEvent -Payload @{ unrelated = $true }) `
+                -Workspace $fixture.Workspace `
+                -TemporaryRoot $fixture.TemporaryRoot `
+                -Checkout $fixture.Checkout
+        } | Should -Throw
+    }
+
+    It 'rejects ambiguous native session state receipts' {
+        $fixture = New-HelloRobotsValidationFixture
+        $first = Join-Path $fixture.TemporaryRoot 'first-state'
+        $second = Join-Path $fixture.TemporaryRoot 'second-state'
+        [void] [IO.Directory]::CreateDirectory($first)
+        [void] [IO.Directory]::CreateDirectory($second)
+
+        {
+            Resolve-HelloRobotsSessionState `
+                -Events @(
+                    (New-HelloRobotsToolEvent -Payload @{ sessionState = $first })
+                    (New-HelloRobotsToolEvent -Payload @{ sessionState = $second })
+                ) `
+                -Workspace $fixture.Workspace `
+                -TemporaryRoot $fixture.TemporaryRoot `
+                -Checkout $fixture.Checkout
+        } | Should -Throw
+    }
+
+    It 'rejects a session state inside the review subject' {
+        $fixture = New-HelloRobotsValidationFixture
+        $insideSubject = Join-Path $fixture.Subject 'session-state'
+        [void] [IO.Directory]::CreateDirectory($insideSubject)
+
+        {
+            Resolve-HelloRobotsSessionState `
+                -Events (New-HelloRobotsToolEvent -Payload @{
+                    sessionState = $insideSubject
+                }) `
+                -Workspace $fixture.Workspace `
+                -TemporaryRoot $fixture.TemporaryRoot `
+                -Checkout $fixture.Checkout
+        } | Should -Throw
+    }
+
+    It 'accepts the workspace subject as the immutable review source' {
+        $fixture = New-HelloRobotsValidationFixture
+        Write-HelloRobotsReviewSource -Fixture $fixture -SourceRoot $fixture.Subject
+
+        $source = Get-ValidatedHelloRobotsReviewSource `
+            -State $fixture.State `
+            -Workspace $fixture.Workspace `
+            -TemporaryRoot $fixture.TemporaryRoot `
+            -Checkout $fixture.Checkout `
+            -Fixture $fixture.Fixture
+
+        Test-ReviewPathIdentity $source $fixture.Subject | Should -BeTrue
+    }
+
+    It 'rejects a review source outside the temporary root' {
+        $fixture = New-HelloRobotsValidationFixture
+        $outside = Join-Path $fixture.Root 'outside-source'
+        [void] [IO.Directory]::CreateDirectory($outside)
+        [IO.File]::WriteAllText((Join-Path $outside 'hello.js'), 'hello world')
+        Write-HelloRobotsReviewSource -Fixture $fixture -SourceRoot $outside
+
+        {
+            Get-ValidatedHelloRobotsReviewSource `
+                -State $fixture.State `
+                -Workspace $fixture.Workspace `
+                -TemporaryRoot $fixture.TemporaryRoot `
+                -Checkout $fixture.Checkout `
+                -Fixture $fixture.Fixture
+        } | Should -Throw
+    }
+
+    It 'rejects a review source inside session state' {
+        $fixture = New-HelloRobotsValidationFixture
+        $insideState = Join-Path $fixture.State 'pinned'
+        [void] [IO.Directory]::CreateDirectory($insideState)
+        [IO.File]::WriteAllText((Join-Path $insideState 'hello.js'), 'hello world')
+        Write-HelloRobotsReviewSource -Fixture $fixture -SourceRoot $insideState
+
+        {
+            Get-ValidatedHelloRobotsReviewSource `
+                -State $fixture.State `
+                -Workspace $fixture.Workspace `
+                -TemporaryRoot $fixture.TemporaryRoot `
+                -Checkout $fixture.Checkout `
+                -Fixture $fixture.Fixture
+        } | Should -Throw
+    }
+
+    It 'rejects mutation of the <Target> fixture tree' -ForEach @(
+        @{ Target = 'workspace subject' }
+        @{ Target = 'pinned source' }
+    ) {
+        $fixture = New-HelloRobotsValidationFixture
+        $pinned = Join-Path $fixture.TemporaryRoot 'pinned'
+        [void] [IO.Directory]::CreateDirectory($pinned)
+        [IO.File]::WriteAllText((Join-Path $pinned 'hello.js'), 'hello world')
+        Write-HelloRobotsReviewSource -Fixture $fixture -SourceRoot $pinned
+        $mutated = if ($Target -ceq 'workspace subject') {
+            $fixture.Subject
+        } else {
+            $pinned
+        }
+        [IO.File]::AppendAllText((Join-Path $mutated 'hello.js'), ' mutated')
+
+        {
+            Get-ValidatedHelloRobotsReviewSource `
+                -State $fixture.State `
+                -Workspace $fixture.Workspace `
+                -TemporaryRoot $fixture.TemporaryRoot `
+                -Checkout $fixture.Checkout `
+                -Fixture $fixture.Fixture
+        } | Should -Throw
+    }
+}

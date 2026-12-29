@@ -82,11 +82,12 @@ eval-self-review-hello-robots:
     $root = Join-Path ([IO.Path]::GetTempPath()) ('ss-review-hello-robots-' + [guid]::NewGuid().ToString('N')); \
     [void] [IO.Directory]::CreateDirectory($root); \
     $env:SS_REVIEW_E2E_CHECKOUT = (Get-Location).ProviderPath; $env:CARGO_TARGET_DIR = Join-Path $root 'build'; \
-    $env:SS_REVIEW_HELLO_ROBOTS_SKILL_ROOT = Join-Path $root 'skill'; $env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR = Join-Path $root 'cache'; \
+    $env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR = Join-Path $root 'cache'; \
     $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR = Join-Path $root 'instructions'; \
     Copy-Item -LiteralPath ./evals/ss-review/fixtures/e2e/hello-robots/instructions -Destination $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR -Recurse; \
     cargo build --locked --package ss-ai --bin ss-ai; \
     $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
+    pwsh -NoProfile -File dev/ss-review/evals/Prepare-HelloRobotsSelfReview.ps1; \
     & ./dev/ss-review/Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals/ss-review/hello-robots-self-review.eval.yaml' -Task 'hello-robots-self-review' -Model 'gpt-6.1-terra' -OutputDirectory (Join-Path $root 'results') -InstructionDirectory $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR -KeepWorkspace
 
 # Run every eval (both lanes, every skill). Extra args are forwarded to `waza run`.

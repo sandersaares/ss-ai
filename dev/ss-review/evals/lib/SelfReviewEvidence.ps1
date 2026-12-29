@@ -950,6 +950,147 @@ function Assert-ReviewFixtureTree {
     }
 }
 
+# Extracts JSON objects from successful native tool result content.
+function Get-HelloRobotsJsonObjects {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([AllowNull()] $Events)
+
+    foreach ($event in @($Events)) {
+        if ($event.success -ne $true) {
+            continue
+        }
+        $result = Get-ReviewToolArgument -Arguments $event -Name 'result'
+        $contents = @(
+            [string](Get-ReviewToolArgument -Arguments $result -Name 'content'),
+            [string](Get-ReviewToolArgument -Arguments $result -Name 'detailedContent')
+        )
+        foreach ($content in $contents) {
+            if ([string]::IsNullOrWhiteSpace($content)) {
+                continue
+            }
+            $candidates = @()
+            try {
+                $candidates = @($content | ConvertFrom-Json -AsHashtable)
+            } catch {
+                foreach ($line in @($content -split '\r?\n')) {
+                    if ($line -notmatch '^\s*[\{\[]') {
+                        continue
+                    }
+                    try {
+                        $candidates += @($line | ConvertFrom-Json -AsHashtable)
+                    } catch {
+                        continue
+                    }
+                }
+            }
+            $pending = [Collections.Queue]::new()
+            foreach ($candidate in $candidates) {
+                $pending.Enqueue($candidate)
+            }
+            while ($pending.Count -gt 0) {
+                $candidate = $pending.Dequeue()
+                if ($candidate -is [Collections.IDictionary]) {
+                    $candidate
+                    foreach ($value in $candidate.Values) {
+                        if ($value -is [Collections.IDictionary] -or
+                            ($value -is [Collections.IEnumerable] -and
+                                $value -isnot [string] -and
+                                $value -isnot [ValueType])) {
+                            $pending.Enqueue($value)
+                        }
+                    }
+                } elseif ($candidate -is [Collections.IEnumerable] -and
+                    $candidate -isnot [string] -and
+                    $candidate -isnot [ValueType]) {
+                    foreach ($value in $candidate) {
+                        $pending.Enqueue($value)
+                    }
+                }
+            }
+        }
+    }
+}
+
+# Resolves the one canonical session-state directory from native tool receipts.
+function Resolve-HelloRobotsSessionState {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()] $Events,
+        [Parameter(Mandatory)][string] $Workspace,
+        [Parameter(Mandatory)][string] $TemporaryRoot,
+        [Parameter(Mandatory)][string] $Checkout
+    )
+
+    $states = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($candidate in @(Get-HelloRobotsJsonObjects -Events $Events)) {
+        $state = $null
+        if ($candidate.ContainsKey('ownerSessionState') -and
+            [int]$candidate.schemaVersion -eq 2 -and
+            [string]$candidate.kind -ceq 'directorySnapshot') {
+            $state = [string]$candidate.ownerSessionState
+        } elseif ($candidate.ContainsKey('sessionState')) {
+            $state = [string]$candidate.sessionState
+        }
+        if (-not [string]::IsNullOrWhiteSpace($state)) {
+            [void]$states.Add((ConvertTo-ReviewPath $state))
+        }
+    }
+    if ($states.Count -ne 1) {
+        throw 'Native telemetry did not identify exactly one hello-robots session state.'
+    }
+    $state = @($states)[0]
+    $subject = Join-Path $Workspace 'subject'
+    if (-not [IO.Directory]::Exists($state) -or
+        -not (Test-ReviewPathWithin -Root $TemporaryRoot -Path $state) -or
+        (Test-ReviewPathIdentity $TemporaryRoot $state) -or
+        (Test-ReviewPathWithin -Root $Checkout -Path $state) -or
+        (Test-ReviewPathWithin -Root $subject -Path $state)) {
+        throw 'The discovered hello-robots session state is outside its content boundary.'
+    }
+    return $state
+}
+
+# Validates the native directory snapshot and both immutable fixture copies.
+function Get-ValidatedHelloRobotsReviewSource {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string] $State,
+        [Parameter(Mandatory)][string] $Workspace,
+        [Parameter(Mandatory)][string] $TemporaryRoot,
+        [Parameter(Mandatory)][string] $Checkout,
+        [Parameter(Mandatory)][string] $Fixture
+    )
+
+    $sourcePath = Join-Path $State 'review-source.json'
+    if (-not [IO.File]::Exists($sourcePath)) {
+        throw "Required JSON artifact is missing: $sourcePath"
+    }
+    try {
+        $source = Get-Content -Raw -LiteralPath $sourcePath | ConvertFrom-Json -AsHashtable
+    } catch {
+        throw "Malformed JSON artifact: $sourcePath"
+    }
+    if ([int]$source.schemaVersion -ne 2 -or
+        [string]$source.kind -cne 'directorySnapshot') {
+        throw 'The review source is not one native directory snapshot.'
+    }
+
+    $pinnedSource = [IO.Path]::GetFullPath([string]$source.sourceRoot)
+    if (-not [IO.Directory]::Exists($pinnedSource) -or
+        -not (Test-ReviewPathWithin -Root $TemporaryRoot -Path $pinnedSource) -or
+        (Test-ReviewPathIdentity $TemporaryRoot $pinnedSource) -or
+        (Test-ReviewPathWithin -Root $Checkout -Path $pinnedSource) -or
+        (Test-ReviewPathWithin -Root $State -Path $pinnedSource)) {
+        throw 'The pinned review source is not an isolated immutable directory snapshot.'
+    }
+    Assert-ReviewFixtureTree -Expected $Fixture `
+        -Actual (Join-Path $Workspace 'subject')
+    Assert-ReviewFixtureTree -Expected $Fixture -Actual $pinnedSource
+    return $pinnedSource
+}
+
 # Verify that the cache configuration persisted by focus preparation matches
 # the cache explicitly selected by the evaluation, rather than trusting task prose.
 function Assert-ReviewCacheLocation {

@@ -24,6 +24,14 @@ offline provider transactions at this layer.
 Use Pester only at PowerShell and script boundaries where PowerShell owns the behavior under test.
 Do not use an LLM evaluation to recheck a deterministic assertion that an automated test can make.
 
+### Stage decomposition and pre-seeding
+
+Decompose workflows into bounded, independently evaluable instruction modules or subagents with
+explicit immutable file-backed handoffs. Pre-seed each fast stage evaluation from the preceding
+stage's validated artifact so meaningful behavior remains in non-`heavy` specs. Reserve `heavy`
+for rare cross-stage integration smoke coverage, never as the only coverage for an individual
+stage.
+
 ### Managed worker component evaluations
 
 Managed worker component evaluations deliver production assignments, or deterministically malformed
@@ -133,6 +141,8 @@ An evaluation is ready only when every applicable check passes:
   verify the behavior more directly.
 - [ ] **Real user prompt:** The prompt reads like a genuine user request and uses only a permitted
   scoping variation.
+- [ ] **Stage isolation:** Each independently meaningful stage has bounded pre-seeded coverage;
+  `heavy` integration coverage does not substitute for it.
 - [ ] **Blinding:** Prompts, fixture names, paths, comments, and captured messages reveal no expected
   answer or required branch.
 - [ ] **Contrasting prompt parity:** Scenarios that share user intent use identical prompts when only

@@ -992,8 +992,10 @@ fn prepare_filter_with_groups(
         "filter inputs/content-overview.md",
         "# Overview\n\nReview every changed file.\n",
     );
-    let inventory_path =
-        workspace.write_json("filter inputs/file-inventory.json", &Value::Array(inventory));
+    let inventory_path = workspace.write_json(
+        "filter inputs/file-inventory.json",
+        &Value::Array(inventory),
+    );
     let groups_path = workspace.write_json(
         "filter inputs/file-inventory-grouped.json",
         &Value::Array(groups),

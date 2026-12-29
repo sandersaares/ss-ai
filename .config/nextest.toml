@@ -1,0 +1,9 @@
+# Keep repository- and paging-scale contracts from competing with the rest of
+# the workspace while their per-test process is doing sustained I/O.
+[test-groups]
+scale-io = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary(reapproval) & test(/(native_scale_canary|pagination_|malformed_ado_mergebase_item_is_a_service_error|missing_ado_projected_target_ref_is_stale_but_lookup_failure_is_service_error|stale_preflight_recovery_preserves_source_effect_boundaries|preserve_source_repository$)/)'
+test-group = 'scale-io'
+threads-required = 'num-cpus'
