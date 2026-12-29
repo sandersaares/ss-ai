@@ -9,7 +9,7 @@ The managed profiles under `agents/` provide persistent role instructions and mo
 * [ss-quad-reviewer subagent boundary](../../../agents/ss-quad-reviewer.agent.md#subagent-boundary)
 * [ss-quad-navigator subagent boundary](../../../agents/ss-quad-navigator.agent.md#subagent-boundary)
 
-The [early-exit scope boundary](../SKILL.md#scope) and these four profile guardrails enforce one flat dispatch level. Dispatched subagents never invoke `ss-quad`, assume coordinator responsibilities, spawn subagents, or create child sessions. They execute their assigned role and return unmet orchestration, investigation, redesign, or review needs to the parent coordinator. Explicitly requested independent, orthogonal, or detached entry-point sessions start as separate top-level coordinators and legitimately use `ss-quad`.
+The [skill scope](../SKILL.md#scope) limits `ss-quad` to top-level coordinators, while the four managed profiles enforce the non-recursive subagent boundary: dispatched subagents never invoke `ss-quad`, assume coordinator responsibilities, spawn subagents, or create child sessions, and instead execute their assigned role and return unmet orchestration, investigation, redesign, or review needs to the parent coordinator. Explicitly requested independent, orthogonal, or detached entry-point sessions start as separate top-level coordinators and legitimately use `ss-quad`.
 
 Custom agent frontmatter in this repository supports `tools:` allowlists, not selective denylists. A static allowlist would prevent the `ss-quad-*` roles from retaining arbitrary domain skills, MCP tools, and edit, search, or shell tools, so these profiles omit it. The non-recursive boundary is enforced through standing prompt guardrails rather than runtime tool-level allowlists.
 

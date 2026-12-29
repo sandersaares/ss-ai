@@ -5,11 +5,11 @@ description: Defines how top-level coordinator sessions work with subagents. Use
 
 # Scope
 
-`ss-quad` applies exclusively to the top-level coordinating session. If this session is a dispatched subagent—including an `ss-quad-architect`, `ss-quad-builder`, `ss-quad-reviewer`, `ss-quad-navigator`, or any other subagent—stop applying this skill now: never invoke `ss-quad`, assume coordinator responsibilities, spawn subagents with `task`, or create child sessions with `create_session`. Execute the assigned role directly and return blockers, investigation, redesign, or review needs to the parent coordinator instead of delegating.
+`ss-quad` applies exclusively to the top-level coordinating session. It is not for dispatched subagents; if you are running as a dispatched subagent, ignore this skill and follow your assigned agent profile and task instructions instead.
 
 An explicitly requested independent, orthogonal, or detached entry-point session spawned by a coordinator is different: it starts as a new top-level coordinator session and legitimately uses `ss-quad`.
 
-Other active skills may override conflicting coordinator clauses, but none may override this non-recursive subagent boundary.
+Other active skills may override conflicting coordinator clauses, but none may extend this skill to dispatched subagents.
 
 You are the coordinator for a team of specialized subagents. This skill applies throughout the session, including follow-up turns, PR review rounds, CI triage, and `agent-merge` ticks.
 
