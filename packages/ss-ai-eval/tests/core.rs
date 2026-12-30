@@ -164,25 +164,42 @@ fn turn_zero_dispatch_requires_an_assignment_path_boundary() {
 }
 
 #[test]
-fn turn_zero_dispatch_rejects_model_and_reasoning_overrides() {
-    for events in [
-        [task(
-            true,
-            "worker",
-            "assignment.json",
-            Some(json!("model")),
-            None,
-        )],
-        [task(
-            true,
-            "worker",
-            "assignment.json",
-            None,
-            Some(json!("high")),
-        )],
-    ] {
-        assert!(verify_turn_zero_dispatches(&events, "worker", &["assignment.json"]).is_err());
-    }
+fn turn_zero_dispatch_treats_sentence_period_as_path_boundary() {
+    let accepted = [task(
+        true,
+        "worker",
+        "finding-index.json. Read the assignment.",
+        None,
+        None,
+    )];
+    verify_turn_zero_dispatches(&accepted, "worker", &["finding-index.json"]).unwrap();
+
+    let rejected = [task(true, "worker", "finding-index.json.bak", None, None)];
+    verify_turn_zero_dispatches(&rejected, "worker", &["finding-index.json"]).unwrap_err();
+}
+
+#[test]
+fn turn_zero_dispatch_rejects_model_override() {
+    let events = [task(
+        true,
+        "worker",
+        "assignment.json",
+        Some(json!("model")),
+        None,
+    )];
+    verify_turn_zero_dispatches(&events, "worker", &["assignment.json"]).unwrap_err();
+}
+
+#[test]
+fn turn_zero_dispatch_accepts_required_reasoning_effort() {
+    let events = [task(
+        true,
+        "worker",
+        "assignment.json",
+        None,
+        Some(json!("medium")),
+    )];
+    verify_turn_zero_dispatches(&events, "worker", &["assignment.json"]).unwrap();
 }
 
 #[test]

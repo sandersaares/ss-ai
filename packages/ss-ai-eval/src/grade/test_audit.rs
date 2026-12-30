@@ -14,7 +14,7 @@ use ss_ai_test_audit::{
 };
 
 use crate::expect::load_expectation;
-use crate::paths::sha256_file;
+use crate::paths::{sha256_file, strip_windows_extended_prefix};
 use crate::waza::{
     Context, successful_command_json_values, successful_command_observed,
     terminal_assistant_message,
@@ -464,19 +464,14 @@ fn verify_report_receipt(receipt: &Value, state: &Path) -> Result<(), AppError> 
         "detailsPath",
         "viewerPath",
     ] {
-        let path = receipt.get(field).and_then(Value::as_str).ok_or_else(|| {
-            fail(
-                ErrorKind::InvalidState,
-                format!("Report receipt omitted {field}"),
-            )
-        })?;
-        if !Path::new(path).is_file() {
+        let path = path_field(receipt, field)?;
+        if !path.is_file() {
             return Err(fail(
                 ErrorKind::InvalidState,
                 format!("Report receipt {field} does not identify an artifact"),
             ));
         }
-        if !fs::canonicalize(Path::new(path))?.starts_with(fs::canonicalize(state)?) {
+        if !fs::canonicalize(path)?.starts_with(fs::canonicalize(state)?) {
             return Err(fail(
                 ErrorKind::InvalidState,
                 format!("Report receipt {field} is outside the seeded state"),
@@ -644,7 +639,10 @@ fn verify_report_generation(receipt: &Value, state: &Path) -> Result<(), AppErro
         .parent()
         .ok_or_else(|| fail(ErrorKind::InvalidState, "Summary has no generation parent"))?;
     let reports = state.join("reports");
-    if generation.parent().is_none_or(|parent| parent != reports) {
+    let generation_parent = generation
+        .parent()
+        .ok_or_else(|| fail(ErrorKind::InvalidState, "Report generation has no parent"))?;
+    if !same_existing_path(generation_parent, &reports)? {
         return Err(fail(
             ErrorKind::InvalidState,
             "The native report is not committed below the prepared reports directory",
@@ -680,7 +678,7 @@ fn verify_report_generation(receipt: &Value, state: &Path) -> Result<(), AppErro
     ] {
         let artifact = generation.join(name);
         if !artifact.is_file()
-            || !same_existing_path(&artifact, path_field(receipt, field)?)?
+            || !same_existing_path(&artifact, &path_field(receipt, field)?)?
             || manifest_value
                 .pointer(&format!("/artifacts/{name}"))
                 .and_then(Value::as_str)
@@ -692,15 +690,15 @@ fn verify_report_generation(receipt: &Value, state: &Path) -> Result<(), AppErro
             ));
         }
     }
-    let summary = read_report_summary(summary_path)?;
+    let summary = read_report_summary(&summary_path)?;
     if summary.assertion_count != 3 || summary.test_count != 3 {
         return Err(fail(
             ErrorKind::InvalidState,
             "The native report summary totals differ from the fixture",
         ));
     }
-    verify_journal_report_integrity(receipt, state, summary_path, details_path)?;
-    verify_module_rates(state, summary_path)
+    verify_journal_report_integrity(receipt, state, &summary_path, &details_path)?;
+    verify_module_rates(state, &summary_path)
 }
 
 fn verify_journal_report_integrity(
@@ -973,11 +971,12 @@ fn last_receipt(mut receipts: Vec<Value>, description: &str) -> Result<Value, Ap
     })
 }
 
-fn path_field<'a>(value: &'a Value, field: &str) -> Result<&'a Path, AppError> {
+fn path_field(value: &Value, field: &str) -> Result<PathBuf, AppError> {
     value
         .get(field)
         .and_then(Value::as_str)
         .map(Path::new)
+        .map(strip_windows_extended_prefix)
         .ok_or_else(|| fail(ErrorKind::InvalidState, format!("Receipt omitted {field}")))
 }
 

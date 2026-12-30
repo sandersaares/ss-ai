@@ -146,6 +146,25 @@ fn workflow_accepts_native_journal_and_report_generation() {
     .unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn workflow_accepts_extended_prefix_report_paths() {
+    let mut harness = WorkflowHarness::new();
+    for field in ["summaryJsonPath", "detailsJsonPath"] {
+        let path = harness.events[1]["result"]["content"][field]
+            .as_str()
+            .unwrap();
+        harness.events[1]["result"]["content"][field] = Value::String(format!(r"\\?\{path}"));
+    }
+
+    grade_workflow_with_expectations(
+        &harness.context(),
+        harness.checkout.path(),
+        &WorkflowHarness::expectations(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn workflow_rejects_malformed_journal() {
     let harness = WorkflowHarness::new();

@@ -199,7 +199,8 @@ pub fn verify_turn_zero_dispatches(
                 "A turn-zero task did not complete successfully",
             ));
         }
-        if args.contains_key("model") || args.contains_key("reasoning_effort") {
+        // Profiles own `model`; `ss-review` explicitly requires `reasoning_effort`.
+        if args.contains_key("model") {
             return Err(fail(
                 ErrorKind::InvalidState,
                 "A turn-zero task overrode its declared agent profile",
@@ -375,10 +376,12 @@ fn text_contains_path_with_boundary(text: &str, expected: &str) -> bool {
         text.get(start..)
             .and_then(|suffix| suffix.strip_prefix(matched))
             .is_some_and(|suffix| {
-                suffix
-                    .chars()
-                    .next()
-                    .is_none_or(|next| !is_path_token(next))
+                let mut characters = suffix.chars();
+                match characters.next() {
+                    None => true,
+                    Some('.') => characters.next().is_none_or(|next| !is_path_token(next)),
+                    Some(next) => !is_path_token(next),
+                }
             })
     })
 }
