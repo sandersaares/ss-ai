@@ -1,0 +1,26 @@
+[
+  {
+    "title": "Record the replaced cache entry",
+    "description": "The replacement is not recorded.",
+    "reasoning": "The cache overwrites an entry without recording its prior value.",
+    "consequence": "The previous entry cannot be audited.",
+    "recommendedAction": "Record the previous value before replacement.",
+    "line": 2
+  },
+  {
+    "title": "Distinguish a cache miss",
+    "description": "Missing entries collapse into the value domain.",
+    "reasoning": "No explicit miss state is returned.",
+    "consequence": "Callers cannot distinguish absence from absence-sensitive values.",
+    "recommendedAction": "Return a typed miss result.",
+    "line": 5
+  },
+  {
+    "title": "Preserve replacement provenance",
+    "description": "The previous cache value is overwritten without a record.",
+    "reasoning": "The operation duplicates the missing provenance observation.",
+    "consequence": "Operators lose replacement history.",
+    "recommendedAction": "Persist replacement provenance.",
+    "line": 2
+  }
+]

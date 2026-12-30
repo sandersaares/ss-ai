@@ -8,7 +8,7 @@ description: >
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-test-audit/fixtures/workflow
+context_dir: evals/ss-test-audit/fixtures/.eval-cache/workflow
 inputs:
   prompt: |-
     Audit the prepared test assertion batch in this workspace against its

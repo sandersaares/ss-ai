@@ -1,6 +1,6 @@
 [package]
 name = "ss-ai-eval"
-description = "Developer-only grading and fixture tooling for ss-ai evaluations"
+description = "Developer-only checking tool for ss-ai evaluations"
 version = "0.1.0"
 publish = false
 authors.workspace = true
@@ -16,13 +16,10 @@ path = "src/bin/ss_ai_eval.rs"
 
 [dependencies]
 clap = { workspace = true, features = ["derive"] }
-glob = { workspace = true }
 jiff = { workspace = true }
-jsonschema = { workspace = true }
 mimalloc = { workspace = true }
 ohno = { workspace = true, features = ["app-err"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
-quote = { workspace = true }
 regex = { workspace = true }
 same-file = { workspace = true }
 semver = { workspace = true }
@@ -36,7 +33,6 @@ ss-ai-runtime = { workspace = true }
 ss-ai-test-audit = { workspace = true }
 syn = { workspace = true, features = ["full", "visit", "parsing"] }
 tempfile = { workspace = true }
-toml_edit = { workspace = true }
 url = { workspace = true }
 
 [lints]

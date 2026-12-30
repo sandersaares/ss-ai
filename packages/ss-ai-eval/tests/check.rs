@@ -6,8 +6,8 @@ use std::process::Command;
 
 use serde_json::json;
 use ss_ai_eval::check::{CheckSpec, execute_spec_with_context};
-use ss_ai_eval::grade::{cargo_tidy, mutant_decision};
 use ss_ai_eval::waza::{Context, GradingContext};
+use ss_ai_eval::{cargo_tidy, mutant_test};
 use ss_ai_review_workflow::markdown_preparation::{Options, prepare};
 use ss_ai_runtime::SystemClock;
 use tempfile::tempdir;
@@ -104,7 +104,7 @@ fn accepts_every_repository_expectation_schema() {
         let result = if suite == "ss-cargo-deps-tidy" {
             serde_json::from_slice::<cargo_tidy::Expectations>(&bytes).map(|_| ())
         } else if suite == "ss-evaluate-mutant" {
-            serde_json::from_slice::<mutant_decision::Expectations>(&bytes).map(|_| ())
+            serde_json::from_slice::<mutant_test::Expectations>(&bytes).map(|_| ())
         } else {
             serde_json::from_slice::<CheckSpec>(&bytes).map(|_| ())
         };

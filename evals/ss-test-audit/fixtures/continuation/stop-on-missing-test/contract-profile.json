@@ -1,0 +1,37 @@
+{
+  "name": "billing-policy",
+  "interface": "library",
+  "audience": "library consumers",
+  "entryPoints": [
+    "library"
+  ],
+  "internalSurfaces": [
+    "src/"
+  ],
+  "subjectScopes": [
+    {
+      "id": "library",
+      "pathPrefix": "."
+    }
+  ],
+  "authorities": [
+    {
+      "id": "publicRuntimeDocs",
+      "pathPrefix": "docs/",
+      "interface": "library",
+      "purpose": "behavioralDesign",
+      "documentationScope": "external",
+      "subjectScopeIds": [
+        "library"
+      ],
+      "sourceRoles": [
+        "markdownDocumentation"
+      ],
+      "admissible": true,
+      "authority": "public runtime behavior wording",
+      "scope": "library observations"
+    }
+  ],
+  "cliHelp": null,
+  "unresolved": []
+}

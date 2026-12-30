@@ -8,9 +8,8 @@ use ohno::AppError;
 use ss_ai_runtime::{ErrorKind, fail};
 
 use crate::check;
-use crate::grade;
-use crate::prepare;
 use crate::waza::Context;
+use crate::{cargo_tidy, mutant_test};
 
 /// Runs the eval tool command-line contract.
 pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppError> {
@@ -22,30 +21,14 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppE
     })?;
     match cli.command {
         Command::Check(args) => check::execute_file(&args.spec),
-        Command::Grade { command } => match command {
-            GradeCommand::CargoTidy(args) => {
-                let context = Context::load()?;
-                grade::cargo_tidy::grade(&context.workspace_dir, &args.expect)
-            }
-            GradeCommand::MutantDecision(args) => {
-                let context = Context::load()?;
-                grade::mutant_decision::grade(&context.workspace_dir, &args.expect)
-            }
-        },
-        Command::Prepare { command } => match command {
-            PrepareCommand::ReviewPhase3(args) => {
-                prepare::review_phase3::prepare(args.output_root.as_deref())
-            }
-            PrepareCommand::ReviewHelloRobots(args) => {
-                prepare::review_hello_robots::prepare(args.output_root.as_deref())
-            }
-            PrepareCommand::ReviewDeepScope(args) => {
-                prepare::review_deep::prepare(args.output_root.as_deref())
-            }
-            PrepareCommand::ReviewProactorClosedTarget(args) => {
-                prepare::review_proactor::prepare(args.output_root.as_deref())
-            }
-        },
+        Command::CargoTidy(args) => {
+            let context = Context::load()?;
+            cargo_tidy::grade(&context.workspace_dir, &args.spec)
+        }
+        Command::MutantTest(args) => {
+            let context = Context::load()?;
+            mutant_test::grade(&context.workspace_dir, &args.spec)
+        }
     }
 }
 
@@ -60,55 +43,15 @@ struct Cli {
 enum Command {
     /// Runs a generic declarative check specification.
     Check(CheckArgs),
-    /// Grades a Waza evaluation outcome.
-    Grade {
-        #[command(subcommand)]
-        command: GradeCommand,
-    },
-    /// Prepares deterministic Waza fixtures.
-    Prepare {
-        #[command(subcommand)]
-        command: PrepareCommand,
-    },
+    /// Grades Cargo dependency tidy behavior.
+    CargoTidy(CheckArgs),
+    /// Grades a mutation-testing decision.
+    MutantTest(CheckArgs),
 }
 
 #[derive(Debug, Args)]
 struct CheckArgs {
-    /// Declarative check specification JSON file.
+    /// Declarative specification or expectation JSON file.
     #[arg(long, required = true)]
     spec: PathBuf,
-}
-
-#[derive(Debug, Subcommand)]
-enum GradeCommand {
-    /// Grades Cargo dependency tidy behavior.
-    CargoTidy(GradeArgs),
-    /// Grades a mutation-testing decision.
-    MutantDecision(GradeArgs),
-}
-
-#[derive(Debug, Subcommand)]
-enum PrepareCommand {
-    /// Prepares review phase-three fixtures.
-    ReviewPhase3(PrepareArgs),
-    /// Prepares hello-robots fixtures.
-    ReviewHelloRobots(PrepareArgs),
-    /// Prepares deep-review fixtures.
-    ReviewDeepScope(PrepareArgs),
-    /// Prepares proactor closed-target fixtures.
-    ReviewProactorClosedTarget(PrepareArgs),
-}
-
-#[derive(Debug, Args)]
-struct GradeArgs {
-    /// Declarative grading expectation JSON file.
-    #[arg(long, required = true)]
-    expect: PathBuf,
-}
-
-#[derive(Debug, Args)]
-struct PrepareArgs {
-    /// Optional output directory for prepared fixtures.
-    #[arg(long)]
-    output_root: Option<PathBuf>,
 }

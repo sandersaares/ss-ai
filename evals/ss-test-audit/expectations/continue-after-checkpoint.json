@@ -5,7 +5,7 @@
       "name": "fixture",
       "source": {
         "type": "literal",
-        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint"
+        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/.eval-cache/continuation/continue-after-checkpoint"
       }
     }
   ],
@@ -25,9 +25,9 @@
           "command_substrings": ["test-audit review-candidates"],
           "predicates": {
             "/schemaVersion": 2,
-            "/auditId": "fa838883754f3673160cb384",
-            "/snapshotSha256": "cb663feac186de0e39d9e3fad8f4f01d9c3bbe82bd491615096604a65e016dd2",
-            "/repositoryRevision": "e5acb6d9911c9b4d7ac68f641e52567c85823d8e",
+            "/auditId": "9777ba6b3ec72c368320ca3b",
+            "/snapshotSha256": "94fce25a6debab4fd1f36382974bba29984f6a289d320efd50dc44d01b6db5b1",
+            "/repositoryRevision": "23c1ca70747ac939472fb88384c990bde7fa3d87",
             "/candidateCount": 2,
             "/offset": 1,
             "/pageCount": 1,

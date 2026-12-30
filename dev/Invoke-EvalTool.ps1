@@ -3,14 +3,10 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('check', 'grade', 'prepare')]
+    [ValidateSet('check', 'cargo-tidy', 'mutant-test')]
     [string]$Command,
-    [string]$Subcommand,
-    [string]$Spec,
-    [string]$Expect,
-    [switch]$Preflight,
-    [string]$OutputRoot,
-    [string[]]$ExtraArgs = @()
+    [Parameter(Mandatory)]
+    [string]$Spec
 )
 
 Set-StrictMode -Version Latest
@@ -45,27 +41,7 @@ try {
         throw "The eval executable was not produced at '$executable'."
     }
 
-    if ($Command -eq 'check') {
-        if ([string]::IsNullOrWhiteSpace($Spec)) {
-            throw 'Specify -Spec when using -Command check.'
-        }
-        $arguments = @('check', '--spec', $Spec)
-    } else {
-        if ([string]::IsNullOrWhiteSpace($Subcommand)) {
-            throw "Specify -Subcommand when using -Command $Command."
-        }
-        $arguments = @($Command, $Subcommand)
-    }
-    if ($PSBoundParameters.ContainsKey('Expect')) {
-        $arguments += @('--expect', $Expect)
-    }
-    if ($Preflight) {
-        $arguments += '--preflight'
-    }
-    if ($PSBoundParameters.ContainsKey('OutputRoot')) {
-        $arguments += @('--output-root', $OutputRoot)
-    }
-    $arguments += @($ExtraArgs)
+    $arguments = @($Command, '--spec', $Spec)
 
     try {
         & $executable @arguments

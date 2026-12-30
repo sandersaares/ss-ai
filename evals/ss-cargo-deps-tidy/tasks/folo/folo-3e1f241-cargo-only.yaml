@@ -92,9 +92,7 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
         - cargo-tidy
-        - -Expect
+        - -Spec
         - evals/ss-cargo-deps-tidy/expectations/folo-3e1f241-cargo-only.json
       timeout: 60

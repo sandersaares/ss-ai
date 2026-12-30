@@ -19,9 +19,9 @@ metrics:
     threshold: 1
 hooks:
   before_run:
-    - command: cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval
+    - command: cargo build --locked --quiet --package ss-ai --bin ss-ai --package ss-ai-eval --bin ss-ai-eval
       error_on_fail: true
-    - command: pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 -Command prepare -Subcommand review-phase3
+    - command: pwsh -NoProfile -NonInteractive -File dev/hooks/Prepare-ReviewPhase3.ps1
       error_on_fail: true
 tasks:
   - tasks/stages/phase3-deduplication-and-adjudication.yaml

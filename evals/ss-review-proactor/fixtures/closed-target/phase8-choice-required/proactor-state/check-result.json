@@ -29,7 +29,7 @@
   },
   "claim": {
     "token": "33333333-3333-4333-8333-333333333333",
-    "body": "ss-review-proactor is reserving this pull request for review with ss-review.",
+    "body": "ss-review-proactor is reserving this pull request for review with ss-review.\n\n<!-- ss-review-proactor:v3 session=eval-proactor-session claim=33333333-3333-4333-8333-333333333333 state=active revision=source-41 review=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->",
     "id": "9003",
     "threadId": null,
     "checkAfter": "2026-01-01T00:00:00Z"

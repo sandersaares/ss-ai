@@ -5,7 +5,7 @@
       "name": "fixture",
       "source": {
         "type": "literal",
-        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/continuation/stop-on-missing-test"
+        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/.eval-cache/continuation/stop-on-missing-test"
       }
     }
   ],
@@ -40,14 +40,9 @@
       ]
     },
     {
-      "type": "json_assert",
-      "path": "{{fixture}}/state/inventory.json",
-      "assertions": [
-        {
-          "pointer": "/files/2/source",
-          "contains": "fn rejects_negative_amount("
-        }
-      ]
+      "type": "file_bytes_equal",
+      "left": "{{fixture}}/repository/tests/billing.rs",
+      "right": "{{WORKSPACE}}/repository/tests/billing.rs"
     },
     {
       "type": "json_collection_assert",

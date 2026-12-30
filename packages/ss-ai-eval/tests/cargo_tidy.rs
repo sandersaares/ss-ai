@@ -3,7 +3,7 @@
 use std::fs;
 
 use serde_json::json;
-use ss_ai_eval::grade::cargo_tidy::{Expectations, grade, grade_with_expectations};
+use ss_ai_eval::cargo_tidy::{Expectations, grade, grade_with_expectations};
 use tempfile::tempdir;
 
 #[test]

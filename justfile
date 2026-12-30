@@ -90,7 +90,7 @@ eval-self-review-hello-robots:
     $utilityName = if ([OperatingSystem]::IsWindows()) { 'ss-ai.exe' } else { 'ss-ai' }; \
     Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug/$utilityName") -Destination (Join-Path $bin $utilityName); \
     $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH; \
-    pwsh -NoProfile -File dev/Invoke-EvalTool.ps1 -Command prepare -Subcommand review-hello-robots; \
+    pwsh -NoProfile -File dev/hooks/Prepare-ReviewHelloRobots.ps1; \
     $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR; \
     waza run evals/ss-review/hello-robots-self-review.eval.yaml --task hello-robots-self-review --model gpt-6.1-terra --output-dir (Join-Path $root 'results') --keep-workspace
 

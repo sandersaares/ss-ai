@@ -118,14 +118,13 @@ Describe 'Invoke-EvalTool' {
             Should -Be 'check|--spec|expectation with spaces.json'
     }
 
-    It 'uses a custom Cargo target directory for prepare arguments' {
+    It 'forwards cargo tidy arguments' {
         Invoke-EvalLauncher -ArgumentList @(
-            '-Command', 'prepare'
-            '-Subcommand', 'review-phase3'
-            '-OutputRoot', 'output with spaces'
+            '-Command', 'cargo-tidy'
+            '-Spec', 'expectation with spaces.json'
         ) | Should -Be 0
         (Get-Content -LiteralPath $script:ArgumentsFile) -join '|' |
-            Should -Be 'prepare|review-phase3|--output-root|output with spaces'
+            Should -Be 'cargo-tidy|--spec|expectation with spaces.json'
     }
 
     It 'resolves a relative Cargo target directory from the repository root' {
@@ -137,19 +136,18 @@ Describe 'Invoke-EvalTool' {
         New-Item -ItemType Directory -Path $workingDirectory | Out-Null
 
         Invoke-EvalLauncher -WorkingDirectory $workingDirectory -ArgumentList @(
-            '-Command', 'prepare'
-            '-Subcommand', 'review-phase3'
+            '-Command', 'mutant-test'
+            '-Spec', 'expectation.json'
         ) | Should -Be 0
         (Get-Content -LiteralPath $script:ArgumentsFile) -join '|' |
-            Should -Be 'prepare|review-phase3'
+            Should -Be 'mutant-test|--spec|expectation.json'
     }
 
     It 'preserves a non-zero eval exit code' {
         $env:SS_AI_EVAL_EXIT = '23'
         Invoke-EvalLauncher -ArgumentList @(
-            '-Command', 'grade'
-            '-Subcommand', 'cargo-tidy'
-            '-Expect', 'expectation.json'
+            '-Command', 'cargo-tidy'
+            '-Spec', 'expectation.json'
         ) | Should -Be 23
     }
 }

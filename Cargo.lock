@@ -1907,13 +1907,10 @@ name = "ss-ai-eval"
 version = "0.1.0"
 dependencies = [
  "clap",
- "glob",
  "jiff",
- "jsonschema",
  "mimalloc",
  "ohno",
  "proc-macro2",
- "quote",
  "regex",
  "same-file",
  "semver",
@@ -1927,7 +1924,6 @@ dependencies = [
  "ss-ai-test-audit",
  "syn 2.0.119",
  "tempfile",
- "toml_edit",
  "url",
 ]
 

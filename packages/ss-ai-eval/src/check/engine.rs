@@ -1722,7 +1722,30 @@ fn extension_matches(path: &Path, expected: &str) -> bool {
 }
 
 fn glob_matches(name: &str, pattern: &str) -> bool {
-    glob::Pattern::new(pattern).is_ok_and(|pattern| pattern.matches(name))
+    let mut name = name.chars().peekable();
+    let mut pattern = pattern.chars().peekable();
+    let mut star_name = None;
+    let mut star_pattern = pattern.clone();
+
+    while name.peek().is_some() {
+        match pattern.next_if(|next| matches!(next, '?') || name.peek() == Some(next)) {
+            Some(_) => {
+                name.next();
+            }
+            None if pattern.peek() == Some(&'*') => {
+                pattern.next();
+                star_name = Some(name.clone());
+                star_pattern = pattern.clone();
+            }
+            None if let Some(retry) = &mut star_name => {
+                retry.next();
+                name = retry.clone();
+                pattern = star_pattern.clone();
+            }
+            None => return false,
+        }
+    }
+    pattern.all(|character| character == '*')
 }
 
 fn git_output(repo: &Path, arguments: &[&str]) -> Result<String, AppError> {

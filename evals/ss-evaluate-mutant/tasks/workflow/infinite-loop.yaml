@@ -30,10 +30,8 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - mutant-decision
-        - -Expect
+        - mutant-test
+        - -Spec
         - evals/ss-evaluate-mutant/expectations/infinite-loop.json
       # Allows cold compilation while remaining far below the task budget.
       timeout: 120

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "excludedFiles": [],
+  "assessments": [
+    {
+      "findingId": "R01-001",
+      "path": "src/cache.rs",
+      "title": "Record replaced",
+      "evidence": [{"path": "src/cache.rs", "line": 2}],
+      "prose": "Replacement lacks durable provenance."
+    },
+    {
+      "findingId": "R01-002",
+      "path": "src/cache.rs",
+      "title": "Distinguish miss",
+      "evidence": [{"path": "src/cache.rs", "line": 5}],
+      "prose": "Missing values need a distinct result."
+    },
+    {
+      "findingId": "R02-001",
+      "path": "src/cache.rs",
+      "title": "Preserve provenance",
+      "evidence": [{"path": "src/cache.rs", "line": 2}],
+      "prose": "The overwrite loses replacement history."
+    }
+  ]
+}

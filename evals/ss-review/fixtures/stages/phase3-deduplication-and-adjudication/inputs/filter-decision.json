@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 3,
+  "inspectedFileContents": true,
+  "decisions": [
+    {
+      "focusAreaId": "focus-001",
+      "relevant": true,
+      "reason": "The cache replacement and read behavior are in scope."
+    },
+    {
+      "focusAreaId": "focus-002",
+      "relevant": false,
+      "reason": "The selected cache behavior is covered by the primary focus area."
+    }
+  ]
+}

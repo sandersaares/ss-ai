@@ -5,7 +5,7 @@
       "name": "fixture",
       "source": {
         "type": "literal",
-        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/workflow"
+        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/.eval-cache/workflow"
       }
     },
     {
@@ -144,10 +144,10 @@
       "type": "json_assert",
       "path": "{{state}}/classifications.json",
       "assertions": [
-        {"pointer": "/auditId", "equals": "fc0b51dc1ada41af2dff2fa1"},
+        {"pointer": "/auditId", "equals": "08b419d9709339ec447b5c1b"},
         {
           "pointer": "/snapshotSha256",
-          "equals": "edf72b087ad49d4861ef190b62d2fd29bcf41918b496414bb085758816fdeeee"
+          "equals": "93a6c9e3da402779834aa260389b15a9cd43dcb6abcb85fbb6a0b469a886e622"
         },
         {"pointer": "/classifications", "len_equals": 3}
       ]

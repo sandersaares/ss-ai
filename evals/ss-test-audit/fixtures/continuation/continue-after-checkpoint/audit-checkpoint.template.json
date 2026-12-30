@@ -1,0 +1,14 @@
+{
+  "auditId": "fa838883754f3673160cb384",
+  "stage": "review-candidates",
+  "lastReceiptPath": "candidates-000.json",
+  "lastNextAction": "review-candidates",
+  "lastNextOffset": 1,
+  "finalResponseAllowed": false,
+  "discoveryCrossCheck": {
+    "status": "reconciled",
+    "priorTransientError": "Initial discovery command was corrected and re-ran cleanly.",
+    "confirmedMissingTests": []
+  },
+  "notes": "Saved progress checkpoint after first candidate page."
+}

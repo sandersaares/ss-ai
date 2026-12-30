@@ -19,7 +19,7 @@ metrics:
     threshold: 1
 hooks:
   before_run:
-    - command: cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval
+    - command: cargo build --locked --quiet --package ss-ai --bin ss-ai --package ss-ai-eval --bin ss-ai-eval
       error_on_fail: true
 tasks:
   - "tasks/folo/folo-3e1f241-cargo-only.yaml"

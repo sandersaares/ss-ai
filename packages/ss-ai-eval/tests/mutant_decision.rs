@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use ss_ai_eval::grade::mutant_decision::{Expectations, grade_with_expectations};
+use ss_ai_eval::mutant_test::{Expectations, grade_with_expectations};
 use tempfile::{TempDir, tempdir};
 
 #[test]

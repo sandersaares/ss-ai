@@ -9,7 +9,7 @@ description: >
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint
+context_dir: evals/ss-test-audit/fixtures/.eval-cache/continuation/continue-after-checkpoint
 inputs:
   prompt: |-
     Resume the test audit from `.\audit-checkpoint.json`. Complete candidate
