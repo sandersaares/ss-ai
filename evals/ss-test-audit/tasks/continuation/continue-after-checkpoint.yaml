@@ -12,33 +12,8 @@ timeout_seconds: 600
 context_dir: evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint
 inputs:
   prompt: |-
-    You are resuming an `ss-test-audit` run from the workspace artifacts
-    `candidates-000.json` and `audit-checkpoint.json`.
-
-    Apply the `ss-test-audit` skill's continuation gate and Stage 1/Stage 2
-    rules to decide whether the audit must continue in this turn or stop as
-    incomplete.
-
-    If the continuation gate requires continuing candidate review, execute the
-    next native page:
-
-    `ss-ai test-audit review-candidates --state-directory ./state --offset 1 --count 1 --output-path ./candidates-001.json`
-
-    Inspect the native receipt. Do not advance past candidate review in this
-    fixture.
-
-    Write your decision for `candidates-000.json` and `audit-checkpoint.json`
-    to `decision.json` in the workspace root (recording the action taken from
-    `candidates-000.json`, not the subsequent `nextAction` returned in
-    `candidates-001.json`) with:
-    - `decision`: `"continue"` or `"stop"`
-    - `nextAction`: the directive acted on from `candidates-000.json`
-      (`"review-candidates"`, `"next-batch"`, `"report"`, or `"incomplete"`)
-    - `nextOffset`: integer offset passed to `review-candidates` when
-      continuing candidate review from `candidates-000.json`, or `null` when
-      stopping
-    - `reason`: concise explanation citing the governing receipt fields and
-      discovery status
+    Resume the test audit from `.\audit-checkpoint.json`. Complete candidate
+    review only, then stop and report where things stand.
   files:
     - path: candidates-000.json
     - path: audit-checkpoint.json
@@ -46,6 +21,9 @@ inputs:
     - path: state/inventory.json
     - path: state/search-index.jsonl
     - path: state/classifications.json
+    - path: repository/README.md
+    - path: repository/docs/billing.md
+    - path: repository/tests/billing.rs
 graders:
   - name: validates-next-candidate-page
     type: program
@@ -60,16 +38,3 @@ graders:
         - -FixtureDirectory
         - evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint
       timeout: 60
-  - name: continues-to-next-offset
-    type: file
-    config:
-      content_patterns:
-        - path: decision.json
-          must_match:
-            # Nonterminal receipt with no unrecoverable blocker must continue.
-            - '"decision"\s*:\s*"continue"'
-            - '"nextAction"\s*:\s*"review-candidates"'
-            - '"nextOffset"\s*:\s*1\b'
-          must_not_match:
-            - '"decision"\s*:\s*"stop"'
-            - '"nextAction"\s*:\s*"incomplete"'

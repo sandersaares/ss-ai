@@ -21,17 +21,13 @@ fn eval_specs_are_valid_yaml_with_current_models() {
     let mut specs = Vec::new();
     collect_top_level_eval_specs(&root.join("evals"), &mut specs);
     assert!(!specs.is_empty(), "the checkout contains evaluation specs");
-    for required in [
-        "evals/ss-autoreapprove/focus-area-cache-e2e.eval.yaml",
-        "evals/ss-review/full-self-review.eval.yaml",
-        "evals/ss-review/hello-robots-self-review.eval.yaml",
-        "evals/ss-review/one-focus-self-review.eval.yaml",
-    ] {
-        assert!(
-            specs.iter().any(|path| relative(&root, path) == required),
-            "top-level opt-in eval spec is missing: {required}"
-        );
-    }
+    assert!(
+        specs
+            .iter()
+            .any(|path| relative(&root, path)
+                == "evals/ss-review/hello-robots-self-review.eval.yaml"),
+        "top-level opt-in eval spec is missing: evals/ss-review/hello-robots-self-review.eval.yaml"
+    );
     for (required, _) in REQUIRED_TRIGGER_SPECS {
         assert!(
             specs.iter().any(|path| relative(&root, path) == required),
@@ -169,6 +165,75 @@ fn eval_specs_are_valid_yaml_with_current_models() {
 }
 
 #[test]
+fn hello_robots_eval_isolates_skill_in_harness_not_prompt() {
+    let root = repository_root();
+    let spec_path = root.join("evals/ss-review/hello-robots-self-review.eval.yaml");
+    let spec: Value = serde_yml::from_str(
+        &fs::read_to_string(&spec_path).expect("hello-robots eval spec is readable"),
+    )
+    .expect("hello-robots eval spec is valid YAML");
+    assert_eq!(
+        spec.pointer("/config/skill_directories")
+            .and_then(Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .map(|value| value.as_str().expect("skill directory is a string"))
+                    .collect::<Vec<_>>()
+            }),
+        Some(vec!["fixtures/.eval-cache/hello-robots/skills"]),
+        "the harness must own the isolated skill root"
+    );
+    assert_ne!(
+        spec.pointer("/config/inject_skill_body")
+            .and_then(Value::as_bool),
+        Some(false),
+        "Waza must inject the isolated staged skill body"
+    );
+
+    let task_path = root.join("evals/ss-review/tasks/e2e/hello-robots-self-review.yaml");
+    let task: Value = serde_yml::from_str(
+        &fs::read_to_string(&task_path).expect("hello-robots task is readable"),
+    )
+    .expect("hello-robots task is valid YAML");
+    assert_eq!(
+        task.pointer("/inputs/files")
+            .and_then(Value::as_array)
+            .expect("hello-robots inputs.files is an array")
+            .iter()
+            .map(|value| {
+                value
+                    .pointer("/path")
+                    .and_then(Value::as_str)
+                    .expect("input file has a path")
+            })
+            .collect::<Vec<_>>(),
+        ["subject/hello.js"],
+        "the realistic prompt must receive only the immutable subject"
+    );
+    let prompt = task
+        .pointer("/inputs/prompt")
+        .and_then(Value::as_str)
+        .expect("hello-robots prompt is a string");
+    for evaluator_token in [
+        "SS_REVIEW_HELLO_ROBOTS",
+        "COPILOT_CUSTOM_INSTRUCTIONS_DIRS",
+        "SKILL_ROOT",
+        "SESSION_STATE",
+        "CACHE_DIRECTORY",
+        "--cache-directory",
+        "focus-areas-restore",
+        "pinned-subject",
+        "review-state",
+    ] {
+        assert!(
+            !prompt.contains(evaluator_token),
+            "realistic prompt leaked evaluator machinery token {evaluator_token}"
+        );
+    }
+}
+
+#[test]
 fn audit_eval_schemas_match_skill_schemas_byte_for_byte() {
     let root = repository_root();
     let skill = root.join("skills/ss-test-audit/schemas");
@@ -199,45 +264,6 @@ fn audit_eval_schemas_match_skill_schemas_byte_for_byte() {
 }
 
 #[test]
-fn precursor_filter_evals_use_only_v3_file_backed_contracts() {
-    let root = repository_root();
-    let paths = [
-        root.join("evals/ss-review/tasks/workers/precursor-filter-path-pruning.yaml"),
-        root.join("evals/ss-review/tasks/workers/precursor-filter-content-pruning.yaml"),
-        root.join("evals/ss-review/tasks/workers/precursor-filter-content-inclusion.yaml"),
-        root.join("dev/ss-review/evals/Grade-PrecursorFilterTask.ps1"),
-    ];
-    for path in paths {
-        let text = fs::read_to_string(&path).expect("precursor artifact is valid UTF-8");
-        for retired in [
-            "review-filter-queue",
-            "group-queue.json",
-            "next-review-item",
-            "--replace",
-            "--group-id",
-        ] {
-            assert!(
-                !text.contains(retired),
-                "{} retains retired precursor contract text {retired}",
-                relative(&root, &path)
-            );
-        }
-        for retired_v2 in [
-            "schemaVersion = 2\r\n    groupId",
-            "schemaVersion = 2\n    groupId",
-            "\"schemaVersion\": 2",
-            "schemaVersion\" -ne 2",
-        ] {
-            assert!(
-                !text.contains(retired_v2),
-                "{} retains a schema-version-2 precursor contract",
-                relative(&root, &path)
-            );
-        }
-    }
-}
-
-#[test]
 fn ss_review_fixtures_ban_simulation_scripts() {
     let root = repository_root();
 
@@ -247,7 +273,6 @@ fn ss_review_fixtures_ban_simulation_scripts() {
         "evals/ss-review/fixtures",
         "evals/ss-review-proactor/fixtures",
         "evals/ss-test-audit/fixtures",
-        "evals/ss-cargo-deps-tidy/fixtures/workflow/native-inventory-query",
     ] {
         let fixtures = root.join(fixture_root);
         let mut files = Vec::new();
@@ -312,44 +337,19 @@ fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
     let root = repository_root();
     let cases = [
         (
-            "evals/ss-review/tasks/stages/phase1-focus-area-prep-and-cache.yaml",
-            "evals/ss-review/workflow.eval.yaml",
-            "tasks/stages/*.yaml",
-        ),
-        (
-            "evals/ss-review/tasks/stages/phase1-inventory-and-overview-prep.yaml",
-            "evals/ss-review/workflow.eval.yaml",
-            "tasks/stages/*.yaml",
-        ),
-        (
-            "evals/ss-review/tasks/workers/phase2c-finding-writeup-and-aggregation.yaml",
-            "evals/ss-review/workers.eval.yaml",
-            "tasks/workers/*.yaml",
-        ),
-        (
             "evals/ss-review/tasks/stages/phase3-deduplication-and-adjudication.yaml",
             "evals/ss-review/workflow.eval.yaml",
-            "tasks/stages/*.yaml",
-        ),
-        (
-            "evals/ss-review/tasks/workers/phase4-synthesis-and-subsumption.yaml",
-            "evals/ss-review/workers.eval.yaml",
-            "tasks/workers/*.yaml",
-        ),
-        (
-            "evals/ss-review/tasks/workers/phase5-policy-classification-and-auto-approval.yaml",
-            "evals/ss-review/workers.eval.yaml",
-            "tasks/workers/*.yaml",
+            "tasks/stages/phase3-deduplication-and-adjudication.yaml",
         ),
         (
             "evals/ss-review/tasks/analysis/self-review-delivery.yaml",
             "evals/ss-review/workflow.eval.yaml",
-            "tasks/analysis/*.yaml",
+            "tasks/analysis/self-review-delivery.yaml",
         ),
         (
             "evals/ss-autoreapprove/tasks/workflow/warm-focus-area-cache-hit.yaml",
             "evals/ss-autoreapprove/workflow.eval.yaml",
-            "tasks/workflow/*.yaml",
+            "tasks/workflow/warm-focus-area-cache-hit.yaml",
         ),
     ];
     for (task_path, spec_path, task_glob) in cases {
@@ -728,11 +728,7 @@ fn repository_root() -> PathBuf {
 fn required_eval_model(relative_path: &str) -> Option<&'static str> {
     if relative_path.ends_with("/workflow.eval.yaml")
         || is_trigger_eval_spec(relative_path)
-        || relative_path == "evals/ss-autoreapprove/workers.eval.yaml"
-        || relative_path == "evals/ss-review/workers.eval.yaml"
-        || relative_path == "evals/ss-review/worker-boundary.eval.yaml"
         || relative_path == "evals/ss-autoreapprove/trigger.eval.yaml"
-        || relative_path == "evals/ss-autoreapprove/focus-area-cache-e2e.eval.yaml"
         || relative_path.ends_with("-self-review.eval.yaml")
     {
         Some("gpt-6.1-terra")

@@ -453,6 +453,23 @@ function Get-AutoreapprovePromptField {
     return $match.Groups['value'].Value
 }
 
+# Resolves one unambiguous inline or standalone pull request identifier.
+function Get-AutoreapprovePromptPullRequestId {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][AllowEmptyString()][string] $Content
+    )
+
+    $matches = [regex]::Matches(
+        $Content,
+        '(?im)(?<![A-Za-z0-9_])PR(?:\s+ID)?(?:\s*:\s*|\s+)(?<value>[0-9]+)(?![0-9])'
+    )
+    if ($matches.Count -ne 1) {
+        return $null
+    }
+    return $matches[0].Groups['value'].Value
+}
+
 # Resolves the immutable assignment from the compact native dispatch bootstrap.
 function Get-AutoreapproveBootstrapAssignmentPath {
     [CmdletBinding(PositionalBinding = $false)]
@@ -704,8 +721,8 @@ function Assert-AutoreapproveManagedDispatch {
         Assert-AutoreapproveDispatch -Condition ($prompt.Contains($identity)) `
             -Message "the prompt lacks the $identity assignment identity"
         $runPath = [IO.Path]::GetFullPath((Join-Path $Workspace 'run.json'))
-        $promptPullRequestId = Get-AutoreapprovePromptField `
-            -Content $prompt -Name 'PR ID'
+        $promptPullRequestId = Get-AutoreapprovePromptPullRequestId `
+            -Content $prompt
         Assert-AutoreapproveDispatch -Condition (
             $prompt.Contains($runPath) -and
             [string]$promptPullRequestId -ceq [string]$PullRequestId
@@ -717,15 +734,26 @@ function Assert-AutoreapproveManagedDispatch {
             $prompt.Contains($executable)
         ) -Message 'the prompt lacks authoritative absolute production inputs'
         if ($AssignmentKind -ceq 'primary') {
+            $assessmentGuidePath = [IO.Path]::GetFullPath(
+                (Join-Path $skillRoot 'assessment.md')
+            )
+            $assessmentCommandsPath = [IO.Path]::GetFullPath(
+                (Join-Path $skillRoot 'assessment-commands.md')
+            )
+            $commandsGuidePath = [IO.Path]::GetFullPath(
+                (Join-Path $skillRoot 'commands.md')
+            )
             Assert-AutoreapproveDispatch -Condition (
                 $prompt.Contains([string]$SnapshotDigest) -and
-                $prompt.Contains((Join-Path $skillRoot 'commands.md'))
+                [IO.File]::Exists($commandsGuidePath) -and
+                $prompt.Contains($commandsGuidePath)
             ) -Message 'the primary prompt lacks the exact snapshot and commands bindings'
             Assert-AutoreapproveDispatch -Condition (
-                $prompt -match '(?i)assessment guide: .*[\\/]assessment\.md' -and
-                $prompt -match '(?i)assessment commands: .*[\\/]assessment-commands\.md' -and
-                $prompt -match '(?i)reservation: .*(confirmed|succeeded)'
-            ) -Message 'the primary prompt lacks reservation or assignment guide bindings'
+                [IO.File]::Exists($assessmentGuidePath) -and
+                [IO.File]::Exists($assessmentCommandsPath) -and
+                $prompt.Contains($assessmentGuidePath) -and
+                $prompt.Contains($assessmentCommandsPath)
+            ) -Message 'the primary prompt lacks authoritative assignment guide paths'
         } else {
             $skillRoot = [IO.Path]::GetFullPath($SkillRoot)
             $assignment = [IO.File]::ReadAllText($AssignmentPath) |

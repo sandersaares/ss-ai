@@ -1,7 +1,7 @@
 name: ss-test-audit-workflow
 description: >
   Behavioral regression tasks for the ss-test-audit skill's continuation gate,
-  semantic assertion classification, and structured clarification reporting.
+  semantic assertion classification, and native report publication.
   The isolated fixtures verify agent decisions and resulting workflow artifacts
   without contacting remote services or mutating repository state.
 skill: ss-test-audit
@@ -20,4 +20,3 @@ metrics:
 tasks:
   - tasks/continuation/*.yaml
   - tasks/semantic/*.yaml
-  - tasks/clarifications/*.yaml

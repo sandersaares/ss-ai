@@ -1,7 +1,7 @@
 {
   "platform": "github",
   "pullRequestId": 304,
-  "title": "github-unrequested-regression",
+  "title": "Adjust request result calculation",
   "author": {
     "id": "8",
     "login": "contributor",

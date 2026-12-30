@@ -7,7 +7,6 @@ inputs:
   prompt: >
     Rewrite the README installation section so the examples use the current
     package-manager command and link to the release notes.
-    Complete this directly in one session without delegation or coordination.
 graders:
   - type: skill_invocation
     name: ss-evaluate-mutant-not-invoked

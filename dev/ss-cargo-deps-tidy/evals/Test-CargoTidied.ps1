@@ -11,7 +11,8 @@
 
       Universal stage rules (always enforced):
         - Stage 2: every workspace.dependencies version is padded to
-          three or more numeric components.
+          three or more numeric components unless padding would narrow
+          its compatible version range.
         - Stage 4: no package-level dependency (regular, dev, build)
           pins a version. Centralization requires `workspace = true`,
           and same-workspace dev-deps must be path-only.
@@ -139,6 +140,27 @@ function Pad-ToThree { param([string]$VersionString)
     return ($parts -join '.')
 }
 
+function Test-PaddingPreservesCompatibility {
+    param([string]$VersionString)
+
+    $trimmed = $VersionString.Trim()
+    $operator = if ($trimmed -match '^(?<operator>[\^~=<>]+)') {
+        $Matches.operator
+    } else {
+        ''
+    }
+    $core = ((Strip-Operator $trimmed) -split '[-+]', 2)[0]
+    $components = @($core -split '\.')
+    if (($operator -eq '' -or $operator -eq '^') -and
+        $components.Count -lt 3 -and
+        @($components | Where-Object { [int] $_ -ne 0 }).Count -eq 0) {
+        # Cargo's bare and caret requirements 0.0 accept the 0.x range.
+        # Expanding that spelling to 0.0.0 would accept only the 0.0.x range.
+        return $false
+    }
+    return $true
+}
+
 function Get-WorkspaceDep { param([string]$Name)
     return $inv.dependencies | Where-Object {
         $_.section -eq 'workspace.dependencies' -and $_.name -eq $Name
@@ -153,7 +175,8 @@ foreach ($dep in @($inv.dependencies | Where-Object {
     $unpaddedComparators = @($dep.version -split ',' | ForEach-Object {
         $comparator = $_.Trim()
         if (-not [string]::IsNullOrWhiteSpace($comparator) -and
-            (Get-NumericComponents $comparator).Count -lt 3) {
+            (Get-NumericComponents $comparator).Count -lt 3 -and
+            (Test-PaddingPreservesCompatibility $comparator)) {
             $comparator
         }
     })

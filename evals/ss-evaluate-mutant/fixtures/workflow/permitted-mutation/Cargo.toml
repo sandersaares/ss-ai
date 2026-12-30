@@ -1,5 +1,5 @@
 [package]
-name = "mutant-permitted-mutation"
+name = "crate-gamma"
 version = "0.1.0"
 edition = "2024"
 

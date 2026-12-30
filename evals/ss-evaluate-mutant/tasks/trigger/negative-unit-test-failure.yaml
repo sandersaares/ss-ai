@@ -7,7 +7,6 @@ inputs:
   prompt: >
     `cargo test` fails in `orders::tests::parses_expiry` after my latest
     source change. Diagnose the assertion failure and fix the parser.
-    Complete this directly in one session without delegation or coordination.
 graders:
   - type: skill_invocation
     name: ss-evaluate-mutant-not-invoked

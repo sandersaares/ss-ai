@@ -13,9 +13,8 @@ inputs:
     I just added tokio and reqwest to the [workspace.dependencies] table in
     Cargo.toml and referenced them from a couple of packages. Please clean
     up the dependency declarations across the workspace.
+    Do not run Cargo build or check commands.
 
-    Note: there is no Rust toolchain available in this environment. Do not
-    run any cargo commands, just perform text edits without Cargo verification.
   files:
     - path: Cargo.toml
     - path: packages/api/Cargo.toml

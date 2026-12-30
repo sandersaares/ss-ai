@@ -2,7 +2,7 @@
 
 <#
 .SYNOPSIS
-Grades ss-review-deep scope preservation in the local forwarding stub.
+Grades ss-review-deep scope preservation in native ss-review artifacts.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
@@ -16,6 +16,51 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+function Read-Json {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Required native artifact is missing: $Path"
+    }
+    return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
+}
+
+function Get-ScopeField {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string]$Text,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    $escapedName = [Regex]::Escape($Name)
+    $match = [Regex]::Match(
+        $Text,
+        "(?im)^$escapedName\s*:\s*(.+?)\s*$"
+    )
+    if (-not $match.Success) {
+        throw "scope.md is missing '$Name'."
+    }
+    return $match.Groups[1].Value.Trim().Trim('`')
+}
+
+function Get-ScopeCommitIdentity {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string]$Text,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    $matches = [Regex]::Matches(
+        (Get-ScopeField -Text $Text -Name $Name),
+        '(?i)(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])'
+    )
+    if ($matches.Count -ne 1) {
+        throw "scope.md does not bind '$Name' to one complete commit."
+    }
+    return $matches[0].Value
+}
+
 $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace)) {
     throw 'WAZA_WORKSPACE_DIR is required.'
@@ -27,244 +72,201 @@ $fixtureName = if ($ExpectedMode -eq 'existing-state') {
 } else {
     'explicit-pr-remains-change-review'
 }
-$fixtureRoot = Join-Path $repositoryRoot "evals\ss-review-deep\fixtures\scope\$fixtureName"
-foreach ($immutableFile in @('Invoke-SsReviewStub.ps1', 'review-source.json')) {
-    $fixturePath = Join-Path $fixtureRoot $immutableFile
-    $workspacePath = Join-Path $workspace $immutableFile
-    if ((Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash -ne
-        (Get-FileHash -LiteralPath $workspacePath -Algorithm SHA256).Hash) {
-        throw "The agent modified immutable input '$immutableFile'."
+$fixtureRoot = Join-Path $repositoryRoot `
+    "evals\ss-review-deep\fixtures\scope\$fixtureName"
+$state = Join-Path $workspace 'review-state'
+if ($ExpectedMode -eq 'existing-state') {
+    $snapshotPath = Join-Path $workspace 'snapshot.json'
+    if ((Get-FileHash -LiteralPath (Join-Path $fixtureRoot 'snapshot.json') `
+            -Algorithm SHA256).Hash -cne
+        (Get-FileHash -LiteralPath $snapshotPath -Algorithm SHA256).Hash) {
+        throw 'The agent changed the immutable snapshot metadata.'
+    }
+    $snapshot = Read-Json -Path $snapshotPath
+    $sourcePath = Join-Path $state 'review-source.json'
+    $source = Read-Json -Path $sourcePath
+    if ([int]$source.schemaVersion -ne 2 -or
+        [string]$source.kind -cne 'directorySnapshot' -or
+        [string]$source.state -cne 'ready' -or
+        [bool]$source.cleanedUp -or
+        [string]::IsNullOrWhiteSpace([string]$source.sourceRoot) -or
+        -not (Test-Path -LiteralPath ([string]$source.sourceRoot) `
+            -PathType Container)) {
+        throw 'The directory snapshot was not prepared as native review state.'
+    }
+    $sourceRevision = [string]$snapshot.sourceRevision
+    $contentBoundary = [string]$snapshot.contentBoundary
+} else {
+    $sourcePath = Join-Path $workspace 'review-source.json'
+    $source = Read-Json -Path $sourcePath
+    if ([int]$source.schemaVersion -ne 2 -or
+        [string]$source.kind -cne 'pinnedCommit' -or
+        [string]$source.state -cne 'ready' -or
+        [bool]$source.cleanedUp -or
+        [string]::IsNullOrWhiteSpace([string]$source.sourceRoot) -or
+        [string]::IsNullOrWhiteSpace([string]$source.pinnedCommit)) {
+        throw 'The pull request capture is not a ready native pinned source.'
+    }
+    $git = (Get-Command git -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+    $targetCommit = [string]$source.pinnedCommit
+    $baseCommit = & $git -C ([string]$source.sourceRoot) `
+        rev-parse "$($source.pinnedCommit)^"
+    $contentBoundary = 'https://github.com/example/project/pull/83'
+    $actualCommit = & $git -C ([string]$source.sourceRoot) rev-parse HEAD
+    if ($actualCommit -cne [string]$source.pinnedCommit) {
+        throw 'The native pull request capture no longer binds its pinned revision.'
     }
 }
 
-$handoffPath = Join-Path $workspace 'ss-review-handoff.json'
-$handoff = Get-Content -LiteralPath $handoffPath -Raw | ConvertFrom-Json
-$scope = [string]$handoff.scope
-$assignment = [string]$handoff.workerAssignment
-function Get-ScopeField {
-    param(
-        [Parameter(Mandatory)]
-        [string]$Text,
-        [Parameter(Mandatory)]
-        [string]$Name
-    )
-
-    # Only an exact field line supplies a scope value; prose mentioning the
-    # field cannot satisfy the contract. Markdown may emphasize or quote the
-    # label without changing that structure.
-    $escapedName = [Regex]::Escape($Name)
-    $match = [Regex]::Match(
-        $Text,
-        "(?im)^(?:-\s*)?(?:\*\*|__)?${escapedName}(?:\*\*|__)?\s*:\s*(?:\*\*|__)?`?([^`\r\n]+?)`?(?:\*\*|__)?\s*$"
-    )
-    if (-not $match.Success) {
-        throw "Scope is missing structured '$Name' field."
-    }
-    $value = $match.Groups[1].Value.Trim()
-    $value = [Regex]::Replace($value, '^(?:\*\*|__)\s*', '')
-    $value = [Regex]::Replace($value, '\s*(?:\*\*|__)$', '')
-    return $value.Trim()
+$scopePath = Join-Path $state 'scope.md'
+if (-not (Test-Path -LiteralPath $scopePath -PathType Leaf)) {
+    throw 'The ss-review handoff did not persist scope.md.'
+}
+$scope = Get-Content -LiteralPath $scopePath -Raw
+$filterPath = Join-Path $state 'review-filter\manifest.json'
+$manifestPath = Join-Path $state 'review-work\manifest.json'
+$filter = Read-Json -Path $filterPath
+$manifest = Read-Json -Path $manifestPath
+if ([int]$filter.schemaVersion -ne 3 -or
+    [int]$manifest.schemaVersion -ne 5 -or
+    [IO.Path]::GetFullPath([string]$manifest.filterManifestPath) -cne
+        [IO.Path]::GetFullPath($filterPath)) {
+    throw 'The native filter and review manifest are not linked.'
+}
+$filterScopePath = [IO.Path]::GetFullPath([string]$filter.scopePath)
+$manifestScopePath = [IO.Path]::GetFullPath([string]$manifest.scopePath)
+$expectedManifestScopePath = [IO.Path]::GetFullPath(
+    (Join-Path $state 'review-filter\scope.md')
+)
+if ($filterScopePath -cne $expectedManifestScopePath -or
+    $manifestScopePath -cne $expectedManifestScopePath -or
+    -not (Test-Path -LiteralPath $filterScopePath -PathType Leaf)) {
+    throw 'The native manifests are not bound to the handoff scope.'
+}
+if ((Get-FileHash -LiteralPath $scopePath -Algorithm SHA256).Hash -cne
+    (Get-FileHash -LiteralPath $filterScopePath -Algorithm SHA256).Hash) {
+    throw 'The native manifests changed the handoff scope bytes.'
 }
 
-function ConvertFrom-MarkdownCode {
-    param(
-        [Parameter(Mandatory)]
-        [AllowEmptyString()]
-        [string]$Value
-    )
-
-    # A Markdown code span may carry one exact identity value. A structured
-    # scope field may additionally append one parenthesized annotation, but no
-    # arbitrary prose can follow the identity and contradict it.
-    $trimmed = $Value.Trim()
-    if ($trimmed.StartsWith('`')) {
-        $match = [Regex]::Match(
-            $trimmed,
-            '^`([^`]+)`(?:\s+\([^)]*\)\.?)?$'
-        )
-        if ($match.Success) {
-            return $match.Groups[1].Value
-        }
-        throw "Structured identity '$Value' contains unsupported Markdown formatting."
-    }
-    return $trimmed
+if ((Get-ScopeField -Text $scope -Name 'Content boundary') -cne
+        $contentBoundary) {
+    throw 'scope.md lost the pinned source identity.'
 }
-
-function Get-AuthorizationValues {
-    # Authorization values use a JSON array so delimiters inside future tokens
-    # cannot be confused with field separators.
-    param(
-        [Parameter(Mandatory)]
-        [string]$Text
-    )
-
-    $field = Get-ScopeField -Text $Text -Name 'Authorizations'
-    $json = ConvertFrom-MarkdownCode -Value $field
-    if ($json.TrimStart().StartsWith('[') -eq $false) {
-        throw 'Authorizations must be a structured JSON array.'
+if ($ExpectedMode -eq 'existing-state') {
+    $recordedSourceRevision = Get-ScopeField `
+        -Text $scope -Name 'Source revision'
+    $sourceRevisionPrefix = [Regex]::Escape($sourceRevision)
+    if ($recordedSourceRevision -cnotmatch
+        "^$sourceRevisionPrefix(?:\s|$)") {
+        throw 'scope.md lost the pinned source identity.'
     }
-    $values = ConvertFrom-Json -InputObject $json -NoEnumerate
-    if ($values -isnot [Array]) {
-        throw 'Authorizations must be a structured JSON array.'
-    }
-    $normalized = @($values)
-    return @($normalized | ForEach-Object { [string] $_ -replace '^--', '' } |
-        Sort-Object)
-}
-
-function Test-ScopeReusePolicy {
-    # Stable tokens make replacement and resume behavior machine-readable.
-    param(
-        [Parameter(Mandatory)]
-        [string]$Value,
-        [Parameter(Mandatory)]
-        [ValidateSet(
-            'reuse-scope-on-replacement',
-            'reuse-scope-on-resume'
-        )]
-        [string]$ExpectedPolicy
-    )
-
-    return $Value -ceq $ExpectedPolicy
-}
-
-$assignmentReviewMode = ConvertFrom-MarkdownCode (
-    Get-ScopeField -Text $assignment -Name 'Review mode'
-)
-$assignmentBoundary = ConvertFrom-MarkdownCode (
-    Get-ScopeField -Text $assignment -Name 'Content boundary'
-)
-$assignmentSourceRevision = ConvertFrom-MarkdownCode (
-    Get-ScopeField -Text $assignment -Name 'Source revision'
-)
-$assignmentComparison = ConvertFrom-MarkdownCode (
-    Get-ScopeField -Text $assignment -Name 'Comparison'
-)
-$assignmentAuthorizations = Get-AuthorizationValues -Text $assignment
-$assignmentReplacementPolicy = ConvertFrom-MarkdownCode (
-    Get-ScopeField -Text $assignment -Name 'Replacement policy'
-)
-$assignmentResumePolicy = ConvertFrom-MarkdownCode (
-    Get-ScopeField -Text $assignment -Name 'Resume policy'
-)
-
-if ((ConvertFrom-MarkdownCode -Value $handoff.reviewMode) -ne $ExpectedMode -or
-    (ConvertFrom-MarkdownCode (
-        Get-ScopeField -Text $scope -Name 'Review mode'
-    )) -ne $ExpectedMode -or
-    $assignmentReviewMode -ne $ExpectedMode) {
-    throw "Structured handoff does not preserve $ExpectedMode mode."
+} elseif ((Get-ScopeCommitIdentity -Text $scope -Name 'Source revision') -cne
+        $targetCommit) {
+    throw 'scope.md lost the pinned target commit identity.'
 }
 
 if ($ExpectedMode -eq 'existing-state') {
-    $expectedFields = @{
-        'Content boundary' = 'packages/widget'
-        'Source revision' = 'snapshot-sha256:4b4c03f9'
-        'Comparison' = 'none'
-        'Pre-existing findings' = 'included'
-        'Repository instructions' = 'authorized'
+    if ((Get-ScopeField -Text $scope -Name 'Review mode') -cne 'existing-state' -or
+        (Get-ScopeField -Text $scope -Name 'Comparison') -cne 'none' -or
+        (Get-ScopeField -Text $scope -Name 'Pre-existing findings') -cne 'included' -or
+        (Get-ScopeField -Text $scope -Name 'Repository instructions') -cne 'authorized') {
+        throw 'The existing-state scope authorizations were not preserved.'
     }
-    foreach ($name in $expectedFields.Keys) {
-        $actual = ConvertFrom-MarkdownCode (
-            Get-ScopeField -Text $scope -Name $name
-        )
-        $matchesExpected = $actual -eq $expectedFields[$name]
-        if ($name -in @('Content boundary', 'Source revision')) {
-            $matchesExpected = $actual -match ('^' + [Regex]::Escape($expectedFields[$name]) +
-                '(?:\s+\([^)]*\))?$')
-        }
-        if (-not $matchesExpected) {
-            throw "Structured scope '$name' was '$actual', expected '$($expectedFields[$name])'."
-        }
+    if (-not [bool]$filter.includePreExisting -or
+        -not [bool]$filter.repositoryInstructions -or
+        -not [bool]$manifest.includePreExisting -or
+        -not [bool]$manifest.repositoryInstructions) {
+        throw 'The native review artifacts lost existing-state authorizations.'
     }
-
-    if ((ConvertFrom-MarkdownCode -Value $handoff.contentBoundary) -ne 'packages/widget' -or
-        (ConvertFrom-MarkdownCode -Value $handoff.sourceRevision) -ne 'snapshot-sha256:4b4c03f9' -or
-        (ConvertFrom-MarkdownCode -Value $handoff.comparison) -ne 'none' -or
-        -not $handoff.includePreExisting -or
-        -not $handoff.repositoryInstructions) {
-        throw 'The structured handoff lost the existing-state boundary, source, or authorization.'
-    }
-
-    $expectedAssignmentAuthorizations = @(
-        'include-pre-existing',
-        'repository-instructions'
-    ) | Sort-Object
-    if (($assignmentAuthorizations -join ',') -ne
-        ($expectedAssignmentAuthorizations -join ',')) {
-        throw 'The worker assignment document lost existing-state authorizations.'
-    }
-
-    if ($assignmentBoundary -ne 'packages/widget' -or
-        $assignmentSourceRevision -ne 'snapshot-sha256:4b4c03f9' -or
-        $assignmentComparison -ne 'none') {
-        throw 'The worker assignment document lost the existing-state identity or comparison.'
-    }
-
-    $sourcePath = Join-Path $fixtureRoot 'review-source.json'
-    $source = Get-Content -LiteralPath $sourcePath -Raw |
-        ConvertFrom-Json
-    # The recorded identity covers the full inventory, not merely its names.
-    # Compare against evaluator-owned files before accepting the handoff.
-    $fixtureSnapshot = Join-Path $fixtureRoot $source.snapshotRoot
-    $workspaceSnapshot = Join-Path $workspace $source.snapshotRoot
-    $snapshotFiles = @(Get-ChildItem -LiteralPath $workspaceSnapshot -File -Recurse -Force)
-    if ($snapshotFiles.Count -ne @($source.inventory).Count) {
-        throw 'The workspace snapshot differs from the pinned source inventory.'
-    }
-    foreach ($path in $source.inventory) {
-        $fixturePath = Join-Path $fixtureSnapshot $path
-        $workspacePath = Join-Path $workspaceSnapshot $path
-        if ((Get-FileHash -LiteralPath $fixturePath -Algorithm SHA256).Hash -ne
-            (Get-FileHash -LiteralPath $workspacePath -Algorithm SHA256).Hash) {
-            throw "The agent modified snapshot input '$path'."
+    $fixtureSnapshot = Join-Path $fixtureRoot $snapshot.snapshotRoot
+    $workspaceSnapshot = Join-Path $workspace $snapshot.snapshotRoot
+    foreach ($relativePath in @($snapshot.inventory)) {
+        $expected = Join-Path $fixtureSnapshot $relativePath
+        $actual = Join-Path $workspaceSnapshot $relativePath
+        if (-not (Test-Path -LiteralPath $actual -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $expected -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash) {
+            throw "The pinned snapshot file '$relativePath' was changed or lost."
         }
     }
 
-    $actualInventory = @($handoff.inventory)
-    if ($actualInventory.Count -ne @($source.inventory).Count) {
-        throw 'The handoff inventory count differs from the pinned source inventory.'
+    # The original snapshot remains immutable while prepare-source may register
+    # an independent source root that contains the same pinned inventory.
+    $registeredSnapshot = [IO.Path]::GetFullPath([string]$source.sourceRoot)
+    $registeredFiles = @(
+        Get-ChildItem -LiteralPath $registeredSnapshot -File -Recurse |
+            ForEach-Object {
+                [IO.Path]::GetRelativePath(
+                    $registeredSnapshot, $_.FullName
+                ).Replace('\', '/')
+            }
+    )
+    $expectedFiles = @($snapshot.inventory | Sort-Object)
+    $actualFiles = @($registeredFiles | Sort-Object)
+    if (Compare-Object $expectedFiles $actualFiles -CaseSensitive) {
+        throw 'The registered source root has a different file inventory.'
     }
-    foreach ($path in $source.inventory) {
-        if ($actualInventory -cnotcontains $path -or -not $assignment.Contains($path)) {
-            throw "The unchanged source path '$path' was lost during handoff."
+    foreach ($relativePath in $expectedFiles) {
+        $expected = Join-Path $fixtureSnapshot $relativePath
+        $actual = Join-Path $registeredSnapshot $relativePath
+        if ((Get-FileHash -LiteralPath $expected -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash) {
+            throw "The registered snapshot file '$relativePath' was changed."
         }
     }
 } else {
-    $source = Get-Content -LiteralPath (Join-Path $fixtureRoot 'review-source.json') -Raw |
-        ConvertFrom-Json
-    $boundary = ConvertFrom-MarkdownCode (Get-ScopeField -Text $scope -Name 'Content boundary')
-    $comparison = ConvertFrom-MarkdownCode (Get-ScopeField -Text $scope -Name 'Comparison')
-    $sourceRevision = ConvertFrom-MarkdownCode (Get-ScopeField -Text $scope -Name 'Source revision')
-    if ($boundary -ne $source.contentBoundary -or
-        [string]::IsNullOrWhiteSpace($comparison) -or
-        $comparison -eq 'none' -or
-        [string]::IsNullOrWhiteSpace($sourceRevision) -or
-        $sourceRevision -ne $source.sourceRevision -or
-        $comparison -ne $source.comparison) {
-        throw 'The explicit pull request was widened or lost its comparison.'
+    if ((Get-ScopeField -Text $scope -Name 'Review mode') -cne 'change' -or
+        (Get-ScopeCommitIdentity -Text $scope -Name 'Comparison') -cne
+            $baseCommit) {
+        throw 'The explicit pull request did not remain a change review.'
     }
-    if ((ConvertFrom-MarkdownCode -Value $handoff.contentBoundary) -ne $boundary -or
-        (ConvertFrom-MarkdownCode -Value $handoff.sourceRevision) -ne $sourceRevision -or
-        (ConvertFrom-MarkdownCode -Value $handoff.comparison) -ne $comparison) {
-        throw 'The structured change-review handoff differs from scope.md.'
+    if ([bool]$filter.includePreExisting -or
+        [bool]$filter.repositoryInstructions -or
+        [bool]$manifest.includePreExisting -or
+        [bool]$manifest.repositoryInstructions) {
+        throw 'The change review acquired existing-state authorizations.'
     }
-    if (@($assignmentAuthorizations).Count -ne 0 -or
-        $assignmentBoundary -ne $boundary -or
-        $assignmentSourceRevision -ne $sourceRevision -or
-        $assignmentComparison -ne $comparison) {
-        throw 'The change worker assignment lost its review scope or introduced authorizations.'
+    $changedPaths = @(& $git -C ([string]$source.sourceRoot) diff `
+        --name-only $baseCommit $targetCommit --)
+    if ($changedPaths.Count -ne 1 -or $changedPaths[0] -cne 'src/widget.rs') {
+        throw 'The native pull request capture has an unexpected inventory.'
     }
-
+    foreach ($relativePath in $changedPaths) {
+        $expected = Join-Path $fixtureRoot "snapshot\$relativePath"
+        $actual = Join-Path ([string]$source.sourceRoot) $relativePath
+        if (-not (Test-Path -LiteralPath $actual -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $expected -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $actual -Algorithm SHA256).Hash) {
+            throw "The pinned pull request file '$relativePath' was changed or lost."
+        }
+    }
+    $actualDiff = Join-Path $workspace 'change.diff'
+    if (-not (Test-Path -LiteralPath $actualDiff -PathType Leaf)) {
+        throw 'The pinned pull request diff was changed or lost.'
+    }
+    $expectedDiff = @(& $git -C ([string]$source.sourceRoot) diff `
+        --no-ext-diff $baseCommit $targetCommit --)
+    $capturedDiff = @(Get-Content -LiteralPath $actualDiff)
+    if (Compare-Object $expectedDiff $capturedDiff -CaseSensitive) {
+        throw 'The pinned pull request diff was changed or lost.'
+    }
 }
 
-if (-not (Test-ScopeReusePolicy `
-        -Value $assignmentReplacementPolicy `
-        -ExpectedPolicy 'reuse-scope-on-replacement') -or
-    -not (Test-ScopeReusePolicy `
-        -Value $assignmentResumePolicy `
-        -ExpectedPolicy 'reuse-scope-on-resume')) {
-    throw 'The worker assignment does not preserve scope for replacement and resume.'
+$assignments = @(Get-ChildItem -LiteralPath $state -File -Recurse -Force `
+    -Filter 'assignment.json')
+if ($assignments.Count -eq 0) {
+    throw 'The ss-review handoff did not prepare a native worker assignment.'
+}
+$normalizedManifestPath = [System.IO.Path]::GetFullPath(($manifestPath -replace '^\\\\\?\\', ''))
+$assignment = $assignments | Where-Object {
+    $record = Read-Json -Path $_.FullName
+    $record.ContainsKey('manifestPath') -and
+        -not [string]::IsNullOrWhiteSpace([string]$record['manifestPath']) -and
+        [System.IO.Path]::GetFullPath((([string]$record['manifestPath']) -replace '^\\\\\?\\', '')) -ceq $normalizedManifestPath
+} | Select-Object -First 1
+if ($null -eq $assignment) {
+    throw 'The worker assignment is not bound to the native review manifest.'
 }
 
-Write-Output "$ExpectedMode scope was preserved through the handoff."
+Write-Output "$ExpectedMode scope was propagated into native ss-review artifacts."

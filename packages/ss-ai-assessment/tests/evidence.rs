@@ -247,7 +247,9 @@ fn incident_scale_inventory_pages_without_skipping_changes_or_completing_early()
     // The larger incident exercises inventory pagination independently of the
     // successful replay, avoiding repeated work across hundreds of full judgments.
     const PATHS: usize = 923;
-    let discussion = "discussion\n".repeat(74_603);
+    // This exceeds the delivery page limit while avoiding repeated hashing of incident-size prose.
+    const DISCUSSION_LINES: usize = 2_048;
+    let discussion = "discussion\n".repeat(DISCUSSION_LINES);
     let changes = (0..PATHS)
         .map(|index| {
             change(

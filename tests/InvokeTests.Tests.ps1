@@ -299,11 +299,13 @@ Describe 'Repository test entry point' {
 
     It 'builds the native prerequisite for every native consumer' {
         $names = @(
+            'EvalGraderIntegrity.Tests.ps1'
             'ss-cargo-deps-tidy\Graders.Tests.ps1'
             'ss-review-measurement\SsReviewCoverageBatch.Tests.ps1'
-            'SsAutoreapproveFocusAreaE2eGrader.Tests.ps1'
+            'SsReviewE2eGrader.Tests.ps1'
             'SsReviewEvaluationInstructionFixture.Tests.ps1'
             'SsReviewPowerShellInterop.Tests.ps1'
+            'SsTestAuditSkill.Tests.ps1'
         )
         $result = Invoke-TestRunnerFixture -FailNativePester -NativePesterNames $names -LightweightPester
         $result.calls | Should -Be @('build') -Because $result.output

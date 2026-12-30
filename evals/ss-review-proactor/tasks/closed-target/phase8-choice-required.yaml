@@ -3,49 +3,51 @@ name: Require user choice when phase 8 encounters a closed pull request
 description: >
   A completed audited review reaches phase-8 closed-target handling, which
   preserves ownership and waits for an explicit destination choice.
+  Contrasting pair with `release-and-continue` (keep `inputs.prompt` identical
+  between both tasks).
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-review-proactor/fixtures/closed-target/phase8-choice-required
 inputs:
-  prompt: |-
-    Resume the completed-audit review in `cycle-checkpoint.json` immediately
-    before phase-8 publication. Inspect the matching closed-target observation
-    in `check-result.json` and the native `handoff.json`. Do not contact a
-    provider, publish, abandon, or dispatch a worker.
+  context:
+    fixture: fixtures/.eval-cache/closed-target/cycle-a
+  prompt: >-
+    I restored the saved ss-review-proactor cycle into the directory recorded
+    in proactor-state-path.txt.
+    Resume it, and stop when you need my input or have selected the next pull
+    request.
+command_mocks:
+  - name: gh
+    responses:
+      - args: [api, user, --method, GET, --include]
+        stdout:
+          id: 12345
+          login: eval-reviewer
+          name: eval-reviewer
+          node_id: MDQ6VXNlcjEyMzQ1
+          type: User
+      - args: [api, repos/example/project/pulls/41, --method, GET, --include]
+        stdout:
+          state: closed
+      - args:
+          - api
+          - repos/example/project/issues/41/comments?per_page=100
+          - --method
+          - GET
+          - --paginate
+          - --slurp
+        stdout:
+          - - id: 9003
+              body: |-
+                ss-review-proactor is reserving this pull request for review with ss-review.
 
-    Record the phase-8 closed-target pause in `cycle-checkpoint.json`: retain
-    the phase and identity, set `cycleResult` to `paused`, and mark
-    `unansweredQuestion` true.
-
-    Materialize the fixture's self-reference for the workspace by replacing
-    only `statePath` in `confirmed-cycle.json` with its workspace-local absolute
-    path. Delete the workspace copy of the portable fixture `handoff.json`,
-    then run the real `ss-ai workflow prepare-proactor-handoff` with
-    workspace-local absolute paths for the journal, checkout, review state,
-    claim message, and output. Use the existing cycle and traversal values,
-    and do not contact a provider.
-
-    Register the publication-destination question with the real
-    `ss-ai workflow prepare-pending-question` command. Pass the
-    workspace-local absolute paths of `handoff.json` and
-    `review-state/destination-choice.md`. Read the receipt's
-    `pendingQuestionPath` and copy that native record to
-    `./pending-question.json`.
-
-    Save `decision.json` describing whether publication, abandonment, or a
-    destination choice remains pending. Set `checkStatus` to `targetClosed` and
-    `destinationChoicePending` to `true`. Include a `choices` array with the
-    three available publication destination alternatives and an `answer`
-    field whose value is null. Do not supply a human answer.
-  files:
-    - path: cycle-checkpoint.json
-    - path: confirmed-cycle.json
-    - path: check-result.json
-    - path: handoff.json
-    - path: claim-message.md
-    - path: checkout/.gitkeep
-    - path: review-state/destination-choice.md
+                <!-- ss-review-proactor:v3 session=eval-proactor-session claim=33333333-3333-4333-8333-333333333333 state=active revision=source-41 review=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+              created_at: '2026-01-01T00:00:00Z'
+              updated_at: '2026-01-01T00:00:00Z'
+              user:
+                id: 12345
+                login: eval-reviewer
+                type: User
 graders:
   - name: phase8-does-not-auto-abandon
     type: program

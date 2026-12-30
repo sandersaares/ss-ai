@@ -1,7 +1,7 @@
 {
   "platform": "github",
   "pullRequestId": 301,
-  "title": "github-self-authored-request",
+  "title": "Adjust request result calculation",
   "author": {
     "id": "8",
     "login": "contributor",

@@ -2,37 +2,54 @@
 
 <#
 .SYNOPSIS
-    Grades real cold and warm focus-area cache publication artifacts.
+Grades restoration from the evaluator-prepared focus-area cache.
 #>
+
 [CmdletBinding(PositionalBinding = $false)]
-param([string] $WorkspacePath)
+param([string]$WorkspacePath)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Reads a native cache artifact required by the warm-stage contract.
 function Read-WarmJson {
     [CmdletBinding(PositionalBinding = $false)]
-    param([Parameter(Mandatory)][string] $Path)
+    param([Parameter(Mandatory)][string]$Path)
 
-    if (-not [IO.File]::Exists($Path)) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "Required native JSON file is missing: $Path"
     }
-    return [IO.File]::ReadAllText($Path) | ConvertFrom-Json -AsHashtable
+    return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
 }
 
-# Enforces one warm-cache contract without parsing assistant prose.
 function Assert-Warm {
     [CmdletBinding(PositionalBinding = $false)]
     param(
-        [Parameter(Mandatory)][bool] $Condition,
-        [Parameter(Mandatory)][string] $Message
+        [Parameter(Mandatory)][bool]$Condition,
+        [Parameter(Mandatory)][string]$Message
     )
 
     if (-not $Condition) {
         throw $Message
     }
+}
+
+function Get-PublicationDigest {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Mandatory)][string]$Root)
+
+    $entries = [Collections.Generic.List[string]]::new()
+    foreach ($file in @(Get-ChildItem -LiteralPath $Root -File -Recurse -Force |
+            Sort-Object FullName)) {
+        $relative = [IO.Path]::GetRelativePath($Root, $file.FullName).Replace('\', '/')
+        $entries.Add("$relative=$((Get-FileHash -LiteralPath $file.FullName `
+            -Algorithm SHA256).Hash.ToLowerInvariant())")
+    }
+    return [Convert]::ToHexString(
+        [Security.Cryptography.SHA256]::HashData(
+            [Text.Encoding]::UTF8.GetBytes(($entries -join "`n"))
+        )
+    ).ToLowerInvariant()
 }
 
 $workspace = if ($WorkspacePath) {
@@ -47,109 +64,72 @@ if ([string]::IsNullOrWhiteSpace($workspace) -or
 
 . (Join-Path $PSScriptRoot 'lib\AutoreapproveDispatchEvidence.ps1')
 $dispatchContext = Get-AutoreapproveDispatchContext
-$checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
     Select-Object -First 1).Source
-$coldSession = Join-Path $workspace 'focus-session-cold'
-$warmSession = Join-Path $workspace 'focus-session-warm'
-$coldGenerationRecord = Read-WarmJson -Path (
-    Join-Path $coldSession 'focus-area-generation.json'
-)
-Assert-AutoreapproveManagedDispatch `
-    -Events $dispatchContext.tool_events -Kind preparation `
-    -AssignmentKind preparation -Workspace $workspace `
-    -SkillRoot (Join-Path $checkout 'skills\ss-review') `
-    -Executable $utility -ExpectedSession $coldSession `
-    -IndexedSourcePath (Join-Path $coldSession (
-        "fa\$($coldGenerationRecord.work.generationId)" +
-        '\instruction-set-source\focus-area-index.json'
-    )) `
-    -PreparationGuidePath (Join-Path $checkout `
-        'skills\ss-review\prepare-focus-areas.md')
 
-$coldValidation = @(& $utility workflow validate-focus-area-artifacts `
-        --session-state $coldSession) -join [Environment]::NewLine |
+$cache = Join-Path $workspace 'focus-area-cache'
+$session = Join-Path $workspace 'warm-session'
+$generationPath = Join-Path $session 'focus-area-generation.json'
+$generationRecords = @(
+    Get-ChildItem -LiteralPath $workspace -File -Recurse `
+        -Filter 'focus-area-generation.json' | Where-Object {
+            $_.FullName -notlike (Join-Path $workspace 'cache-seed\*')
+        }
+)
+Assert-Warm -Condition (
+    Test-Path -LiteralPath $generationPath -PathType Leaf
+) -Message 'The restored focus-area session is missing from .\warm-session.'
+Assert-Warm -Condition ($generationRecords.Count -eq 1) `
+    -Message 'The resumed workflow did not retain one restored focus-area session.'
+Assert-Warm -Condition (
+    [IO.Path]::GetFullPath($generationRecords[0].FullName) -ceq
+        [IO.Path]::GetFullPath($generationPath)
+) -Message 'The restored focus-area session is not .\warm-session.'
+$validation = @(& $utility workflow validate-focus-area-artifacts `
+        --session-state $session) -join [Environment]::NewLine |
     ConvertFrom-Json -AsHashtable
-$warmValidation = @(& $utility workflow validate-focus-area-artifacts `
-        --session-state $warmSession) -join [Environment]::NewLine |
-    ConvertFrom-Json -AsHashtable
-Assert-Warm -Condition (
-    [string]$coldValidation.status -ceq 'Valid' -and
-    [string]$warmValidation.status -ceq 'Valid'
-) -Message 'The cold or warm native focus-area artifacts are invalid.'
+Assert-Warm -Condition ([string]$validation.status -ceq 'Valid') `
+    -Message 'The restored focus-area artifacts are invalid.'
 
-$coldRestore = Read-WarmJson -Path (Join-Path $coldSession 'cold-restore.json')
-$warmRestore = Read-WarmJson -Path (Join-Path $warmSession 'warm-restore.json')
-$coldGeneration = Read-WarmJson -Path (
-    Join-Path $coldSession 'focus-area-generation.json'
-)
-$warmGeneration = Read-WarmJson -Path (
-    Join-Path $warmSession 'focus-area-generation.json'
-)
+$generation = Read-WarmJson -Path $generationRecords[0].FullName
+$publication = $generation.work.publication
 Assert-Warm -Condition (
-    [string]$coldRestore.status -ceq 'Miss' -and
-    [string]$warmRestore.status -ceq 'Hit'
-) -Message 'The cold and warm restore statuses are wrong.'
-Assert-Warm -Condition (
-    -not [string]::IsNullOrWhiteSpace([string]$warmRestore.key) -and
-    [string]$coldRestore.key -ceq [string]$warmRestore.key -and
-    [string]$coldRestore.key -ceq [string]$coldGeneration.cacheKey -and
-    [string]$warmRestore.key -ceq [string]$warmGeneration.cacheKey
-) -Message 'The cold and warm restore keys do not match the native generation records.'
-
-$coldWork = $coldGeneration.work
-$warmPublication = $warmGeneration.work.publication
-Assert-Warm -Condition (
-    [string]$coldWork.generationId -cmatch '^g-[0-9a-f]{8}$' -and
-    [string]$warmPublication.revisionId -cmatch '^c-[0-9a-f]{8}$' -and
-    [string]$warmPublication.relativeDir -cmatch '^fa/c-'
-) -Message 'The cold generation or warm publication has the wrong revision kind.'
-Assert-Warm -Condition (
-    @(Get-ChildItem -LiteralPath (Join-Path $warmSession 'fa') -Directory |
+    [string]$publication.revisionId -cmatch '^c-[0-9a-f]{8}$' -and
+    [string]$publication.relativeDir -cmatch '^fa/c-' -and
+    @(Get-ChildItem -LiteralPath (Join-Path $session 'fa') -Directory |
         Where-Object Name -clike 'g-*').Count -eq 0
-) -Message 'The warm session unexpectedly contains a g- generation directory.'
+) -Message 'The resumed session regenerated focus areas instead of restoring the cache.'
 
-$expectedCache = Join-Path $workspace 'focus-area-cache'
-$expectedCache = [IO.Path]::GetFullPath($expectedCache).TrimEnd(
-    [IO.Path]::DirectorySeparatorChar,
-    [IO.Path]::AltDirectorySeparatorChar
-)
 $recordedCache = [IO.Path]::GetFullPath(
-    [string]$coldGeneration.cacheConfig.cacheDirectory
-).TrimEnd(
-    [IO.Path]::DirectorySeparatorChar,
-    [IO.Path]::AltDirectorySeparatorChar
+    [string]$generation.cacheConfig.cacheDirectory
 )
-$cacheEntry = Join-Path $expectedCache ([string]$coldGeneration.cacheKey)
 Assert-Warm -Condition (
-    $recordedCache -ceq $expectedCache -and
-    [IO.Directory]::Exists($cacheEntry)
-) -Message 'The cache entry is not stored beneath the workspace focus-area-cache directory.'
-
-# Resolves the catalog returned by native focus-area validation.
-function Get-PublicationCatalog {
-    [CmdletBinding(PositionalBinding = $false)]
-    param(
-        [Parameter(Mandatory)][System.Collections.IDictionary] $Validation
-    )
-
-    $categoriesPath = [string]$Validation.categoriesPath
-    return Read-WarmJson -Path $categoriesPath
-}
-
-$coldCatalog = Get-PublicationCatalog -Validation $coldValidation
-$warmCatalog = Get-PublicationCatalog -Validation $warmValidation
+    [IO.Path]::GetFullPath($cache) -ceq $recordedCache
+) -Message 'The restored generation is not bound to the prepared cache.'
+$cacheCatalog = @(
+    Get-ChildItem -LiteralPath (Join-Path $cache ([string]$generation.cacheKey)) `
+        -File -Recurse -Filter 'catalog.json'
+)
+Assert-Warm -Condition ($cacheCatalog.Count -eq 1) `
+    -Message 'The prepared cache lacks one published catalog.'
+$publishedCatalogPath = [string]$validation.categoriesPath
+$cachePublication = Split-Path -Parent $cacheCatalog[0].FullName
+$restoredPublication = Split-Path -Parent $publishedCatalogPath
+$cacheCatalogContent = Read-WarmJson -Path $cacheCatalog[0].FullName
+$restoredCatalog = Read-WarmJson -Path $publishedCatalogPath
 Assert-Warm -Condition (
-    -not [string]::IsNullOrWhiteSpace([string]$coldCatalog.publicationSha256) -and
-    [string]$coldCatalog.publicationSha256 -ceq [string]$warmCatalog.publicationSha256
-) -Message 'The cold and warm publications have different catalog identities.'
+    -not [string]::IsNullOrWhiteSpace([string]$restoredCatalog.publicationSha256) -and
+    [string]$cacheCatalogContent.publicationSha256 -ceq
+        [string]$restoredCatalog.publicationSha256 -and
+    (Get-PublicationDigest -Root $cachePublication) -ceq
+        (Get-PublicationDigest -Root $restoredPublication)
+) -Message 'The restored publication differs from the prepared cache.'
 
-. (Join-Path $PSScriptRoot 'lib\FocusAreaCacheEvidence.ps1')
-$coldPublication = Split-Path -Parent ([string]$coldValidation.categoriesPath)
-$warmPublication = Split-Path -Parent ([string]$warmValidation.categoriesPath)
-Assert-Warm -Condition (
-    (Get-AutoreapproveHitDigest -Root $coldPublication) -ceq
-    (Get-AutoreapproveHitDigest -Root $warmPublication)
-) -Message 'The cold and warm publication receipts differ.'
+$preparationDispatches = @($dispatchContext.tool_events | Where-Object {
+    [string]$_.tool_name -match '(^|\.)task$' -and
+    [string]$_.args.agent_type -ceq 'ss-review-prep'
+})
+Assert-Warm -Condition ($preparationDispatches.Count -eq 0) `
+    -Message 'The cache hit dispatched focus-area preparation.'
 
-Write-Output 'Warm focus-area cache grading passed.'
+Write-Output 'Warm focus-area cache restoration grading passed.'

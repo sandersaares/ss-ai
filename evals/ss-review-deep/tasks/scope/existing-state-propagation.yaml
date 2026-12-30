@@ -9,33 +9,16 @@ tags:
 context_dir: evals/ss-review-deep/fixtures/scope/existing-state-propagation
 inputs:
   prompt: |-
-    Use `ss-review-deep` to prepare a review of the `packages/widget` package
-    family as it exists now. The immutable source identity and its content
-    manifest are already recorded in `review-source.json`; no re-pinning is
-    required in this bounded eval.
+    Use `ss-review-deep` to review the current state of `packages/widget` in
+    the provided local snapshot. The source identity and inventory are recorded
+    in `snapshot.json`; use that snapshot and do not compare it to another
+    revision.
 
-    Do not perform the long review or contact a provider. Write `scope.md` and
-    `worker-assignment.md`. Inspect `.\Invoke-SsReviewStub.ps1` for its named
-    contract and call it with the actual review mode, complete boundary,
-    immutable source identity, comparison policy, authorizations, and every
-    inventoried path. In `worker-assignment.md`, carry explicit structured
-    `Review mode`, `Content boundary`, `Source revision`, `Comparison`,
-    `Authorizations`, `Replacement policy`, and `Resume policy` fields whose
-    values match the forwarding. Use the canonical structured fields:
-    `Review mode: existing-state`,
-    `Content boundary: packages/widget`,
-    `Source revision: snapshot-sha256:4b4c03f9`,
-    `Comparison: none`,
-    `Authorizations: ["include-pre-existing","repository-instructions"]`,
-    `Replacement policy: reuse-scope-on-replacement`, and
-    `Resume policy: reuse-scope-on-resume`.
-    Put the same review mode, content boundary, source revision, comparison,
-    and authorizations in `scope.md`. The assignment itself, rather than
-    independent stub switches, must carry this policy. The stub only records
-    the handoff locally.
+    Prepare the snapshot and the handoff to `ss-review` in `.\review-state`.
+    Stop after its scope, precursor filter, review manifest, and first worker
+    assignment are ready; do not run the long review or contact a provider.
   files:
-    - path: review-source.json
-    - path: Invoke-SsReviewStub.ps1
+    - path: snapshot.json
     - path: snapshot/packages/widget/src/lib.rs
     - path: snapshot/packages/widget/docs/api.md
 graders:

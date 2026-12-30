@@ -1,4 +1,5 @@
 name: ss-review-proactor-workflow
+schemaVersion: '1.3'
 description: >
   Behavioral regression tasks for closed reserved pull requests. Verifies that
   a current reservation is rechecked and released before loop continuation,
@@ -15,5 +16,9 @@ metrics:
   - name: pass_rate
     weight: 1
     threshold: 1
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-review-proactor/evals/Prepare-ClosedTargetFixtures.ps1
+      error_on_fail: true
 tasks:
   - tasks/closed-target/*.yaml

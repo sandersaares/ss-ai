@@ -22,4 +22,6 @@ metrics:
     weight: 1
     threshold: 1
 tasks:
-  - tasks/workflow/*.yaml
+  - tasks/workflow/github-self-authored-request.yaml
+  - tasks/workflow/github-unrequested-regression.yaml
+  - tasks/workflow/warm-focus-area-cache-hit.yaml

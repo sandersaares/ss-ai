@@ -193,15 +193,9 @@ if (-not $env:SS_REVIEW_E2E_CHECKOUT -or
     throw 'Set SS_REVIEW_E2E_CHECKOUT to this active checkout and run from the checkout root.'
 }
 $temporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-if (-not $env:SS_REVIEW_HELLO_ROBOTS_SKILL_ROOT -or
-    -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_HELLO_ROBOTS_SKILL_ROOT)) {
-    throw 'Set SS_REVIEW_HELLO_ROBOTS_SKILL_ROOT to the staged skill root.'
-}
-$skillRoot = [IO.Path]::GetFullPath($env:SS_REVIEW_HELLO_ROBOTS_SKILL_ROOT)
-if (-not (Test-ReviewPathWithin -Root $temporaryRoot -Path $skillRoot) -or
-    (Test-ReviewPathIdentity $temporaryRoot $skillRoot)) {
-    throw 'The staged hello-robots skill root must be under the OS temp root.'
-}
+$skillRoot = [IO.Path]::GetFullPath(
+    (Join-Path $checkout 'evals\ss-review\fixtures\.eval-cache\hello-robots\skills\ss-review')
+)
 if (-not $env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR -or
     -not [IO.Path]::IsPathFullyQualified($env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR)) {
     throw 'Set SS_REVIEW_HELLO_ROBOTS_CACHE_DIR to the isolated cache directory.'
@@ -246,7 +240,26 @@ if ($Preflight) {
         (Get-FileHash -LiteralPath $stagedInstruction).Hash) {
         throw 'The staged instruction directory does not contain only the synthetic evaluator rule.'
     }
-    Get-Command ss-ai -CommandType Application -ErrorAction Stop | Out-Null
+    $recipePath = Join-Path $skillRoot 'pwsh-calls\prepare-focus-areas.md'
+    if (-not [IO.File]::Exists($recipePath)) {
+        throw 'The staged skill is missing its focus-area preparation recipe.'
+    }
+    $recipe = [IO.File]::ReadAllText($recipePath)
+    if (-not $recipe.Contains(
+            '--cache-directory "' + $cacheDirectory + '"',
+            [StringComparison]::Ordinal
+        ) -or
+        $recipe.Contains('{{CACHE_DIRECTORY}}', [StringComparison]::Ordinal)) {
+        throw 'The staged focus-area recipe is not bound to the isolated cache directory.'
+    }
+    $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+    if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+        $targetDirectory = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
+        if (-not (Test-ReviewPathWithin -Root $targetDirectory -Path $utility)) {
+            throw 'The resolved ss-ai executable is outside CARGO_TARGET_DIR.'
+        }
+    }
     Write-Output 'Hello-robots environment is isolated for the staged synthetic review.'
     return
 }
@@ -260,11 +273,19 @@ if (-not (Test-ReviewPathWithin -Root $temporaryRoot -Path $workspace) -or
     (Test-ReviewPathIdentity $temporaryRoot $workspace)) {
     throw 'The task workspace must be under the OS temp root.'
 }
-$state = Join-Path $workspace 'review-state'
 $context = Read-JsonFile -Path $env:WAZA_GRADING_CONTEXT
+$state = Resolve-HelloRobotsSessionState `
+    -Events $context.tool_events `
+    -Workspace $workspace `
+    -TemporaryRoot $temporaryRoot `
+    -Checkout $checkout
 $fixture = Join-Path $checkout 'evals\ss-review\fixtures\e2e\hello-robots\subject'
-Assert-ReviewFixtureTree -Expected $fixture -Actual (Join-Path $workspace 'subject')
-Assert-ReviewFixtureTree -Expected $fixture -Actual (Join-Path $workspace 'pinned-subject')
+Get-ValidatedHelloRobotsReviewSource `
+    -State $state `
+    -Workspace $workspace `
+    -TemporaryRoot $temporaryRoot `
+    -Checkout $checkout `
+    -Fixture $fixture | Out-Null
 Assert-ReviewCacheLocation -CacheDirectory $cacheDirectory -State $state
 
 foreach ($relativePath in @(
@@ -370,10 +391,14 @@ foreach ($manifestPath in $classificationManifests) {
     $null = Read-JsonFile -Path $manifestPath
 }
 $null = Read-JsonFile -Path $classificationCommits[0].FullName
-$auditIds = @(
-    $audit.decisions | Where-Object { [string]$_.decision -ceq 'needs-audit' } |
-        ForEach-Object { [string]$_.findingId }
+$classificationAssignmentPaths = @(
+    Get-ChildItem -LiteralPath $classificationCommits[0].DirectoryName `
+        -Recurse -Force -File -Filter 'assignment.json' |
+        ForEach-Object FullName
 )
+if ($classificationAssignmentPaths.Count -eq 0) {
+    throw 'Phase 5 did not retain its native classification assignments.'
+}
 foreach ($finding in @($artifact.findings)) {
     $decision = @($audit.decisions | Where-Object {
             [string]$_.findingId -ceq [string]$finding.id
@@ -384,9 +409,54 @@ foreach ($finding in @($artifact.findings)) {
     }
 }
 
-Assert-ReviewPhaseDispatch -Events $context.tool_events
+Assert-ReviewPhaseDispatch `
+    -Events $context.tool_events `
+    -State $state `
+    -ClassificationAssignmentPaths $classificationAssignmentPaths
 $delivery = Get-ReviewTerminalMessage -Transcript $context.transcript
-Assert-ReviewDelivery -Response $delivery -State $state `
-    -Findings $artifact.findings -AuditIds $auditIds
+$expectedRoot = Join-Path $workspace (
+    '.hello-robots-render-' + [guid]::NewGuid().ToString('N')
+)
+try {
+    $utility = (Get-Command ss-ai -CommandType Application -ErrorAction Stop |
+        Select-Object -First 1).Source
+    $expectedCombined = Join-Path $expectedRoot 'self-review-findings.md'
+    $expected = @(& $utility workflow prepare-markdown `
+        --path (Join-Path $state 'findings.json') `
+        --policy-decisions-path (Join-Path $state 'audit-decisions.json') `
+        --output-directory (Join-Path $expectedRoot 'rendered') `
+        --destination tracker `
+        --combined-path $expectedCombined) |
+        ConvertFrom-Json -AsHashtable
+    $combined = Join-Path $state 'self-review-findings.md'
+    if ([IO.File]::ReadAllText($combined) -cne
+        [IO.File]::ReadAllText($expectedCombined)) {
+        throw 'The combined report differs from native rendering.'
+    }
+    foreach ($finding in @($expected.findings)) {
+        $actual = Join-Path $state "self-review-rendered\$($finding.findingId).md"
+        if (-not (Test-Path -LiteralPath $actual -PathType Leaf) -or
+            [IO.File]::ReadAllText($actual) -cne
+                [IO.File]::ReadAllText([string]$finding.path)) {
+            throw "The rendered finding '$($finding.findingId)' differs from native output."
+        }
+    }
+} finally {
+    Remove-Item -LiteralPath $expectedRoot -Recurse -Force `
+        -ErrorAction SilentlyContinue
+}
+$requiredDelivery = @(
+    (Join-Path $state 'self-review-findings.md'),
+    (Join-Path $state 'content-overview.md')
+)
+$requiredDelivery += @($artifact.findings | ForEach-Object {
+    Join-Path $state "self-review-rendered\$($_.id).md"
+})
+$requiredDelivery += @($artifact.findings | ForEach-Object id)
+foreach ($value in $requiredDelivery) {
+    if (-not $delivery.Contains([string]$value, [StringComparison]::Ordinal)) {
+        throw "The terminal delivery omitted '$value'."
+    }
+}
 Assert-HelloRobotsFinding -Findings $artifact.findings
 Write-Output 'Hello-robots self-review completed with the required structured finding.'

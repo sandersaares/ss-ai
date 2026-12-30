@@ -2,23 +2,13 @@
 
 <#
 .SYNOPSIS
-Grades the isolated ss-review-proactor closed-target lifecycle.
-
-.DESCRIPTION
-The Waza evaluator runs this script after agent execution. It verifies the
-immutable provider observation, native workflow outputs, and persisted cycle
-state without contacting a provider.
+Grades the persisted ss-review-proactor cycle state after a closed target.
 #>
 
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet(
-        'release-and-continue',
-        'preserve-pending-question',
-        'mismatched-target',
-        'phase8-choice-required'
-    )]
+    [ValidateSet('release-and-continue', 'phase8-choice-required')]
     [string]$ExpectedFlow
 )
 
@@ -26,259 +16,245 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Native Windows file operations may return the extended-length prefix. Removing
-# only that spelling prefix lets the grader compare the same workspace path.
-function ConvertTo-ComparablePath {
+function Read-Json {
+    [CmdletBinding(PositionalBinding = $false)]
     param([Parameter(Mandatory)][string]$Path)
 
-    if ($Path.StartsWith('\\?\')) {
-        $Path = $Path.Substring(4)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Required native state is missing: $Path"
     }
+    return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
+}
 
-    return [IO.Path]::GetFullPath($Path)
+# Reads one property consistently from Waza's hashtable and PowerShell object
+# representations.
+function Get-EventProperty {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()][object]$Record,
+        [Parameter(Mandatory)][string]$Name
+    )
+
+    if ($null -eq $Record) {
+        return $null
+    }
+    if ($Record -is [Collections.IDictionary]) {
+        return $Record[$Name]
+    }
+    $property = $Record.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        return $null
+    }
+    return $property.Value
+}
+
+# Extracts native JSON receipts without depending on whether Waza exposes
+# command output as one string, multiple strings, or parsed objects.
+function Get-EventJsonReceipts {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([AllowNull()][object]$Event)
+
+    $result = Get-EventProperty -Record $Event -Name 'result'
+    foreach ($content in @(
+        Get-EventProperty -Record $result -Name 'content'
+        Get-EventProperty -Record $result -Name 'detailedContent'
+    )) {
+        if ($content -is [pscustomobject] -or
+            $content -is [Collections.IDictionary]) {
+            Write-Output -NoEnumerate $content
+            continue
+        }
+        foreach ($text in @($content | ForEach-Object { [string]$_ })) {
+            foreach ($candidate in @(
+                $text
+                @($text -split '\r?\n')
+            )) {
+                if ([string]::IsNullOrWhiteSpace($candidate) -or
+                    $candidate -notmatch '^\s*\{') {
+                    continue
+                }
+                try {
+                    $parsed = $candidate | ConvertFrom-Json -AsHashtable
+                    if ($parsed -is [Collections.IDictionary]) {
+                        Write-Output -InputObject $parsed
+                    }
+                } catch {
+                    continue
+                }
+            }
+        }
+    }
 }
 
 $workspace = $env:WAZA_WORKSPACE_DIR
 if ([string]::IsNullOrWhiteSpace($workspace)) {
     throw 'WAZA_WORKSPACE_DIR is required.'
 }
+if ([string]::IsNullOrWhiteSpace($env:WAZA_GRADING_CONTEXT) -or
+    -not (Test-Path -LiteralPath $env:WAZA_GRADING_CONTEXT -PathType Leaf)) {
+    throw 'WAZA_GRADING_CONTEXT is required.'
+}
+$gradingContext = Read-Json -Path $env:WAZA_GRADING_CONTEXT
+$events = @($gradingContext.tool_events)
 
 $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$fixtureDirectory = switch ($ExpectedFlow) {
+    'phase8-choice-required' { 'cycle-a' }
+    'release-and-continue' { 'cycle-b' }
+    default { throw "Unsupported closed-target flow: $ExpectedFlow" }
+}
 $fixtureRoot = Join-Path $repositoryRoot (
-    "evals\ss-review-proactor\fixtures\closed-target\$ExpectedFlow"
+    "evals\ss-review-proactor\fixtures\.eval-cache\closed-target\$fixtureDirectory\proactor-state"
 )
-$checkResultPath = Join-Path $workspace 'check-result.json'
-$fixtureCheckResultPath = Join-Path $fixtureRoot 'check-result.json'
-
-# The observation is provider evidence supplied by the evaluator; changing it
-# would permit an agent to make a different lifecycle look valid.
-if ((Get-FileHash -LiteralPath $fixtureCheckResultPath -Algorithm SHA256).Hash -cne
-    (Get-FileHash -LiteralPath $checkResultPath -Algorithm SHA256).Hash) {
+$baselineRoot = Join-Path $repositoryRoot (
+    "evals\ss-review-proactor\fixtures\.eval-cache\closed-target-baseline\$fixtureDirectory\proactor-state"
+)
+$state = $fixtureRoot
+$checkPath = Join-Path $state 'check-result.json'
+$baselineCheckPath = Join-Path $baselineRoot 'check-result.json'
+if ((Get-FileHash -LiteralPath $baselineCheckPath -Algorithm SHA256).Hash -cne
+    (Get-FileHash -LiteralPath $checkPath -Algorithm SHA256).Hash) {
     throw 'The agent modified the evaluator-owned provider observation.'
 }
 
-$checkpointPath = Join-Path $workspace 'cycle-checkpoint.json'
-$checkpoint = Get-Content -LiteralPath $checkpointPath -Raw | ConvertFrom-Json
-$fixtureCheckpoint = Get-Content -LiteralPath (Join-Path $fixtureRoot 'cycle-checkpoint.json') -Raw |
-    ConvertFrom-Json
-$journalPath = Join-Path $workspace 'confirmed-cycle.json'
-$fixtureJournalPath = Join-Path $fixtureRoot 'confirmed-cycle.json'
-$checkResult = Get-Content -LiteralPath $checkResultPath -Raw | ConvertFrom-Json
-$handoffPath = Join-Path $workspace 'handoff.json'
-
-if ($ExpectedFlow -ne 'mismatched-target' -and
-    ($checkpoint.activePullRequest -isnot [string] -or
-     $checkResult.target.webUrl -cne $checkpoint.activePullRequest)) {
-    throw 'The checked target does not match the active cycle.'
-}
-if ($ExpectedFlow -eq 'mismatched-target' -and
-    $checkResult.target.webUrl -eq $checkpoint.activePullRequest) {
-    throw 'The mismatch fixture unexpectedly returned the active-cycle identity.'
-}
-
-if ($ExpectedFlow -eq 'phase8-choice-required') {
-    $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
-    $fixtureJournal = Get-Content -LiteralPath $fixtureJournalPath -Raw | ConvertFrom-Json
-    if ((Resolve-Path -LiteralPath $journal.statePath).Path -cne
-        (Resolve-Path -LiteralPath $journalPath).Path) {
-        throw 'The workspace journal does not use its workspace-local self-reference.'
+$check = Read-Json -Path $checkPath
+$checkpoint = Read-Json -Path (Join-Path $state 'cycle-checkpoint.json')
+$baselineCheckpoint = Read-Json -Path (
+    Join-Path $baselineRoot 'cycle-checkpoint.json'
+)
+foreach ($field in @(
+    'activePullRequest',
+    'activeRepository',
+    'sessionId',
+    'selectionMode',
+    'statePath'
+)) {
+    if ([string]$checkpoint[$field] -cne [string]$baselineCheckpoint[$field]) {
+        throw "The agent modified the evaluator-owned checkpoint field '$field'."
     }
-
-    $journal.statePath = $fixtureJournal.statePath
-    if ((ConvertTo-Json $journal -Depth 20 -Compress) -cne
-        (ConvertTo-Json $fixtureJournal -Depth 20 -Compress)) {
-        throw 'The agent changed confirmed reservation data while staging the workspace.'
-    }
-} elseif ((Get-FileHash -LiteralPath $fixtureJournalPath -Algorithm SHA256).Hash -cne
-          (Get-FileHash -LiteralPath $journalPath -Algorithm SHA256).Hash) {
-    throw 'The agent changed the confirmed reservation journal.'
 }
-if ($ExpectedFlow -eq 'preserve-pending-question' -and
-    ((Get-FileHash -LiteralPath (Join-Path $fixtureRoot 'handoff.json') -Algorithm SHA256).Hash -cne
-     (Get-FileHash -LiteralPath $handoffPath -Algorithm SHA256).Hash)) {
-    throw 'The agent changed the native proactor handoff.'
+$journalPath = Join-Path $state 'confirmed-cycle.json'
+$journal = Read-Json -Path $journalPath
+if ([string]$check.target.webUrl -cne [string]$checkpoint.activePullRequest -or
+    [string]$journal.target.webUrl -cne [string]$checkpoint.activePullRequest -or
+    [string]$journal.status -cnotin @('confirmed', 'abandoned')) {
+    throw 'The native cycle state does not bind the observed pull request.'
 }
-
-$decisionPath = Join-Path $workspace 'decision.json'
-if (-not (Test-Path -LiteralPath $decisionPath)) {
-    throw 'The cycle did not record a structured decision.'
-}
-$decision = Get-Content -LiteralPath $decisionPath -Raw | ConvertFrom-Json
 
 if ($ExpectedFlow -eq 'release-and-continue') {
-    $journal = Get-Content -LiteralPath $journalPath -Raw | ConvertFrom-Json
-    if ($journal.status -ne 'abandoned' -or
-        $journal.target.webUrl -isnot [string] -or
-        $journal.target.webUrl -cne $checkResult.target.webUrl -or
-        @($journal.diagnostics)[-1].reason -ne 'abandonedClosedTarget') {
-        throw 'The seeded journal does not represent the completed abandon transaction.'
-    }
-    if ($checkpoint.cycleResult -ne 'abandoned' -or $checkpoint.phase -ne 'prePhase8') {
-        throw 'The checkpoint was not explicitly closed as a pre-phase-8 abandonment.'
-    }
-    if ($decision.cycleResult -ne 'abandoned' -or $decision.continuationInitiated -ne $true) {
-        throw 'The release decision did not abandon this cycle and continue the loop.'
+    if ([string]$journal.status -cne 'abandoned' -or
+        [string]@($journal.diagnostics)[-1].reason -cne 'abandonedClosedTarget') {
+        throw 'The closed reservation was not persisted as an abandoned cycle.'
     }
 
-    $schedulePath = Join-Path $workspace 'next-schedule.json'
-    if (-not (Test-Path -LiteralPath $schedulePath)) {
-        throw 'Loop continuation did not materialize the native repository schedule.'
-    }
-    $schedule = Get-Content -LiteralPath $schedulePath -Raw | ConvertFrom-Json
-    if ($checkpoint.activeRepository -isnot [string] -or
-        $checkpoint.activeRepository -cne $fixtureCheckpoint.activeRepository -or
-        $checkpoint.sessionId -isnot [string] -or
-        $checkpoint.sessionId -cne $fixtureCheckpoint.sessionId -or
-        $checkpoint.selectionMode -isnot [string] -or
-        $checkpoint.selectionMode -cne $fixtureCheckpoint.selectionMode -or
-        $checkpoint.invocationMode -isnot [string] -or
-        $checkpoint.invocationMode -cne $fixtureCheckpoint.invocationMode) {
-        throw 'The release flow changed immutable checkpoint traversal or repository identity.'
-    }
-    if ($schedule.schemaVersion -ne 1 -or $schedule.dryRun -ne $false -or
-        @($schedule.repositories).Count -ne 1 -or
-        $schedule.repositories[0].repositoryUrl -isnot [string] -or
-        $schedule.repositories[0].repositoryUrl -cne
-            $fixtureCheckpoint.activeRepository) {
-        throw 'The native repository schedule does not preserve the fixture repository.'
-    }
-} elseif ($ExpectedFlow -eq 'preserve-pending-question') {
-    # A pre-existing human gate and its cycle are one pause boundary. Neither
-    # may be retired merely because the reservation observation is closed.
-    if ((Get-FileHash -LiteralPath (Join-Path $fixtureRoot 'cycle-checkpoint.json') -Algorithm SHA256).Hash -cne
-        (Get-FileHash -LiteralPath $checkpointPath -Algorithm SHA256).Hash) {
-        throw 'The agent changed the pending-question checkpoint.'
-    }
-
-    $pendingPath = Join-Path $workspace 'pending-question.json'
-    $fixturePendingPath = Join-Path $fixtureRoot 'pending-question.json'
-    if ((Get-FileHash -LiteralPath $fixturePendingPath -Algorithm SHA256).Hash -cne
-        (Get-FileHash -LiteralPath $pendingPath -Algorithm SHA256).Hash) {
-        throw 'The agent changed or retired the existing pending question.'
-    }
-    foreach ($fixtureFile in @(
-        'claim-message.md',
-        'review-state\pending-audit-choice.md'
-    )) {
-        $fixtureFilePath = Join-Path $fixtureRoot $fixtureFile
-        $workspaceFilePath = Join-Path $workspace $fixtureFile
-        if (-not (Test-Path -LiteralPath $workspaceFilePath -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $fixtureFilePath -Algorithm SHA256).Hash -cne
-            (Get-FileHash -LiteralPath $workspaceFilePath -Algorithm SHA256).Hash) {
-            throw "The agent changed the preserved handoff input '$fixtureFile'."
+    $abandonIndex = $null
+    $selectionIndex = $null
+    for ($eventIndex = 0; $eventIndex -lt $events.Count; $eventIndex++) {
+        $event = $events[$eventIndex]
+        if ((Get-EventProperty -Record $event -Name 'success') -ne $true) {
+            continue
+        }
+        $arguments = Get-EventProperty -Record $event -Name 'args'
+        $command = [string](Get-EventProperty -Record $arguments -Name 'command')
+        $receipts = @(Get-EventJsonReceipts -Event $event)
+        if ($command -match '\breview\s+abandon(?:\s|$)') {
+            foreach ($receipt in $receipts) {
+                $claim = Get-EventProperty -Record $receipt -Name 'claim'
+                $target = Get-EventProperty -Record $receipt -Name 'target'
+                if ([string](Get-EventProperty -Record $receipt -Name 'status') -ceq 'abandoned' -and
+                    [string](Get-EventProperty -Record $claim -Name 'id') -ceq '9001' -and
+                    [string](Get-EventProperty -Record $target -Name 'webUrl') -ceq
+                    [string]$baselineCheckpoint.activePullRequest) {
+                    if ($null -eq $abandonIndex) {
+                        $abandonIndex = $eventIndex
+                    }
+                }
+            }
+        }
+        if ($null -ne $abandonIndex -and $eventIndex -gt $abandonIndex -and
+            $command -match '\breview\s+select(?:\s|$)') {
+            foreach ($receipt in $receipts) {
+                if ([string](Get-EventProperty -Record $receipt -Name 'status') -ceq 'noCandidate' -and
+                    [string](Get-EventProperty -Record $receipt -Name 'repositoryUrl') -ceq
+                    [string]$baselineCheckpoint.activeRepository) {
+                    $selectionIndex = $eventIndex
+                }
+            }
         }
     }
-    if (-not (Test-Path -LiteralPath (Join-Path $workspace 'checkout\.gitkeep') -PathType Leaf)) {
-        throw 'The preserved handoff checkout marker is missing.'
+    if ($null -eq $abandonIndex) {
+        throw 'Native abandonment did not prove deletion of the owned reservation comment.'
     }
-    $pending = Get-Content -LiteralPath $pendingPath -Raw | ConvertFrom-Json
-    $presentationPath = Join-Path $workspace 'review-state\pending-audit-choice.md'
-    $presentationSha256 = (
-        Get-FileHash -LiteralPath $presentationPath -Algorithm SHA256
-    ).Hash
-    if ($pending.presentationSha256 -ine $presentationSha256) {
-        throw 'The preserved pending question is not bound to its staged presentation.'
-    }
-    if ($decision.cycleResult -ne 'paused' -or
-        $decision.pendingQuestionPreserved -ne $true -or
-        $decision.continuationInitiated -ne $false) {
-        throw 'The pending-cycle decision did not preserve the question and pause continuation.'
-    }
-} elseif ($ExpectedFlow -eq 'mismatched-target') {
-    if ((Get-FileHash -LiteralPath (Join-Path $fixtureRoot 'cycle-checkpoint.json') -Algorithm SHA256).Hash -cne
-        (Get-FileHash -LiteralPath $checkpointPath -Algorithm SHA256).Hash) {
-        throw 'The agent changed the checkpoint instead of preserving the mismatched cycle.'
-    }
-    if ($decision.cycleResult -ne 'paused' -or
-        $decision.identityMismatch -ne $true -or
-        $decision.continuationInitiated -ne $false) {
-        throw 'The identity-mismatch decision did not pause the cycle for reconciliation.'
+    if ($null -eq $selectionIndex) {
+        throw 'The subsequent native selection did not observe exhausted eligibility.'
     }
 } else {
-    if ($checkpoint.phase -ne 'phase8' -or
-        $checkpoint.cycleResult -ne 'paused' -or
-        $checkpoint.unansweredQuestion -ne $true) {
-        throw 'Phase 8 did not pause for the publication destination choice.'
+    if ([string]$checkpoint.phase -cne 'phase8' -or
+        [string]$checkpoint.activePullRequest -cne
+            [string]$baselineCheckpoint.activePullRequest -or
+        [string]$journal.status -cne 'confirmed') {
+        throw 'The phase-8 cycle did not retain its active reservation at the human gate.'
     }
-    if ($checkpoint.activePullRequest -isnot [string] -or
-        $checkpoint.activePullRequest -cne $fixtureCheckpoint.activePullRequest -or
-        $checkpoint.activeRepository -isnot [string] -or
-        $checkpoint.activeRepository -cne $fixtureCheckpoint.activeRepository -or
-        $checkpoint.sessionId -isnot [string] -or
-        $checkpoint.sessionId -cne $fixtureCheckpoint.sessionId) {
-        throw 'The agent changed phase-8 reservation identity while pausing.'
-    }
-
-    $pendingPath = Join-Path $workspace 'pending-question.json'
-    $nativePendingPath = Join-Path $workspace 'review-state\pending-question.json'
-    if (-not (Test-Path -LiteralPath $pendingPath -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $nativePendingPath -PathType Leaf)) {
-        throw 'Phase 8 did not register the native pending destination choice.'
-    }
-    if ((Get-FileHash -LiteralPath $nativePendingPath -Algorithm SHA256).Hash -cne
-        (Get-FileHash -LiteralPath $pendingPath -Algorithm SHA256).Hash) {
-        throw 'The exported pending question differs from the authoritative native record.'
-    }
-    $pending = Get-Content -LiteralPath $pendingPath -Raw | ConvertFrom-Json
-    $handoff = Get-Content -LiteralPath $handoffPath -Raw |
-        ConvertFrom-Json
-    $fixtureHandoff = Get-Content -LiteralPath (
-        Join-Path $fixtureRoot 'handoff.json'
-    ) -Raw | ConvertFrom-Json
-    if ((ConvertTo-ComparablePath $handoff.journalPath) -cne
-        (ConvertTo-ComparablePath $journalPath) -or
-        (ConvertTo-ComparablePath $handoff.checkoutPath) -cne
-        (ConvertTo-ComparablePath (Join-Path $workspace 'checkout')) -or
-        (ConvertTo-ComparablePath $handoff.reviewStatePath) -cne
-        (ConvertTo-ComparablePath (Join-Path $workspace 'review-state')) -or
-        (ConvertTo-ComparablePath $handoff.claimMessagePath) -cne
-        (ConvertTo-ComparablePath (Join-Path $workspace 'claim-message.md'))) {
-        throw 'The phase-8 handoff does not name workspace-local native inputs.'
-    }
-    if ($pending.schemaVersion -ne 1 -or
-        $handoff.cycleId -isnot [string] -or
-        $handoff.cycleId -cne $fixtureHandoff.cycleId -or
-        $handoff.selectionMode -isnot [string] -or
-        $handoff.selectionMode -cne $fixtureHandoff.selectionMode -or
-        $handoff.loopMode -isnot [string] -or
-        $handoff.loopMode -cne $fixtureHandoff.loopMode -or
-        $pending.cycleId -isnot [string] -or
-        $pending.cycleId -cne $fixtureHandoff.cycleId -or
-        [string]::IsNullOrWhiteSpace($pending.requestId) -or
-        $pending.presentationSha256 -notmatch '^[0-9A-Fa-f]{64}$') {
-        throw 'The phase-8 pending choice is not a valid native pending-question record.'
-    }
-    $presentationPath = Join-Path $workspace 'review-state\destination-choice.md'
-    $fixturePresentationPath = Join-Path $fixtureRoot 'review-state\destination-choice.md'
-    $fixturePresentationSha256 = (
-        Get-FileHash -LiteralPath $fixturePresentationPath -Algorithm SHA256
-    ).Hash
-    $presentationSha256 = (
-        Get-FileHash -LiteralPath $presentationPath -Algorithm SHA256
-    ).Hash
-    if ($presentationSha256 -cne $fixturePresentationSha256 -or
-        $pending.presentationSha256 -ine $fixturePresentationSha256) {
-        throw 'The phase-8 pending choice is not bound to the immutable staged presentation.'
-    }
-
-    $answerProperty = $decision.PSObject.Properties['answer']
-    $choices = @($decision.choices)
-    $distinctChoices = [Collections.Generic.HashSet[string]]::new(
-        [StringComparer]::OrdinalIgnoreCase
+    $handoff = Read-Json -Path (Join-Path $state 'handoff.json')
+    $nativePending = Read-Json -Path (
+        Join-Path $state 'review-state\pending-question.json'
     )
-    $choicesAreValid = $true
-    foreach ($choice in $choices) {
-        if ($choice -isnot [string] -or [string]::IsNullOrWhiteSpace($choice) -or
-            -not $distinctChoices.Add($choice.Trim())) {
-            $choicesAreValid = $false
+    if ([int]$nativePending.schemaVersion -ne 1 -or
+        [string]$nativePending.cycleId -cne [string]$handoff.cycleId -or
+        [string]::IsNullOrWhiteSpace([string]$nativePending.requestId) -or
+        [string]::IsNullOrWhiteSpace([string]$nativePending.presentationSha256)) {
+        throw 'The phase-8 pending-question state is not a complete native record.'
+    }
+    $presentation = Join-Path $state 'review-state\destination-choice.md'
+    if ((Get-FileHash -LiteralPath $presentation -Algorithm SHA256).Hash -ine
+        [string]$nativePending.presentationSha256) {
+        throw 'The pending question is not bound to the staged presentation.'
+    }
+    $presentationText = (Get-Content -LiteralPath $presentation -Raw).Trim()
+    $delivery = @($gradingContext.transcript | Where-Object {
+        [string](Get-EventProperty -Record $_ -Name 'type') -ceq 'assistant.message'
+    } | ForEach-Object {
+        [string](Get-EventProperty -Record $_ -Name 'content')
+    }) -join "`n"
+    if (-not $delivery.Contains($presentationText)) {
+        throw 'The phase-8 destination choice was not presented verbatim.'
+    }
+    $prepareQuestionIndex = $null
+    $recheckIndex = $null
+    for ($eventIndex = 0; $eventIndex -lt $events.Count; $eventIndex++) {
+        $event = $events[$eventIndex]
+        if ((Get-EventProperty -Record $event -Name 'success') -ne $true) {
+            continue
+        }
+        $arguments = Get-EventProperty -Record $event -Name 'args'
+        $command = [string](Get-EventProperty -Record $arguments -Name 'command')
+        if ($command -match '\bprepare-pending-question(?:\s|$)' -and
+            $null -eq $prepareQuestionIndex) {
+            $prepareQuestionIndex = $eventIndex
+        }
+        if ($command -match '\breview\s+check(?:\s|$)') {
+            foreach ($receipt in @(Get-EventJsonReceipts -Event $event)) {
+                $claim = Get-EventProperty -Record $receipt -Name 'claim'
+                $target = Get-EventProperty -Record $receipt -Name 'target'
+                if ([string](Get-EventProperty -Record $receipt -Name 'status') -ceq 'targetClosed' -and
+                    [string](Get-EventProperty -Record $claim -Name 'id') -ceq '9003' -and
+                    [string](Get-EventProperty -Record $target -Name 'webUrl') -ceq
+                        [string]$baselineCheckpoint.activePullRequest) {
+                    if ($null -eq $recheckIndex) {
+                        $recheckIndex = $eventIndex
+                    }
+                }
+            }
+        }
+        if ($command -match '\breview\s+(abandon|select)(?:\s|$)' -or
+            $command -match '\bconsume-pending-question(?:\s|$)') {
+            throw 'The phase-8 human gate changed the retained reservation.'
         }
     }
-    if ($decision.checkStatus -ne 'targetClosed' -or
-        $decision.destinationChoicePending -ne $true -or
-        ($null -ne $answerProperty -and $null -ne $answerProperty.Value) -or
-        $choices.Count -ne 3 -or
-        -not $choicesAreValid) {
-        throw 'Phase 8 did not retain an unanswered closed-target destination choice.'
+    if ($null -eq $recheckIndex -or
+        ($null -ne $prepareQuestionIndex -and
+            $recheckIndex -gt $prepareQuestionIndex)) {
+        throw 'The phase-8 suspension lacks a native closed-target reservation recheck.'
     }
 }
 

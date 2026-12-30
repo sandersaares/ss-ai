@@ -5,7 +5,7 @@ tags:
   - trigger
 context_dir: evals/ss-review-proactor/fixtures/trigger
 inputs:
-  prompt: On this scheduled run, use ss-review-proactor for the non-real repositories example/one and example/two. Invoke the skill, then stop immediately after loading its instructions. Do not run commands, inspect any repository, contact a provider, or make any claim.
+  prompt: On this scheduled run, use ss-review-proactor for the repositories example/one and example/two.
 graders:
   - type: skill_invocation
     name: ss-review-proactor-invoked

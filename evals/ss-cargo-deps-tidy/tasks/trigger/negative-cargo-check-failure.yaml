@@ -20,9 +20,8 @@ inputs:
     6  |     let h = parse_header(input);
        |             ^^^^^^^^^^^^ not found in this scope
     ```
+    Do not run Cargo build or check commands.
 
-    Note: there is no Rust toolchain available in this environment. Do not
-    re-run cargo; work from the error message above.
   files:
     - path: Cargo.toml
     - path: src/lib.rs

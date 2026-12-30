@@ -1,5 +1,5 @@
 [package]
-name = "mutant-contract-violation"
+name = "crate-alpha"
 version = "0.1.0"
 edition = "2024"
 

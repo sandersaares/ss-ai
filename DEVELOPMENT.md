@@ -222,6 +222,8 @@ Eval specs live under `evals/<skill-name>/<lane>.eval.yaml` (one file per
 cost lane, e.g. `trigger.eval.yaml`, `workflow.eval.yaml`) with task
 files
 under `evals/<skill-name>/tasks/**/*.yaml`.
+Follow [the evaluation design principles](docs/eval-design.md) when adding or
+changing evals.
 
 ## Prerequisites
 
@@ -250,13 +252,10 @@ under `evals/<skill-name>/<lane>.eval.yaml` (e.g. `trigger.eval.yaml`,
 Root-level skill orchestration eval specs use `gpt-6.1-terra`, the default skill
 orchestrator model. Coordinator runs use long context when the installed Waza or
 Copilot SDK exposes that option, matching real review and autoreapproval usage.
-Assessment and review worker specs use the model configured for those workers.
-`evals/ss-autoreapprove/workers.eval.yaml` uses `gpt-6.2-sol`;
-`evals/ss-review/workers.eval.yaml` uses the `gpt-6.1-terra` coordinator.
-Managed review tasks retain the model declared by `ss-review-worker`,
-`ss-review-prep`, or `ss-review-writeup`. Standard evals must pass on the first
-attempt without retries or ad-hoc fixes; reserve retry behavior for dedicated
-recovery tasks.
+Workflow evals use the coordinator model. Managed tasks retain the model
+declared by the managed worker when they execute. Standard evals must pass on
+the first attempt without retries or ad-hoc fixes; reserve retry behavior for
+dedicated recovery tasks.
 
 Ordinary eval commands are `just` recipes that wrap `waza run` and write
 results to `./eval-results`; dedicated heavy runners keep their results with
@@ -279,17 +278,15 @@ just eval-triggers
 just eval-workflows
 ```
 
-`just eval-all` runs every `.eval.yaml` spec, including specialized and `heavy`
-lanes. It routes the self-review and focus-area-cache `heavy` specs through
-their dedicated setup recipes, which establish the checkout, isolated target
-and cache directories, checkout-built `ss-ai` executable, and instruction or
-provider fixtures required by each evaluator. A tag filter that excludes
-`workflow` and `heavy` skips those paid setup paths. Extra `waza run` arguments
-go to the ordinary specs; the selected heavy recipes run their fixed task and
-model after preparing their specialized environment. The individual opt-in
-recipes remain available when running one heavy lane directly.
+`just eval-all` runs every `.eval.yaml` spec, including the hello-robots
+`heavy` lane. It routes that lane through its dedicated setup recipe, which
+establishes the checkout, isolated target and cache directories, checkout-built
+`ss-ai` executable, and instruction fixture required by its evaluator. A tag
+filter that excludes `workflow` and `heavy` skips this paid setup path. Extra
+`waza run` arguments go to the ordinary specs; the selected heavy recipe runs
+its fixed task and model after preparing the specialized environment.
 
-`eval-workflows` excludes the named `heavy` end-to-end specs. Filter the
+`eval-workflows` excludes the hello-robots `heavy` end-to-end spec. Filter the
 selected non-heavy lanes further by tag:
 
 ```powershell
@@ -319,7 +316,7 @@ just eval evals/ss-cargo-deps-tidy/trigger.eval.yaml --task trigger-negative-unr
 
 CI runs the deterministic suites but does not receive agent credits for paid
 model evals. Before opening or finalizing a pull request, run the relevant
-trigger spec and every affected non-`heavy` workflow or worker spec locally:
+trigger spec and every affected non-`heavy` workflow spec locally:
 
 ```powershell
 #Requires -Version 7.6
@@ -329,13 +326,11 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 just eval evals/<skill>/trigger.eval.yaml --tags trigger
 just eval evals/<skill>/workflow.eval.yaml --tags workflow
-just eval evals/<skill>/workers.eval.yaml --tags workflow
-just eval evals/ss-review/worker-boundary.eval.yaml --tags workflow
 ```
 
 Omit a spec that the affected skill does not provide. When a change affects the
 shared coordinator contract, run the corresponding trigger spec plus every
-affected workflow and worker spec for both `ss-review` and `ss-autoreapprove`.
+affected workflow spec for both `ss-review` and `ss-autoreapprove`.
 Use `gpt-6.1-terra` for coordinator runs and select long context through the
 installed Waza or Copilot SDK option when available. Do not replace a local
 stage eval with a `heavy` lane merely to avoid composing its pre-seeded fixture.
@@ -350,29 +345,9 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
 waza run evals/ss-review/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
-waza run evals/ss-review/workers.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
-waza run evals/ss-review/worker-boundary.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-autoreapprove/trigger.eval.yaml --tags trigger --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-autoreapprove/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
-waza run evals/ss-autoreapprove/workers.eval.yaml --tags workflow --model gpt-6.2-sol --output-dir .\eval-results
 ```
-
-The `ss-autoreapprove` focus-area cache evaluation is opt-in because it runs a
-paid end-to-end cold preparation and warm reuse sequence. The dedicated runner
-for `focus-area-cache-e2e.eval.yaml` builds the checkout utility, installs fail-closed
-local provider shims, and isolates the evaluator-owned instruction directory
-without changing the caller's shell environment:
-
-```powershell
-& .\dev\ss-autoreapprove\Invoke-AutoreapproveEvaluation.ps1 `
-  -Model 'gpt-6.1-terra' `
-  -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-autoreapprove-e2e-results') `
-  -KeepWorkspace
-```
-
-The initial task timeout is intentionally uncalibrated. Treat a timeout as an
-incomplete pilot, retain the workspace, and adjust the limit only after a
-representative authorized run.
 
 ## Tag reference
 
@@ -392,12 +367,8 @@ Avoid inventing additional tags. Per-skill or per-fixture distinctions
 tags - tags are a CI/cost selector, not a categorisation system.
 
 Evaluation coverage is cheap by construction. Use `trials_per_task: 1`,
-`parallel: true`, focused fixtures, and stage-specific timeouts. Decompose
-workflows into bounded instruction modules and subagents with explicit,
-immutable file-backed handoffs, then pre-seed each stage eval from its preceding
-stage's validated artifact. This keeps behavioral coverage in fast
-non-`heavy` specs. A `heavy` task is reserved for rare cross-stage integration
-smoke coverage and must never be the only coverage for an individual stage.
+`parallel: true`, focused fixtures, and stage-specific timeouts. Follow the
+canonical [stage decomposition and pre-seeding policy](docs/eval-design.md#stage-decomposition-and-pre-seeding).
 
 Worker and stage task prompts are blinded evaluation inputs. Do not include
 case or finding identifiers, expected verdicts, accept/reject lists, verdict
@@ -416,16 +387,13 @@ installation errors and persistent download failures fail the job.
 
 The `ss-review` trigger lane contains positive explicit-skill and authorized
 handoff cases plus negative generic review and coding cases. Trigger tasks use
-`skill_invocation` graders and do not inject the skill body. The workflow and
-worker lanes provide real-binary, componentized coverage for source preparation,
-focus-area generation and cache reuse, filtering, detection, finding writeup,
-deduplication, synthesis, policy classification, and delivery. Every task
-creates native `ss-ai` state inside its isolated Waza
-workspace. Reviewer subject PowerShell files may live under `fixture/subject/`;
-fixture automation and simulation scripts are prohibited.
+`skill_invocation` graders and do not inject the skill body. The workflow lane
+covers deduplication and delivery with native `ss-ai` state, and the opt-in
+hello-robots lane covers the complete local workflow. Reviewer subject
+PowerShell files may live under `fixture/subject/`; fixture automation and
+simulation scripts are prohibited.
 
-Run a selected task with the development runner to avoid preparing focus areas
-from personal instruction roots:
+Run a selected workflow task with the `just` wrapper:
 
 ```powershell
 #Requires -Version 7.6
@@ -433,20 +401,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-& .\dev\ss-review\Invoke-ReviewEvaluation.ps1 `
-    -WorkflowSpec 'evals\ss-review\workers.eval.yaml' `
-    -Task 'judgment-boundaries' `
-    -Model 'gpt-6.1-terra' `
-    -OutputDirectory (Join-Path ([IO.Path]::GetTempPath()) 'ss-review-eval-results')
+just eval evals/ss-review/workflow.eval.yaml --tags workflow
 ```
-
-The runner removes `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` from the Waza child
-process. To exercise instruction discovery, pass `-InstructionDirectory`
-with a test-owned directory under the operating system temporary directory or
-the `evals/ss-review/fixtures` directory. Run each configuration separately.
-This controls the review's explicit instruction roots, not other configuration
-or instructions that Waza or the Copilot SDK may load. It does not sandbox
-the agent or prove that remote side effects are impossible.
 
 For a fixed instruction source, select
 `evals/ss-review/fixtures/instruction-sources`. The instruction-source test
@@ -461,29 +417,12 @@ instruction roots, and inspect both finding quality and execution costs.
 Separate cold preparation from cache hits and agent execution from human
 waiting time. Native coverage measurements do not predict model-review time.
 
-The opt-in `evals/ss-review/full-self-review.eval.yaml` attempts a complete local
-self-review against a small fixture with the complete ordinary built-in
-guidance set. It uses the existing authenticated environment, a checkout-built
-utility and a temporary focus-area cache, and follows the self-review rule
-against remote writes. Run it with `just eval-self-review-full`.
-
-The separate opt-in `evals/ss-review/one-focus-self-review.eval.yaml` evaluates the
-same end-to-end workflow with a task-specific skill copy whose
-`focus-areas.md` contains only one reference-free evaluator criterion. It keeps
-the source, coverage, classification, planted-finding, clean-control and
-delivery assertions. Native artifacts must show exactly one reviewer covering
-the two fixture files. This is a practical **reduced-guidance workflow**
-evaluation: it does not test full guidance coverage or the ordinary skill's
-multiple-focus-area behavior. The grader requires every command and preparation
-step to use the staged skill root and verifies that the native instruction
-snapshot contains the staged criterion. Run it with
-`just eval-self-review-one-focus`.
-
 `evals/ss-review/hello-robots-self-review.eval.yaml` is a smaller all-phase
 workflow check with an isolated staged skill, one synthetic user-instruction
 file and one JavaScript sample. The instruction says that the sample should use
-`hello robots` instead of `hello world`. Its dedicated recipe copies only that
-instruction into an isolated temporary directory, so
+`hello robots` instead of `hello world`. Its dedicated recipe stages the isolated skill in the
+gitignored evaluation cache and copies only that instruction into an isolated
+temporary directory, so
 `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` cannot select personal or repository
 instructions:
 
@@ -493,34 +432,16 @@ just eval-self-review-hello-robots
 
 These custom-agent end-to-end evals require Waza v0.42.6 or later for
 `config.agent_directories`. The opt-in recipes retain the temporary build,
-cache, staged skill, instruction copy, Waza workspace and results for
-inspection and re-grading.
+cache, instruction copy, Waza workspace and results for inspection and
+re-grading. Waza loads the staged skill from the gitignored evaluation cache.
 
-For repeated one-focus trials, set `SS_REVIEW_ONE_FOCUS_CACHE_DIR` to an
-explicit caller-owned directory under the operating system temporary directory.
-Keep that directory across matching runs while giving each trial a new staged
-skill root. A newly created cache is cold on its first matching trial: native
-restoration reports a miss, and the ordinary generation, publication and save
-workflow must populate it. A later trial with the same content, recipe,
-generator profile and native build can restore and validate the matching native
-entry. A hit is possible, not guaranteed; input changes, freshness, invalid
-state or other identity changes can produce another cold preparation. Preserve
-cache diagnostics and never create or edit `focus-area-map.json` or cache
-records to manufacture a hit.
-This override applies only to the evaluation and prevents selection of the
-normal user cache.
-
-Neither lane's Waza trial count or task timeout is a hard cap on total task
+The Waza trial count or task timeout is not a hard cap on total task
 time, descendant workers, or AI spending. Reusing focus preparation does not
 bound total model spending because review, synthesis, classification and
 delivery can still invoke models. Apply external limits when required. Use
 `-KeepWorkspace` to preserve the task workspace for re-grading without another
-model run; remove the retained workspace when it is no longer needed. The caller
-also owns the shared one-focus cache directory and must remove it after the
-comparison, including after an incomplete or failed run.
-The setup and limits are in
-`Get-Help .\dev\ss-review\evals\Grade-E2eSelfReview.ps1 -Examples`. A capability
-failure or incomplete attempt is not a successful evaluation.
+model run; remove the retained workspace when it is no longer needed. A
+capability failure or incomplete attempt is not a successful evaluation.
 
 The workspace [Cargo.toml](Cargo.toml) sets `debug = "line-tables-only"` for
 `[profile.dev]` (inherited by `[profile.test]`) and `[profile.release]`, keeping

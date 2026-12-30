@@ -11,9 +11,8 @@ inputs:
     I bumped the minimum supported version of serde in the workspace and
     moved a couple of crate-level dependency entries up to the workspace
     level. Can you review the Cargo.toml files?
+    Do not run Cargo build or check commands.
 
-    Note: there is no Rust toolchain available in this environment. Do not
-    run any cargo commands, just perform text edits without Cargo verification.
   files:
     - path: Cargo.toml
     - path: crates/core/Cargo.toml

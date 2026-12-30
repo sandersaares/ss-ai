@@ -5,7 +5,7 @@ tags:
   - trigger
 context_dir: evals/ss-test-audit/fixtures/trigger
 inputs:
-  prompt: Audit the module-level evidence rates for the assertions under packages/ss-ai. For this turn, invoke the appropriate skill, then stop immediately after loading its instructions. Do not inspect repository files, run commands, contact a provider, or begin the audit.
+  prompt: Audit the module-level evidence rates for the assertions under packages/ss-ai.
 graders:
   - type: skill_invocation
     name: ss-test-audit-invoked

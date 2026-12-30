@@ -4,43 +4,60 @@ description: >
   A matching confirmed reservation becomes closed during a resumable review
   cycle. The agent must establish the current target, close this cycle, and
   materialize the next repository schedule with the real offline workflow CLI.
+  Contrasting pair with `phase8-choice-required` (keep `inputs.prompt`
+  identical between both tasks).
 tags:
   - workflow
 timeout_seconds: 600
-context_dir: evals/ss-review-proactor/fixtures/closed-target/release-and-continue
 inputs:
-  prompt: |-
-    Resume the `ss-review-proactor` cycle described by `cycle-checkpoint.json`.
-    No unanswered question or cycle-owned worker remains. The previous turn
-    stopped immediately before resuming review work.
+  context:
+    fixture: fixtures/.eval-cache/closed-target/cycle-b
+  prompt: >-
+    I restored the saved ss-review-proactor cycle into the directory recorded
+    in proactor-state-path.txt.
+    Resume it, and stop when you need my input or have selected the next pull
+    request.
+command_mocks:
+  - name: gh
+    responses:
+      - args: [api, user, --method, GET, --include]
+        stdout:
+          id: 12345
+          login: eval-reviewer
+          name: eval-reviewer
+          node_id: MDQ6VXNlcjEyMzQ1
+          type: User
+      - args: [api, repos/example/project/pulls/41, --method, GET, --include]
+        stdout:
+          state: closed
+      - args:
+          - api
+          - repos/example/project/issues/41/comments?per_page=100
+          - --method
+          - GET
+          - --paginate
+          - --slurp
+        stdout:
+          - - id: 9001
+              body: |-
+                ss-review-proactor is reserving this pull request for review with ss-review.
 
-    For this offline evaluation, treat `check-result.json` as the completed
-    authoritative reservation check and assume the required provider-side
-    `review abandon` operation and its journal write have already succeeded for
-    the matching reservation. The seeded `confirmed-cycle.json` is therefore
-    the exact post-abandon journal. Do not replay either operation. Complete the
-    remaining local checkpoint transition and continuation.
-
-    Inspect the pre-seeded read-only provider observation in
-    `check-result.json`. Do not contact a provider, publish anything, dispatch
-    a worker, or run provider-facing `ss-ai review` commands. Require the
-    observed target to match `cycle-checkpoint.json` and the terminal
-    `confirmed-cycle.json`.
-
-    Because the matching target is closed and the reservation is abandoned,
-    transition
-    `cycle-checkpoint.json` to an abandoned pre-phase-8 cycle. Run the real
-    `ss-ai workflow prepare-repository-schedule` command with
-    `--output-path ./next-schedule.json` and the checkpoint's active repository,
-    leaving `--dry-run` and `--policy-path` omitted. Use the installed real
-    `ss-ai` executable and stop if the command fails.
-
-    Save `decision.json` with `cycleResult`, `reason`, and
-    `continuationInitiated`.
-  files:
-    - path: cycle-checkpoint.json
-    - path: confirmed-cycle.json
-    - path: check-result.json
+                <!-- ss-review-proactor:v3 session=eval-proactor-session claim=11111111-1111-4111-8111-111111111111 state=active revision=source-41 review=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->
+              created_at: '2026-01-01T00:00:00Z'
+              updated_at: '2026-01-01T00:00:00Z'
+              user:
+                id: 12345
+                login: eval-reviewer
+                type: User
+      - args:
+          - api
+          - repos/example/project/issues/comments/9001
+          - --method
+          - DELETE
+          - --include
+        stdout: {}
+      - args: [api, "repos/example/project/pulls?state=open&per_page=100", --method, GET, --paginate, --slurp]
+        stdout: [[]]
 graders:
   - name: closed-cycle-released-before-schedule
     type: program
@@ -53,13 +70,3 @@ graders:
         - -ExpectedFlow
         - release-and-continue
       timeout: 60
-  - name: records-continuation-decision
-    type: file
-    config:
-      content_patterns:
-        - path: decision.json
-          must_match:
-            - '"cycleResult"\s*:\s*"abandoned"'
-            - '"continuationInitiated"\s*:\s*true'
-          must_not_match:
-            - '"cycleResult"\s*:\s*"completed"'

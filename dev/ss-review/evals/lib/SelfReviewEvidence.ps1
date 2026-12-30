@@ -4,37 +4,74 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# Binds structured long-context worker dispatches to the durable synthesis and
-# classification artifacts validated by the E2E grader.
+# Binds long-context work to the immutable synthesis inputs and native
+# classification assignments without relying on coordinator-selected task names.
 function Assert-ReviewPhaseDispatch {
-    param([AllowNull()] $Events)
+    param(
+        [AllowNull()] $Events,
+        [Parameter(Mandatory)][string] $State,
+        [Parameter(Mandatory)][string[]] $ClassificationAssignmentPaths
+    )
     $taskEvents = @($Events | Where-Object {
-        $_.success -eq $true -and [string]$_.tool_name -match '(^|\.)task$'
+        $_.success -eq $true -and
+        [string]$_.tool_name -match '(^|\.)task$' -and
+        [string](Get-ReviewToolArgument -Arguments $_.args -Name 'agent_type') -ceq
+            'ss-review-prep'
     })
-    $dispatches = @($taskEvents | Where-Object {
-        $agentType = Get-ReviewToolArgument -Arguments $_.args -Name 'agent_type'
+    $synthesis = @($taskEvents | Where-Object {
         $model = Get-ReviewToolArgument -Arguments $_.args -Name 'model'
         $reasoningEffort = Get-ReviewToolArgument -Arguments $_.args -Name 'reasoning_effort'
         $contextTier = Get-ReviewToolArgument -Arguments $_.args -Name 'context_tier'
-        $name = Get-ReviewToolArgument -Arguments $_.args -Name 'name'
-        $validContextTier = if ($name -ceq 'ss-review-synthesis') {
-            $contextTier -ceq 'long_context'
-        } else {
-            [string]::IsNullOrEmpty([string]$contextTier) -or $contextTier -cin @('default', 'long_context')
+        $prompt = [string](Get-ReviewToolArgument -Arguments $_.args -Name 'prompt')
+        $comparisonPrompt = $prompt
+        if ($IsWindows) {
+            # Native receipts can embed extended paths in prompts, while PowerShell
+            # state paths use the ordinary drive spelling.
+            $comparisonPrompt = $comparisonPrompt.
+                Replace('\\?\UNC\', '\\').
+                Replace('\\?\', '')
         }
+        $requiredPaths = @(
+            (Join-Path $State 'content-overview.md'),
+            (Join-Path $State 'findings.json'),
+            (Join-Path $State 'review-work\manifest.json'),
+            (Join-Path $State 'scope.md')
+        ) | ForEach-Object { ConvertTo-ReviewPath $_ }
         [string]::IsNullOrEmpty([string]$model) -and
         $reasoningEffort -ceq 'medium' -and
-        $validContextTier -and
-        $name -cin @('ss-review-synthesis', 'ss-review-policy-classification') -and
-        ($null -eq $agentType -or $agentType -ceq 'ss-review-prep')
+        $contextTier -ceq 'long_context' -and
+        @($requiredPaths | Where-Object {
+            -not $comparisonPrompt.Contains($_, [StringComparison]::Ordinal)
+        }).Count -eq 0
     })
-    $phaseNames = @($dispatches | ForEach-Object {
-        [string](Get-ReviewToolArgument -Arguments $_.args -Name 'name')
-    })
-    if (@($phaseNames | Select-Object -Unique).Count -eq 2) {
-        return
+    if ($synthesis.Count -ne 1) {
+        throw 'The synthesis dispatch is not bound to the immutable phase artifacts.'
     }
-    throw 'No distinct synthesis and policy-classification task dispatch metadata was observed.'
+
+    $receipts = @(Get-ReviewWorkerAssignmentReceipts -Events $Events)
+    $expected = @($ClassificationAssignmentPaths | ForEach-Object {
+        ConvertTo-ReviewPath $_
+    })
+    $classification = @(
+        foreach ($event in $taskEvents) {
+            if ($event -in $synthesis) {
+                continue
+            }
+            $prompt = [string](Get-ReviewToolArgument -Arguments $event.args -Name 'prompt')
+            $receipt = @($receipts | Where-Object {
+                [string]$_.dispatchPrompt -ceq $prompt -and
+                $expected -ccontains (ConvertTo-ReviewPath `
+                    ([string]$_.assignmentPath))
+            })
+            if ($receipt.Count -eq 1) {
+                ConvertTo-ReviewPath ([string]$receipt[0].assignmentPath)
+            }
+        }
+    )
+    if ($classification.Count -ne $expected.Count -or
+        $null -ne (Compare-Object $expected $classification -CaseSensitive)) {
+        throw 'Policy-classification dispatches are not bound to native assignments.'
+    }
 }
 
 # Reads one task argument without assuming recorder arguments are objects.
@@ -121,7 +158,7 @@ function Get-ReviewWorkerAssignmentReceipts {
         if ($event.success -ne $true) {
             continue
         }
-        $result = $event.result
+        $result = Get-ReviewToolArgument -Arguments $event -Name 'result'
         $contents = @(
             [string](Get-ReviewToolArgument -Arguments $result -Name 'content'),
             [string](Get-ReviewToolArgument -Arguments $result -Name 'detailedContent')
@@ -644,7 +681,9 @@ function Assert-ReviewWorkerTurnZeroAcceptance {
 function Assert-ReviewManagedTurnZeroDispatch {
     [CmdletBinding(PositionalBinding = $false)]
     param(
-        [Parameter(Mandatory)][object[]] $Events,
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]] $Events,
         [Parameter(Mandatory)]
         [ValidateSet('ss-review-prep', 'ss-review-worker', 'ss-review-writeup')]
         [string] $AgentType,
@@ -918,6 +957,149 @@ function Assert-ReviewFixtureTree {
             throw "Changed fixture bytes: $name"
         }
     }
+}
+
+# Extracts JSON objects from successful native tool result content.
+function Get-HelloRobotsJsonObjects {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([AllowNull()] $Events)
+
+    foreach ($event in @($Events)) {
+        if ($event.success -ne $true) {
+            continue
+        }
+        $result = Get-ReviewToolArgument -Arguments $event -Name 'result'
+        $contents = @(
+            [string](Get-ReviewToolArgument -Arguments $result -Name 'content'),
+            [string](Get-ReviewToolArgument -Arguments $result -Name 'detailedContent')
+        )
+        foreach ($content in $contents) {
+            if ([string]::IsNullOrWhiteSpace($content)) {
+                continue
+            }
+            $candidates = @()
+            try {
+                $candidates = @($content | ConvertFrom-Json -AsHashtable)
+            } catch {
+                foreach ($line in @($content -split '\r?\n')) {
+                    if ($line -notmatch '^\s*[\{\[]') {
+                        continue
+                    }
+                    try {
+                        $candidates += @($line | ConvertFrom-Json -AsHashtable)
+                    } catch {
+                        continue
+                    }
+                }
+            }
+            $pending = [Collections.Queue]::new()
+            foreach ($candidate in $candidates) {
+                $pending.Enqueue($candidate)
+            }
+            while ($pending.Count -gt 0) {
+                $candidate = $pending.Dequeue()
+                if ($candidate -is [Collections.IDictionary]) {
+                    $candidate
+                    foreach ($value in $candidate.Values) {
+                        if ($value -is [Collections.IDictionary] -or
+                            ($value -is [Collections.IEnumerable] -and
+                                $value -isnot [string] -and
+                                $value -isnot [ValueType])) {
+                            $pending.Enqueue($value)
+                        }
+                    }
+                } elseif ($candidate -is [Collections.IEnumerable] -and
+                    $candidate -isnot [string] -and
+                    $candidate -isnot [ValueType]) {
+                    foreach ($value in $candidate) {
+                        $pending.Enqueue($value)
+                    }
+                }
+            }
+        }
+    }
+}
+
+# Resolves the one canonical session-state directory from native tool receipts.
+function Resolve-HelloRobotsSessionState {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [AllowNull()] $Events,
+        [Parameter(Mandatory)][string] $Workspace,
+        [Parameter(Mandatory)][string] $TemporaryRoot,
+        [Parameter(Mandatory)][string] $Checkout
+    )
+
+    $states = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal
+    )
+    foreach ($candidate in @(Get-HelloRobotsJsonObjects -Events $Events)) {
+        $state = $null
+        if ($candidate.ContainsKey('ownerSessionState') -and
+            [int]$candidate.schemaVersion -eq 2 -and
+            [string]$candidate.kind -ceq 'directorySnapshot') {
+            $state = [string]$candidate.ownerSessionState
+        } elseif ($candidate.ContainsKey('sessionState')) {
+            $state = [string]$candidate.sessionState
+        }
+        if (-not [string]::IsNullOrWhiteSpace($state)) {
+            [void]$states.Add((ConvertTo-ReviewPath $state))
+        }
+    }
+    if ($states.Count -ne 1) {
+        throw 'Native telemetry did not identify exactly one hello-robots session state.'
+    }
+    $state = @($states)[0]
+    $subject = Join-Path $Workspace 'subject'
+    if (-not [IO.Directory]::Exists($state) -or
+        -not (Test-ReviewPathWithin -Root $TemporaryRoot -Path $state) -or
+        (Test-ReviewPathIdentity $TemporaryRoot $state) -or
+        (Test-ReviewPathWithin -Root $Checkout -Path $state) -or
+        (Test-ReviewPathWithin -Root $subject -Path $state)) {
+        throw 'The discovered hello-robots session state is outside its content boundary.'
+    }
+    return $state
+}
+
+# Validates the native directory snapshot and both immutable fixture copies.
+function Get-ValidatedHelloRobotsReviewSource {
+    [CmdletBinding(PositionalBinding = $false)]
+    param(
+        [Parameter(Mandatory)][string] $State,
+        [Parameter(Mandatory)][string] $Workspace,
+        [Parameter(Mandatory)][string] $TemporaryRoot,
+        [Parameter(Mandatory)][string] $Checkout,
+        [Parameter(Mandatory)][string] $Fixture
+    )
+
+    $sourcePath = Join-Path $State 'review-source.json'
+    if (-not [IO.File]::Exists($sourcePath)) {
+        throw "Required JSON artifact is missing: $sourcePath"
+    }
+    try {
+        $source = Get-Content -Raw -LiteralPath $sourcePath | ConvertFrom-Json -AsHashtable
+    } catch {
+        throw "Malformed JSON artifact: $sourcePath"
+    }
+    if ([int]$source.schemaVersion -ne 2 -or
+        [string]$source.kind -cne 'directorySnapshot') {
+        throw 'The review source is not one native directory snapshot.'
+    }
+
+    $pinnedSource = [IO.Path]::GetFullPath([string]$source.sourceRoot)
+    if (-not [IO.Directory]::Exists($pinnedSource) -or
+        -not (Test-ReviewPathWithin -Root $TemporaryRoot -Path $pinnedSource) -or
+        (Test-ReviewPathIdentity $TemporaryRoot $pinnedSource) -or
+        (Test-ReviewPathWithin -Root $Checkout -Path $pinnedSource) -or
+        # prepare_directory_snapshot may place the isolated snapshot below state;
+        # exact fixture-tree validation allows it but rejects state and its artifacts.
+        (Test-ReviewPathIdentity $State $pinnedSource)) {
+        throw 'The pinned review source is not an isolated immutable directory snapshot.'
+    }
+    Assert-ReviewFixtureTree -Expected $Fixture `
+        -Actual (Join-Path $Workspace 'subject')
+    Assert-ReviewFixtureTree -Expected $Fixture -Actual $pinnedSource
+    return $pinnedSource
 }
 
 # Verify that the cache configuration persisted by focus preparation matches

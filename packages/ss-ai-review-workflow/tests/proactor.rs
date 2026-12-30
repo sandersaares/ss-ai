@@ -255,6 +255,39 @@ fn prepare_proactor_handoff_rejects_incompatible_unconfirmed_and_stale_journals(
 }
 
 #[test]
+fn resumed_cycle_rejects_a_mismatched_target_without_advancing_or_releasing_it() {
+    let root = tempdir().unwrap();
+    let (handoff_path, review_state) = prepare_handoff(root.path());
+    let handoff: Value = serde_json::from_slice(&fs::read(&handoff_path).unwrap()).unwrap();
+    let journal_path = Path::new(handoff["journalPath"].as_str().unwrap());
+    let original_journal = fs::read(journal_path).unwrap();
+    let mut observed_journal: Value = serde_json::from_slice(&original_journal).unwrap();
+    observed_journal["target"]["webUrl"] = json!("https://github.com/owner/repo/pull/8");
+    fs::write(journal_path, serde_json::to_vec(&observed_journal).unwrap()).unwrap();
+    let presentation = review_state.join("question.md");
+    fs::write(&presentation, "Question").unwrap();
+
+    let error = prepare_pending_question(
+        &PreparePendingQuestionOptions {
+            handoff_path: &handoff_path,
+            presentation_path: &presentation,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        classification(&error),
+        ss_ai_runtime::ErrorKind::InvalidState
+    );
+    assert_eq!(
+        fs::read(journal_path).unwrap(),
+        serde_json::to_vec(&observed_journal).unwrap()
+    );
+    assert!(!review_state.join("pending-question.json").exists());
+}
+
+#[test]
 fn pending_question_is_single_use_and_bound_to_request_cycle_and_presentation() {
     let root = tempdir().unwrap();
     let (handoff, review_state) = prepare_handoff(root.path());
@@ -301,6 +334,37 @@ fn pending_question_is_single_use_and_bound_to_request_cycle_and_presentation() 
         )
         .is_err()
     );
+}
+
+#[test]
+fn resumed_cycle_preserves_an_unresolved_pending_question() {
+    let root = tempdir().unwrap();
+    let (handoff, review_state) = prepare_handoff(root.path());
+    let presentation = review_state.join("question.md");
+    fs::write(&presentation, "Question").unwrap();
+    let clock = SystemClock::default();
+    let pending = prepare_pending_question(
+        &PreparePendingQuestionOptions {
+            handoff_path: &handoff,
+            presentation_path: &presentation,
+        },
+        &clock,
+    )
+    .unwrap();
+    let pending_path = Path::new(&pending.pending_question_path);
+    let original = fs::read(pending_path).unwrap();
+
+    assert!(
+        prepare_pending_question(
+            &PreparePendingQuestionOptions {
+                handoff_path: &handoff,
+                presentation_path: &presentation,
+            },
+            &clock,
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(pending_path).unwrap(), original);
 }
 
 #[test]

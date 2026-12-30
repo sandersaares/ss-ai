@@ -8,11 +8,11 @@
 use std::fs;
 #[cfg(windows)]
 use std::fs::OpenOptions;
-use std::io;
+use std::io::{self, Write as _};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
@@ -127,17 +127,22 @@ impl Fixture {
         fs::create_dir_all(&origin).unwrap();
         fs::create_dir_all(&session).unwrap();
         fs::create_dir_all(&worktrees).unwrap();
-        git(&origin, &["init", "--quiet"]);
-        git(&origin, &["config", "user.email", "tests@example.invalid"]);
-        git(&origin, &["config", "user.name", "Tests"]);
-        fs::write(origin.join("tracked.txt"), "one\n").unwrap();
-        git(&origin, &["add", "tracked.txt"]);
-        git(&origin, &["commit", "--quiet", "-m", "one"]);
-        let first = git_stdout(&origin, &["rev-parse", "HEAD"]);
-        fs::write(origin.join("tracked.txt"), "two\n").unwrap();
-        git(&origin, &["add", "tracked.txt"]);
-        git(&origin, &["commit", "--quiet", "-m", "two"]);
-        let second = git_stdout(&origin, &["rev-parse", "HEAD"]);
+        fs::remove_dir(&origin).unwrap();
+        let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("source-checkout.bundle");
+        git(
+            root.path(),
+            &[
+                "clone",
+                "--quiet",
+                bundle.to_str().unwrap(),
+                origin.to_str().unwrap(),
+            ],
+        );
+        let first = read_ref(&origin, "refs/tags/base");
+        let second = read_ref(&origin, "refs/heads/main");
         let process = NativeProcess::new(root.path());
         Self {
             root,
@@ -166,51 +171,37 @@ impl Fixture {
         }
     }
 
-    /// Adds an initialized submodule and returns the containing origin commit.
+    /// Selects the bundle's submodule commit and returns its object ID.
     fn add_submodule_commit(&mut self) -> String {
-        let module = self.root.path().join("module");
-        fs::create_dir_all(&module).unwrap();
-        git(&module, &["init", "--quiet"]);
-        git(&module, &["config", "user.email", "tests@example.invalid"]);
-        git(&module, &["config", "user.name", "Tests"]);
-        fs::write(module.join("module.txt"), "module\n").unwrap();
-        git(&module, &["add", "module.txt"]);
-        git(&module, &["commit", "--quiet", "-m", "module"]);
-        let module = module.to_string_lossy().into_owned();
-        git(
-            &self.origin,
-            &[
-                "-c",
-                "protocol.file.allow=always",
-                "submodule",
-                "add",
-                "--quiet",
-                &module,
-                "vendor/module",
-            ],
-        );
-        git(&self.origin, &["commit", "--quiet", "-m", "add submodule"]);
-        let commit = git_stdout(&self.origin, &["rev-parse", "HEAD"]);
+        let commit = read_ref(&self.origin, "refs/remotes/origin/submodule");
+        fs::write(self.origin.join(".git/refs/heads/main"), &commit).unwrap();
+        git(&self.origin, &["reset", "--quiet", "--hard", "main"]);
         self.commits.push(commit.clone());
         commit
     }
 
     /// Adds an ignore rule for local environment configuration.
     fn add_gitignore_commit(&mut self) -> String {
-        fs::write(self.origin.join(".gitignore"), ".env\n").unwrap();
-        git(&self.origin, &["add", ".gitignore"]);
-        git(&self.origin, &["commit", "--quiet", "-m", "ignore env"]);
-        let commit = git_stdout(&self.origin, &["rev-parse", "HEAD"]);
+        let commit = fast_import_append(
+            &self.origin,
+            self.commits.last().unwrap(),
+            "ignore env",
+            &[(".gitignore", b".env\n")],
+            &[],
+        );
         self.commits.push(commit.clone());
         commit
     }
 
     /// Adds a commit that begins tracking the otherwise ignored environment file.
     fn add_tracked_env_commit(&mut self) -> String {
-        fs::write(self.origin.join(".env"), "tracked\n").unwrap();
-        git(&self.origin, &["add", "--force", ".env"]);
-        git(&self.origin, &["commit", "--quiet", "-m", "track env"]);
-        let commit = git_stdout(&self.origin, &["rev-parse", "HEAD"]);
+        let commit = fast_import_append(
+            &self.origin,
+            self.commits.last().unwrap(),
+            "track env",
+            &[(".env", b"tracked\n")],
+            &[],
+        );
         self.commits.push(commit.clone());
         commit
     }
@@ -246,13 +237,160 @@ impl Fixture {
 /// Initializes one small repository for path-boundary tests.
 fn initialize_repository(path: &Path) -> String {
     fs::create_dir_all(path).unwrap();
-    git(path, &["init", "--quiet"]);
-    git(path, &["config", "user.email", "tests@example.invalid"]);
-    git(path, &["config", "user.name", "Tests"]);
-    fs::write(path.join("tracked.txt"), "tracked\n").unwrap();
-    git(path, &["add", "tracked.txt"]);
-    git(path, &["commit", "--quiet", "-m", "tracked"]);
-    git_stdout(path, &["rev-parse", "HEAD"])
+    fast_import_repository(
+        path,
+        &[(
+            "refs/heads/main",
+            None,
+            "tracked",
+            &[("tracked.txt", b"tracked\n")],
+        )],
+    )[0]
+    .clone()
+}
+
+type ImportedFile<'a> = (&'a str, &'a [u8]);
+type ImportedCommit<'a> = (&'a str, Option<&'a str>, &'a str, &'a [ImportedFile<'a>]);
+
+/// Creates a complete fixture history with two processes instead of recording every commit.
+fn fast_import_repository<const N: usize>(
+    repository: &Path,
+    commits: &[ImportedCommit<'_>; N],
+) -> [String; N] {
+    git(
+        repository,
+        &["-c", "init.defaultBranch=main", "init", "--quiet"],
+    );
+    let marks_path = repository.join(".git").join("fixture-fast-import-marks");
+    let mut export_marks = std::ffi::OsString::from("--export-marks=");
+    export_marks.push(&marks_path);
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["fast-import", "--quiet"])
+        .arg(export_marks)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = child.stdin.take().unwrap();
+    for (index, (reference, parent, message, files)) in commits.iter().enumerate() {
+        let mark = index.checked_add(1).unwrap();
+        writeln!(stream, "commit {reference}").unwrap();
+        writeln!(stream, "mark :{mark}").unwrap();
+        writeln!(
+            stream,
+            "author Tests <tests@example.invalid> 1760000000 +0000"
+        )
+        .unwrap();
+        writeln!(
+            stream,
+            "committer Tests <tests@example.invalid> 1760000000 +0000"
+        )
+        .unwrap();
+        writeln!(stream, "data {}", message.len()).unwrap();
+        stream.write_all(message.as_bytes()).unwrap();
+        stream.write_all(b"\n").unwrap();
+        if let Some(parent) = parent {
+            writeln!(stream, "from {parent}").unwrap();
+        }
+        for (path, contents) in *files {
+            writeln!(stream, "M 100644 inline {path}").unwrap();
+            writeln!(stream, "data {}", contents.len()).unwrap();
+            stream.write_all(contents).unwrap();
+            stream.write_all(b"\n").unwrap();
+        }
+        stream.write_all(b"\n").unwrap();
+    }
+    stream.write_all(b"done\n").unwrap();
+    drop(stream);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "git fast-import failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    git(
+        repository,
+        &["reset", "--quiet", "--hard", "refs/heads/main"],
+    );
+    let marks = fs::read_to_string(marks_path).unwrap();
+    let values = marks
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1.to_owned())
+        .collect::<Vec<_>>();
+    std::array::from_fn(|index| values[index].clone())
+}
+
+/// Appends one fixture commit while updating the checked-out main branch.
+fn fast_import_append(
+    repository: &Path,
+    parent: &str,
+    message: &str,
+    additions: &[ImportedFile<'_>],
+    deletions: &[&str],
+) -> String {
+    let marks_path = repository
+        .join(".git")
+        .join("fixture-fast-import-append-marks");
+    let mut export_marks = std::ffi::OsString::from("--export-marks=");
+    export_marks.push(&marks_path);
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["fast-import", "--quiet"])
+        .arg(export_marks)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stream = child.stdin.take().unwrap();
+    writeln!(stream, "commit refs/heads/main").unwrap();
+    writeln!(stream, "mark :1").unwrap();
+    writeln!(
+        stream,
+        "author Tests <tests@example.invalid> 1760000000 +0000"
+    )
+    .unwrap();
+    writeln!(
+        stream,
+        "committer Tests <tests@example.invalid> 1760000000 +0000"
+    )
+    .unwrap();
+    writeln!(stream, "data {}", message.len()).unwrap();
+    stream.write_all(message.as_bytes()).unwrap();
+    stream.write_all(b"\n").unwrap();
+    writeln!(stream, "from {parent}").unwrap();
+    for (path, contents) in additions {
+        writeln!(stream, "M 100644 inline {path}").unwrap();
+        writeln!(stream, "data {}", contents.len()).unwrap();
+        stream.write_all(contents).unwrap();
+        stream.write_all(b"\n").unwrap();
+    }
+    for path in deletions {
+        writeln!(stream, "D {path}").unwrap();
+    }
+    stream.write_all(b"\ndone\n").unwrap();
+    drop(stream);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "git fast-import failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    git(
+        repository,
+        &["reset", "--quiet", "--hard", "refs/heads/main"],
+    );
+    fs::read_to_string(marks_path)
+        .unwrap()
+        .split_once(' ')
+        .unwrap()
+        .1
+        .trim()
+        .to_owned()
 }
 
 fn git(repository: &Path, arguments: &[&str]) {
@@ -260,6 +398,10 @@ fn git(repository: &Path, arguments: &[&str]) {
         .arg("-C")
         .arg(repository)
         .args(arguments)
+        .env("GIT_AUTHOR_NAME", "Tests")
+        .env("GIT_AUTHOR_EMAIL", "tests@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Tests")
+        .env("GIT_COMMITTER_EMAIL", "tests@example.invalid")
         .status()
         .unwrap();
     assert!(status.success(), "git {arguments:?} failed");
@@ -278,6 +420,22 @@ fn git_stdout(repository: &Path, arguments: &[&str]) -> String {
     .unwrap()
     .trim()
     .to_owned()
+}
+
+/// Reads a ref from a newly cloned fixture without spawning Git for each revision.
+fn read_ref(repository: &Path, reference: &str) -> String {
+    let loose = repository.join(".git").join(reference);
+    if loose.exists() {
+        return fs::read_to_string(loose).unwrap().trim().to_owned();
+    }
+    fs::read_to_string(repository.join(".git").join("packed-refs"))
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let (object, name) = line.split_once(' ')?;
+            (name == reference).then(|| object.to_owned())
+        })
+        .unwrap()
 }
 
 /// Runs Git against a metadata directory so tests remain independent of its reference storage format.
@@ -532,52 +690,57 @@ fn rejects_unresolved_worktree_parent_components_before_containment() {
     assert!(!fixture.session.join("review-source.json").exists());
 }
 
+fn assert_managed_worktree_rejects_session_local_origin(scenario: &str) {
+    let fixture = Fixture::new();
+    let (session, origin, commit) = match scenario {
+        "origin-is-session" => {
+            let session = fixture.session.clone();
+            let commit = initialize_repository(&session);
+            (session.clone(), session, commit)
+        }
+        "origin-inside-session" => {
+            let origin = fixture.session.join("origin");
+            let commit = initialize_repository(&origin);
+            (fixture.session.clone(), origin, commit)
+        }
+        "session-inside-origin-git" => {
+            let session = fixture.origin.join(".git").join("session-state");
+            fs::create_dir_all(&session).unwrap();
+            (session, fixture.origin.clone(), fixture.commits[0].clone())
+        }
+        _ => unreachable!("scenario is selected from the literal matrix"),
+    };
+    let options = PrepareSourceOptions {
+        session_state: &session,
+        worktree_root_override: Some(&fixture.worktrees),
+        kind: SourceCheckoutKind::PinnedCommit,
+        origin_repository_root: Some(&origin),
+        source_root: None,
+        pinned_commit: Some(&commit),
+        base_commit: None,
+        head_commit: None,
+        diff_capture_path: None,
+        reuse_existing: false,
+        refresh: false,
+    };
+    let error = prepare_source(&options, &fixture.process, &SystemClock::default()).unwrap_err();
+    assert!(error.to_string().contains("session state"), "{scenario}");
+    assert!(fs::read_dir(&fixture.worktrees).unwrap().next().is_none());
+}
+
 #[test]
-fn managed_worktree_rejects_session_local_origins() {
-    for scenario in [
-        "origin-is-session",
-        "origin-inside-session",
-        "session-inside-origin-git",
-    ] {
-        let fixture = Fixture::new();
-        let (session, origin, commit) = match scenario {
-            "origin-is-session" => {
-                let session = fixture.session.clone();
-                let commit = initialize_repository(&session);
-                (session.clone(), session, commit)
-            }
-            "origin-inside-session" => {
-                let origin = fixture.session.join("origin");
-                let commit = initialize_repository(&origin);
-                (fixture.session.clone(), origin, commit)
-            }
-            "session-inside-origin-git" => {
-                let session = fixture.origin.join(".git").join("session-state");
-                fs::create_dir_all(&session).unwrap();
-                (session, fixture.origin.clone(), fixture.commits[0].clone())
-            }
-            _ => unreachable!("scenario is selected from the literal matrix"),
-        };
-        let options = PrepareSourceOptions {
-            session_state: &session,
-            worktree_root_override: Some(&fixture.worktrees),
-            kind: SourceCheckoutKind::PinnedCommit,
-            origin_repository_root: Some(&origin),
-            source_root: None,
-            pinned_commit: Some(&commit),
-            base_commit: None,
-            head_commit: None,
-            diff_capture_path: None,
-            reuse_existing: false,
-            refresh: false,
-        };
+fn managed_worktree_rejects_origin_used_as_session() {
+    assert_managed_worktree_rejects_session_local_origin("origin-is-session");
+}
 
-        let error =
-            prepare_source(&options, &fixture.process, &SystemClock::default()).unwrap_err();
+#[test]
+fn managed_worktree_rejects_origin_inside_session() {
+    assert_managed_worktree_rejects_session_local_origin("origin-inside-session");
+}
 
-        assert!(error.to_string().contains("session state"), "{scenario}");
-        assert!(fs::read_dir(&fixture.worktrees).unwrap().next().is_none());
-    }
+#[test]
+fn managed_worktree_rejects_session_inside_origin_git() {
+    assert_managed_worktree_rejects_session_local_origin("session-inside-origin-git");
 }
 
 #[test]
@@ -824,7 +987,39 @@ fn managed_preparation_rejects_gitlinks_before_publishing_state() {
     assert!(error.to_string().contains("--reuse-existing"));
     assert!(fs::read_dir(&managed).unwrap().next().is_none());
     assert!(!fixture.session.join("review-source.json").exists());
+}
 
+#[test]
+fn initialized_origin_can_reuse_source_with_gitlinks() {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let submodule_commit = fixture.add_submodule_commit();
+    let module_bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("source-checkout-module.bundle");
+    let config_path = fixture.origin.join(".git").join("config");
+    let mut config = fs::read_to_string(&config_path).unwrap();
+    std::fmt::Write::write_fmt(
+        &mut config,
+        format_args!(
+            "\n[submodule \"vendor/module\"]\n\turl = {}\n",
+            module_bundle.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    fs::write(config_path, config).unwrap();
+    git(
+        &fixture.origin,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "--quiet",
+        ],
+    );
     let mut reuse = fixture.pinned(&submodule_commit);
     reuse.reuse_existing = true;
     let record = prepare_source(&reuse, &fixture.process, &clock).unwrap();
@@ -904,10 +1099,6 @@ fn reused_origin_refresh_rejects_gitlinks_before_managed_conversion() {
     let record_path = fixture.session.join("review-source.json");
     let original = fs::read(&record_path).unwrap();
     let submodule_commit = fixture.add_submodule_commit();
-    git(
-        &fixture.origin,
-        &["submodule", "deinit", "--force", "--all"],
-    );
     git(
         &fixture.origin,
         &[
@@ -1602,180 +1793,190 @@ fn initial_preparation_preserves_unrelated_session_local_registration() {
     );
 }
 
-#[test]
-fn cleanup_retires_interrupted_managed_preparation_and_refresh() {
-    for state in [
-        SourceCheckoutState::Preparing,
-        SourceCheckoutState::Refreshing,
-    ] {
-        let fixture = Fixture::new();
-        let clock = SystemClock::default();
-        let mut record = prepare_source(
-            &fixture.pinned(fixture.commits[0].as_str()),
-            &fixture.process,
-            &clock,
-        )
-        .unwrap();
-        record.state = state;
-        record.pending_commit =
-            (state == SourceCheckoutState::Refreshing).then(|| fixture.commits[1].clone());
-        fs::write(
-            fixture.session.join("review-source.json"),
-            serde_json::to_vec(&record).unwrap(),
-        )
-        .unwrap();
-
-        let cleaned = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap();
-
-        assert_eq!(cleaned.state, SourceCheckoutState::Cleaned);
-        assert!(cleaned.cleaned_up);
-        assert!(cleaned.pending_commit.is_none());
-        assert!(!Path::new(&record.source_root).exists());
-    }
+fn assert_cleanup_retires_interrupted_managed_state(state: SourceCheckoutState) {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let mut record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    record.state = state;
+    record.pending_commit =
+        (state == SourceCheckoutState::Refreshing).then(|| fixture.commits[1].clone());
+    fs::write(
+        fixture.session.join("review-source.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let cleaned = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap();
+    assert_eq!(cleaned.state, SourceCheckoutState::Cleaned);
+    assert!(cleaned.cleaned_up);
+    assert!(cleaned.pending_commit.is_none());
+    assert!(!Path::new(&record.source_root).exists());
 }
 
 #[test]
-fn cleanup_retry_preserves_pending_refresh_commit() {
-    for state in [
-        SourceCheckoutState::Refreshing,
-        SourceCheckoutState::Cleaning,
-    ] {
-        let fixture = Fixture::new();
-        let clock = SystemClock::default();
-        let mut record = prepare_source(
-            &fixture.pinned(fixture.commits[0].as_str()),
-            &fixture.process,
-            &clock,
-        )
-        .unwrap();
-        let worktree = Path::new(&record.source_root);
-        git(
-            worktree,
-            &[
-                "checkout",
-                "--quiet",
-                "--detach",
-                fixture.commits[1].as_str(),
-            ],
-        );
-        record.state = state;
-        record.pending_commit = Some(fixture.commits[1].clone());
-        let record_path = fixture.session.join("review-source.json");
-        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
-        let dirty = worktree.join("dirty.txt");
-        fs::write(&dirty, "dirty\n").unwrap();
+fn cleanup_retires_interrupted_managed_preparation() {
+    assert_cleanup_retires_interrupted_managed_state(SourceCheckoutState::Preparing);
+}
 
-        let first = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap_err();
+#[test]
+fn cleanup_retires_interrupted_managed_refresh() {
+    assert_cleanup_retires_interrupted_managed_state(SourceCheckoutState::Refreshing);
+}
 
-        assert!(first.to_string().contains("dirty"));
-        let interrupted: ReviewSourceRecord =
-            serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
-        assert_eq!(interrupted.state, SourceCheckoutState::Cleaning);
-        assert_eq!(
-            interrupted.pending_commit.as_deref(),
-            Some(fixture.commits[1].as_str())
-        );
+fn assert_cleanup_retry_preserves_pending_refresh_commit(state: SourceCheckoutState) {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let mut record = prepare_source(
+        &fixture.pinned(fixture.commits[0].as_str()),
+        &fixture.process,
+        &clock,
+    )
+    .unwrap();
+    let worktree = Path::new(&record.source_root);
+    git(
+        worktree,
+        &[
+            "checkout",
+            "--quiet",
+            "--detach",
+            fixture.commits[1].as_str(),
+        ],
+    );
+    record.state = state;
+    record.pending_commit = Some(fixture.commits[1].clone());
+    let record_path = fixture.session.join("review-source.json");
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let dirty = worktree.join("dirty.txt");
+    fs::write(&dirty, "dirty\n").unwrap();
+    let first = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap_err();
+    assert!(first.to_string().contains("dirty"));
+    let interrupted: ReviewSourceRecord =
+        serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(interrupted.state, SourceCheckoutState::Cleaning);
+    assert_eq!(
+        interrupted.pending_commit.as_deref(),
+        Some(fixture.commits[1].as_str())
+    );
+    fs::remove_file(dirty).unwrap();
+    let cleaned = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap();
+    assert_eq!(cleaned.state, SourceCheckoutState::Cleaned);
+    assert!(cleaned.cleaned_up);
+    assert!(cleaned.pending_commit.is_none());
+    assert!(!worktree.exists());
+}
 
-        fs::remove_file(dirty).unwrap();
+#[test]
+fn cleanup_retry_from_refresh_preserves_pending_commit() {
+    assert_cleanup_retry_preserves_pending_refresh_commit(SourceCheckoutState::Refreshing);
+}
+
+#[test]
+fn cleanup_retry_from_cleaning_preserves_pending_commit() {
+    assert_cleanup_retry_preserves_pending_refresh_commit(SourceCheckoutState::Cleaning);
+}
+
+fn assert_interrupted_reused_origin_conversion_recovers(recover_with_cleanup: bool) {
+    let fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let mut reused_options = fixture.pinned(fixture.commits[1].as_str());
+    reused_options.reuse_existing = true;
+    let mut record = prepare_source(&reused_options, &fixture.process, &clock).unwrap();
+    assert!(!record.managed_worktree);
+
+    let id = format!("w-000000000000000{}", usize::from(recover_with_cleanup));
+    let canonical_worktree_root = fs::canonicalize(&fixture.worktrees).unwrap();
+    let managed_input = fixture.worktrees.join(&id);
+    let managed = canonical_worktree_root.join(&id);
+    let owner_path = fixture.worktrees.join(format!("{id}.owner.json"));
+    // Removing the directory after Git registers it reproduces interruption
+    // after worktree_add has published only administrative state.
+    git(
+        &fixture.origin,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            managed_input.to_str().unwrap(),
+            fixture.commits[0].as_str(),
+        ],
+    );
+    fs::remove_dir_all(&managed_input).unwrap();
+    record.source_root = managed.to_string_lossy().into_owned();
+    record.managed_worktree = true;
+    record.worktree_id = Some(id.clone());
+    record.worktree_root = Some(canonical_worktree_root.to_string_lossy().into_owned());
+    record.owner_session_state = Some(
+        fs::canonicalize(&fixture.session)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    record.state = SourceCheckoutState::Refreshing;
+    record.pending_commit = Some(fixture.commits[0].clone());
+    fs::write(
+        owner_path,
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 1,
+            "createdAt": "2026-12-17T19:09:38Z",
+            "worktreeId": id,
+            "worktreePath": managed,
+            "ownerSessionState": fs::canonicalize(&fixture.session).unwrap(),
+            "originRepositoryRoot": fs::canonicalize(&fixture.origin).unwrap(),
+            "authorizedCommits": [fixture.commits[1], fixture.commits[0]]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        fixture.session.join("review-source.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+
+    if recover_with_cleanup {
         let cleaned = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap();
         assert_eq!(cleaned.state, SourceCheckoutState::Cleaned);
         assert!(cleaned.cleaned_up);
         assert!(cleaned.pending_commit.is_none());
-        assert!(!worktree.exists());
+        assert!(!managed.exists());
+    } else {
+        let mut refresh = fixture.pinned(fixture.commits[0].as_str());
+        refresh.refresh = true;
+        let refreshed = prepare_source(&refresh, &fixture.process, &clock).unwrap();
+        assert!(refreshed.managed_worktree);
+        assert_eq!(refreshed.state, SourceCheckoutState::Ready);
+        assert_eq!(
+            refreshed.pinned_commit.as_deref(),
+            Some(fixture.commits[0].as_str())
+        );
+        assert_eq!(
+            git_stdout(&managed, &["rev-parse", "HEAD"]),
+            fixture.commits[0]
+        );
     }
+
+    assert_eq!(
+        git_stdout(&fixture.origin, &["rev-parse", "HEAD"]),
+        fixture.commits[1]
+    );
+    assert!(
+        !git_stdout(&fixture.origin, &["worktree", "list", "--porcelain"]).contains("prunable")
+    );
 }
 
 #[test]
-fn interrupted_reused_origin_conversion_recovers_during_refresh_and_cleanup() {
-    for recover_with_cleanup in [false, true] {
-        let fixture = Fixture::new();
-        let clock = SystemClock::default();
-        let mut reused_options = fixture.pinned(fixture.commits[1].as_str());
-        reused_options.reuse_existing = true;
-        let mut record = prepare_source(&reused_options, &fixture.process, &clock).unwrap();
-        assert!(!record.managed_worktree);
+fn interrupted_reused_origin_conversion_recovers_during_refresh() {
+    assert_interrupted_reused_origin_conversion_recovers(false);
+}
 
-        let id = format!("w-000000000000000{}", usize::from(recover_with_cleanup));
-        let canonical_worktree_root = fs::canonicalize(&fixture.worktrees).unwrap();
-        let managed_input = fixture.worktrees.join(&id);
-        let managed = canonical_worktree_root.join(&id);
-        let owner_path = fixture.worktrees.join(format!("{id}.owner.json"));
-        // Removing the directory after Git registers it reproduces interruption
-        // after worktree_add has published only administrative state.
-        git(
-            &fixture.origin,
-            &[
-                "worktree",
-                "add",
-                "--quiet",
-                "--detach",
-                managed_input.to_str().unwrap(),
-                fixture.commits[0].as_str(),
-            ],
-        );
-        fs::remove_dir_all(&managed_input).unwrap();
-        record.source_root = managed.to_string_lossy().into_owned();
-        record.managed_worktree = true;
-        record.worktree_id = Some(id.clone());
-        record.worktree_root = Some(canonical_worktree_root.to_string_lossy().into_owned());
-        record.owner_session_state = Some(
-            fs::canonicalize(&fixture.session)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned(),
-        );
-        record.state = SourceCheckoutState::Refreshing;
-        record.pending_commit = Some(fixture.commits[0].clone());
-        fs::write(
-            owner_path,
-            serde_json::to_vec(&serde_json::json!({
-                "schemaVersion": 1,
-                "createdAt": "2026-12-17T19:09:38Z",
-                "worktreeId": id,
-                "worktreePath": managed,
-                "ownerSessionState": fs::canonicalize(&fixture.session).unwrap(),
-                "originRepositoryRoot": fs::canonicalize(&fixture.origin).unwrap(),
-                "authorizedCommits": [fixture.commits[1], fixture.commits[0]]
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        fs::write(
-            fixture.session.join("review-source.json"),
-            serde_json::to_vec(&record).unwrap(),
-        )
-        .unwrap();
-
-        if recover_with_cleanup {
-            let cleaned = cleanup_source(&fixture.session, &fixture.process, &clock).unwrap();
-            assert_eq!(cleaned.state, SourceCheckoutState::Cleaned);
-            assert!(cleaned.cleaned_up);
-            assert!(cleaned.pending_commit.is_none());
-            assert!(!managed.exists());
-        } else {
-            let mut refresh = fixture.pinned(fixture.commits[0].as_str());
-            refresh.refresh = true;
-            let refreshed = prepare_source(&refresh, &fixture.process, &clock).unwrap();
-            assert!(refreshed.managed_worktree);
-            assert_eq!(refreshed.state, SourceCheckoutState::Ready);
-            assert_eq!(
-                refreshed.pinned_commit.as_deref(),
-                Some(fixture.commits[0].as_str())
-            );
-            assert_eq!(
-                git_stdout(&managed, &["rev-parse", "HEAD"]),
-                fixture.commits[0]
-            );
-        }
-
-        assert_eq!(
-            git_stdout(&fixture.origin, &["rev-parse", "HEAD"]),
-            fixture.commits[1]
-        );
-        assert!(
-            !git_stdout(&fixture.origin, &["worktree", "list", "--porcelain"]).contains("prunable")
-        );
-    }
+#[test]
+fn interrupted_reused_origin_conversion_recovers_during_cleanup() {
+    assert_interrupted_reused_origin_conversion_recovers(true);
 }
 
 #[test]
@@ -2024,43 +2225,52 @@ fn prune_removes_abandoned_clean_worktree_and_preserves_live_owner() {
     assert!(!owner_path(&fixture, &record).exists());
 }
 
-#[test]
-fn prune_preserves_missing_origin_dirty_non_detached_and_unauthorized_worktrees() {
-    for scenario in [
-        "missing-origin",
-        "dirty-ignored",
-        "non-detached",
-        "unauthorized",
-    ] {
-        let mut fixture = Fixture::new();
-        let clock = SystemClock::default();
-        let ignored_commit = (scenario == "dirty-ignored").then(|| fixture.add_gitignore_commit());
-        let commit = ignored_commit
-            .as_deref()
-            .unwrap_or(fixture.commits[0].as_str());
-        let mut record = prepare_source(&fixture.pinned(commit), &fixture.process, &clock).unwrap();
-        let worktree = PathBuf::from(&record.source_root);
-        match scenario {
-            "missing-origin" => fs::remove_dir_all(&fixture.origin).unwrap(),
-            "dirty-ignored" => fs::write(worktree.join(".env"), "local\n").unwrap(),
-            "non-detached" => git(&worktree, &["checkout", "--quiet", "-b", "not-detached"]),
-            "unauthorized" => {
-                fs::write(worktree.join("unexpected.txt"), "unexpected\n").unwrap();
-                git(&worktree, &["add", "unexpected.txt"]);
-                git(&worktree, &["commit", "--quiet", "-m", "unauthorized"]);
-            }
-            _ => unreachable!("scenario is selected from the literal matrix"),
+fn assert_prune_preserves_worktree(scenario: &str) {
+    let mut fixture = Fixture::new();
+    let clock = SystemClock::default();
+    let ignored_commit = (scenario == "dirty-ignored").then(|| fixture.add_gitignore_commit());
+    let commit = ignored_commit
+        .as_deref()
+        .unwrap_or(fixture.commits[0].as_str());
+    let mut record = prepare_source(&fixture.pinned(commit), &fixture.process, &clock).unwrap();
+    let worktree = PathBuf::from(&record.source_root);
+    match scenario {
+        "missing-origin" => fs::remove_dir_all(&fixture.origin).unwrap(),
+        "dirty-ignored" => fs::write(worktree.join(".env"), "local\n").unwrap(),
+        "non-detached" => git(&worktree, &["checkout", "--quiet", "-b", "not-detached"]),
+        "unauthorized" => {
+            fs::write(worktree.join("unexpected.txt"), "unexpected\n").unwrap();
+            git(&worktree, &["add", "unexpected.txt"]);
+            git(&worktree, &["commit", "--quiet", "-m", "unauthorized"]);
         }
-        mark_source_cleaned(&fixture, &mut record);
-
-        let receipt =
-            prune_abandoned_worktrees(&fixture.worktrees, &fixture.process, &clock).unwrap();
-
-        assert!(receipt.removed.is_empty(), "{scenario}");
-        assert_eq!(receipt.manual_cleanup_required.len(), 1, "{scenario}");
-        assert!(owner_path(&fixture, &record).exists(), "{scenario}");
-        assert!(worktree.exists(), "{scenario}");
+        _ => unreachable!("scenario is selected from the literal matrix"),
     }
+    mark_source_cleaned(&fixture, &mut record);
+    let receipt = prune_abandoned_worktrees(&fixture.worktrees, &fixture.process, &clock).unwrap();
+    assert!(receipt.removed.is_empty(), "{scenario}");
+    assert_eq!(receipt.manual_cleanup_required.len(), 1, "{scenario}");
+    assert!(owner_path(&fixture, &record).exists(), "{scenario}");
+    assert!(worktree.exists(), "{scenario}");
+}
+
+#[test]
+fn prune_preserves_worktree_with_missing_origin() {
+    assert_prune_preserves_worktree("missing-origin");
+}
+
+#[test]
+fn prune_preserves_dirty_worktree_with_ignored_file() {
+    assert_prune_preserves_worktree("dirty-ignored");
+}
+
+#[test]
+fn prune_preserves_non_detached_worktree() {
+    assert_prune_preserves_worktree("non-detached");
+}
+
+#[test]
+fn prune_preserves_unauthorized_worktree() {
+    assert_prune_preserves_worktree("unauthorized");
 }
 
 #[test]

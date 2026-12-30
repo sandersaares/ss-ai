@@ -166,23 +166,8 @@ waza run evals/<skill>/<lane>.eval.yaml --tags <tag> --output-dir .\eval-results
 
 ### Evaluation design principles
 
-Follow the [evaluation design principles](docs/waza-graders.md#evaluation-design-principles):
-
-- Validate explicit structured fields or behavioral outcomes instead of
-  matching wording or regex phrases in unstructured prose.
-- Verify durable state, persisted artifacts, or evaluator-owned boundary
-  receipts instead of parsing shell transcripts for command execution.
-- Do not assert specific emitted PowerShell variable names, cmdlet names,
-  pipeline shapes, or script syntax.
-- Standard evals must pass on the first attempt without retries, coordinator
-  coaching through `write_agent` challenges, or ad-hoc fixes to failed runs.
-  Test retry and recovery behavior only in dedicated recovery eval tasks.
-  Never relax graders to mask a worker rejection or retry.
-- Worker evaluations must dispatch the real managed agent profile under its
-  declared model. Do not simulate the profile by disabling delegation or by
-  substituting an ad-hoc worker configuration.
-- Keep task prompts blinded: never expose expected case identifiers, verdict
-  counts, accept/reject lists, or pre-authored answer JSON artifacts.
+Follow the canonical [evaluation design policy](docs/eval-design.md) for the
+verification boundary, prompt realism, blinding, grading, and recovery rules.
 
 ## Workflow contract integrity
 
@@ -228,18 +213,9 @@ Keep tasks cheap enough to run before every pull request: one trial per task,
 parallel execution, focused fixtures, short stage timeouts, and no unrelated
 provider or build setup.
 
-Standard evals are turn-zero acceptance tests: they must pass without retries,
-`write_agent` coaching, or ad-hoc repair of the worker or its output. Dedicated
-recovery tasks alone may exercise retry behavior, and no grader change may turn
-a rejection or retried run into an accepted result. Worker evals exercise the
-managed profile and its declared model rather than a delegation-disabled
-simulation.
-
-Decompose workflows into bounded, independently evaluable stage modules or
-subagents with explicit immutable file handoffs. Pre-seed each fast stage eval
-with the prior stage's deterministic artifact so meaningful behavior remains in
-non-`heavy` specs. Reserve `heavy` for rare cross-stage integration smoke tests,
-not for the only coverage of an individual stage.
+Follow the canonical [evaluation design policy](docs/eval-design.md) for
+turn-zero acceptance, recovery isolation, managed-worker evaluation, and stage
+module rules.
 
 - Upstream Waza docs:
   - [Writing eval specs](https://microsoft.github.io/waza/guides/eval-yaml/)

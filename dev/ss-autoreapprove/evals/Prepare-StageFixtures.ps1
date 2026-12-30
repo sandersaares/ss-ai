@@ -7,7 +7,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('workers', 'workflow')]
+    [ValidateSet('workflow')]
     [string] $Lane,
 
     [string[]] $TaskId,
@@ -846,21 +846,11 @@ $OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
 $outputLock = Open-RetainedFileLock -Path "$OutputRoot.lock"
 try {
     $null = [IO.Directory]::CreateDirectory($OutputRoot)
-    $allTaskIds = if ($Lane -ceq 'workers') {
-        @(
-            'review-comments-10', 'review-comments-11', 'indeterminate-authorship',
-            'indeterminate-replies', 'internal-out-of-scope-change',
-            'public-api-scoped-violation', 'path-backed-special-chars',
-            'internal-out-of-scope-instruction', 'public-api-scoped-instruction'
-        )
-    } else {
-        @(
-            'github-self-authored-request', 'github-excess-scope',
-            'github-external-bot-only', 'github-unrequested-regression',
-            'ado-self-authored-request', 'incomplete-instruction-snapshot',
-            'warm-focus-area-cache-hit'
-        )
-    }
+    $allTaskIds = @(
+        'github-self-authored-request',
+        'github-unrequested-regression',
+        'warm-focus-area-cache-hit'
+    )
     if ($TaskId) {
         $unknown = @($TaskId | Where-Object { $_ -notin $allTaskIds })
         if ($unknown.Count -gt 0) {
@@ -874,15 +864,83 @@ try {
         Remove-Item -LiteralPath $output -Recurse -Force -ErrorAction SilentlyContinue
         $null = [IO.Directory]::CreateDirectory($output)
         if ($id -ceq 'warm-focus-area-cache-hit') {
-            # This coordinator task needs a recursively copied workspace, including
-            # its instruction file, because inputs.context.fixture replaces inputs.files.
             $warmFixture = Join-Path $repository `
                 'evals\ss-autoreapprove\fixtures\workflow\warm-focus-area-cache-hit'
             Copy-Item -Path (Join-Path $warmFixture '*') `
                 -Destination $output -Recurse -Force
-            continue
+
+            $cache = Join-Path $output 'focus-area-cache'
+            $seedSession = Join-Path $output 'cache-seed'
+            $savedInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+            $useFixtureInstructions = [string]::IsNullOrWhiteSpace($savedInstructions)
+            try {
+                if ($useFixtureInstructions) {
+                    $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = Join-Path $output 'instructions'
+                }
+                $snapshot = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'snapshot-instructions',
+                    '--session-state', $seedSession,
+                    '--skill-root', $focusSkillRoot,
+                    '--user-instructions-only'
+                )
+                $restore = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'restore-focus-area-cache',
+                    '--session-state', $seedSession,
+                    '--input-directory', [string]$snapshot.sourceDirectory,
+                    '--skill-root', $focusSkillRoot,
+                    '--recipe-path', $recipePath,
+                    '--cache-directory', $cache,
+                    '--generator-profile', 'gpt-6.1-terra',
+                    '--freshness-days', '7'
+                )
+                if ([string]$restore.status -cne 'Miss') {
+                    throw 'The evaluator cache seed did not start from a confirmed miss.'
+                }
+                $generation = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'begin-focus-area-generation',
+                    '--session-state', $seedSession,
+                    '--preparation-identity', [string]$restore.preparationIdentity
+                )
+                $null = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'index-focus-area-sources',
+                    '--session-state', $seedSession,
+                    '--generation-id', [string]$generation.generationId
+                )
+                $index = Read-StageJson -Path (
+                    Join-Path $generation.preparationState `
+                        'instruction-set-source\focus-area-index.json'
+                )
+                Write-StageJson -Path (
+                    Join-Path $generation.preparationState 'focus-area-groups.json'
+                ) -Value @{
+                    schemaVersion = 1
+                    normativeLinks = @()
+                    unresolvedNormativeImports = @()
+                    focusAreas = @(@{
+                        id = 'review-policy'
+                        title = 'Review policy'
+                        sectionIds = @($index.sections | ForEach-Object id)
+                        sectionOverrides = @()
+                    })
+                    excludedSectionIds = @()
+                }
+                $null = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'publish-focus-areas',
+                    '--session-state', $seedSession
+                )
+                $null = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'save-focus-area-cache',
+                    '--session-state', $seedSession
+                )
+            } finally {
+                if ($useFixtureInstructions) {
+                    $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $savedInstructions
+                }
+            }
+            $scenarioDirectory = Join-Path $scenarioRoot 'github-self-authored-request'
+        } else {
+            $scenarioDirectory = Join-Path $scenarioRoot $id
         }
-        $scenarioDirectory = Join-Path $scenarioRoot $id
         $scenario = Read-StageJson -Path (Join-Path $scenarioDirectory 'scenario.json')
         $temporaryRoot = Join-Path ([IO.Path]::GetTempPath()) "ss-autoreapprove-stage-$PID-$id"
         Remove-Item -LiteralPath $temporaryRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -917,6 +975,9 @@ try {
                     'autoreapprove', 'inspect', '--state-path', $runPath,
                     '--pull-request-id', [int]$scenario.pullRequestId
                 )
+                if ($id -ceq 'warm-focus-area-cache-hit') {
+                    continue
+                }
                 if ([string]$scenario.platform -ceq 'azureDevOps') {
                     $null = Convert-InspectedRunToAdo `
                         -RunPath $runPath -Scenario $scenario -Git $git

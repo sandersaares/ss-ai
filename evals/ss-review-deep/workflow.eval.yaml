@@ -11,9 +11,14 @@ config:
   parallel: true
   executor: copilot-sdk
   model: gpt-6.1-terra
+  agent_directories: [../../agents]
 metrics:
   - name: pass_rate
     weight: 1
     threshold: 1
+hooks:
+  before_run:
+    - command: pwsh -NoProfile -File dev/ss-review-deep/evals/Prepare-ScopeFixtures.ps1
+      error_on_fail: true
 tasks:
   - tasks/scope/*.yaml
