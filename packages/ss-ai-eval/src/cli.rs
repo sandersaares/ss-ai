@@ -8,6 +8,7 @@ use ohno::AppError;
 use ss_ai_runtime::{ErrorKind, fail};
 
 use crate::grade;
+use crate::prepare;
 use crate::waza::Context;
 
 /// Runs the eval tool command-line contract.
@@ -55,13 +56,20 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppE
                 grade::test_audit::grade_workflow(&Context::load()?, &args.expect)
             }
         },
-        Command::Prepare { command } => Err(fail(
-            ErrorKind::InvalidInput,
-            format!(
-                "Prepare subcommand '{}' is not implemented in this scaffold",
-                command.name()
-            ),
-        )),
+        Command::Prepare { command } => match command {
+            PrepareCommand::ReviewPhase3(args) => {
+                prepare::review_phase3::prepare(args.output_root.as_deref())
+            }
+            PrepareCommand::ReviewHelloRobots(args) => {
+                prepare::review_hello_robots::prepare(args.output_root.as_deref())
+            }
+            PrepareCommand::ReviewDeepScope(args) => {
+                prepare::review_deep::prepare(args.output_root.as_deref())
+            }
+            PrepareCommand::ReviewProactorClosedTarget(args) => {
+                prepare::review_proactor::prepare(args.output_root.as_deref())
+            }
+        },
     }
 }
 
@@ -115,9 +123,9 @@ enum PrepareCommand {
     /// Prepares hello-robots fixtures.
     ReviewHelloRobots(PrepareArgs),
     /// Prepares deep-review fixtures.
-    ReviewDeep(PrepareArgs),
+    ReviewDeepScope(PrepareArgs),
     /// Prepares proactor closed-target fixtures.
-    ReviewProactor(PrepareArgs),
+    ReviewProactorClosedTarget(PrepareArgs),
 }
 
 #[derive(Debug, Args)]
@@ -142,15 +150,4 @@ struct PrepareArgs {
     /// Optional output directory for prepared fixtures.
     #[arg(long)]
     output_root: Option<PathBuf>,
-}
-
-impl PrepareCommand {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::ReviewPhase3(_) => "review-phase3",
-            Self::ReviewHelloRobots(_) => "review-hello-robots",
-            Self::ReviewDeep(_) => "review-deep",
-            Self::ReviewProactor(_) => "review-proactor",
-        }
-    }
 }

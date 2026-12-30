@@ -85,10 +85,14 @@ eval-self-review-hello-robots:
     $env:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR = Join-Path $root 'cache'; \
     $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR = Join-Path $root 'instructions'; \
     Copy-Item -LiteralPath ./evals/ss-review/fixtures/e2e/hello-robots/instructions -Destination $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR -Recurse; \
-    cargo build --locked --package ss-ai --bin ss-ai; \
-    $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
-    pwsh -NoProfile -File dev/ss-review/evals/Prepare-HelloRobotsSelfReview.ps1; \
-    & ./dev/ss-review/Invoke-ReviewEvaluation.ps1 -WorkflowSpec 'evals/ss-review/hello-robots-self-review.eval.yaml' -Task 'hello-robots-self-review' -Model 'gpt-6.1-terra' -OutputDirectory (Join-Path $root 'results') -InstructionDirectory $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR -KeepWorkspace
+    cargo build --locked --package ss-ai --bin ss-ai --package ss-ai-eval --bin ss-ai-eval; \
+    $bin = Join-Path $root 'bin'; [void] [IO.Directory]::CreateDirectory($bin); \
+    $utilityName = if ([OperatingSystem]::IsWindows()) { 'ss-ai.exe' } else { 'ss-ai' }; \
+    Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug/$utilityName") -Destination (Join-Path $bin $utilityName); \
+    $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH; \
+    pwsh -NoProfile -File dev/Invoke-EvalTool.ps1 -Command prepare -Subcommand review-hello-robots; \
+    $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR; \
+    waza run evals/ss-review/hello-robots-self-review.eval.yaml --task hello-robots-self-review --model gpt-6.1-terra --output-dir (Join-Path $root 'results') --keep-workspace
 
 # Run every eval (both lanes, every skill). Extra args are forwarded to `waza run`.
 #   just eval-all

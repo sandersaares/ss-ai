@@ -23,7 +23,7 @@ hooks:
   before_run:
     - command: cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval
       error_on_fail: true
-    - command: pwsh -NoProfile -File dev/ss-review/evals/Prepare-HelloRobotsSelfReview.ps1
+    - command: pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 -Command prepare -Subcommand review-hello-robots
       error_on_fail: true
     - command: pwsh -NoProfile -File dev/Invoke-EvalTool.ps1 -Command grade -Subcommand review-hello-robots -Expect evals/ss-review/expectations/hello-robots-self-review.json -Preflight
       error_on_fail: true

@@ -20,7 +20,7 @@ hooks:
   before_run:
     - command: cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval
       error_on_fail: true
-    - command: pwsh -NoProfile -File dev/ss-review-proactor/evals/Prepare-ClosedTargetFixtures.ps1
+    - command: pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 -Command prepare -Subcommand review-proactor-closed-target
       error_on_fail: true
 tasks:
   - tasks/closed-target/*.yaml

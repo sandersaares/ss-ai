@@ -21,7 +21,7 @@ hooks:
   before_run:
     - command: cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval
       error_on_fail: true
-    - command: pwsh -NoProfile -File dev/ss-review/evals/Prepare-StageFixtures.ps1
+    - command: pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 -Command prepare -Subcommand review-phase3
       error_on_fail: true
 tasks:
   - tasks/stages/phase3-deduplication-and-adjudication.yaml

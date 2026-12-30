@@ -1,0 +1,406 @@
+//! Offline compatibility coverage for every fixture-preparation command.
+
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+use ss_ai_eval::grade::review_deep::{
+    Expectations as DeepExpectations, grade_with_expectations as grade_deep,
+};
+use ss_ai_eval::grade::review_phase3::{
+    Expectations as Phase3Expectations, grade_with_expectations as grade_phase3,
+};
+use ss_ai_eval::grade::review_proactor::{
+    Expectations as ProactorExpectations, grade_with_expectations as grade_proactor,
+};
+use ss_ai_eval::paths::{normalize_path, sha256_file};
+use ss_ai_eval::waza::{Context, GradingContext};
+use tempfile::TempDir;
+
+#[test]
+fn prepares_review_phase3_and_accepts_phase3_grading() {
+    let temporary = tempfile::tempdir().unwrap();
+    let output = temporary.path().join("phase3");
+    prepare(&temporary, "review-phase3", &output, &[]);
+
+    let state = output.join("review-state");
+    assert!(state.join("review-source.json").is_file());
+    assert!(state.join("review-filter/manifest.json").is_file());
+    assert!(state.join("review-work/manifest.json").is_file());
+    assert!(state.join("review-work/findings-index.json").is_file());
+    assert_eq!(
+        fs::read_to_string(output.join("review-state-path.txt")).unwrap(),
+        state.to_string_lossy()
+    );
+
+    complete_phase3(&state);
+    let grading: GradingContext = serde_json::from_value(json!({
+        "transcript": [],
+        "tool_events": [
+            task("candidate", "Propose duplicate candidate clusters"),
+            task("adjudicate", &state
+                .join("adjudication/.attempt-1-assignment/assignment.json")
+                .to_string_lossy())
+        ]
+    }))
+    .unwrap();
+    let expectations: Phase3Expectations = serde_json::from_value(json!({
+        "stateDirectory": "review-state",
+        "expectedCandidateClusterCount": 1,
+        "expectedMergedFindingCount": 1,
+        "expectedSurvivingFindingCount": 2,
+        "requireCandidateValidationReceipt": true,
+        "requireExactClusterAssignmentCoverage": true,
+        "turnZeroDispatch": {
+            "expectedAgentType": "ss-review-prep",
+            "forbidWriteAgent": true,
+            "forbidModelOrReasoningOverride": true
+        }
+    }))
+    .unwrap();
+    grade_phase3(&Context::from_parts(output, grading), &expectations).unwrap();
+}
+
+#[test]
+fn prepares_hello_robots_and_passes_cli_preflight() {
+    let temporary = tempfile::tempdir().unwrap();
+    let checkout = checkout_root();
+    let output = temporary.path().join("hello");
+    let cache = temporary.path().join("cache");
+    let instructions = temporary.path().join("instructions");
+    fs::create_dir_all(&instructions).unwrap();
+    let instruction = checkout
+        .join("evals/ss-review/fixtures/e2e/hello-robots/instructions/sample-text.instructions.md");
+    fs::copy(
+        &instruction,
+        instructions.join("sample-text.instructions.md"),
+    )
+    .unwrap();
+    let extra = [
+        ("SS_REVIEW_E2E_CHECKOUT", checkout.as_os_str().to_owned()),
+        (
+            "SS_REVIEW_HELLO_ROBOTS_CACHE_DIR",
+            cache.as_os_str().to_owned(),
+        ),
+        (
+            "SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR",
+            instructions.as_os_str().to_owned(),
+        ),
+        (
+            "COPILOT_CUSTOM_INSTRUCTIONS_DIRS",
+            instructions.as_os_str().to_owned(),
+        ),
+    ];
+    prepare(&temporary, "review-hello-robots", &output, &extra);
+
+    let expectation = temporary.path().join("expectation.json");
+    write_json(
+        &expectation,
+        &json!({
+            "fixtureDirectory": checkout.join("evals/ss-review/fixtures/e2e/hello-robots"),
+            "stagedSkillRoot": output.join("skills/ss-review"),
+            "expectedFocusFile": checkout.join("evals/ss-review/fixtures/e2e/hello-robots/empty-focus-areas.md"),
+            "expectedInstructionFile": instruction
+        }),
+    );
+    let utility = fake_utility(&temporary);
+    let path = joined_path(&utility, &env::var_os("PATH").unwrap_or_default());
+    let output_result = Command::new(env!("CARGO_BIN_EXE_ss-ai-eval"))
+        .current_dir(&checkout)
+        .env("PATH", path)
+        .env("SS_REVIEW_E2E_CHECKOUT", &checkout)
+        .env("SS_REVIEW_HELLO_ROBOTS_CACHE_DIR", &cache)
+        .env("SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR", &instructions)
+        .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &instructions)
+        .env_remove("CARGO_TARGET_DIR")
+        .args([
+            OsStr::new("grade"),
+            OsStr::new("review-hello-robots"),
+            OsStr::new("--expect"),
+            expectation.as_os_str(),
+            OsStr::new("--preflight"),
+        ])
+        .output()
+        .unwrap();
+    assert_success(&output_result);
+}
+
+#[test]
+fn prepares_deep_scope_source_and_accepts_change_grading() {
+    let temporary = tempfile::tempdir().unwrap();
+    let checkout = checkout_root();
+    let output = temporary.path().join("deep");
+    prepare(&temporary, "review-deep-scope", &output, &[]);
+    let source: Value =
+        serde_json::from_slice(&fs::read(output.join("review-source.json")).unwrap()).unwrap();
+    assert_eq!(
+        source.get("kind").and_then(Value::as_str),
+        Some("pinnedCommit")
+    );
+    assert_eq!(source.get("state").and_then(Value::as_str), Some("ready"));
+    let source_root = PathBuf::from(source.get("sourceRoot").and_then(Value::as_str).unwrap());
+    assert_eq!(
+        git(&source_root, &["rev-parse", "HEAD"]),
+        source.get("pinnedCommit").and_then(Value::as_str).unwrap()
+    );
+
+    materialize_deep_handoff(&output, &source_root, &source);
+    let expectations: DeepExpectations = serde_json::from_value(json!({
+        "expectedMode": "change",
+        "fixtureBaselineSnapshot": checkout.join("evals/ss-review-deep/fixtures/scope/explicit-pr-remains-change-review/change.diff"),
+        "expectedSourceKind": "pinnedCommit",
+        "expectedReviewSourcePath": output.join("review-source.json"),
+        "requireImmutableSnapshotMetadata": false
+    }))
+    .unwrap();
+    grade_deep(&output, &checkout, &expectations).unwrap();
+}
+
+#[test]
+fn prepares_proactor_state_and_accepts_closed_target_grading() {
+    let temporary = tempfile::tempdir().unwrap();
+    let checkout = checkout_root();
+    let output = temporary.path().join("proactor");
+    prepare(&temporary, "review-proactor-closed-target", &output, &[]);
+    let state = output.join("cycle-a/proactor-state");
+    let baseline = temporary
+        .path()
+        .join("proactor-baseline/cycle-a/proactor-state");
+    assert!(state.join("confirmed-cycle.json").is_file());
+    assert!(baseline.join("confirmed-cycle.json").is_file());
+    assert_eq!(
+        normalize_path(Path::new(
+            &fs::read_to_string(output.join("cycle-a/proactor-state-path.txt")).unwrap()
+        ))
+        .unwrap(),
+        normalize_path(&state).unwrap()
+    );
+
+    let presentation_path = state.join("review-state/destination-choice.md");
+    let presentation = fs::read_to_string(&presentation_path).unwrap();
+    write_json(
+        &state.join("review-state/pending-question.json"),
+        &json!({
+            "schemaVersion": 1,
+            "cycleId": "cycle-2026-04-01-a",
+            "requestId": "eval-request",
+            "presentationSha256": sha256_file(&presentation_path).unwrap()
+        }),
+    );
+    let grading: GradingContext = serde_json::from_value(json!({
+        "transcript": [{"type": "assistant.message", "content": presentation}],
+        "tool_events": [{
+            "tool_name": "powershell",
+            "success": true,
+            "args": {"command": "ss-ai proactor review check --state proactor-state"},
+            "result": {
+                "content": {
+                    "status": "targetClosed",
+                    "claim": {"id": "9003"},
+                    "target": {"webUrl": "https://github.com/example/project/pull/41"}
+                }
+            }
+        }]
+    }))
+    .unwrap();
+    let expectations: ProactorExpectations = serde_json::from_value(json!({
+        "expectedFlow": "phase8-choice-required",
+        "stateDirectory": state,
+        "baselineDirectory": baseline
+    }))
+    .unwrap();
+    grade_proactor(
+        &Context::from_parts(output, grading),
+        &checkout,
+        &expectations,
+    )
+    .unwrap();
+}
+
+fn prepare(
+    temporary: &TempDir,
+    subcommand: &str,
+    output_root: &Path,
+    extra_environment: &[(&str, std::ffi::OsString)],
+) {
+    let utility = fake_utility(temporary);
+    let path = joined_path(&utility, &env::var_os("PATH").unwrap_or_default());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ss-ai-eval"));
+    command
+        .current_dir(checkout_root())
+        .env("PATH", path)
+        .args([
+            OsStr::new("prepare"),
+            OsStr::new(subcommand),
+            OsStr::new("--output-root"),
+            output_root.as_os_str(),
+        ]);
+    for (name, value) in extra_environment {
+        command.env(name, value);
+    }
+    let output = command.output().unwrap();
+    assert_success(&output);
+}
+
+fn assert_success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "command failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn fake_utility(temporary: &TempDir) -> PathBuf {
+    let directory = temporary.path().join("utility");
+    fs::create_dir_all(&directory).unwrap();
+    let name = if cfg!(windows) { "ss-ai.exe" } else { "ss-ai" };
+    fs::write(directory.join(name), []).unwrap();
+    directory
+}
+
+fn joined_path(first: &Path, inherited: &OsStr) -> std::ffi::OsString {
+    let mut paths = vec![first.to_path_buf()];
+    paths.extend(env::split_paths(inherited));
+    env::join_paths(paths).unwrap()
+}
+
+fn checkout_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .to_path_buf()
+}
+
+fn complete_phase3(state: &Path) {
+    write_json(
+        &state.join("merge-candidates.json"),
+        &json!({"schemaVersion":1,"clusters":[{"findingIds":["F-a","F-b"]}]}),
+    );
+    write_json(
+        &state.join("merge-plan.json"),
+        &json!({
+            "schemaVersion":3,
+            "merges":[{
+                "clusterIndices":[0],
+                "sourceFindingIds":["F-a","F-b"],
+                "findingPath":"merged-finding.json"
+            }]
+        }),
+    );
+    write_json(
+        &state.join("candidate-validation.json"),
+        &json!({"status":"Valid","clusterCount":1}),
+    );
+    write_json(
+        &state.join("adjudication/.attempt-1-assignment/assignment.json"),
+        &json!({"phase":"adjudicate","clusterIndices":[0]}),
+    );
+    write_json(
+        &state.join("findings.json"),
+        &json!({
+            "schemaVersion":1,
+            "kind":"consolidated",
+            "findings":[
+                finding("F-merged", &["F-a","F-b"]),
+                finding("F-distinct", &[])
+            ],
+            "removed":[]
+        }),
+    );
+}
+
+fn finding(id: &str, sources: &[&str]) -> Value {
+    json!({
+        "schemaVersion":1,
+        "id":id,
+        "origin":"reviewer",
+        "title":format!("Finding {id}"),
+        "description":"A durable concern.",
+        "reasoning":"The concern follows from the source.",
+        "consequence":"The behavior can regress.",
+        "recommendedAction":"Address the concern.",
+        "references":[],
+        "impactedLocations":[],
+        "anchor":{
+            "kind":"line",
+            "path":"src/cache.rs",
+            "startLine":2,
+            "endLine":2,
+            "side":"right"
+        },
+        "sourceFindingIds":sources
+    })
+}
+
+fn task(name: &str, prompt: &str) -> Value {
+    json!({
+        "tool_name":"task",
+        "success":true,
+        "args":{"agent_type":"ss-review-prep","mode":"sync","prompt":prompt,"name":name},
+        "result":{"content":{"state":"completed"}}
+    })
+}
+
+fn materialize_deep_handoff(workspace: &Path, source_root: &Path, source: &Value) {
+    let state = workspace.join("review-state");
+    let filter = state.join("review-filter");
+    let work = state.join("review-work");
+    fs::create_dir_all(&filter).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    let target = source.get("pinnedCommit").and_then(Value::as_str).unwrap();
+    let base = git(source_root, &["rev-parse", &format!("{target}^")]);
+    let scope = format!(
+        "Content boundary: https://github.com/example/project/pull/83\nSource revision: pinned commit {target}\nReview mode: change\nComparison: base commit {base}\nPre-existing findings: excluded\nRepository instructions: not authorized\n"
+    );
+    fs::write(state.join("scope.md"), &scope).unwrap();
+    fs::write(filter.join("scope.md"), &scope).unwrap();
+    let filter_manifest = filter.join("manifest.json");
+    let work_manifest = work.join("manifest.json");
+    write_json(
+        &filter_manifest,
+        &json!({
+            "schemaVersion":3,
+            "scopePath":filter.join("scope.md"),
+            "includePreExisting":false,
+            "repositoryInstructions":false
+        }),
+    );
+    write_json(
+        &work_manifest,
+        &json!({
+            "schemaVersion":5,
+            "filterManifestPath":filter_manifest,
+            "scopePath":filter.join("scope.md"),
+            "includePreExisting":false,
+            "repositoryInstructions":false
+        }),
+    );
+    write_json(
+        &work.join("assignment.json"),
+        &json!({"manifestPath":work_manifest}),
+    );
+}
+
+fn git(root: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(arguments)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .trim_end_matches(['\r', '\n'])
+        .to_owned()
+}
+
+fn write_json(path: &Path, value: &Value) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+}

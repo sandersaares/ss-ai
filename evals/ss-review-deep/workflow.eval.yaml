@@ -20,7 +20,7 @@ hooks:
   before_run:
     - command: cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval
       error_on_fail: true
-    - command: pwsh -NoProfile -File dev/ss-review-deep/evals/Prepare-ScopeFixtures.ps1
+    - command: pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 -Command prepare -Subcommand review-deep-scope
       error_on_fail: true
 tasks:
   - tasks/scope/*.yaml

@@ -36,13 +36,13 @@ pub struct Expectations {
 pub fn grade(context: &Context, expectations_path: &Path) -> Result<(), AppError> {
     let expectations: Expectations = load_expectation(expectations_path)?;
     let checkout = checkout_root(expectations_path)?;
-    grade_with_expectations(context, checkout, &expectations)
+    grade_with_expectations(context, &checkout, &expectations)
 }
 
 /// Runs only the environment and staging checks required by a before-run hook.
 pub fn preflight(expectations_path: &Path) -> Result<(), AppError> {
     let expectations: Expectations = load_expectation(expectations_path)?;
-    preflight_with_expectations(checkout_root(expectations_path)?, &expectations)
+    preflight_with_expectations(&checkout_root(expectations_path)?, &expectations)
 }
 
 /// Verifies the staged environment without mutating it.
@@ -706,11 +706,18 @@ fn find_on_path(executable: &str) -> Result<PathBuf, AppError> {
     ))
 }
 
-fn checkout_root(expectations_path: &Path) -> Result<&Path, AppError> {
-    expectations_path
+fn checkout_root(expectations_path: &Path) -> Result<PathBuf, AppError> {
+    if let Some(checkout) = env::var_os("SS_REVIEW_E2E_CHECKOUT") {
+        let checkout = PathBuf::from(checkout);
+        if checkout.is_absolute() {
+            return Ok(checkout);
+        }
+    }
+    Ok(expectations_path
         .ancestors()
         .nth(4)
-        .ok_or_else(|| fail(ErrorKind::InvalidInput, "Cannot locate repository root"))
+        .ok_or_else(|| fail(ErrorKind::InvalidInput, "Cannot locate repository root"))?
+        .to_path_buf())
 }
 
 fn read_json(path: &Path) -> Result<Value, AppError> {
