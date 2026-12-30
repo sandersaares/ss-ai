@@ -13,15 +13,19 @@ without assigning workflow-owned fields:
 ```json
 {
   "title": "A concise actionable title",
-  "description": "1. First step.\n2. Second step.",
-  "reasoning": "- Evidence first.\n- Conclusion second.",
-  "consequence": "Observed consequence.\nAffected operation.",
-  "recommendedAction": "```text\nChange the code.\nThen verify the behavior.\n```",
+  "description": "The operation accepts invalid input and continues into the state transition.",
+  "reasoning": "The source shows that validation is absent before the state transition, which allows the operation to proceed with invalid input.",
+  "consequence": "The affected operation can process inconsistent state and produce an incorrect result.",
+  "recommendedAction": "Validate the input before changing state, then verify that invalid input leaves the operation unchanged.",
   "anchor": {"kind": "line", "path": "src/example.rs", "startLine": 1, "endLine": 1, "side": "right"},
   "impactedLocations": [{"path": "src/example.rs", "startLine": 1, "endLine": 1}],
   "references": [{"text": "Design contract", "url": "https://example.invalid/design.md"}, {"text": "Internal policy section 2"}]
 }
 ```
+
+Write `description`, `reasoning`, `consequence`, and `recommendedAction` as
+ordinary Markdown prose. Use fenced code blocks only for actual code, commands,
+or literal snippets; never use them to wrap prose paragraphs.
 
 Every `references` entry must be a `{"text": "...", "url"?: "..."}` object;
 never use a bare string. Every `anchor.path` and `impactedLocations[].path`
@@ -39,10 +43,10 @@ Phase 2C writeup workers put the authored finding in this tool-owned envelope:
   "schemaVersion": 1,
   "finding": {
     "title": "A concise actionable title",
-    "description": "1. First step.\n2. Second step.",
-    "reasoning": "- Evidence first.\n- Conclusion second.",
-    "consequence": "Observed consequence.\nAffected operation.",
-    "recommendedAction": "```text\nChange the code.\nThen verify the behavior.\n```",
+    "description": "The operation accepts invalid input and continues into the state transition.",
+    "reasoning": "The source shows that validation is absent before the state transition, which allows the operation to proceed with invalid input.",
+    "consequence": "The affected operation can process inconsistent state and produce an incorrect result.",
+    "recommendedAction": "Validate the input before changing state, then verify that invalid input leaves the operation unchanged.",
     "anchor": {"kind": "line", "path": "src/example.rs", "startLine": 1, "endLine": 1, "side": "right"},
     "impactedLocations": [{"path": "src/example.rs", "startLine": 1, "endLine": 1}],
     "references": [{"text": "Design contract", "url": "https://example.invalid/design.md"}, {"text": "Internal policy section 2"}]

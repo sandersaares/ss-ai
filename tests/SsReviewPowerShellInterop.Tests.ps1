@@ -150,6 +150,88 @@ BeforeAll {
         }
     }
 
+    <#
+    .SYNOPSIS
+    Verifies file-based finding updates and Markdown rendering for a supplied finding.
+    #>
+    function Invoke-FindingMarkdownRoundTrip {
+        [CmdletBinding(PositionalBinding = $false)]
+        param(
+            [Parameter(Mandatory)]
+            [string] $StateDirectory,
+
+            [Parameter(Mandatory)]
+            $Finding
+        )
+
+        $null = New-Item -ItemType Directory -Path $StateDirectory -Force
+        $artifact = Write-JsonFile -Path (Join-Path $StateDirectory 'findings.json') -Value @{
+            schemaVersion = 1
+            kind = 'consolidated'
+            findings = @(
+                (New-Finding -Id 'F1' -Prose 'Existing finding')
+                (New-Finding -Id 'F2' -Prose 'Unaffected finding')
+            )
+        }
+        $findingPath = Join-Path $StateDirectory 'finding input.json'
+        [IO.File]::WriteAllText(
+            $findingPath,
+            ($Finding | ConvertTo-Json -Depth 20),
+            [Text.UTF8Encoding]::new($false)
+        )
+
+        $added = Invoke-NativeWorkflow -Arguments @(
+            'add-finding', '--artifact-path', $artifact,
+            '--finding-path', $findingPath, '--origin', 'synthesis',
+            '--source-id', 'F1'
+        )
+        $added.ExitCode | Should -Be 0 -Because $added.Errors
+        $addedId = ($added.Output | ConvertFrom-Json -AsHashtable).findingId
+
+        $updated = Invoke-NativeWorkflow -Arguments @(
+            'update-finding', '--artifact-path', $artifact,
+            '--finding-id', 'F1', '--finding-path', $findingPath
+        )
+        $updated.ExitCode | Should -Be 0 -Because $updated.Errors
+
+        $stored = ([IO.File]::ReadAllText($artifact) |
+            ConvertFrom-Json -AsHashtable).findings
+        $records = @($stored | Where-Object { $_.id -cin @('F1', $addedId) })
+        $records.Count | Should -Be 2
+        foreach ($record in $records) {
+            foreach ($field in @('description', 'reasoning', 'consequence', 'recommendedAction')) {
+                $record[$field] | Should -BeExactly $Finding[$field]
+            }
+        }
+
+        $outputDirectory = Join-Path $StateDirectory 'rendered'
+        $combined = Join-Path $StateDirectory 'combined.md'
+        $audit = Join-Path $StateDirectory 'audit.md'
+        $rendered = Invoke-NativeWorkflow -Arguments @(
+            'prepare-markdown', '--path', $artifact,
+            '--output-directory', $outputDirectory,
+            '--destination', 'tracker',
+            '--combined-path', $combined, '--audit-document-path', $audit
+        )
+        $rendered.ExitCode | Should -Be 0 -Because $rendered.Errors
+
+        $renderedPaths = @(
+            $combined
+            $audit
+            (Join-Path $outputDirectory 'F1.md')
+            (Join-Path $outputDirectory "$addedId.md")
+        )
+        foreach ($path in $renderedPaths) {
+            $text = [IO.File]::ReadAllText($path)
+            foreach ($field in @('description', 'reasoning', 'consequence', 'recommendedAction')) {
+                $text.Contains($Finding[$field], [StringComparison]::Ordinal) |
+                    Should -BeTrue -Because "$path preserves $field"
+            }
+        }
+
+        $renderedPaths
+    }
+
     function Expand-QueryRecipe {
         [CmdletBinding(PositionalBinding = $false)]
         param(
@@ -741,17 +823,44 @@ $PSNativeCommandUseErrorActionPreference = $true
         $record.findingArtifactPaths.'F-1' | Should -Be $reviewerPath
     }
 
-    It 'preserves the documented multiline finding through file-based commands' {
-        $state = Join-Path $TestDrive "documented finding O'Brien"
-        $null = New-Item -ItemType Directory -Path $state -Force
-        $artifact = Write-JsonFile -Path (Join-Path $state 'findings.json') -Value @{
-            schemaVersion = 1
-            kind = 'consolidated'
-            findings = @(
-                (New-Finding -Id 'F1' -Prose 'Existing finding')
-                (New-Finding -Id 'F2' -Prose 'Unaffected finding')
-            )
+    It 'preserves multiline markdown findings through file-based commands' {
+        $state = Join-Path $TestDrive "multiline finding O'Brien"
+        $finding = [ordered]@{
+            title = 'Preserve multiline Markdown'
+            description = "First paragraph.`n`nSecond paragraph."
+            reasoning = "Reproduce the issue in this order:`n`n1. First step`n2. Second step"
+            consequence = "Affected cases:`n`n- First case`n- Second case"
+            recommendedAction = @(
+                'Use the following output:'
+                ''
+                '```text'
+                'First line'
+                'Second line'
+                '```'
+            ) -join "`n"
+            references = @()
+            impactedLocations = @()
+            anchor = [ordered]@{
+                kind = 'line'
+                path = 'src/retry.rs'
+                startLine = 42
+                endLine = 42
+                side = 'right'
+            }
         }
+        $renderedPaths = Invoke-FindingMarkdownRoundTrip `
+            -StateDirectory $state -Finding $finding
+        foreach ($path in $renderedPaths) {
+            $text = [IO.File]::ReadAllText($path)
+            $html = (ConvertFrom-Markdown -InputObject $text).Html
+            $html | Should -Match '<ol>'
+            $html | Should -Match '<ul>'
+            $html | Should -Match '<pre><code class="language-text">'
+        }
+    }
+
+    It 'preserves the documented finding example through file-based commands' {
+        $state = Join-Path $TestDrive "documented finding O'Brien"
         $reviewPath = Join-Path $script:SkillRoot 'finding-writeup.md'
         $examples = [regex]::Matches(
             [IO.File]::ReadAllText($reviewPath),
@@ -767,63 +876,9 @@ $PSNativeCommandUseErrorActionPreference = $true
             }
         )
         $json.Count | Should -Be 1
-        $json = $json[0]
-        $finding = ($json | ConvertFrom-Json -AsHashtable).finding
-        $findingPath = Join-Path $state 'finding input.json'
-        [IO.File]::WriteAllText(
-            $findingPath,
-            ($finding | ConvertTo-Json -Depth 20),
-            [Text.UTF8Encoding]::new($false)
-        )
-
-        $added = Invoke-NativeWorkflow -Arguments @(
-            'add-finding', '--artifact-path', $artifact,
-            '--finding-path', $findingPath, '--origin', 'synthesis',
-            '--source-id', 'F1'
-        )
-        $added.ExitCode | Should -Be 0 -Because $added.Errors
-        $addedId = ($added.Output | ConvertFrom-Json -AsHashtable).findingId
-
-        $updated = Invoke-NativeWorkflow -Arguments @(
-            'update-finding', '--artifact-path', $artifact,
-            '--finding-id', 'F1', '--finding-path', $findingPath
-        )
-        $updated.ExitCode | Should -Be 0 -Because $updated.Errors
-
-        $stored = ([IO.File]::ReadAllText($artifact) |
-            ConvertFrom-Json -AsHashtable).findings
-        $records = @($stored | Where-Object { $_.id -cin @('F1', $addedId) })
-        $records.Count | Should -Be 2
-        foreach ($record in $records) {
-            foreach ($field in @('description', 'reasoning', 'consequence', 'recommendedAction')) {
-                $finding[$field].Contains("`n") | Should -BeTrue `
-                    -Because "$field demonstrates multiline input"
-                $record[$field] | Should -BeExactly $finding[$field]
-            }
-        }
-
-        $outputDirectory = Join-Path $state 'rendered'
-        $combined = Join-Path $state 'combined.md'
-        $audit = Join-Path $state 'audit.md'
-        $rendered = Invoke-NativeWorkflow -Arguments @(
-            'prepare-markdown', '--path', $artifact,
-            '--output-directory', $outputDirectory,
-            '--destination', 'tracker',
-            '--combined-path', $combined, '--audit-document-path', $audit
-        )
-        $rendered.ExitCode | Should -Be 0 -Because $rendered.Errors
-
-        foreach ($path in @($combined, $audit, (Join-Path $outputDirectory "$addedId.md"))) {
-            $text = [IO.File]::ReadAllText($path)
-            foreach ($field in @('description', 'reasoning', 'consequence', 'recommendedAction')) {
-                $text.Contains($finding[$field], [StringComparison]::Ordinal) |
-                    Should -BeTrue -Because "$path preserves $field"
-            }
-            $html = (ConvertFrom-Markdown -InputObject $text).Html
-            $html | Should -Match '<ol>'
-            $html | Should -Match '<ul>'
-            $html | Should -Match '<pre><code class="language-text">'
-        }
+        $finding = ($json[0] | ConvertFrom-Json -AsHashtable).finding
+        $null = Invoke-FindingMarkdownRoundTrip `
+            -StateDirectory $state -Finding $finding
     }
 
     It 'executes the checked-in self-review rendering recipe under strict PowerShell' -ForEach @(

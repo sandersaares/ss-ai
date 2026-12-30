@@ -68,6 +68,7 @@ and 2C publish `sealed-decisions.json`, `review-detection.json` with
 `writeup-manifest.json`, and `findings-index.json`, respectively. Deterministic
 validation enforces source anchors, destination shape, and complete final
 coverage. Human audit and publication retain explicit authority gates.
+Human audit presentation opens rendered HTML in a browser canvas by default when available and uses client-native clickable document attachments with Markdown-link and path fallbacks.
 
 Phase 3 adjudicates connected candidate components in bounded units. A unit
 emits only positive merges. Its private `{ "merges": [] }` output explicitly
