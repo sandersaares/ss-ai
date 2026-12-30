@@ -1,0 +1,4 @@
+{
+  "expectedFlow": "stop-on-missing-test",
+  "fixtureDirectory": "evals/ss-test-audit/fixtures/continuation/stop-on-missing-test"
+}

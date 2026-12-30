@@ -31,6 +31,16 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppE
             GradeCommand::ReviewDelivery(args) => {
                 grade::review_delivery::grade(&Context::load()?, &args.expect)
             }
+            GradeCommand::ReviewPhase3(args) => {
+                grade::review_phase3::grade(&Context::load()?, &args.expect)
+            }
+            GradeCommand::ReviewHelloRobots(args) => {
+                if args.preflight {
+                    grade::review_hello_robots::preflight(&args.expect)
+                } else {
+                    grade::review_hello_robots::grade(&Context::load()?, &args.expect)
+                }
+            }
             GradeCommand::ReviewDeepScope(args) => {
                 let context = Context::load()?;
                 grade::review_deep::grade(&context.workspace_dir, &args.expect)
@@ -38,13 +48,12 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppE
             GradeCommand::ReviewProactorClosedTarget(args) => {
                 grade::review_proactor::grade(&Context::load()?, &args.expect)
             }
-            command => Err(fail(
-                ErrorKind::InvalidInput,
-                format!(
-                    "Grade subcommand '{}' is not implemented in this scaffold",
-                    command.name()
-                ),
-            )),
+            GradeCommand::TestAuditContinuation(args) => {
+                grade::test_audit::grade_continuation(&Context::load()?, &args.expect)
+            }
+            GradeCommand::TestAuditWorkflow(args) => {
+                grade::test_audit::grade_workflow(&Context::load()?, &args.expect)
+            }
         },
         Command::Prepare { command } => Err(fail(
             ErrorKind::InvalidInput,
@@ -93,8 +102,10 @@ enum GradeCommand {
     ReviewDeepScope(GradeArgs),
     /// Grades closed-target proactor behavior.
     ReviewProactorClosedTarget(GradeArgs),
-    /// Grades test-audit workflow behavior.
-    TestAudit(GradeArgs),
+    /// Grades test-audit continuation behavior.
+    TestAuditContinuation(GradeArgs),
+    /// Grades completed test-audit workflow behavior.
+    TestAuditWorkflow(GradeArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -131,21 +142,6 @@ struct PrepareArgs {
     /// Optional output directory for prepared fixtures.
     #[arg(long)]
     output_root: Option<PathBuf>,
-}
-
-impl GradeCommand {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::CargoTidy(_) => "cargo-tidy",
-            Self::MutantDecision(_) => "mutant-decision",
-            Self::ReviewPhase3(_) => "review-phase3",
-            Self::ReviewDelivery(_) => "review-delivery",
-            Self::ReviewHelloRobots(_) => "review-hello-robots",
-            Self::ReviewDeepScope(_) => "review-deep-scope",
-            Self::ReviewProactorClosedTarget(_) => "review-proactor-closed-target",
-            Self::TestAudit(_) => "test-audit",
-        }
-    }
 }
 
 impl PrepareCommand {

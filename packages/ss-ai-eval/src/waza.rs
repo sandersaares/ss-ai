@@ -174,7 +174,9 @@ pub fn verify_turn_zero_dispatches(
             .unwrap_or_default();
         let bound_assignments = assignments
             .iter()
-            .filter(|assignment| prompt.contains(**assignment) || args_contains(args, assignment))
+            .filter(|assignment| {
+                text_contains_assignment(prompt, assignment) || args_contains(args, assignment)
+            })
             .collect::<Vec<_>>();
         let actual_agent_type = args.get("agent_type").and_then(Value::as_str);
         if actual_agent_type != Some(agent_type) {
@@ -255,6 +257,7 @@ pub fn receipt_event_indices(
             {
                 return None;
             }
+
             json_receipts(event)
                 .iter()
                 .any(|receipt| {
@@ -264,6 +267,31 @@ pub fn receipt_event_indices(
                 })
                 .then_some(index)
         })
+        .collect()
+}
+
+/// Extracts JSON result values from successful commands containing every substring.
+#[must_use]
+pub fn successful_command_json_values(
+    events: &[ToolEvent],
+    command_substrings: &[&str],
+) -> Vec<Value> {
+    events
+        .iter()
+        .filter(|event| {
+            event.success == Some(true)
+                && is_shell_tool(&event.tool_name)
+                && event
+                    .args
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|command| {
+                        command_substrings
+                            .iter()
+                            .all(|expected| command.contains(expected))
+                    })
+        })
+        .flat_map(json_receipts)
         .collect()
 }
 
@@ -340,9 +368,22 @@ fn is_shell_tool(tool_name: &str) -> bool {
 
 fn args_contains(args: &serde_json::Map<String, Value>, expected: &&str) -> bool {
     args.values().any(|value| {
-        value.as_str().is_some_and(|text| text.contains(*expected))
-            || value.to_string().contains(expected)
+        value
+            .as_str()
+            .is_some_and(|text| text_contains_assignment(text, expected))
+            || text_contains_assignment(&value.to_string(), expected)
     })
+}
+
+fn text_contains_assignment(text: &str, expected: &&str) -> bool {
+    if text.contains(*expected) {
+        return true;
+    }
+    if !expected.contains(['/', '\\']) {
+        return false;
+    }
+    text.replace('\\', "/")
+        .contains(&expected.replace('\\', "/"))
 }
 
 fn json_receipts(event: &ToolEvent) -> Vec<Value> {

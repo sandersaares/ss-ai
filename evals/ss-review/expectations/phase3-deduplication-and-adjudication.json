@@ -1,0 +1,13 @@
+{
+  "stateDirectory": "review-state",
+  "expectedCandidateClusterCount": 1,
+  "expectedMergedFindingCount": 1,
+  "expectedSurvivingFindingCount": 2,
+  "requireCandidateValidationReceipt": true,
+  "requireExactClusterAssignmentCoverage": true,
+  "turnZeroDispatch": {
+    "expectedAgentType": "ss-review-prep",
+    "forbidWriteAgent": true,
+    "forbidModelOrReasoningOverride": true
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "fixtureDirectory": "evals/ss-review/fixtures/e2e/hello-robots",
+  "stagedSkillRoot": "evals/ss-review/fixtures/.eval-cache/hello-robots/skills/ss-review",
+  "expectedFocusFile": "evals/ss-review/fixtures/e2e/hello-robots/empty-focus-areas.md",
+  "expectedInstructionFile": "evals/ss-review/fixtures/e2e/hello-robots/instructions/sample-text.instructions.md"
+}

@@ -17,6 +17,10 @@ metrics:
   - name: pass_rate
     weight: 1
     threshold: 1
+hooks:
+  before_run:
+    - command: cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval
+      error_on_fail: true
 tasks:
   - tasks/continuation/*.yaml
   - tasks/semantic/*.yaml

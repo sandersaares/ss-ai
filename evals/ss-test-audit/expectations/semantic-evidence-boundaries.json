@@ -1,0 +1,5 @@
+{
+  "fixtureDirectory": "evals/ss-test-audit/fixtures/workflow",
+  "schemaDirectory": "skills/ss-test-audit/schemas",
+  "stateDirectory": "semantic/state"
+}

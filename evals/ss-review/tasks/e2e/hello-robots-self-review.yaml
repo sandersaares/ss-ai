@@ -24,5 +24,11 @@ graders:
       args:
         - -NoProfile
         - -File
-        - dev/ss-review/evals/Grade-HelloRobotsSelfReview.ps1
+        - dev/Invoke-EvalTool.ps1
+        - -Command
+        - grade
+        - -Subcommand
+        - review-hello-robots
+        - -Expect
+        - evals/ss-review/expectations/hello-robots-self-review.json
       timeout: 60

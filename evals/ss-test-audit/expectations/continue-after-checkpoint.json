@@ -1,0 +1,4 @@
+{
+  "expectedFlow": "continue-after-checkpoint",
+  "fixtureDirectory": "evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint"
+}

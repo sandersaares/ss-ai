@@ -47,11 +47,11 @@ graders:
       args:
         - -NoProfile
         - -File
-        - dev/ss-test-audit/evals/Test-TestAuditWorkflow.ps1
-        - -Scenario
-        - semantic-evidence-boundaries
-        - -FixtureSourcePath
-        - evals/ss-test-audit/fixtures/workflow
-        - -SchemaSourcePath
-        - skills/ss-test-audit/schemas
+        - dev/Invoke-EvalTool.ps1
+        - -Command
+        - grade
+        - -Subcommand
+        - test-audit-workflow
+        - -Expect
+        - evals/ss-test-audit/expectations/semantic-evidence-boundaries.json
       timeout: 60

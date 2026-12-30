@@ -14,7 +14,14 @@ graders:
     type: program
     config:
       command: pwsh
-      args: [-NoProfile, -File, dev/ss-review/evals/Grade-StageTask.ps1,
-        -Kind, phase3-dedup, -Fixture,
-        evals/ss-review/fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication]
+      args:
+        - -NoProfile
+        - -File
+        - dev/Invoke-EvalTool.ps1
+        - -Command
+        - grade
+        - -Subcommand
+        - review-phase3
+        - -Expect
+        - evals/ss-review/expectations/phase3-deduplication-and-adjudication.json
       timeout: 60
