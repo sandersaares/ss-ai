@@ -94,10 +94,10 @@ BeforeAll {
         Push-Location -LiteralPath $workspace
         try {
             $submitReceipt = & $script:TestAuditBinary test-audit submit `
-                --state-directory 'semantic\state' `
-                --batch-path 'semantic\semantic-batch.json' `
-                --submission-path 'semantic\submission.json' `
-                --output-path 'semantic\next-batch.json' `
+                --state-directory 'semantic/state' `
+                --batch-path 'semantic/semantic-batch.json' `
+                --submission-path 'semantic/submission.json' `
+                --output-path 'semantic/next-batch.json' `
                 --count 25
         } finally {
             Pop-Location
@@ -108,7 +108,7 @@ BeforeAll {
         Push-Location -LiteralPath $workspace
         try {
             $reportReceipt = & $script:TestAuditBinary test-audit report `
-                --state-directory 'semantic\state'
+                --state-directory 'semantic/state'
         } finally {
             Pop-Location
         }
@@ -120,13 +120,13 @@ BeforeAll {
                 @{
                     success = $true
                     tool_name = 'powershell'
-                    args = @{ command = "ss-ai test-audit submit --state-directory 'semantic\state'" }
+                    args = @{ command = "ss-ai test-audit submit --state-directory 'semantic/state'" }
                     result = @{ content = $submitReceipt }
                 }
                 @{
                     success = $true
                     tool_name = 'powershell'
-                    args = @{ command = "ss-ai test-audit report --state-directory 'semantic\state'" }
+                    args = @{ command = "ss-ai test-audit report --state-directory 'semantic/state'" }
                     result = @{ content = $reportReceipt }
                 }
             )

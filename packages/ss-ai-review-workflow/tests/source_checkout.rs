@@ -262,11 +262,13 @@ fn fast_import_repository<const N: usize>(
         &["-c", "init.defaultBranch=main", "init", "--quiet"],
     );
     let marks_path = repository.join(".git").join("fixture-fast-import-marks");
+    let mut export_marks = std::ffi::OsString::from("--export-marks=");
+    export_marks.push(&marks_path);
     let mut child = Command::new("git")
         .arg("-C")
         .arg(repository)
-        .args(["fast-import", "--quiet", "--export-marks"])
-        .arg(&marks_path)
+        .args(["fast-import", "--quiet"])
+        .arg(export_marks)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -332,11 +334,13 @@ fn fast_import_append(
     let marks_path = repository
         .join(".git")
         .join("fixture-fast-import-append-marks");
+    let mut export_marks = std::ffi::OsString::from("--export-marks=");
+    export_marks.push(&marks_path);
     let mut child = Command::new("git")
         .arg("-C")
         .arg(repository)
-        .args(["fast-import", "--quiet", "--export-marks"])
-        .arg(&marks_path)
+        .args(["fast-import", "--quiet"])
+        .arg(export_marks)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
