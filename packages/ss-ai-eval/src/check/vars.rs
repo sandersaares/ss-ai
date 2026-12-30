@@ -71,42 +71,48 @@ impl VarContext {
 
     /// Interpolates canonical roots, environment variables, and prior bindings.
     pub(crate) fn interpolate(&self, text: &str) -> Result<String, AppError> {
-        let mut output = text.to_owned();
-        for (token, value) in [
-            ("WORKSPACE", self.workspace.to_string_lossy().into_owned()),
-            ("CHECKOUT", self.checkout.to_string_lossy().into_owned()),
-            ("TEMP", self.temp.to_string_lossy().into_owned()),
-        ] {
-            output = output.replace(&format!("{{{{{token}}}}}"), &value);
-        }
-        loop {
-            let Some(start) = output.find("{{") else {
-                return Ok(output);
-            };
-            let token_start = start.saturating_add(2);
-            let Some(relative_end) = output.get(token_start..).and_then(|rest| rest.find("}}"))
-            else {
+        let mut output = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find("{{") {
+            let (prefix, token_start) = rest.split_at(start);
+            let after_open = token_start
+                .strip_prefix("{{")
+                .ok_or_else(|| fail(ErrorKind::InvalidState, "Template opener moved"))?;
+            if let Some(prefix) = prefix.strip_suffix('\\') {
+                output.push_str(prefix);
+                output.push_str("{{");
+                rest = after_open;
+                continue;
+            }
+            output.push_str(prefix);
+            let Some((token, after_close)) = after_open.split_once("}}") else {
                 return Err(fail(
                     ErrorKind::InvalidInput,
                     "Template contains an unterminated interpolation",
                 ));
             };
-            let end = token_start.saturating_add(relative_end);
-            let token = output
-                .get(token_start..end)
-                .ok_or_else(|| fail(ErrorKind::InvalidState, "Template token range moved"))?;
-            let replacement = if let Some(name) = token.strip_prefix("ENV:") {
-                env::var(name).map_err(|error| {
-                    fail(
-                        ErrorKind::InvalidInput,
-                        format!("Environment variable {name} is unavailable: {error}"),
-                    )
-                })?
-            } else {
-                self.value(token)?
+            let replacement = match token {
+                "WORKSPACE" => self.workspace.to_string_lossy().into_owned(),
+                "CHECKOUT" => self.checkout.to_string_lossy().into_owned(),
+                "TEMP" => self.temp.to_string_lossy().into_owned(),
+                token => {
+                    if let Some(name) = token.strip_prefix("ENV:") {
+                        env::var(name).map_err(|error| {
+                            fail(
+                                ErrorKind::InvalidInput,
+                                format!("Environment variable {name} is unavailable: {error}"),
+                            )
+                        })?
+                    } else {
+                        self.value(token)?
+                    }
+                }
             };
-            output.replace_range(start..end.saturating_add(2), &replacement);
+            output.push_str(&replacement);
+            rest = after_close;
         }
+        output.push_str(rest);
+        Ok(output)
     }
 
     /// Resolves a template to a filesystem path.

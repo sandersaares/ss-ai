@@ -468,7 +468,7 @@ fn grade_assertion_evidence(
             "Failed to retain the assertion failure",
         )
     })?;
-    classify_failure(&original_file, failure, expectations)?;
+    classify_failure(&original_file, target, failure, expectations)?;
 
     let isolated = with_temporary_source(source_path, original, &mutant, || {
         run_command(
@@ -496,6 +496,7 @@ fn grade_assertion_evidence(
     }
     classify_failure(
         &original_file,
+        target,
         isolated_failures
             .first()
             .ok_or_else(|| fail(ErrorKind::InvalidState, "Isolated failure was not retained"))?,
@@ -504,6 +505,7 @@ fn grade_assertion_evidence(
 }
 fn classify_failure(
     source: &syn::File,
+    target: &ItemFn,
     failure: &AssertionFailure,
     expectations: &Expectations,
 ) -> Result<(), AppError> {
@@ -519,13 +521,19 @@ fn classify_failure(
         return Ok(());
     }
     let mut assertions = AssertionVisitor::default();
-    assertions.visit_file(source);
+    assertions.visit_item_fn(target);
     if failure.path.replace('\\', "/")
         == expectations
             .source_file
             .to_string_lossy()
             .replace('\\', "/")
-        && assertions.debug_assertion_lines.contains(&failure.line)
+        && if expectations.require_debug_assert {
+            assertions
+                .in_loop_debug_assertion_lines
+                .contains(&failure.line)
+        } else {
+            assertions.debug_assertion_lines.contains(&failure.line)
+        }
     {
         return Ok(());
     }
@@ -538,16 +546,40 @@ fn classify_failure(
 #[derive(Default)]
 struct AssertionVisitor {
     debug_assertion_lines: Vec<u32>,
+    in_loop_debug_assertion_lines: Vec<u32>,
+    loop_depth: usize,
 }
 
 impl<'ast> Visit<'ast> for AssertionVisitor {
+    fn visit_expr_for_loop(&mut self, i: &'ast syn::ExprForLoop) {
+        self.loop_depth = self.loop_depth.saturating_add(1);
+        visit::visit_expr_for_loop(self, i);
+        self.loop_depth = self.loop_depth.saturating_sub(1);
+    }
+
+    fn visit_expr_loop(&mut self, i: &'ast syn::ExprLoop) {
+        self.loop_depth = self.loop_depth.saturating_add(1);
+        visit::visit_expr_loop(self, i);
+        self.loop_depth = self.loop_depth.saturating_sub(1);
+    }
+
+    fn visit_expr_while(&mut self, i: &'ast syn::ExprWhile) {
+        self.loop_depth = self.loop_depth.saturating_add(1);
+        visit::visit_expr_while(self, i);
+        self.loop_depth = self.loop_depth.saturating_sub(1);
+    }
+
     fn visit_macro(&mut self, i: &'ast syn::Macro) {
         if i.path
             .segments
             .last()
             .is_some_and(|segment| segment.ident.to_string().starts_with("debug_assert"))
         {
-            self.debug_assertion_lines.push(source_line(i.span()));
+            let line = source_line(i.span());
+            self.debug_assertion_lines.push(line);
+            if self.loop_depth > 0 {
+                self.in_loop_debug_assertion_lines.push(line);
+            }
         }
         visit::visit_macro(self, i);
     }

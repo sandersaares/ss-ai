@@ -35,7 +35,10 @@
       "path": "{{state}}/merge-plan.json",
       "assertions": [
         {"pointer": "/merges", "len_equals": 1},
-        {"pointer": "/merges/0/sourceFindingIds", "equals": ["F-a", "F-b"]}
+        {
+          "pointer": "/merges/0/sourceFindingIds",
+          "equals": ["focus-001-1", "focus-001-3"]
+        }
       ]
     },
     {
@@ -48,7 +51,17 @@
       "path": "{{state}}/findings.json",
       "array_pointer": "/findings",
       "any_item_matches": {
-        "equals": {"/sourceFindingIds": ["F-a", "F-b"]}
+        "equals": {
+          "/sourceFindingIds": ["focus-001-1", "focus-001-3"]
+        }
+      }
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{state}}/findings.json",
+      "array_pointer": "/findings",
+      "any_item_matches": {
+        "equals": {"/id": "focus-001-2"}
       }
     },
     {
@@ -58,7 +71,11 @@
       "json_filter": {"equals": {"/phase": "adjudicate"}},
       "count": 1,
       "parent_name_suffix": "attempt-0001",
-      "union_int_array_equals_range": [0, 0],
+      "union_int_array_equals_range": {
+        "array_pointer": "/clusterIndices",
+        "start": 0,
+        "end": 0
+      },
       "bind_var": "adjudication_assignment"
     },
     {

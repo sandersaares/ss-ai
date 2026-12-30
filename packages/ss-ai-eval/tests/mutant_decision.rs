@@ -41,6 +41,40 @@ fn accepts_implementation_debug_assertion_exercised_by_test() {
 }
 
 #[test]
+fn rejects_debug_assertion_outside_loop_when_loop_evidence_is_required() {
+    let fixture = copy_contract_fixture();
+    let source_path = fixture.path().join("src/lib.rs");
+    let source = fs::read_to_string(&source_path)
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace(
+            "    values\n",
+            "    debug_assert!(values.iter().all(|current| *current != value));\n\n    values\n",
+        );
+    fs::write(
+        &source_path,
+        format!(
+            "{source}\n#[test]\nfn remove_all_contract() {{\n    let result = remove_all(vec![2, 1, 1], 1);\n    assert!(!result.is_empty());\n}}\n"
+        ),
+    )
+    .unwrap();
+    let expectations = expectations(json!({
+        "sourceFile": "src/lib.rs",
+        "targetFunction": "remove_all",
+        "mutationBefore": "index += 1;",
+        "mutationAfter": "index += 2;",
+        "requiredOutcome": "assertionEvidence",
+        "requireDebugAssert": true,
+        "pristineSource": null,
+        "targetMutantName": null,
+        "mutantsConfig": null,
+        "cargoTimeoutSeconds": 30,
+        "mutantTimeoutSeconds": 10
+    }));
+    grade_with_expectations(fixture.path(), None, &expectations).unwrap_err();
+}
+
+#[test]
 fn rejects_an_infinite_loop_without_a_dominating_progress_assertion() {
     let fixture = copy_fixture("infinite-loop");
     let expectations = expectations(json!({

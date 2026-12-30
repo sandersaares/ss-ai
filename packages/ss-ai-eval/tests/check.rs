@@ -131,6 +131,305 @@ fn validates_environment_isolation() {
     execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap();
 }
 
+#[test]
+fn resolves_checkout_from_environment_or_spec_ancestor() {
+    if let Ok(mode) = std::env::var("SS_AI_EVAL_CHECKOUT_TEST") {
+        let root = PathBuf::from(std::env::var_os("SS_AI_EVAL_CHECKOUT_ROOT").unwrap());
+        let spec = spec_for_checkout_check();
+        let result = execute_spec_with_context(&spec, &root.join("evals/nested/check.json"), None);
+        match mode.as_str() {
+            "waza" | "ss" | "ancestor" => result.unwrap(),
+            other => panic!("unknown checkout test mode {other}"),
+        }
+        return;
+    }
+
+    let root = tempdir().unwrap();
+    let override_checkout = tempdir().unwrap();
+    fs::create_dir_all(root.path().join("evals/nested")).unwrap();
+    fs::write(root.path().join("Cargo.toml"), "").unwrap();
+    fs::write(override_checkout.path().join("Cargo.toml"), "").unwrap();
+    for mode in ["waza", "ss", "ancestor"] {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "resolves_checkout_from_environment_or_spec_ancestor",
+                "--nocapture",
+            ])
+            .env("SS_AI_EVAL_CHECKOUT_TEST", mode)
+            .env("SS_AI_EVAL_CHECKOUT_ROOT", root.path())
+            .env_remove("WAZA_CHECKOUT_DIR")
+            .env_remove("SS_REVIEW_E2E_CHECKOUT");
+        match mode {
+            "waza" => {
+                command
+                    .env("WAZA_CHECKOUT_DIR", override_checkout.path())
+                    .env("EXPECTED_CHECKOUT", override_checkout.path());
+            }
+            "ss" => {
+                command
+                    .env("SS_REVIEW_E2E_CHECKOUT", override_checkout.path())
+                    .env("EXPECTED_CHECKOUT", override_checkout.path());
+            }
+            "ancestor" => {
+                command
+                    .env("SS_REVIEW_E2E_CHECKOUT", "relative-checkout")
+                    .env("EXPECTED_CHECKOUT", root.path());
+            }
+            _ => unreachable!(),
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn interpolates_escaped_template_openers_literally() {
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "vars": [{
+            "name": "escaped",
+            "source": {
+                "type": "literal",
+                "value": "\\{{CACHE_DIRECTORY}}"
+            }
+        }],
+        "checks": [{
+            "type": "text_file_assert",
+            "path": "{{TEMP}}/irrelevant",
+            "contains": []
+        }]
+    }))
+    .unwrap();
+    let path_spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "vars": [{
+            "name": "escaped",
+            "source": {"type": "literal", "value": "\\{{CACHE_DIRECTORY}}"}
+        }],
+        "checks": [{
+            "type": "env_isolation",
+            "variable": "{{escaped}}"
+        }]
+    }))
+    .unwrap();
+    assert!(execute_spec_with_context(&spec, Path::new("check.json"), None).is_err());
+    assert!(
+        execute_spec_with_context(&path_spec, Path::new("check.json"), None)
+            .unwrap_err()
+            .to_string()
+            .contains("{{CACHE_DIRECTORY}}")
+    );
+}
+
+#[test]
+fn processes_manifest_paths_without_manifest_outputs() {
+    let workspace = tempdir().unwrap();
+    let assignment = workspace.path().join("managed/assignment.json");
+    fs::create_dir_all(assignment.parent().unwrap()).unwrap();
+    fs::write(
+        workspace.path().join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "workers": [{"output": workspace.path().join("managed")}]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let grading: GradingContext = serde_json::from_value(json!({
+        "transcript": [],
+        "tool_events": [{
+            "tool_name": "functions.task",
+            "success": true,
+            "args": {
+                "agent_type": "general-purpose",
+                "prompt": format!("assignment {}", assignment.display())
+            },
+            "result": {"content": {}}
+        }]
+    }))
+    .unwrap();
+    let context = Context::from_parts(workspace.path().to_owned(), grading);
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": true,
+        "checks": [{
+            "type": "turn_zero_dispatches",
+            "agent_type": "general-purpose",
+            "from_manifest_paths": [{
+                "path": workspace.path().join("manifest.json"),
+                "array_pointer": "/workers",
+                "output_pointer": "/output",
+                "assignment_suffix": "assignment.json"
+            }]
+        }]
+    }))
+    .unwrap();
+    execute_spec_with_context(&spec, &workspace.path().join("check.json"), Some(&context)).unwrap();
+}
+
+#[test]
+fn parses_colon_key_values_and_backticks() {
+    let workspace = tempdir().unwrap();
+    let path = workspace.path().join("scope.md");
+    fs::write(
+        &path,
+        "- **Content boundary:** `https://github.com/example/project`\n",
+    )
+    .unwrap();
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "text_file_assert",
+            "path": path,
+            "kv_fields": {
+                "Content boundary": {
+                    "type": "equals",
+                    "value": "https://github.com/example/project"
+                }
+            }
+        }]
+    }))
+    .unwrap();
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap();
+}
+
+#[test]
+fn requires_nested_projected_tuples_to_be_present_in_file() {
+    let workspace = tempdir().unwrap();
+    fs::write(
+        workspace.path().join("items.json"),
+        r#"{"items":[{"labels":[{"citations":[{"path":"a.rs","line":1}]}]}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        workspace.path().join("expected.json"),
+        r#"{"results":[{"matches":[{"path":"a.rs","line":2}]}]}"#,
+    )
+    .unwrap();
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "json_collection_assert",
+            "path": workspace.path().join("items.json"),
+            "array_pointer": "/items",
+            "nested_subset_of_file": {
+                "item_array_pointer": "/citations",
+                "file": workspace.path().join("expected.json"),
+                "file_array_pointer": "/results",
+                "file_nested_array_pointer": "/matches",
+                "fields": ["path", "line"]
+            }
+        }]
+    }))
+    .unwrap();
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap_err();
+}
+
+#[test]
+fn rejects_a_matching_file_with_a_forbidden_sibling() {
+    let workspace = tempdir().unwrap();
+    let result_dir = workspace.path().join("result");
+    fs::create_dir_all(&result_dir).unwrap();
+    fs::write(result_dir.join("assignment.json"), "{}").unwrap();
+    fs::write(result_dir.join("attempt-2.json"), "{}").unwrap();
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "file_search_assert",
+            "root": workspace.path(),
+            "file_name": "assignment.json",
+            "forbid_sibling_pattern": "attempt-*.json",
+            "count": 1
+        }]
+    }))
+    .unwrap();
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap_err();
+}
+
+#[test]
+fn rejects_duplicate_integer_array_coverage() {
+    let workspace = tempdir().unwrap();
+    fs::write(
+        workspace.path().join("one.json"),
+        r#"{"clusterIndices":[0,1,1]}"#,
+    )
+    .unwrap();
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "file_search_assert",
+            "root": workspace.path(),
+            "file_name": "one.json",
+            "union_int_array_equals_range": {
+                "array_pointer": "/clusterIndices",
+                "start": 0,
+                "end": 1
+            }
+        }]
+    }))
+    .unwrap();
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap_err();
+}
+
+#[test]
+fn executable_check_stops_at_first_path_hit() {
+    if std::env::var_os("SS_AI_EVAL_EXECUTABLE_TEST").is_some() {
+        let root = PathBuf::from(std::env::var_os("SS_AI_EVAL_EXECUTABLE_ROOT").unwrap());
+        let executable = root.join("inside/tool");
+        let spec: CheckSpec = serde_json::from_value(json!({
+            "require_waza_context": false,
+            "checks": [{
+                "type": "path_policy",
+                "path": executable,
+                "executable_on_path_within": root.join("inside")
+            }]
+        }))
+        .unwrap();
+        execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap_err();
+        return;
+    }
+
+    let root = tempdir().unwrap();
+    fs::create_dir_all(root.path().join("outside")).unwrap();
+    fs::create_dir_all(root.path().join("inside")).unwrap();
+    fs::write(root.path().join("outside/tool"), "").unwrap();
+    fs::write(root.path().join("inside/tool"), "").unwrap();
+    let path =
+        std::env::join_paths(["outside", "inside"].map(|name| root.path().join(name))).unwrap();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "executable_check_stops_at_first_path_hit",
+            "--nocapture",
+        ])
+        .env("PATH", path)
+        .env("SS_AI_EVAL_EXECUTABLE_TEST", "1")
+        .env("SS_AI_EVAL_EXECUTABLE_ROOT", root.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn spec_for_checkout_check() -> CheckSpec {
+    serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "path_policy",
+            "path": "{{CHECKOUT}}",
+            "same_file": "{{ENV:EXPECTED_CHECKOUT}}"
+        }]
+    }))
+    .unwrap()
+}
+
 fn spec(workspace: &Path) -> CheckSpec {
     let extended = format!(r"\\?\{}", workspace.display());
     serde_json::from_value(json!({
@@ -192,10 +491,15 @@ fn spec(workspace: &Path) -> CheckSpec {
                 "expected_field_sets_by_key": [{
                     "key": "id",
                     "value": "A",
-                    "fields": ["id", "evidenceStatus", "groups"],
+                    "fields": ["id", "evidenceStatus", "groups", "references"],
                     "conditional_fields": {"evidenceStatus": {"confirmed": ["groups"]}}
                 }],
-                "every_nested_item_matches_file": "{{WORKSPACE}}/nested.json",
+                "nested_subset_of_file": {
+                    "item_array_pointer": "/references",
+                    "file": "{{WORKSPACE}}/nested.json",
+                    "file_array_pointer": "/results",
+                    "fields": ["id"]
+                },
                 "any_item_matches": {"equals": {"/id": "A"}, "non_empty": ["/groups"]},
                 "forbid_any_item_matches": {"equals": {"/id": "Z"}}
             },
@@ -244,7 +548,11 @@ fn spec(workspace: &Path) -> CheckSpec {
                 "parent_name_equals": "search",
                 "forbid_sibling_pattern": "*.tmp",
                 "json_path_equals": ["/path", "{{WORKSPACE}}/captured.txt"],
-                "union_int_array_equals_range": [1, 3],
+                "union_int_array_equals_range": {
+                    "array_pointer": "/values",
+                    "start": 1,
+                    "end": 3
+                },
                 "bind_var": "search_result"
             },
             {
@@ -336,15 +644,19 @@ fn setup_workspace(workspace: &Path) -> Setup {
     fs::write(
         workspace.join("collection.json"),
         serde_json::to_vec(&json!({"items": [
-            {"id": "A", "evidenceStatus": "confirmed", "groups": ["G"]},
-            {"id": "B", "evidenceStatus": "confirmed", "groups": ["H"]}
+            {"id": "A", "evidenceStatus": "confirmed", "groups": ["G"], "references": [{"id": "A"}]},
+            {"id": "B", "evidenceStatus": "confirmed", "groups": ["H"], "references": [{"id": "B"}]}
         ]}))
         .unwrap(),
     )
     .unwrap();
     fs::write(workspace.join("ids.json"), r#"["A","B"]"#).unwrap();
     fs::write(workspace.join("groups.json"), r#"["G","H"]"#).unwrap();
-    fs::write(workspace.join("nested.json"), r#"["G","H"]"#).unwrap();
+    fs::write(
+        workspace.join("nested.json"),
+        r#"{"results":[{"id":"A"},{"id":"B"}]}"#,
+    )
+    .unwrap();
     fs::create_dir_all(workspace.join("tree/left")).unwrap();
     fs::create_dir_all(workspace.join("tree/right")).unwrap();
     fs::create_dir_all(workspace.join("unique/parent")).unwrap();

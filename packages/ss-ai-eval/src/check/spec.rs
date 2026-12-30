@@ -148,12 +148,16 @@ pub enum Check {
         /// Exact expected field sets keyed by one object field.
         #[serde(default)]
         expected_field_sets_by_key: Vec<CollectionFieldSet>,
-        /// File used to match every nested item.
-        every_nested_item_matches_file: Option<String>,
+        /// Nested object projections that must occur in another file.
+        nested_subset_of_file: Option<NestedSubsetOfFile>,
+        /// Exact set of projected field values required from another file.
+        field_set_equals_file: Option<FieldSetEqualsFile>,
+        /// Predicate satisfied by the final item.
+        last_item_matches: Option<Box<JsonItemPredicate>>,
         /// Predicate satisfied by at least one item.
-        any_item_matches: Option<JsonItemPredicate>,
+        any_item_matches: Option<Box<JsonItemPredicate>>,
         /// Predicate that no item may satisfy.
-        forbid_any_item_matches: Option<JsonItemPredicate>,
+        forbid_any_item_matches: Option<Box<JsonItemPredicate>>,
     },
     /// Requires two files to have identical SHA-256 digests.
     FileBytesEqual {
@@ -230,8 +234,8 @@ pub enum Check {
         forbid_sibling_pattern: Option<String>,
         /// JSON Pointer and expected path in each matching JSON file.
         json_path_equals: Option<(String, String)>,
-        /// Inclusive integer range expected from the union of one or more arrays.
-        union_int_array_equals_range: Option<(usize, usize)>,
+        /// Inclusive integer range expected from one explicit JSON array.
+        union_int_array_equals_range: Option<UnionIntArrayEqualsRange>,
         /// Variable to bind to the unique matching file path.
         bind_var: Option<String>,
     },
@@ -374,6 +378,53 @@ pub struct JsonItemPredicate {
     /// Forbidden substrings at field paths.
     #[serde(default)]
     pub not_contains: BTreeMap<String, String>,
+    /// Arrays whose values must be equal as unordered sets.
+    #[serde(default)]
+    pub set_equals: BTreeMap<String, Vec<Value>>,
+}
+
+/// A projected subset comparison between a collection and nested file arrays.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct NestedSubsetOfFile {
+    /// Pointer selecting the items on the checked document.
+    pub item_array_pointer: String,
+    /// JSON file containing the expected projected values.
+    pub file: String,
+    /// Pointer selecting the top-level expected array.
+    pub file_array_pointer: String,
+    /// Optional pointer selecting a nested array in every expected item.
+    pub file_nested_array_pointer: Option<String>,
+    /// Object fields included in each projected tuple.
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+/// Compares one collection field as a set with a field in another JSON array.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct FieldSetEqualsFile {
+    /// Field containing the selected value in both arrays.
+    pub field: String,
+    /// JSON file containing the expected values.
+    pub file: String,
+    /// Pointer selecting the expected array.
+    pub file_array_pointer: String,
+}
+
+/// Exact-once coverage required from one integer array.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct UnionIntArrayEqualsRange {
+    /// Pointer selecting the integer array in each matched file.
+    pub array_pointer: String,
+    /// Inclusive lower bound.
+    pub start: usize,
+    /// Inclusive upper bound.
+    pub end: usize,
 }
 
 /// A JSON array field whose values must occur in the transcript.
@@ -438,9 +489,25 @@ pub enum KeyValueAssertion {
         /// Required prefix.
         value: String,
     },
+    /// Required field substring.
+    Contains {
+        /// Required substring.
+        value: StringOrList,
+    },
     /// Field is a forty-character hexadecimal commit.
     #[serde(rename = "contains_40_hex_commit")]
     Contains40HexCommit,
+}
+
+/// One string or a list of strings in a textual assertion.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum StringOrList {
+    /// One required value.
+    One(String),
+    /// Multiple required values.
+    Many(Vec<String>),
 }
 
 /// One named tool receipt requirement.
@@ -477,17 +544,6 @@ pub enum ReceiptOccurrence {
     First,
     /// Selects the latest matching receipt.
     Last,
-}
-
-/// One typed predicate used while matching a command receipt.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-#[non_exhaustive]
-pub struct ReceiptPredicateSpec {
-    /// Receipt field path.
-    pub field: String,
-    /// Exact expected JSON value.
-    pub equals: Value,
 }
 
 const fn default_true() -> bool {

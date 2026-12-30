@@ -23,8 +23,9 @@ use tempfile::{TempDir, tempdir};
 
 use crate::check::vars::VarContext;
 use crate::check::{
-    Check, CheckSpec, JsonAssertion, JsonItemPredicate, KeyValueAssertion, ReceiptOccurrence,
-    ReceiptRequirement,
+    Check, CheckSpec, FieldSetEqualsFile, JsonAssertion, JsonItemPredicate, KeyValueAssertion,
+    NestedSubsetOfFile, ReceiptOccurrence, ReceiptRequirement, StringOrList,
+    UnionIntArrayEqualsRange,
 };
 use crate::paths::{is_within, normalize_path, path_from_file_uri, same_file, sha256_file};
 use crate::waza::{Context, ToolEvent, terminal_assistant_message, verify_turn_zero_dispatches};
@@ -48,7 +49,7 @@ pub fn execute_spec(spec: &CheckSpec, spec_path: &Path) -> Result<(), AppError> 
 /// Executes checks with an explicitly supplied Waza context.
 pub fn execute_spec_with_context(
     spec: &CheckSpec,
-    _spec_path: &Path,
+    spec_path: &Path,
     context: Option<&Context>,
 ) -> Result<(), AppError> {
     if spec.require_waza_context && context.is_none() {
@@ -59,7 +60,7 @@ pub fn execute_spec_with_context(
     }
     let workspace =
         context.map_or_else(env::current_dir, |value| Ok(value.workspace_dir.clone()))?;
-    let checkout = environment_path("WAZA_CHECKOUT_DIR").unwrap_or_else(|_| workspace.clone());
+    let checkout = resolve_checkout(spec_path)?;
     let temporary = tempdir()?;
     let mut variables =
         VarContext::new(workspace.clone(), checkout, temporary.path().to_path_buf());
@@ -130,7 +131,9 @@ fn execute_check(
             id_set_equals_file,
             group_set_matches_file,
             expected_field_sets_by_key,
-            every_nested_item_matches_file,
+            nested_subset_of_file,
+            field_set_equals_file,
+            last_item_matches,
             any_item_matches,
             forbid_any_item_matches,
         } => json_collection_assert(
@@ -139,9 +142,12 @@ fn execute_check(
             option_path(variables, id_set_equals_file.as_deref())?.as_deref(),
             option_path(variables, group_set_matches_file.as_deref())?.as_deref(),
             expected_field_sets_by_key,
-            option_path(variables, every_nested_item_matches_file.as_deref())?.as_deref(),
-            any_item_matches.as_ref(),
-            forbid_any_item_matches.as_ref(),
+            nested_subset_of_file.as_ref(),
+            field_set_equals_file.as_ref(),
+            last_item_matches.as_deref(),
+            any_item_matches.as_deref(),
+            forbid_any_item_matches.as_deref(),
+            variables,
         ),
         Check::FileBytesEqual { left, right } => {
             file_bytes_equal(&variables.path(left)?, &variables.path(right)?)
@@ -212,7 +218,7 @@ fn execute_check(
             parent_name_equals.as_deref(),
             forbid_sibling_pattern.as_deref(),
             json_path_equals.as_ref(),
-            *union_int_array_equals_range,
+            union_int_array_equals_range.as_ref(),
             bind_var.as_deref(),
             variables,
         ),
@@ -283,6 +289,36 @@ fn execute_check(
             variables,
         ),
     }
+}
+
+fn resolve_checkout(spec_path: &Path) -> Result<PathBuf, AppError> {
+    if let Some(checkout) = env::var_os("WAZA_CHECKOUT_DIR").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(checkout));
+    }
+    if let Some(checkout) = env::var_os("SS_REVIEW_E2E_CHECKOUT").filter(|value| !value.is_empty())
+    {
+        let checkout = PathBuf::from(checkout);
+        if checkout.is_absolute() {
+            return Ok(checkout);
+        }
+    }
+    let absolute_spec = if spec_path.is_absolute() {
+        spec_path.to_path_buf()
+    } else {
+        env::current_dir()?.join(spec_path)
+    };
+    if let Some(root) = absolute_spec
+        .ancestors()
+        .find(|ancestor| ancestor.join("Cargo.toml").is_file() && ancestor.join("evals").is_dir())
+    {
+        return Ok(root.to_path_buf());
+    }
+    env::current_dir().map_err(|error| {
+        fail(
+            ErrorKind::InvalidInput,
+            format!("Cannot resolve checkout: {error}"),
+        )
+    })
 }
 
 fn env_isolation(
@@ -571,9 +607,12 @@ fn json_collection_assert(
     id_file: Option<&Path>,
     group_file: Option<&Path>,
     field_sets: &[crate::check::CollectionFieldSet],
-    nested_file: Option<&Path>,
+    nested_subset: Option<&NestedSubsetOfFile>,
+    field_set_file: Option<&FieldSetEqualsFile>,
+    last_item: Option<&JsonItemPredicate>,
     any_item: Option<&JsonItemPredicate>,
     forbidden_item: Option<&JsonItemPredicate>,
+    variables: &VarContext,
 ) -> Result<(), AppError> {
     let document: Value = serde_json::from_slice(&fs::read(path)?)?;
     let items = document
@@ -634,17 +673,48 @@ fn json_collection_assert(
             }
         }
     }
-    if let Some(file) = nested_file {
-        let expected = json_strings(file)?.into_iter().collect::<BTreeSet<_>>();
-        for item in items {
-            let nested = nested_values(item);
-            if !nested_values_match(&nested, &expected) {
-                return Err(fail(
+    if let Some(predicate) = nested_subset {
+        require_nested_subset(items, predicate, variables)?;
+    }
+    if let Some(predicate) = field_set_file {
+        let expected_document: Value =
+            serde_json::from_slice(&fs::read(variables.path(&predicate.file)?)?)?;
+        let expected_items = expected_document
+            .pointer(&predicate.file_array_pointer)
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                fail(
                     ErrorKind::InvalidState,
-                    "A nested collection item did not match the expected file set",
-                ));
-            }
+                    "Field-set file pointer is not an array",
+                )
+            })?;
+        let actual = items
+            .iter()
+            .filter_map(|item| item.get(&predicate.field).cloned())
+            .collect::<Vec<_>>();
+        let expected = expected_items
+            .iter()
+            .filter_map(|item| item.get(&predicate.field).cloned())
+            .collect::<Vec<_>>();
+        if actual.len() != items.len()
+            || expected.len() != expected_items.len()
+            || !json_value_sets_equal(&actual, &expected)
+        {
+            return Err(fail(
+                ErrorKind::InvalidState,
+                "Collection projected field set did not match",
+            ));
         }
+    }
+    if let Some(predicate) = last_item
+        && !items
+            .last()
+            .is_some_and(|item| item_matches(item, predicate))
+    {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "The final collection item did not match the requested predicate",
+        ));
     }
     if let Some(predicate) = any_item
         && !items.iter().any(|item| item_matches(item, predicate))
@@ -663,6 +733,106 @@ fn json_collection_assert(
         ));
     }
     Ok(())
+}
+
+fn require_nested_subset(
+    items: &[Value],
+    predicate: &NestedSubsetOfFile,
+    variables: &VarContext,
+) -> Result<(), AppError> {
+    let expected_document: Value =
+        serde_json::from_slice(&fs::read(variables.path(&predicate.file)?)?)?;
+    let expected_items = expected_document
+        .pointer(&predicate.file_array_pointer)
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            fail(
+                ErrorKind::InvalidState,
+                "Nested subset file pointer is not an array",
+            )
+        })?;
+    let mut expected = Vec::new();
+    for item in expected_items {
+        let nested = if let Some(pointer) = &predicate.file_nested_array_pointer {
+            item.pointer(pointer)
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    fail(
+                        ErrorKind::InvalidState,
+                        "Nested subset expected pointer is not an array",
+                    )
+                })?
+                .as_slice()
+        } else {
+            std::slice::from_ref(item)
+        };
+        expected.extend(
+            nested
+                .iter()
+                .map(|item| projected_tuple(item, &predicate.fields)),
+        );
+    }
+    let expected = expected.into_iter().collect::<Result<Vec<_>, _>>()?;
+    for item in items {
+        let mut nested_arrays = Vec::new();
+        collect_nested_pointer_arrays(item, &predicate.item_array_pointer, &mut nested_arrays)?;
+        for nested in nested_arrays {
+            for nested_item in nested {
+                let actual = projected_tuple(nested_item, &predicate.fields)?;
+                if !expected.contains(&actual) {
+                    return Err(fail(
+                        ErrorKind::InvalidState,
+                        "A collection item projected fields not present in the expected file",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_nested_pointer_arrays<'a>(
+    value: &'a Value,
+    pointer: &str,
+    output: &mut Vec<&'a [Value]>,
+) -> Result<(), AppError> {
+    if let Some(selected) = value.pointer(pointer) {
+        let array = selected.as_array().ok_or_else(|| {
+            fail(
+                ErrorKind::InvalidState,
+                "Nested subset item pointer is not an array",
+            )
+        })?;
+        output.push(array);
+    }
+    match value {
+        Value::Array(values) => {
+            for value in values {
+                collect_nested_pointer_arrays(value, pointer, output)?;
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values() {
+                collect_nested_pointer_arrays(value, pointer, output)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn projected_tuple(item: &Value, fields: &[String]) -> Result<Vec<Value>, AppError> {
+    fields
+        .iter()
+        .map(|field| {
+            item.get(field).cloned().ok_or_else(|| {
+                fail(
+                    ErrorKind::InvalidState,
+                    format!("Projected collection item is missing field {field}"),
+                )
+            })
+        })
+        .collect()
 }
 
 fn file_bytes_equal(left: &Path, right: &Path) -> Result<(), AppError> {
@@ -775,8 +945,8 @@ fn path_policy(
             .ok_or_else(|| fail(ErrorKind::InvalidInput, "Executable path has no filename"))?;
         let mut found = false;
         for candidate in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
-            if candidate.join(file_name).is_file() && is_within(&candidate, parent)? {
-                found = true;
+            if candidate.join(file_name).is_file() {
+                found = is_within(&candidate, parent)?;
                 break;
             }
         }
@@ -802,8 +972,7 @@ fn text_file_assert(
     require_not_contains(&text, not_contains, "text file")?;
     let pairs = text
         .lines()
-        .filter_map(|line| line.split_once('='))
-        .map(|(key, value)| (key.trim(), value.trim()))
+        .filter_map(|line| split_key_value(line))
         .collect::<BTreeMap<_, _>>();
     for (key, assertion) in fields {
         let actual = pairs.get(key.as_str()).ok_or_else(|| {
@@ -827,6 +996,20 @@ fn text_file_assert(
                         ErrorKind::InvalidState,
                         format!("Text field {key} has the wrong prefix"),
                     ));
+                }
+            }
+            KeyValueAssertion::Contains { value } => {
+                let required = match value {
+                    StringOrList::One(value) => vec![value.clone()],
+                    StringOrList::Many(values) => values.clone(),
+                };
+                for value in required {
+                    if !actual.contains(&variables.interpolate(&value)?) {
+                        return Err(fail(
+                            ErrorKind::InvalidState,
+                            format!("Text field {key} does not contain the required text"),
+                        ));
+                    }
                 }
             }
             KeyValueAssertion::Contains40HexCommit => {
@@ -862,7 +1045,7 @@ fn file_search_assert(
     parent_name: Option<&str>,
     sibling_pattern: Option<&str>,
     json_path: Option<&(String, String)>,
-    union_range: Option<(usize, usize)>,
+    union_range: Option<&UnionIntArrayEqualsRange>,
     bind_var: Option<&str>,
     variables: &mut VarContext,
 ) -> Result<(), AppError> {
@@ -873,31 +1056,10 @@ fn file_search_assert(
         })
         .filter(|path| extension.is_none_or(|expected| extension_matches(path, expected)))
         .filter(|path| {
-            parent_suffix.is_none_or(|suffix| {
-                path.parent()
-                    .and_then(Path::file_name)
-                    .is_some_and(|name| name.to_string_lossy().ends_with(suffix))
-            })
-        })
-        .filter(|path| {
             parent_name.is_none_or(|expected| {
                 path.parent()
                     .and_then(Path::file_name)
                     .is_some_and(|name| name == expected)
-            })
-        })
-        .filter(|path| {
-            sibling_pattern.is_none_or(|pattern| {
-                path.parent().is_none_or(|parent| {
-                    !fs::read_dir(parent).is_ok_and(|entries| {
-                        entries.filter_map(Result::ok).any(|entry| {
-                            entry
-                                .path()
-                                .file_name()
-                                .is_some_and(|name| glob_matches(&name.to_string_lossy(), pattern))
-                        })
-                    })
-                })
             })
         })
         .collect::<Vec<_>>();
@@ -946,16 +1108,71 @@ fn file_search_assert(
             "File search found too few files",
         ));
     }
-    if let Some((start, end)) = union_range {
+    if let Some(suffix) = parent_suffix
+        && selected.iter().any(|path| {
+            !path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name.to_string_lossy().ends_with(suffix))
+        })
+    {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "A file-search result has the wrong parent suffix",
+        ));
+    }
+    if let Some(pattern) = sibling_pattern {
+        for path in &selected {
+            let parent = path
+                .parent()
+                .ok_or_else(|| fail(ErrorKind::InvalidState, "Matched file has no parent"))?;
+            let forbidden = fs::read_dir(parent)?.filter_map(Result::ok).any(|entry| {
+                entry
+                    .path()
+                    .file_name()
+                    .is_some_and(|name| glob_matches(&name.to_string_lossy(), pattern))
+            });
+            if forbidden {
+                return Err(fail(
+                    ErrorKind::InvalidState,
+                    "A file-search result has a forbidden sibling",
+                ));
+            }
+        }
+    }
+    if let Some(range) = union_range {
         let mut actual = BTreeSet::new();
+        let mut total_seen = 0_usize;
         for path in &selected {
             let value: Value = serde_json::from_slice(&fs::read(path)?)?;
-            collect_integer_arrays(&value, &mut actual)?;
+            let values = value
+                .pointer(&range.array_pointer)
+                .and_then(Value::as_array)
+                .ok_or_else(|| {
+                    fail(
+                        ErrorKind::InvalidState,
+                        "Union range pointer is not an integer array",
+                    )
+                })?;
+            total_seen = total_seen.saturating_add(values.len());
+            for value in values {
+                actual.insert(usize::try_from(value.as_u64().ok_or_else(|| {
+                    fail(
+                        ErrorKind::InvalidState,
+                        "Union range array contains a non-integer",
+                    )
+                })?)?);
+            }
         }
         require_equal(
             &actual,
-            &(start..=end).collect(),
+            &(range.start..=range.end).collect(),
             "file-search integer union",
+        )?;
+        require_equal(
+            &total_seen,
+            &actual.len(),
+            "file-search integer exact-once count",
         )?;
     }
     if let Some(name) = bind_var {
@@ -1125,7 +1342,29 @@ fn tool_receipt_assert(
     for requirement in receipts {
         let mut matches = receipt_matches(&context.grading.tool_events, requirement, variables)?;
         if matches.is_empty() && requirement.fallback_workspace_json_scan {
+            if !successful_shell_matches_commands(
+                &context.grading.tool_events,
+                &requirement.command_substrings,
+            ) {
+                return Err(fail(
+                    ErrorKind::InvalidState,
+                    format!(
+                        "No successful shell command matched receipt {}",
+                        requirement.name
+                    ),
+                ));
+            }
             matches = workspace_json_matches(workspace, requirement, variables)?;
+            if matches.len() != 1 {
+                return Err(fail(
+                    ErrorKind::InvalidState,
+                    format!(
+                        "Workspace fallback for {} found {} matches",
+                        requirement.name,
+                        matches.len()
+                    ),
+                ));
+            }
         }
         if matches.is_empty() {
             return Err(fail(
@@ -1209,44 +1448,6 @@ fn turn_zero_dispatches(
                     break;
                 }
             }
-            for source in manifest_paths {
-                let path = variables.path(&source.path)?;
-                let document: Value = serde_json::from_slice(&fs::read(path)?)?;
-                let items = document
-                    .pointer(&source.array_pointer)
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        fail(
-                            ErrorKind::InvalidState,
-                            "Managed-worker manifest pointer is not an array",
-                        )
-                    })?;
-                for item in items {
-                    if source
-                        .filter
-                        .as_ref()
-                        .is_some_and(|predicate| !item_matches(item, predicate))
-                    {
-                        continue;
-                    }
-                    let output = item
-                        .pointer(&source.output_pointer)
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            fail(
-                                ErrorKind::InvalidState,
-                                "Managed-worker manifest omitted an output path",
-                            )
-                        })?;
-                    let suffix = variables.interpolate(&source.assignment_suffix)?;
-                    assignments.push(
-                        Path::new(output)
-                            .join(suffix)
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
-            }
         }
         if let Value::Array(items) = value {
             assignments.extend(items.into_iter().filter_map(|item| {
@@ -1259,6 +1460,44 @@ fn turn_zero_dispatches(
                     _ => None,
                 }
             }));
+        }
+    }
+    for source in manifest_paths {
+        let path = variables.path(&source.path)?;
+        let document: Value = serde_json::from_slice(&fs::read(path)?)?;
+        let items = document
+            .pointer(&source.array_pointer)
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                fail(
+                    ErrorKind::InvalidState,
+                    "Managed-worker manifest pointer is not an array",
+                )
+            })?;
+        for item in items {
+            if source
+                .filter
+                .as_ref()
+                .is_some_and(|predicate| !item_matches(item, predicate))
+            {
+                continue;
+            }
+            let output = item
+                .pointer(&source.output_pointer)
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    fail(
+                        ErrorKind::InvalidState,
+                        "Managed-worker manifest omitted an output path",
+                    )
+                })?;
+            let suffix = variables.interpolate(&source.assignment_suffix)?;
+            assignments.push(
+                Path::new(output)
+                    .join(suffix)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
     }
     verify_turn_zero_dispatches(
@@ -1456,6 +1695,49 @@ fn item_matches(item: &Value, predicate: &JsonItemPredicate) -> bool {
             .or_else(|| dotted_value(item, path))
             .and_then(Value::as_str)
             .is_none_or(|actual| !actual.contains(rejected))
+    }) && predicate.set_equals.iter().all(|(path, expected)| {
+        let Some(actual) = item.pointer(path).or_else(|| dotted_value(item, path)) else {
+            return false;
+        };
+        let Some(actual) = actual.as_array() else {
+            return false;
+        };
+        json_value_sets_equal(actual, expected)
+    })
+}
+
+fn json_value_sets_equal(actual: &[Value], expected: &[Value]) -> bool {
+    actual.len() == expected.len()
+        && actual.iter().all(|actual| {
+            expected
+                .iter()
+                .any(|expected| projected_value_matches(actual, expected))
+        })
+        && expected.iter().all(|expected| {
+            actual
+                .iter()
+                .any(|actual| projected_value_matches(actual, expected))
+        })
+}
+
+fn projected_value_matches(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Object(actual), Value::Object(expected)) => expected
+            .iter()
+            .all(|(key, expected)| actual.get(key) == Some(expected)),
+        _ => actual == expected,
+    }
+}
+
+fn successful_shell_matches_commands(events: &[ToolEvent], substrings: &[String]) -> bool {
+    events.iter().any(|event| {
+        event.success == Some(true)
+            && is_shell_tool(&event.tool_name)
+            && event
+                .args
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(|command| substrings.iter().all(|expected| command.contains(expected)))
     })
 }
 
@@ -1505,21 +1787,6 @@ fn json_strings(path: &Path) -> Result<Vec<String>, AppError> {
         .collect()
 }
 
-fn nested_values(item: &Value) -> BTreeSet<String> {
-    let mut values = BTreeSet::new();
-    if let Some(object) = item.as_object() {
-        for (key, value) in object {
-            if key == "id"
-                && let Some(text) = value.as_str()
-            {
-                values.insert(text.to_owned());
-            }
-            collect_leaf_strings(value, &mut values);
-        }
-    }
-    values
-}
-
 fn collect_leaf_strings(value: &Value, output: &mut BTreeSet<String>) {
     match value {
         Value::String(text) => {
@@ -1538,36 +1805,6 @@ fn collect_leaf_strings(value: &Value, output: &mut BTreeSet<String>) {
         }
         _ => {}
     }
-}
-
-fn collect_integer_arrays(value: &Value, output: &mut BTreeSet<usize>) -> Result<(), AppError> {
-    match value {
-        Value::Array(values) => {
-            for value in values {
-                if let Some(number) = value.as_u64() {
-                    output.insert(usize::try_from(number)?);
-                } else if value.is_array() || value.is_object() {
-                    collect_integer_arrays(value, output)?;
-                } else {
-                    return Err(fail(
-                        ErrorKind::InvalidState,
-                        "Union array contains a non-integer",
-                    ));
-                }
-            }
-        }
-        Value::Object(values) => {
-            for value in values.values() {
-                collect_integer_arrays(value, output)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn nested_values_match(actual: &BTreeSet<String>, expected: &BTreeSet<String>) -> bool {
-    !actual.is_disjoint(expected)
 }
 
 fn tree_files(
@@ -1711,6 +1948,31 @@ fn interpolate_json(value: &Value, variables: &VarContext) -> Result<Value, AppE
             .map(Value::Object),
         other => Ok(other.clone()),
     }
+}
+
+fn trim_markdown_field(value: &str) -> &str {
+    let value = value.trim();
+    let value = value.trim_start_matches(['-', '*', ' ']).trim();
+    value.trim_matches('`').trim()
+}
+
+fn split_key_value(line: &str) -> Option<(&str, &str)> {
+    let colon = line.find(':');
+    let equals = line.find('=');
+    let delimiter = match (colon, equals) {
+        (Some(colon), Some(equals)) => {
+            if colon < equals {
+                Some(':')
+            } else {
+                Some('=')
+            }
+        }
+        (Some(_), None) => Some(':'),
+        (None, Some(_)) => Some('='),
+        (None, None) => None,
+    }?;
+    line.split_once(delimiter)
+        .map(|(key, value)| (trim_markdown_field(key), trim_markdown_field(value)))
 }
 
 fn extension_matches(path: &Path, expected: &str) -> bool {

@@ -1,4 +1,4 @@
-//! Entry point for developer-only evaluation grading and fixture preparation.
+//! Entry point for developer-only evaluation grading.
 
 use std::env;
 use std::process::ExitCode;

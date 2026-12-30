@@ -38,14 +38,18 @@
       "assertions": [
         {"pointer": "/status", "equals": "abandoned"},
         {
-          "pointer": "/diagnostics/0/reason",
-          "equals": "abandonedClosedTarget"
-        },
-        {
           "pointer": "/target/webUrl",
           "equals": "https://github.com/example/project/pull/41"
         }
       ]
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{state}}/confirmed-cycle.json",
+      "array_pointer": "/diagnostics",
+      "last_item_matches": {
+        "equals": {"/reason": "abandonedClosedTarget"}
+      }
     },
     {
       "type": "tool_receipt_assert",

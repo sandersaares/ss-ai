@@ -35,7 +35,7 @@
       "name": "cycle_id",
       "source": {
         "type": "pointer_file",
-        "path": "{{state}}/review-state/pending-question.json",
+        "path": "{{state}}/handoff.json",
         "pointer": "/cycleId"
       }
     }

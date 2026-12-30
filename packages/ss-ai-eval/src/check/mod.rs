@@ -10,8 +10,8 @@ pub use engine::{execute_file, execute_spec, execute_spec_with_context};
     reason = "CheckSpec is the canonical public name of the wire document"
 )]
 pub use spec::{
-    Check, CheckSpec, CollectionFieldSet, JsonAssertion, JsonItemPredicate,
+    Check, CheckSpec, CollectionFieldSet, FieldSetEqualsFile, JsonAssertion, JsonItemPredicate,
     JsonTranscriptPathSource, JsonTranscriptValueSource, KeyValueAssertion,
-    ManifestAssignmentSource, ReceiptOccurrence, ReceiptPredicateSpec, ReceiptRequirement,
-    VarBinding, VarSource,
+    ManifestAssignmentSource, NestedSubsetOfFile, ReceiptOccurrence, ReceiptRequirement,
+    StringOrList, UnionIntArrayEqualsRange, VarBinding, VarSource,
 };

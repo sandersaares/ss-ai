@@ -30,4 +30,4 @@ Copy-Item -LiteralPath (Join-Path $fixture 'snapshot/src/widget.rs') -Destinatio
 & git -C $source commit -m head --quiet
 $head = & git -C $source rev-parse HEAD
 & $ssAi workflow prepare-source --session-state $output --kind pinnedCommit --origin-repository-root $source --commit $head --base-commit $base --reuse-existing | Out-Null
-& git -C $source diff --no-ext-diff $base $head -- | Set-Content -LiteralPath (Join-Path $output 'change.diff')
+& git -C $source diff --no-ext-diff --output="$(Join-Path $output 'change.diff')" $base $head --

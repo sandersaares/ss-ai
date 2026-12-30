@@ -46,7 +46,7 @@
       "contains": [
         "--cache-directory \"{{ENV:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR}}\""
       ],
-      "not_contains": ["{{CACHE_DIRECTORY}}"]
+      "not_contains": ["\\{{CACHE_DIRECTORY}}"]
     },
     {
       "type": "path_policy",

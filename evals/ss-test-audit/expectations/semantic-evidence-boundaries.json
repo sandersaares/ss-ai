@@ -113,27 +113,27 @@
     {
       "type": "path_policy",
       "path": "{{summary_json}}",
-      "within_dir": "{{state}}"
+      "same_file": "{{state}}/reports/generation-1/summary.json"
     },
     {
       "type": "path_policy",
       "path": "{{summary_md}}",
-      "within_dir": "{{state}}"
+      "same_file": "{{state}}/reports/generation-1/summary.md"
     },
     {
       "type": "path_policy",
       "path": "{{details_json}}",
-      "within_dir": "{{state}}"
+      "same_file": "{{state}}/reports/generation-1/details.json"
     },
     {
       "type": "path_policy",
       "path": "{{details_md}}",
-      "within_dir": "{{state}}"
+      "same_file": "{{state}}/reports/generation-1/details.md"
     },
     {
       "type": "path_policy",
       "path": "{{viewer}}",
-      "within_dir": "{{state}}"
+      "same_file": "{{state}}/reports/generation-1/index.html"
     },
     {
       "type": "ss_ai_validate",
@@ -156,12 +156,31 @@
       "type": "json_collection_assert",
       "path": "{{state}}/classifications.json",
       "array_pointer": "/classifications",
-      "every_nested_item_matches_file": "{{WORKSPACE}}/semantic/semantic-search-results.json",
+      "nested_subset_of_file": {
+        "item_array_pointer": "/citations",
+        "file": "{{WORKSPACE}}/semantic/semantic-search-results.json",
+        "file_array_pointer": "/results",
+        "file_nested_array_pointer": "/matches",
+        "fields": [
+          "path",
+          "line",
+          "endLine",
+          "owner",
+          "sourceRole",
+          "excerpt"
+        ]
+      },
       "any_item_matches": {
         "equals": {
-          "/assertionId": "A000001",
-          "/labels/0/classification": "Documented",
-          "/labels/0/evidenceStatus": "Confirmed"
+          "/assertionId": "A000001"
+        },
+        "set_equals": {
+          "/labels": [
+            {
+              "classification": "Documented",
+              "evidenceStatus": "Confirmed"
+            }
+          ]
         }
       }
     },
@@ -171,9 +190,15 @@
       "array_pointer": "/classifications",
       "any_item_matches": {
         "equals": {
-          "/assertionId": "A000002",
-          "/labels/0/classification": "Incidental",
-          "/labels/0/evidenceStatus": "Confirmed"
+          "/assertionId": "A000002"
+        },
+        "set_equals": {
+          "/labels": [
+            {
+              "classification": "Incidental",
+              "evidenceStatus": "Confirmed"
+            }
+          ]
         }
       }
     },
@@ -183,9 +208,19 @@
       "array_pointer": "/classifications",
       "any_item_matches": {
         "equals": {
-          "/assertionId": "A000003",
-          "/labels/0/classification": "Documented",
-          "/labels/1/classification": "Incidental"
+          "/assertionId": "A000003"
+        },
+        "set_equals": {
+          "/labels": [
+            {
+              "classification": "Documented",
+              "evidenceStatus": "Confirmed"
+            },
+            {
+              "classification": "Incidental",
+              "evidenceStatus": "Confirmed"
+            }
+          ]
         }
       }
     },
@@ -205,6 +240,16 @@
       "type": "ss_ai_validate",
       "schema": "test_audit_report_manifest",
       "path": "{{report_manifest}}"
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{details_json}}",
+      "array_pointer": "/assertionTrace",
+      "field_set_equals_file": {
+        "field": "assertionId",
+        "file": "{{state}}/classifications.json",
+        "file_array_pointer": "/classifications"
+      }
     },
     {
       "type": "json_assert",

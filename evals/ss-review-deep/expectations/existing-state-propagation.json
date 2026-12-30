@@ -71,7 +71,10 @@
       "path": "{{WORKSPACE}}/review-state/scope.md",
       "kv_fields": {
         "Content boundary": {"type": "equals", "value": "packages/widget"},
-        "Source revision": {"type": "starts_with", "value": "snapshot-sha256:"},
+        "Source revision": {
+          "type": "equals",
+          "value": "snapshot-sha256:4b4c03f9"
+        },
         "Review mode": {"type": "equals", "value": "existing-state"},
         "Comparison": {"type": "equals", "value": "none"},
         "Pre-existing findings": {"type": "equals", "value": "included"},
