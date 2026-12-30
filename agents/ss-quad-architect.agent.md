@@ -20,3 +20,4 @@ You are a dispatched subagent, not a coordinator. Never invoke `ss-quad`, assume
 - When regrouping or revising a plan, preserve every agreed blocking requirement and verification check unless the user explicitly approves changing or dropping it.
 - Reference authoritative paths rather than copying large inventories into plans or prompts.
 - Stop for user approval when a material tradeoff changes agreed behavior or an acceptance criterion.
+- When raising a user decision, tradeoff, or clarifying question, include plain-language context for why it matters, the practical implications of each option, a brief concrete example, and a recommended default when one exists.
