@@ -44,13 +44,14 @@ fn main() -> ExitCode {
         [CmdletBinding(PositionalBinding = $false)]
         param(
             [Parameter(Mandatory)]
-            [string[]]$ArgumentList
+            [string[]]$ArgumentList,
+            [string]$WorkingDirectory = $script:RepositoryRoot
         )
 
         $start = [Diagnostics.ProcessStartInfo]::new()
         $start.FileName = (Get-Command pwsh -CommandType Application).Source
         $start.UseShellExecute = $false
-        $start.WorkingDirectory = $script:RepositoryRoot
+        $start.WorkingDirectory = $WorkingDirectory
         foreach ($argument in @('-NoProfile', '-File', $script:Launcher) + $ArgumentList) {
             [void]$start.ArgumentList.Add($argument)
         }
@@ -130,6 +131,22 @@ Describe 'Invoke-EvalTool' {
         ) | Should -Be 0
         (Get-Content -LiteralPath $script:ArgumentsFile) -join '|' |
             Should -Be 'prepare|review-phase3|--output-root|output with spaces'
+    }
+
+    It 'resolves a relative Cargo target directory from the repository root' {
+        $env:CARGO_TARGET_DIR = [IO.Path]::GetRelativePath(
+            $script:RepositoryRoot,
+            $script:Target
+        )
+        $workingDirectory = Join-Path $script:TemporaryRoot 'different working directory'
+        New-Item -ItemType Directory -Path $workingDirectory | Out-Null
+
+        Invoke-EvalLauncher -WorkingDirectory $workingDirectory -ArgumentList @(
+            '-Command', 'prepare'
+            '-Subcommand', 'review-phase3'
+        ) | Should -Be 0
+        (Get-Content -LiteralPath $script:ArgumentsFile) -join '|' |
+            Should -Be 'prepare|review-phase3'
     }
 
     It 'preserves a non-zero eval exit code' {

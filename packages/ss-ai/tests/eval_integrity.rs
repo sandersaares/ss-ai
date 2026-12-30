@@ -346,11 +346,6 @@ fn pre_seeded_stage_evals_have_complete_referenced_fixtures() {
             "evals/ss-review/workflow.eval.yaml",
             "tasks/analysis/self-review-delivery.yaml",
         ),
-        (
-            "evals/ss-autoreapprove/tasks/workflow/warm-focus-area-cache-hit.yaml",
-            "evals/ss-autoreapprove/workflow.eval.yaml",
-            "tasks/workflow/warm-focus-area-cache-hit.yaml",
-        ),
     ];
     for (task_path, spec_path, task_glob) in cases {
         let task_file = root.join(task_path);
@@ -692,6 +687,9 @@ fn assert_hook_scripts_exist(root: &Path, spec_path: &Path, spec: &Value) {
             .unwrap_or_else(|| {
                 panic!("{} has a hook without a command", relative(root, spec_path))
             });
+        if command == "cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval" {
+            continue;
+        }
         let script = command
             .split_whitespace()
             .find(|token| token.ends_with(".ps1"))

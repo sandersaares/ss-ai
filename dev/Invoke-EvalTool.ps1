@@ -25,7 +25,11 @@ try {
             ConvertFrom-Json
         $targetDirectory = [string]$metadata.target_directory
     } else {
-        $targetDirectory = [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
+        $configuredTarget = $env:CARGO_TARGET_DIR
+        if (-not [IO.Path]::IsPathRooted($configuredTarget)) {
+            $configuredTarget = [IO.Path]::Combine($repositoryRoot, $configuredTarget)
+        }
+        $targetDirectory = [IO.Path]::GetFullPath($configuredTarget)
     }
 
     $executableName = if ([OperatingSystem]::IsWindows()) {

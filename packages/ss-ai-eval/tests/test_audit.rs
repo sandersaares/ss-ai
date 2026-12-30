@@ -151,6 +151,82 @@ fn workflow_requires_report_receipt() {
 }
 
 #[test]
+fn workflow_rejects_missing_journal_digest() {
+    for target in ["receipt", "summary", "details"] {
+        let mut harness = WorkflowHarness::new();
+        match target {
+            "receipt" => {
+                harness.events[1]["result"]["content"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("judgmentJournalSha256");
+            }
+            "summary" => {
+                let path = harness.summary_path();
+                remove_journal_digest(&path);
+                refresh_report_hashes(&path);
+            }
+            "details" => {
+                let path = harness
+                    .workspace
+                    .path()
+                    .join("semantic/state/reports/generation-1/details.json");
+                remove_journal_digest(&path);
+                refresh_report_hashes(&path);
+            }
+            _ => unreachable!(),
+        }
+
+        let error = grade_workflow_with_expectations(
+            &harness.context(),
+            harness.checkout.path(),
+            &WorkflowHarness::expectations(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("judgmentJournalSha256"));
+    }
+}
+
+#[test]
+fn workflow_rejects_report_digest_mismatch() {
+    let mut harness = WorkflowHarness::new();
+    harness.events[1]["result"]["content"]["judgmentJournalSha256"] =
+        Value::String("different-digest".to_owned());
+
+    let error = grade_workflow_with_expectations(
+        &harness.context(),
+        harness.checkout.path(),
+        &WorkflowHarness::expectations(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("disagree"));
+}
+
+#[test]
+fn workflow_rejects_artifact_digest_mismatch() {
+    for artifact in ["summary.json", "details.json"] {
+        let harness = WorkflowHarness::new();
+        let path = harness
+            .workspace
+            .path()
+            .join("semantic/state/reports/generation-1")
+            .join(artifact);
+        let mut value = read_json(&path);
+        value["judgmentJournalSha256"] = Value::String("different-digest".to_owned());
+        write_json(&path, &value);
+        refresh_report_hashes(&path);
+
+        let error = grade_workflow_with_expectations(
+            &harness.context(),
+            harness.checkout.path(),
+            &WorkflowHarness::expectations(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("disagree"));
+    }
+}
+
+#[test]
 fn workflow_rejects_module_rate_tampering() {
     let harness = WorkflowHarness::new();
     let summary_path = harness.summary_path();
@@ -224,6 +300,7 @@ impl WorkflowHarness {
 
         let generation = state.join("reports/generation-1");
         fs::create_dir_all(&generation).unwrap();
+        let journal_digest = hash_rows(&rows);
         let summary = json!({
             "schemaVersion":1,
             "status":"complete",
@@ -232,7 +309,7 @@ impl WorkflowHarness {
             "auditId":batch["auditId"],
             "assertionCount":3,
             "testCount":3,
-            "judgmentJournalSha256":"journal-digest",
+            "judgmentJournalSha256":journal_digest,
             "modules":[{
                 "module":"tests",
                 "assertionCount":3,
@@ -243,7 +320,7 @@ impl WorkflowHarness {
             }]
         });
         let details = json!({
-            "judgmentJournalSha256":"journal-digest",
+            "judgmentJournalSha256":journal_digest,
             "assertionTrace":rows.iter().map(|row| json!({"classification":row})).collect::<Vec<_>>()
         });
         write_json(&generation.join("summary.json"), &summary);
@@ -298,7 +375,8 @@ impl WorkflowHarness {
             "summaryPath":generation.join("summary.md"),
             "detailsJsonPath":generation.join("details.json"),
             "detailsPath":generation.join("details.md"),
-            "viewerPath":generation.join("index.html")
+            "viewerPath":generation.join("index.html"),
+            "judgmentJournalSha256":journal_digest
         });
         let events = vec![
             shell(
@@ -447,16 +525,33 @@ fn evidence_handles(search: &Value) -> (String, String) {
     )
 }
 
-fn refresh_report_hashes(summary: &Path) {
-    let generation = summary.parent().unwrap();
+fn refresh_report_hashes(artifact: &Path) {
+    let generation = artifact.parent().unwrap();
     let manifest_path = generation.join("manifest.json");
     let mut manifest: Value = read_json(&manifest_path);
-    manifest["artifacts"]["summary.json"] = Value::String(hash_file(summary));
+    let artifact_name = artifact.file_name().unwrap().to_string_lossy();
+    manifest["artifacts"][artifact_name.as_ref()] = Value::String(hash_file(artifact));
     write_json(&manifest_path, &manifest);
     let reports = generation.parent().unwrap();
     let mut latest: Value = read_json(&reports.join("latest.json"));
     latest["manifestSha256"] = Value::String(hash_file(&manifest_path));
     write_json(&reports.join("latest.json"), &latest);
+}
+
+fn remove_journal_digest(path: &Path) {
+    let mut value = read_json(path);
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("judgmentJournalSha256");
+    write_json(path, &value);
+}
+
+fn hash_rows(rows: &[Value]) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec_pretty(rows).unwrap())
+    )
 }
 
 fn copy_continuation(root: &Path, name: &str) -> PathBuf {

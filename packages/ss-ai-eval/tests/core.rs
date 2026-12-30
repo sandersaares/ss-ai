@@ -12,8 +12,8 @@ use ss_ai_eval::paths::{
 };
 use ss_ai_eval::waza::{
     ReceiptPredicate, ToolEvent, TranscriptEvent, receipt_event_indices,
-    terminal_assistant_message, verify_event_order, verify_forbidden_commands,
-    verify_turn_zero_dispatches,
+    successful_command_json_values, terminal_assistant_message, verify_event_order,
+    verify_forbidden_commands, verify_turn_zero_dispatches,
 };
 use tempfile::tempdir;
 
@@ -42,6 +42,10 @@ fn extended_prefix_and_file_uri_round_trip_paths() {
     assert_eq!(
         strip_windows_extended_prefix(PathBuf::from(r"\\?\C:\source").as_path()),
         PathBuf::from(r"C:\source")
+    );
+    assert_eq!(
+        strip_windows_extended_prefix(PathBuf::from(r"\\?\UNC\server\share\path").as_path()),
+        PathBuf::from(r"\\server\share\path")
     );
 
     let directory = tempdir().unwrap();
@@ -121,6 +125,24 @@ fn turn_zero_dispatch_rejects_wrong_agent_type() {
 }
 
 #[test]
+fn turn_zero_dispatch_binds_only_to_prompt() {
+    let events: Vec<ToolEvent> = serde_json::from_value(json!([{
+        "tool_name":"task",
+        "success":true,
+        "args":{
+            "agent_type":"worker",
+            "description":"Process assignment.json",
+            "prompt":"Perform the requested analysis",
+            "mode":"sync"
+        },
+        "result":{"content":"completed"}
+    }]))
+    .unwrap();
+
+    verify_turn_zero_dispatches(&events, "worker", &["assignment.json"]).unwrap_err();
+}
+
+#[test]
 fn turn_zero_dispatch_rejects_model_and_reasoning_overrides() {
     for events in [
         [task(
@@ -190,6 +212,57 @@ fn forbidden_command_verification_rejects_matches() {
     let events = [shell("ss-ai review abandon --state x", &json!({}))];
     verify_forbidden_commands(&events, &["review select"]).unwrap();
     verify_forbidden_commands(&events, &["review abandon"]).unwrap_err();
+}
+
+#[test]
+fn receipt_parser_does_not_duplicate_compact_json() {
+    let events = [shell("collect", &json!({"status":"one"}))];
+    assert_eq!(
+        successful_command_json_values(&events, &["collect"]),
+        vec![json!({"status":"one"})]
+    );
+}
+
+#[test]
+fn receipt_parser_accepts_multiline_ndjson() {
+    let events = [event(
+        "powershell",
+        true,
+        &json!({"command":"collect"}),
+        Some(&Value::String(
+            "{\"status\":\"one\"}\n{\"status\":\"two\"}\n".to_owned(),
+        )),
+    )];
+    assert_eq!(
+        receipt_event_indices(
+            &events,
+            &["collect"],
+            &[ReceiptPredicate::new(
+                "status",
+                &Value::String("two".to_owned())
+            )]
+        ),
+        vec![0]
+    );
+}
+
+#[test]
+fn receipt_parser_preserves_distinct_duplicates_across_events() {
+    let events = [
+        shell("collect", &json!({"status":"same"})),
+        shell("collect", &json!({"status":"same"})),
+    ];
+    assert_eq!(
+        receipt_event_indices(
+            &events,
+            &["collect"],
+            &[ReceiptPredicate::new(
+                "status",
+                &Value::String("same".to_owned())
+            )]
+        ),
+        vec![0, 1]
+    );
 }
 
 fn transcript(event_type: &str, content: Option<&str>) -> TranscriptEvent {

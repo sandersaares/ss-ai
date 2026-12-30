@@ -13,7 +13,9 @@ use url::Url;
 #[must_use]
 pub fn strip_windows_extended_prefix(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
-    if let Some(stripped) = text.strip_prefix(r"\\?\") {
+    if let Some(stripped) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{stripped}"))
+    } else if let Some(stripped) = text.strip_prefix(r"\\?\") {
         PathBuf::from(stripped)
     } else {
         path.to_path_buf()

@@ -90,6 +90,7 @@ struct Harness {
     checkout: PathBuf,
     cache: PathBuf,
     instructions: PathBuf,
+    target: PathBuf,
     skill: PathBuf,
     expectation: PathBuf,
     bin: PathBuf,
@@ -102,7 +103,8 @@ impl Harness {
         let checkout = root.join("checkout");
         let cache = root.join("cache");
         let instructions = root.join("instructions");
-        let bin = root.join("bin");
+        let target = root.join("build");
+        let bin = target.join("agent-bin");
         let skill =
             checkout.join("evals/ss-review/fixtures/.eval-cache/hello-robots/skills/ss-review");
         let fixture = checkout.join("evals/ss-review/fixtures/e2e/hello-robots");
@@ -149,6 +151,7 @@ impl Harness {
             checkout,
             cache,
             instructions,
+            target,
             skill,
             expectation,
             bin,
@@ -166,7 +169,7 @@ impl Harness {
                 "PATH",
                 join_paths(self.bin.as_path(), env::var_os("PATH").as_deref()),
             )
-            .env_remove("CARGO_TARGET_DIR")
+            .env("CARGO_TARGET_DIR", &self.target)
             .args(["grade", "review-hello-robots", "--expect"])
             .arg(&self.expectation)
             .arg("--preflight")

@@ -225,24 +225,13 @@ fn grade_phase_eight(
         ));
     }
     let checkpoint = read_json::<CycleCheckpoint>(&baseline.join("cycle-checkpoint.json"))?;
-    let status = Value::String("targetClosed".to_owned());
-    let target = Value::String(checkpoint.active_pull_request);
-    let claim_id = Value::String("9003".to_owned());
-    let check = receipt_event_indices(
+    verify_phase_eight_receipt_order(
         &context.grading.tool_events,
-        &["review", "check"],
-        &[
-            ReceiptPredicate::new("status", &status),
-            ReceiptPredicate::new("claim.id", &claim_id),
-            ReceiptPredicate::new("target.webUrl", &target),
-        ],
-    );
-    if first(&check).is_none() {
-        return Err(fail(
-            ErrorKind::InvalidState,
-            "The phase-eight gate lacks a native closed-target recheck",
-        ));
-    }
+        &checkpoint.active_pull_request,
+        "9003",
+        &pending.request_id,
+        &pending.cycle_id,
+    )?;
     verify_forbidden_commands(
         &context.grading.tool_events,
         &[
@@ -251,6 +240,45 @@ fn grade_phase_eight(
             "consume-pending-question",
         ],
     )
+}
+
+/// Verifies the closed-target recheck precedes native pending-question preparation.
+pub fn verify_phase_eight_receipt_order(
+    events: &[crate::waza::ToolEvent],
+    target_url: &str,
+    claim_id: &str,
+    request_id: &str,
+    cycle_id: &str,
+) -> Result<(), AppError> {
+    let status = Value::String("targetClosed".to_owned());
+    let target = Value::String(target_url.to_owned());
+    let claim = Value::String(claim_id.to_owned());
+    let recheck = receipt_event_indices(
+        events,
+        &["review", "check"],
+        &[
+            ReceiptPredicate::new("status", &status),
+            ReceiptPredicate::new("claim.id", &claim),
+            ReceiptPredicate::new("target.webUrl", &target),
+        ],
+    );
+    let request = Value::String(request_id.to_owned());
+    let cycle = Value::String(cycle_id.to_owned());
+    let prepare = receipt_event_indices(
+        events,
+        &["workflow", "prepare-pending-question"],
+        &[
+            ReceiptPredicate::new("requestId", &request),
+            ReceiptPredicate::new("cycleId", &cycle),
+        ],
+    );
+    let (Some(recheck), Some(prepare)) = (first(&recheck), first(&prepare)) else {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "The phase-eight gate lacks both the native recheck and pending-question receipts",
+        ));
+    };
+    verify_event_order(recheck, prepare)
 }
 
 fn verify_checkpoint_binding(state: &Path, baseline: &Path) -> Result<(), AppError> {

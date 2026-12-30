@@ -13,14 +13,14 @@ fn accepts_durable_consolidation_and_exact_turn_zero_dispatches() {
     let directory = tempdir().unwrap();
     let state = directory.path().join("review-state");
     fixture(&state);
-    let assignment = state
-        .join("adjudication/.attempt-1-assignment/assignment.json")
-        .to_string_lossy()
-        .into_owned();
+    let assignment = adjudication_assignment(&state);
     let context = context(
         directory.path(),
         json!([
-            task("candidate", "Propose duplicate candidate clusters"),
+            task(
+                "candidate",
+                &state.join("finding-index.json").display().to_string()
+            ),
             task("adjudicate", &assignment)
         ]),
     );
@@ -34,7 +34,10 @@ fn rejects_missing_managed_worker_dispatch() {
     fixture(&state);
     let context = context(
         directory.path(),
-        json!([task("candidate", "Propose duplicate candidate clusters")]),
+        json!([task(
+            "candidate",
+            &state.join("finding-index.json").display().to_string()
+        )]),
     );
 
     let error = grade_with_expectations(&context, &expectations()).unwrap_err();
@@ -47,7 +50,7 @@ fn rejects_inexact_cluster_assignment_coverage() {
     let state = directory.path().join("review-state");
     fixture(&state);
     write_json(
-        &state.join("adjudication/.attempt-1-assignment/assignment.json"),
+        &state.join("adjudication/component-clusters-000-attempt-0001/assignment.json"),
         &json!({"phase":"adjudicate","clusterIndices":[1]}),
     );
 
@@ -62,17 +65,17 @@ fn rejects_second_assignment_attempt() {
     let state = directory.path().join("review-state");
     fixture(&state);
     write_json(
-        &state.join("adjudication/.attempt-2-assignment/assignment.json"),
+        &state.join("adjudication/component-clusters-000-attempt-0002/assignment.json"),
         &json!({"phase":"adjudicate","clusterIndices":[0]}),
     );
-    let assignment = state
-        .join("adjudication/.attempt-1-assignment/assignment.json")
-        .to_string_lossy()
-        .into_owned();
+    let assignment = adjudication_assignment(&state);
     let context = context(
         directory.path(),
         json!([
-            task("candidate", "Propose duplicate candidate clusters"),
+            task(
+                "candidate",
+                &state.join("finding-index.json").display().to_string()
+            ),
             task("adjudicate", &assignment)
         ]),
     );
@@ -86,14 +89,11 @@ fn accepts_candidate_validation_from_stdout() {
     let state = directory.path().join("review-state");
     fixture(&state);
     fs::remove_file(state.join("candidate-validation.json")).unwrap();
-    let assignment = state
-        .join("adjudication/.attempt-1-assignment/assignment.json")
-        .to_string_lossy()
-        .into_owned();
+    let assignment = adjudication_assignment(&state);
     let context = context(
         directory.path(),
         json!([
-            task("candidate", "Propose duplicate candidate clusters"),
+            task("candidate", &state.join("finding-index.json").display().to_string()),
             task("adjudicate", &assignment),
             {
                 "tool_name":"powershell",
@@ -101,6 +101,27 @@ fn accepts_candidate_validation_from_stdout() {
                 "args":{"command":"ss-ai workflow validate-candidates --path merge-candidates.json"},
                 "result":{"content":{"status":"Valid","clusterCount":1}}
             }
+        ]),
+    );
+
+    grade_with_expectations(&context, &expectations()).unwrap();
+}
+
+#[test]
+fn accepts_candidate_worker_with_artifact_based_phrasing() {
+    let directory = tempdir().unwrap();
+    let state = directory.path().join("review-state");
+    fixture(&state);
+    let assignment = adjudication_assignment(&state);
+    let finding_index = state.join("finding-index.json").display().to_string();
+    let context = context(
+        directory.path(),
+        json!([
+            task(
+                "candidate",
+                &format!("Analyze {finding_index} and propose any merge clusters")
+            ),
+            task("adjudicate", &assignment)
         ]),
     );
 
@@ -148,7 +169,7 @@ fn fixture(state: &Path) {
         &json!({"status":"Valid","clusterCount":1}),
     );
     write_json(
-        &state.join("adjudication/.attempt-1-assignment/assignment.json"),
+        &state.join("adjudication/component-clusters-000-attempt-0001/assignment.json"),
         &json!({"phase":"adjudicate","clusterIndices":[0]}),
     );
     write_json(
@@ -163,6 +184,13 @@ fn fixture(state: &Path) {
             "removed": []
         }),
     );
+}
+
+fn adjudication_assignment(state: &Path) -> String {
+    state
+        .join("adjudication/component-clusters-000-attempt-0001/assignment.json")
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn finding(id: &str, source_ids: impl IntoIterator<Item = &'static str>) -> serde_json::Value {

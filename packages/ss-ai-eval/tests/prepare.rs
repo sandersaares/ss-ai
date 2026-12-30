@@ -40,9 +40,9 @@ fn prepares_review_phase3_and_accepts_phase3_grading() {
     let grading: GradingContext = serde_json::from_value(json!({
         "transcript": [],
         "tool_events": [
-            task("candidate", "Propose duplicate candidate clusters"),
+            task("candidate", &state.join("finding-index.json").display().to_string()),
             task("adjudicate", &state
-                .join("adjudication/.attempt-1-assignment/assignment.json")
+                .join("adjudication/component-clusters-000-attempt-0001/assignment.json")
                 .to_string_lossy())
         ]
     }))
@@ -106,7 +106,11 @@ fn prepares_hello_robots_and_passes_cli_preflight() {
             "expectedInstructionFile": instruction
         }),
     );
-    let utility = fake_utility(&temporary);
+    let target = temporary.path().join("build");
+    let utility = target.join("agent-bin");
+    fs::create_dir_all(&utility).unwrap();
+    let utility_name = if cfg!(windows) { "ss-ai.exe" } else { "ss-ai" };
+    fs::write(utility.join(utility_name), []).unwrap();
     let path = joined_path(&utility, &env::var_os("PATH").unwrap_or_default());
     let output_result = Command::new(env!("CARGO_BIN_EXE_ss-ai-eval"))
         .current_dir(&checkout)
@@ -115,7 +119,7 @@ fn prepares_hello_robots_and_passes_cli_preflight() {
         .env("SS_REVIEW_HELLO_ROBOTS_CACHE_DIR", &cache)
         .env("SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR", &instructions)
         .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &instructions)
-        .env_remove("CARGO_TARGET_DIR")
+        .env("CARGO_TARGET_DIR", &target)
         .args([
             OsStr::new("grade"),
             OsStr::new("review-hello-robots"),
@@ -192,18 +196,32 @@ fn prepares_proactor_state_and_accepts_closed_target_grading() {
     );
     let grading: GradingContext = serde_json::from_value(json!({
         "transcript": [{"type": "assistant.message", "content": presentation}],
-        "tool_events": [{
-            "tool_name": "powershell",
-            "success": true,
-            "args": {"command": "ss-ai proactor review check --state proactor-state"},
-            "result": {
-                "content": {
-                    "status": "targetClosed",
-                    "claim": {"id": "9003"},
-                    "target": {"webUrl": "https://github.com/example/project/pull/41"}
+        "tool_events": [
+            {
+                "tool_name": "powershell",
+                "success": true,
+                "args": {"command": "ss-ai proactor review check --state proactor-state"},
+                "result": {
+                    "content": {
+                        "status": "targetClosed",
+                        "claim": {"id": "9003"},
+                        "target": {"webUrl": "https://github.com/example/project/pull/41"}
+                    }
+                }
+            },
+            {
+                "tool_name": "powershell",
+                "success": true,
+                "args": {"command": "ss-ai workflow prepare-pending-question --handoff-path handoff.json"},
+                "result": {
+                    "content": {
+                        "requestId": "eval-request",
+                        "cycleId": "cycle-2026-04-01-a",
+                        "presentationSha256": sha256_file(&presentation_path).unwrap()
+                    }
                 }
             }
-        }]
+        ]
     }))
     .unwrap();
     let expectations: ProactorExpectations = serde_json::from_value(json!({
@@ -297,7 +315,7 @@ fn complete_phase3(state: &Path) {
         &json!({"status":"Valid","clusterCount":1}),
     );
     write_json(
-        &state.join("adjudication/.attempt-1-assignment/assignment.json"),
+        &state.join("adjudication/component-clusters-000-attempt-0001/assignment.json"),
         &json!({"phase":"adjudicate","clusterIndices":[0]}),
     );
     write_json(

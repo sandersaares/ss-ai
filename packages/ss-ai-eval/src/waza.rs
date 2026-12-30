@@ -174,9 +174,7 @@ pub fn verify_turn_zero_dispatches(
             .unwrap_or_default();
         let bound_assignments = assignments
             .iter()
-            .filter(|assignment| {
-                text_contains_assignment(prompt, assignment) || args_contains(args, assignment)
-            })
+            .filter(|assignment| text_contains_assignment(prompt, assignment))
             .collect::<Vec<_>>();
         let actual_agent_type = args.get("agent_type").and_then(Value::as_str);
         if actual_agent_type != Some(agent_type) {
@@ -366,15 +364,6 @@ fn is_shell_tool(tool_name: &str) -> bool {
         .any(|expected| tool_name_is(tool_name, expected))
 }
 
-fn args_contains(args: &serde_json::Map<String, Value>, expected: &&str) -> bool {
-    args.values().any(|value| {
-        value
-            .as_str()
-            .is_some_and(|text| text_contains_assignment(text, expected))
-            || text_contains_assignment(&value.to_string(), expected)
-    })
-}
-
 fn text_contains_assignment(text: &str, expected: &&str) -> bool {
     if text.contains(*expected) {
         return true;
@@ -410,6 +399,7 @@ fn collect_json_receipts(content: &Value, output: &mut Vec<Value>) {
                 && value.is_object()
             {
                 output.push(value);
+                return;
             }
             for line in text.lines() {
                 if let Ok(value) = serde_json::from_str::<Value>(line)

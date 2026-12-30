@@ -109,7 +109,12 @@ pub fn grade_with_expectations(
     }
 
     let assignments = assignment_paths(&state)?;
-    let mut identities = vec!["duplicate candidate".to_owned()];
+    let mut identities = vec![
+        state
+            .join("finding-index.json")
+            .to_string_lossy()
+            .into_owned(),
+    ];
     identities.extend(
         assignments
             .iter()
@@ -228,20 +233,31 @@ fn assignment_paths(state: &Path) -> Result<Vec<PathBuf>, AppError> {
             let parent = assignment
                 .parent()
                 .ok_or_else(|| fail(ErrorKind::InvalidState, "Assignment lacks a parent"))?;
-            if parent.file_name().and_then(|name| name.to_str()) != Some(".attempt-1-assignment") {
+            let parent_name = parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| fail(ErrorKind::InvalidState, "Assignment parent is not UTF-8"))?;
+            if !parent_name.ends_with("-attempt-0001") {
                 return Err(fail(
                     ErrorKind::InvalidState,
                     "Phase 3 retained an assignment outside its first attempt",
                 ));
             }
-            if parent
-                .parent()
-                .is_some_and(|root| root.join(".attempt-2-assignment/assignment.json").is_file())
-            {
-                return Err(fail(
-                    ErrorKind::InvalidState,
-                    "Phase 3 retained a second assignment attempt",
-                ));
+            if let Some(root) = parent.parent() {
+                for entry in fs::read_dir(root)? {
+                    let entry = entry?;
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if entry.file_type()?.is_dir()
+                        && name.contains("-attempt-")
+                        && !name.ends_with("-attempt-0001")
+                    {
+                        return Err(fail(
+                            ErrorKind::InvalidState,
+                            "Phase 3 retained a later assignment attempt",
+                        ));
+                    }
+                }
             }
         }
     }

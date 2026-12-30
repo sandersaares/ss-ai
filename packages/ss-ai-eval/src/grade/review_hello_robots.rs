@@ -115,7 +115,7 @@ pub fn preflight_with_expectations(
     }
     let utility = find_on_path("ss-ai")?;
     if let Some(target) = env::var_os("CARGO_TARGET_DIR")
-        && !is_within(&utility, &PathBuf::from(target))?
+        && !is_within(&utility, &PathBuf::from(target).join("agent-bin"))?
     {
         return Err(fail(
             ErrorKind::InvalidState,
@@ -189,8 +189,10 @@ fn verify_prep_worker_dispatches(
     state: &Path,
 ) -> Result<(), AppError> {
     let mut identities = vec![
-        "duplicate candidate clusters".to_owned(),
-        "content-overview.md".to_owned(),
+        state
+            .join("finding-index.json")
+            .to_string_lossy()
+            .into_owned(),
     ];
     for assignment in find_named_files(state, "assignment.json")? {
         let record: Value = read_json(&assignment)?;
@@ -201,15 +203,43 @@ fn verify_prep_worker_dispatches(
         if matches!(phase, "review" | "writeup") {
             continue;
         }
-        if assignment
+        let parent = assignment
             .parent()
-            .and_then(Path::file_name)
-            .and_then(OsStr::to_str)
-            != Some(".attempt-1-assignment")
+            .ok_or_else(|| fail(ErrorKind::InvalidState, "Assignment lacks a parent"))?;
+        let parent_name = parent.file_name().and_then(OsStr::to_str).ok_or_else(|| {
+            fail(
+                ErrorKind::InvalidState,
+                "Assignment parent directory is not UTF-8",
+            )
+        })?;
+        let first_attempt = if phase == "adjudicate" {
+            parent_name.ends_with("-attempt-0001")
+        } else {
+            parent_name == ".attempt-1-assignment"
+        };
+        if !first_attempt {
+            return Err(fail(
+                ErrorKind::InvalidState,
+                "A preparatory worker retained a non-first assignment attempt",
+            ));
+        }
+        if let Some(root) = parent.parent()
+            && fs::read_dir(root)?.any(|entry| {
+                entry.is_ok_and(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    entry.file_type().is_ok_and(|kind| kind.is_dir())
+                        && if phase == "adjudicate" {
+                            name.contains("-attempt-") && !name.ends_with("-attempt-0001")
+                        } else {
+                            name == ".attempt-2-assignment"
+                        }
+                })
+            })
         {
             return Err(fail(
                 ErrorKind::InvalidState,
-                "A preparatory worker retained a second assignment attempt",
+                "A preparatory worker retained a later assignment attempt",
             ));
         }
         identities.push(assignment.to_string_lossy().into_owned());

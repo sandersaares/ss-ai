@@ -86,7 +86,7 @@ eval-self-review-hello-robots:
     $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR = Join-Path $root 'instructions'; \
     Copy-Item -LiteralPath ./evals/ss-review/fixtures/e2e/hello-robots/instructions -Destination $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR -Recurse; \
     cargo build --locked --package ss-ai --bin ss-ai --package ss-ai-eval --bin ss-ai-eval; \
-    $bin = Join-Path $root 'bin'; [void] [IO.Directory]::CreateDirectory($bin); \
+    $bin = Join-Path $env:CARGO_TARGET_DIR 'agent-bin'; [void] [IO.Directory]::CreateDirectory($bin); \
     $utilityName = if ([OperatingSystem]::IsWindows()) { 'ss-ai.exe' } else { 'ss-ai' }; \
     Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug/$utilityName") -Destination (Join-Path $bin $utilityName); \
     $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH; \

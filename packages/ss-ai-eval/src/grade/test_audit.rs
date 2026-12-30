@@ -430,6 +430,16 @@ fn verify_report_receipt(receipt: &Value, state: &Path) -> Result<(), AppError> 
             "A completed native report receipt is required",
         ));
     }
+    if receipt
+        .get("judgmentJournalSha256")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "Report receipt omitted judgmentJournalSha256",
+        ));
+    }
     for field in [
         "summaryJsonPath",
         "summaryPath",
@@ -672,11 +682,12 @@ fn verify_report_generation(receipt: &Value, state: &Path) -> Result<(), AppErro
             "The native report summary totals differ from the fixture",
         ));
     }
-    verify_journal_report_integrity(state, summary_path, details_path)?;
+    verify_journal_report_integrity(receipt, state, summary_path, details_path)?;
     verify_module_rates(state, summary_path)
 }
 
 fn verify_journal_report_integrity(
+    receipt: &Value,
     state: &Path,
     summary_path: &Path,
     details_path: &Path,
@@ -692,10 +703,41 @@ fn verify_journal_report_integrity(
         .get("classifications")
         .and_then(Value::as_array)
         .ok_or_else(|| fail(ErrorKind::InvalidState, "Journal omitted classifications"))?;
-    if summary.get("judgmentJournalSha256") != details.get("judgmentJournalSha256") {
+    let receipt_digest = receipt
+        .get("judgmentJournalSha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            fail(
+                ErrorKind::InvalidState,
+                "Report receipt omitted judgmentJournalSha256",
+            )
+        })?;
+    let summary_digest = summary
+        .get("judgmentJournalSha256")
+        .and_then(Value::as_str)
+        .filter(|digest| !digest.is_empty())
+        .ok_or_else(|| {
+            fail(
+                ErrorKind::InvalidState,
+                "Summary omitted judgmentJournalSha256",
+            )
+        })?;
+    let details_digest = details
+        .get("judgmentJournalSha256")
+        .and_then(Value::as_str)
+        .filter(|digest| !digest.is_empty())
+        .ok_or_else(|| {
+            fail(
+                ErrorKind::InvalidState,
+                "Details omitted judgmentJournalSha256",
+            )
+        })?;
+    if !receipt_digest.eq_ignore_ascii_case(summary_digest)
+        || !receipt_digest.eq_ignore_ascii_case(details_digest)
+    {
         return Err(fail(
             ErrorKind::InvalidState,
-            "Summary and details disagree about the persisted judgment journal",
+            "Report receipt, summary, and details disagree about the authoritative judgment journal",
         ));
     }
     if rows.len() != trace.len() {
