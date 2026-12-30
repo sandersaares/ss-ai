@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
     reason = "ss-ai is an internal development package whose artifact shape is intentionally exact"
 )]
 pub struct SchemaArtifact {
-    /// Repository-relative schema path consumed by skills or eval fixtures.
+    /// Repository-relative canonical schema path consumed by skills.
     pub path: &'static str,
     /// Canonical Draft 2020-12 document.
     pub schema: Value,
@@ -86,27 +86,6 @@ pub fn generated_schema_artifacts() -> BTreeMap<&'static str, SchemaArtifact> {
             test_audit_schemas
                 .remove(name)
                 .expect("test-audit schema is present in the owned schema set"),
-        );
-    }
-
-    for path in ["compact-submission", "summary", "details"] {
-        let source = format!("skills/ss-test-audit/schemas/{path}.schema.json");
-        let schema = artifacts
-            .get(source.as_str())
-            .expect("synchronized schema exists in the canonical skill directory")
-            .schema
-            .clone();
-        insert(
-            &mut artifacts,
-            match path {
-                "compact-submission" => {
-                    "evals/ss-test-audit/fixtures/workflow/compact-submission.schema.json"
-                }
-                "summary" => "evals/ss-test-audit/fixtures/workflow/summary.schema.json",
-                "details" => "evals/ss-test-audit/fixtures/workflow/details.schema.json",
-                _ => unreachable!("only the evaluator-owned synchronized schemas are copied"),
-            },
-            schema,
         );
     }
 

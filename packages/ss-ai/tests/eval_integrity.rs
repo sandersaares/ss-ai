@@ -234,31 +234,28 @@ fn hello_robots_eval_isolates_skill_in_harness_not_prompt() {
 }
 
 #[test]
-fn audit_eval_schemas_match_skill_schemas_byte_for_byte() {
+fn audit_eval_schema_preparation_uses_canonical_skill_schemas() {
     let root = repository_root();
-    let skill = root.join("skills/ss-test-audit/schemas");
-    let fixtures = root.join("evals/ss-test-audit/fixtures/workflow");
-    let mut schemas = Vec::new();
-    collect_files(&fixtures, ".schema.json", &mut schemas);
-    assert!(
-        !schemas.is_empty(),
-        "test-audit schema fixtures are present"
-    );
+    let preparation_script = root.join("dev/hooks/Prepare-TestAudit.ps1");
+    let preparation = fs::read_to_string(&preparation_script)
+        .expect("test-audit preparation script is valid UTF-8")
+        .replace('\\', "/");
 
-    for fixture in schemas {
-        let name = fixture.file_name().expect("schema fixture has a file name");
-        let canonical = skill.join(name);
+    for name in [
+        "compact-submission.schema.json",
+        "summary.schema.json",
+        "details.schema.json",
+    ] {
+        let relative_schema = format!("skills/ss-test-audit/schemas/{name}");
+        let canonical = root.join(&relative_schema);
         assert!(
             canonical.is_file(),
-            "canonical test-audit schema is missing for {}",
-            name.to_string_lossy()
+            "canonical test-audit schema is missing: {relative_schema}"
         );
-        assert_eq!(
-            fs::read(&fixture).expect("fixture schema bytes"),
-            fs::read(&canonical).expect("canonical schema bytes"),
-            "{} differs from {}",
-            relative(&root, &fixture),
-            relative(&root, &canonical)
+        assert!(
+            preparation.contains(&relative_schema),
+            "{} does not reference canonical schema {relative_schema}",
+            relative(&root, &preparation_script)
         );
     }
 }
@@ -687,23 +684,33 @@ fn assert_hook_scripts_exist(root: &Path, spec_path: &Path, spec: &Value) {
             .unwrap_or_else(|| {
                 panic!("{} has a hook without a command", relative(root, spec_path))
             });
-        if command == "cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval" {
+        let mut tokens = command.split_whitespace();
+        if tokens.next() == Some("cargo") {
+            assert_eq!(
+                tokens.next(),
+                Some("build"),
+                "{} has an unsupported cargo before-run command: {command}",
+                relative(root, spec_path)
+            );
             continue;
         }
-        let script = command
+        let scripts = command
             .split_whitespace()
-            .find(|token| token.ends_with(".ps1"))
-            .unwrap_or_else(|| {
-                panic!(
-                    "{} has a before-run command without a PowerShell script",
-                    relative(root, spec_path)
-                )
-            });
+            .map(|token| token.trim_matches(['\'', '"']))
+            .filter(|token| token.ends_with(".ps1"))
+            .collect::<Vec<_>>();
         assert!(
-            root.join(script).is_file(),
-            "{} references missing hook script {script}",
+            !scripts.is_empty(),
+            "{} has a before-run command without a PowerShell script",
             relative(root, spec_path)
         );
+        for script in scripts {
+            assert!(
+                root.join(script).is_file(),
+                "{} references missing hook script {script}",
+                relative(root, spec_path)
+            );
+        }
     }
 }
 

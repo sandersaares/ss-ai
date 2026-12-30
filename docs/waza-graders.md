@@ -14,26 +14,26 @@ directory**. Invoke Waza from the active checkout root, including a worktree.
   but references inside the spec are easier to reason about with a
   fixed CWD.
 
-## Custom preparers and graders
+## Custom checks and fixture preparation
 
-Custom deterministic evaluation behavior lives in
-`packages/ss-ai-eval` as typed Rust preparers and graders. Run both through the
-repository launcher rather than a skill-specific script:
+Custom deterministic evaluation checks live in the generic typed implementation
+under `packages/ss-ai-eval`. Run a generic check or a shared specialized command
+through the repository launcher rather than a skill-specific script:
 
 ```powershell
 pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 `
-  -Command prepare -Subcommand review-phase3
-pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 `
   -Command check `
   -Spec evals/ss-review/expectations/phase3-deduplication-and-adjudication.json
+pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 `
+  -Command cargo-tidy `
+  -Spec evals/ss-cargo-deps-tidy/expectations/folo-3e1f241-cargo-only.json
 ```
 
-Store scenario-specific expected values in
-`evals/<skill>/expectations/*.json`. A Waza custom grader can then invoke
-`dev/Invoke-EvalTool.ps1` with the matching `grade` subcommand and expectation
-file. `before_run` hooks use `prepare` subcommands for deterministic fixture
-setup. The repository does not use custom per-skill PowerShell grader or tool
-shim trees.
+Store task-specific values in declarative `evals/<skill>/expectations/*.json`
+check specifications. A Waza program grader invokes `dev/Invoke-EvalTool.ps1`
+with the appropriate command and specification. Suite-wide fixture setup belongs
+in a `dev/hooks/Prepare-*.ps1` script referenced by `before_run`; task-specific
+checks do not add custom Rust preparers or per-skill grader implementations.
 
 ## Grader and task YAML fields
 

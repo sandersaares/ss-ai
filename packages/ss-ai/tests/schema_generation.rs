@@ -23,7 +23,6 @@ fn generated_schemas_match_every_checked_in_artifact() {
             "skills/ss-review/schemas",
             "skills/ss-autoreapprove/schemas",
             "skills/ss-test-audit/schemas",
-            "evals/ss-test-audit/fixtures/workflow",
         ],
     );
 

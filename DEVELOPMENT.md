@@ -47,8 +47,8 @@ Required for eval tooling that reads/writes YAML:
 
 Some skills ship with executable helper scripts that have their own unit tests. Tests live under `tests/<skill-name>/` (parallel to `skills/`) and use [Pester](https://pester.dev/) 5.x.
 
-The `packages/ss-ai-eval` crate owns deterministic Waza fixture preparation,
-grader behavior, and the `ss-ai-eval` command-line interface. Run its tests with:
+The `packages/ss-ai-eval` crate owns deterministic Waza checking and the
+`ss-ai-eval` command-line interface. Run its tests with:
 
 ```powershell
 cargo test -p ss-ai-eval
@@ -56,10 +56,10 @@ cargo nextest run -p ss-ai-eval
 ```
 
 Waza specs call `dev/Invoke-EvalTool.ps1`, which builds the eval binary when
-needed and dispatches typed `grade` or `prepare` subcommands. Keep
-scenario-specific expectations in declarative
-`evals/<skill>/expectations/*.json`; the Rust graders validate these records
-and grade the observable Waza workspace or telemetry.
+needed and dispatches `check`, `cargo-tidy`, or `mutant-test`. Keep task-specific
+expectations in declarative `evals/<skill>/expectations/*.json`; the generic
+typed check engine grades the observable Waza workspace or telemetry. Suite-wide
+fixture preparation runs through `dev/hooks/Prepare-*.ps1` before-run hooks.
 
 ## Test fixture isolation
 
@@ -475,9 +475,9 @@ upstream guides are also required reading:
 - <https://microsoft.github.io/waza/reference/schema/>
 - <https://microsoft.github.io/waza/reference/cli/>
 
-Implement custom fixture preparation and grading in
-`packages/ss-ai-eval/src/prepare/` and `packages/ss-ai-eval/src/grade/`.
-Invoke the corresponding typed subcommand from the eval YAML through
-`dev/Invoke-EvalTool.ps1`, and store task-specific expected values in
-`evals/<skill>/expectations/*.json`. The eval specs do not use custom
-per-skill PowerShell tool shims.
+Implement shared checks in `packages/ss-ai-eval` and invoke them from eval YAML
+through `dev/Invoke-EvalTool.ps1`. Store task-specific values in
+`evals/<skill>/expectations/*.json`; prefer the generic declarative `check`
+engine instead of adding a custom per-scenario grader implementation. Put suite-wide
+fixture preparation in a `dev/hooks/Prepare-*.ps1` before-run hook. The eval
+specs do not use custom per-skill PowerShell tool shims.

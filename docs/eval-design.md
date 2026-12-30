@@ -24,12 +24,13 @@ offline provider transactions at this layer.
 Use Pester only at PowerShell and script boundaries where PowerShell owns the behavior under test.
 Do not use an LLM evaluation to recheck a deterministic assertion that an automated test can make.
 
-The `ss-ai-eval` crate is the deterministic evaluation implementation boundary.
-Its typed Rust preparers create isolated fixtures and its typed Rust graders
-validate Waza context, persisted artifacts, receipts, and tool telemetry. Tests
-under `packages/ss-ai-eval/tests/` verify those behaviors without model calls.
-Waza invokes the binary through `dev/Invoke-EvalTool.ps1`; custom per-skill
-PowerShell tool shims are not part of the harness.
+The `ss-ai-eval` crate is the deterministic evaluation checking boundary. Its
+generic declarative check engine validates Waza context, persisted artifacts,
+receipts, and tool telemetry, with specialized commands only for shared domains
+such as Cargo dependency tidiness and mutation-test decisions. Tests under
+`packages/ss-ai-eval/tests/` verify those behaviors without model calls. Waza
+invokes the binary through `dev/Invoke-EvalTool.ps1`; suite fixtures are prepared
+by the corresponding `dev/hooks/Prepare-*.ps1` hook.
 
 ### Stage decomposition and pre-seeding
 
@@ -121,9 +122,10 @@ particular PowerShell variable name, cmdlet, pipeline shape, or equivalent imple
 Execute the generated behavior in an isolated environment and inspect its observable result, exit
 behavior, and persisted state.
 
-Represent task-specific grader values as declarative JSON under
-`evals/<skill>/expectations/`. Parse those records into typed Rust expectations
-so the grader contract is explicit and covered by deterministic crate tests.
+Represent task-specific check values as declarative JSON under
+`evals/<skill>/expectations/`. The generic typed check engine parses those
+records, so the grading contract remains explicit and covered by deterministic
+crate tests without a custom per-scenario grader implementation.
 
 ## Turn-zero acceptance and recovery isolation
 
