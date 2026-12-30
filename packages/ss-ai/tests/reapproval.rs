@@ -14,6 +14,8 @@ use std::io::{self, Write as _};
 use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, LazyLock, OnceLock, mpsc};
@@ -508,7 +510,7 @@ impl RepositorySnapshot {
         }
         #[cfg(unix)]
         for file in self.files.iter().filter(|file| file.symlink.is_some()) {
-            std::os::unix::fs::symlink(
+            symlink(
                 file.symlink.as_ref().unwrap(),
                 repository.path().join(&file.path),
             )

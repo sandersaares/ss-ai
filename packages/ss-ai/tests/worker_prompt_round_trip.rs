@@ -563,7 +563,7 @@ fn prompted_filter_command(prompt: &str) -> Vec<OsString> {
             let command_start = line
                 .find("& '")
                 .expect("generated command is introduced by the PowerShell call operator");
-            powershell_tokens(
+            shell_tokens(
                 line.get(command_start..)
                     .expect("command start is a UTF-8 boundary")
                     .trim_end_matches(['`', '.'])
@@ -579,15 +579,25 @@ fn prompted_filter_command(prompt: &str) -> Vec<OsString> {
     commands.into_iter().next().expect("filter command")
 }
 
-/// Tokenizes the generated PowerShell invocation without launching a shell.
-fn powershell_tokens(command: &str) -> Vec<OsString> {
+/// Tokenizes generated PowerShell or POSIX shell invocation without launching a shell.
+fn shell_tokens(command: &str) -> Vec<OsString> {
     let mut tokens = Vec::new();
     let mut token = String::new();
     let mut single_quoted = false;
-    let mut characters = command.chars().peekable();
+    let mut characters = command.chars();
     while let Some(ch) = characters.next() {
         if single_quoted && ch == '\'' {
-            if characters.next_if_eq(&'\'').is_some() {
+            let mut bash_escape = characters.clone();
+            if bash_escape.next() == Some('\\')
+                && bash_escape.next() == Some('\'')
+                && bash_escape.next() == Some('\'')
+            {
+                characters.next();
+                characters.next();
+                characters.next();
+                token.push('\'');
+            } else if characters.clone().next() == Some('\'') {
+                characters.next();
                 token.push('\'');
             } else {
                 single_quoted = false;
@@ -2438,7 +2448,7 @@ fn cli_review_workflow_round_trips_unaltered_artifacts_across_all_phases() {
             break;
         }
         let command = page["nextCommand"].as_str().expect("next command");
-        let command = powershell_tokens(command);
+        let command = shell_tokens(command);
         let provider = LocalWorkflowProvider;
         let output = ss_ai::run(&command, &provider, &provider, &FixedClock)
             .expect("execute packed continuation in process");

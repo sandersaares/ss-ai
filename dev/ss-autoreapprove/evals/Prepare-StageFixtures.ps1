@@ -871,61 +871,72 @@ try {
 
             $cache = Join-Path $output 'focus-area-cache'
             $seedSession = Join-Path $output 'cache-seed'
-            $snapshot = Invoke-StageUtility -Utility $utility -Arguments @(
-                'workflow', 'snapshot-instructions',
-                '--session-state', $seedSession,
-                '--skill-root', $focusSkillRoot,
-                '--user-instructions-only'
-            )
-            $restore = Invoke-StageUtility -Utility $utility -Arguments @(
-                'workflow', 'restore-focus-area-cache',
-                '--session-state', $seedSession,
-                '--input-directory', [string]$snapshot.sourceDirectory,
-                '--skill-root', $focusSkillRoot,
-                '--recipe-path', $recipePath,
-                '--cache-directory', $cache,
-                '--generator-profile', 'gpt-6.1-terra',
-                '--freshness-days', '7'
-            )
-            if ([string]$restore.status -cne 'Miss') {
-                throw 'The evaluator cache seed did not start from a confirmed miss.'
+            $savedInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+            $useFixtureInstructions = [string]::IsNullOrWhiteSpace($savedInstructions)
+            try {
+                if ($useFixtureInstructions) {
+                    $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = Join-Path $output 'instructions'
+                }
+                $snapshot = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'snapshot-instructions',
+                    '--session-state', $seedSession,
+                    '--skill-root', $focusSkillRoot,
+                    '--user-instructions-only'
+                )
+                $restore = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'restore-focus-area-cache',
+                    '--session-state', $seedSession,
+                    '--input-directory', [string]$snapshot.sourceDirectory,
+                    '--skill-root', $focusSkillRoot,
+                    '--recipe-path', $recipePath,
+                    '--cache-directory', $cache,
+                    '--generator-profile', 'gpt-6.1-terra',
+                    '--freshness-days', '7'
+                )
+                if ([string]$restore.status -cne 'Miss') {
+                    throw 'The evaluator cache seed did not start from a confirmed miss.'
+                }
+                $generation = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'begin-focus-area-generation',
+                    '--session-state', $seedSession,
+                    '--preparation-identity', [string]$restore.preparationIdentity
+                )
+                $null = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'index-focus-area-sources',
+                    '--session-state', $seedSession,
+                    '--generation-id', [string]$generation.generationId
+                )
+                $index = Read-StageJson -Path (
+                    Join-Path $generation.preparationState `
+                        'instruction-set-source\focus-area-index.json'
+                )
+                Write-StageJson -Path (
+                    Join-Path $generation.preparationState 'focus-area-groups.json'
+                ) -Value @{
+                    schemaVersion = 1
+                    normativeLinks = @()
+                    unresolvedNormativeImports = @()
+                    focusAreas = @(@{
+                        id = 'review-policy'
+                        title = 'Review policy'
+                        sectionIds = @($index.sections | ForEach-Object id)
+                        sectionOverrides = @()
+                    })
+                    excludedSectionIds = @()
+                }
+                $null = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'publish-focus-areas',
+                    '--session-state', $seedSession
+                )
+                $null = Invoke-StageUtility -Utility $utility -Arguments @(
+                    'workflow', 'save-focus-area-cache',
+                    '--session-state', $seedSession
+                )
+            } finally {
+                if ($useFixtureInstructions) {
+                    $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $savedInstructions
+                }
             }
-            $generation = Invoke-StageUtility -Utility $utility -Arguments @(
-                'workflow', 'begin-focus-area-generation',
-                '--session-state', $seedSession,
-                '--preparation-identity', [string]$restore.preparationIdentity
-            )
-            $null = Invoke-StageUtility -Utility $utility -Arguments @(
-                'workflow', 'index-focus-area-sources',
-                '--session-state', $seedSession,
-                '--generation-id', [string]$generation.generationId
-            )
-            $index = Read-StageJson -Path (
-                Join-Path $generation.preparationState `
-                    'instruction-set-source\focus-area-index.json'
-            )
-            Write-StageJson -Path (
-                Join-Path $generation.preparationState 'focus-area-groups.json'
-            ) -Value @{
-                schemaVersion = 1
-                normativeLinks = @()
-                unresolvedNormativeImports = @()
-                focusAreas = @(@{
-                    id = 'review-policy'
-                    title = 'Review policy'
-                    sectionIds = @($index.sections | ForEach-Object id)
-                    sectionOverrides = @()
-                })
-                excludedSectionIds = @()
-            }
-            $null = Invoke-StageUtility -Utility $utility -Arguments @(
-                'workflow', 'publish-focus-areas',
-                '--session-state', $seedSession
-            )
-            $null = Invoke-StageUtility -Utility $utility -Arguments @(
-                'workflow', 'save-focus-area-cache',
-                '--session-state', $seedSession
-            )
             $scenarioDirectory = Join-Path $scenarioRoot 'github-self-authored-request'
         } else {
             $scenarioDirectory = Join-Path $scenarioRoot $id

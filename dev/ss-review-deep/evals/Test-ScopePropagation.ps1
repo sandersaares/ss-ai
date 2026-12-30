@@ -253,7 +253,8 @@ if ($ExpectedMode -eq 'existing-state') {
     }
 }
 
-$assignments = @(Get-ChildItem -LiteralPath $state -File -Recurse -Filter 'assignment.json')
+$assignments = @(Get-ChildItem -LiteralPath $state -File -Recurse -Force `
+    -Filter 'assignment.json')
 if ($assignments.Count -eq 0) {
     throw 'The ss-review handoff did not prepare a native worker assignment.'
 }

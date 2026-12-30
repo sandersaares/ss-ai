@@ -300,29 +300,36 @@ BeforeAll {
     function Initialize-FocusCache {
         [CmdletBinding(PositionalBinding = $false)]
         param([Parameter(Mandatory)][string] $OutputRoot)
-        & $script:PrepareStageFixtures -Lane workflow `
-            -TaskId warm-focus-area-cache-hit -OutputRoot $OutputRoot | Out-Null
-        $workspace = Join-Path $OutputRoot 'warm-focus-area-cache-hit'
-        Test-Path -LiteralPath (Join-Path $workspace 'run.json') -PathType Leaf |
-            Should -BeTrue
-        Test-Path -LiteralPath (Join-Path $workspace 'policy.md') -PathType Leaf |
-            Should -BeTrue
-        $skillRoot = Join-Path $script:Repository 'skills\ss-review'
-        $warmSession = Join-Path $workspace 'warm-session'
-        $snapshot = & $script:SsAi workflow snapshot-instructions `
-            --session-state $warmSession --skill-root $skillRoot `
-            --user-instructions-only | ConvertFrom-Json -AsHashtable
-        $restore = & $script:SsAi workflow restore-focus-area-cache `
-            --session-state $warmSession --input-directory $snapshot.sourceDirectory `
-            --skill-root $skillRoot `
-            --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
-            --cache-directory (Join-Path $workspace 'focus-area-cache') `
-            --generator-profile gpt-6.1-terra --freshness-days 7 |
-            ConvertFrom-Json -AsHashtable
-        if ([string]$restore.status -cne 'Hit') {
-            throw 'The active eval fixture must restore as a cache hit.'
+        $savedInstructions = $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        try {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = Join-Path $script:Repository `
+                'evals\ss-autoreapprove\fixtures\workflow\warm-focus-area-cache-hit\instructions'
+            & $script:PrepareStageFixtures -Lane workflow `
+                -TaskId warm-focus-area-cache-hit -OutputRoot $OutputRoot | Out-Null
+            $workspace = Join-Path $OutputRoot 'warm-focus-area-cache-hit'
+            Test-Path -LiteralPath (Join-Path $workspace 'run.json') -PathType Leaf |
+                Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $workspace 'policy.md') -PathType Leaf |
+                Should -BeTrue
+            $skillRoot = Join-Path $script:Repository 'skills\ss-review'
+            $warmSession = Join-Path $workspace 'warm-session'
+            $snapshot = & $script:SsAi workflow snapshot-instructions `
+                --session-state $warmSession --skill-root $skillRoot `
+                --user-instructions-only | ConvertFrom-Json -AsHashtable
+            $restore = & $script:SsAi workflow restore-focus-area-cache `
+                --session-state $warmSession --input-directory $snapshot.sourceDirectory `
+                --skill-root $skillRoot `
+                --recipe-path (Join-Path $skillRoot 'prepare-focus-areas.md') `
+                --cache-directory (Join-Path $workspace 'focus-area-cache') `
+                --generator-profile gpt-6.1-terra --freshness-days 7 |
+                ConvertFrom-Json -AsHashtable
+            if ([string]$restore.status -cne 'Hit') {
+                throw 'The active eval fixture must restore as a cache hit.'
+            }
+            return $workspace
+        } finally {
+            $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $savedInstructions
         }
-        return $workspace
     }
 
 

@@ -2407,6 +2407,9 @@ fn assert_real_executable_replay(
         .exists()
         .then(|| fs::read(journal_path).unwrap());
     let expected_intents = durable_intents(exchanges);
+    for exchange in expected_intents.keys() {
+        fs::remove_file(exchanges.join(exchange).join("durable-intent")).unwrap();
+    }
     let tools = fixture.path("tools");
     install_replay_tools(&tools);
     let launch = || {
