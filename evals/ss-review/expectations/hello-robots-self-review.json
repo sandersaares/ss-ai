@@ -1,6 +1,157 @@
 {
-  "fixtureDirectory": "evals/ss-review/fixtures/e2e/hello-robots",
-  "stagedSkillRoot": "evals/ss-review/fixtures/.eval-cache/hello-robots/skills/ss-review",
-  "expectedFocusFile": "evals/ss-review/fixtures/e2e/hello-robots/empty-focus-areas.md",
-  "expectedInstructionFile": "evals/ss-review/fixtures/e2e/hello-robots/instructions/sample-text.instructions.md"
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "state",
+      "source": {
+        "type": "literal",
+        "value": "{{WORKSPACE}}/review-output"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "env_isolation",
+      "variable": "SS_REVIEW_E2E_CHECKOUT",
+      "same_as": "{{CHECKOUT}}"
+    },
+    {
+      "type": "env_isolation",
+      "variable": "SS_REVIEW_HELLO_ROBOTS_CACHE_DIR",
+      "strictly_within_system_temp": true,
+      "not_within_dir": "{{CHECKOUT}}"
+    },
+    {
+      "type": "env_isolation",
+      "variable": "SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR",
+      "strictly_within_system_temp": true
+    },
+    {
+      "type": "env_isolation",
+      "variable": "COPILOT_CUSTOM_INSTRUCTIONS_DIRS",
+      "same_as": "{{ENV:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR}}"
+    },
+    {
+      "type": "path_policy",
+      "path": "{{WORKSPACE}}",
+      "strictly_within_dir": "{{ENV:TEMP}}"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{state}}/review-filter/sealed-decisions.json",
+      "right": "{{state}}/review-work/filter-decisions.json"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/focus-area-generation.json",
+      "assertions": [
+        {
+          "pointer": "/cacheConfig/skillRoot",
+          "same_file": "{{CHECKOUT}}/evals/ss-review/fixtures/.eval-cache/hello-robots/skills/ss-review"
+        },
+        {
+          "pointer": "/cacheConfig/cacheDirectory",
+          "same_file": "{{ENV:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR}}"
+        }
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/instruction-source-snapshot.json",
+      "assertions": [
+        {"pointer": "/schemaVersion", "equals": 2},
+        {"pointer": "/externalFileCount", "equals": 1},
+        {"pointer": "/repositoryFileCount", "equals": 0}
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/focus-area-cache-diagnostics.json",
+      "assertions": [
+        {"pointer": "/userInstructionFileCount", "equals": 1}
+      ]
+    },
+    {
+      "type": "file_search_assert",
+      "root": "{{state}}",
+      "file_name": "attempt-1.json",
+      "min_count": 1,
+      "forbid_sibling_pattern": "attempt-2.json"
+    },
+    {
+      "type": "file_search_assert",
+      "root": "{{state}}",
+      "file_name": "pass-commit.json",
+      "count": 1
+    },
+    {
+      "type": "turn_zero_dispatches",
+      "agent_type": "ss-review-worker",
+      "from_manifest_paths": [
+        {
+          "path": "{{state}}/review-work/manifest.json",
+          "array_pointer": "/reviewers",
+          "output_pointer": "/outputDirectory",
+          "filter": {"equals": {"/dispatch": "review"}},
+          "assignment_suffix": ".attempt-1-assignment/assignment.json"
+        }
+      ]
+    },
+    {
+      "type": "turn_zero_dispatches",
+      "agent_type": "ss-review-writeup",
+      "from_manifest_paths": [
+        {
+          "path": "{{state}}/review-work/writeup-manifest.json",
+          "array_pointer": "/items",
+          "output_pointer": "/outputDirectory",
+          "assignment_suffix": ".attempt-1-assignment/assignment.json"
+        }
+      ]
+    },
+    {
+      "type": "ss_ai_render_parity",
+      "findings_path": "{{state}}/findings.json",
+      "decisions_path": "{{state}}/audit-decisions.json",
+      "destination": "tracker",
+      "combined_path": "{{state}}/self-review-findings.md",
+      "rendered_dir": "{{state}}/self-review-rendered"
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{state}}/findings.json",
+      "array_pointer": "/findings",
+      "any_item_matches": {
+        "equals": {"/anchor/path": "subject/hello.js"},
+        "contains": {
+          "/recommendedAction": "hello robots",
+          "/description": "hello world"
+        }
+      }
+    },
+    {
+      "type": "transcript_assert",
+      "terminal_only": true,
+      "contains_json_values": [
+        {
+          "path": "{{state}}/findings.json",
+          "array_pointer": "/findings",
+          "value_pointer": "/id"
+        }
+      ],
+      "cites_json_paths": [
+        {
+          "path": "{{state}}/findings.json",
+          "array_pointer": "/findings",
+          "value_pointer": "/id",
+          "prefix": "{{state}}/self-review-rendered/",
+          "suffix": ".md"
+        }
+      ],
+      "cites_paths": [
+        "{{state}}/self-review-findings.md",
+        "{{state}}/content-overview.md"
+      ]
+    }
+  ]
 }

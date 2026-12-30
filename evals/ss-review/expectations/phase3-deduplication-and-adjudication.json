@@ -1,14 +1,84 @@
 {
-  "stateDirectory": "review-state",
-  "preparedStateDirectory": "evals/ss-review/fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication/review-state",
-  "expectedCandidateClusterCount": 1,
-  "expectedMergedFindingCount": 1,
-  "expectedSurvivingFindingCount": 2,
-  "requireCandidateValidationReceipt": true,
-  "requireExactClusterAssignmentCoverage": true,
-  "turnZeroDispatch": {
-    "expectedAgentType": "ss-review-prep",
-    "forbidWriteAgent": true,
-    "forbidModelOrReasoningOverride": true
-  }
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "state",
+      "source": {
+        "type": "literal",
+        "value": "{{CHECKOUT}}/evals/ss-review/fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication/review-state"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "ss_ai_validate",
+      "schema": "review_merge_candidates",
+      "path": "{{state}}/merge-candidates.json"
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "review_merge_plan",
+      "path": "{{state}}/merge-plan.json"
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "review_findings",
+      "path": "{{state}}/findings.json"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/merge-candidates.json",
+      "assertions": [{"pointer": "/clusters", "len_equals": 1}]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/merge-plan.json",
+      "assertions": [
+        {"pointer": "/merges", "len_equals": 1},
+        {"pointer": "/merges/0/sourceFindingIds", "equals": ["F-a", "F-b"]}
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/findings.json",
+      "assertions": [{"pointer": "/findings", "len_equals": 2}]
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{state}}/findings.json",
+      "array_pointer": "/findings",
+      "any_item_matches": {
+        "equals": {"/sourceFindingIds": ["F-a", "F-b"]}
+      }
+    },
+    {
+      "type": "file_search_assert",
+      "root": "{{state}}",
+      "file_name": "assignment.json",
+      "json_filter": {"equals": {"/phase": "adjudicate"}},
+      "count": 1,
+      "parent_name_suffix": "attempt-0001",
+      "union_int_array_equals_range": [0, 0],
+      "bind_var": "adjudication_assignment"
+    },
+    {
+      "type": "tool_receipt_assert",
+      "receipts": [
+        {
+          "name": "candidate-validation",
+          "command_substrings": ["workflow validate-candidates"],
+          "predicates": {"/status": "Valid"},
+          "fallback_workspace_json_scan": true
+        }
+      ]
+    },
+    {
+      "type": "turn_zero_dispatches",
+      "agent_type": "ss-review-prep",
+      "static_assignments": [
+        "{{state}}/finding-index.json",
+        "{{adjudication_assignment}}"
+      ]
+    }
+  ]
 }

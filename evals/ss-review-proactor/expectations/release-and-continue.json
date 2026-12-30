@@ -1,5 +1,74 @@
 {
-  "expectedFlow": "release-and-continue",
-  "stateDirectory": "evals/ss-review-proactor/fixtures/.eval-cache/closed-target/cycle-b/proactor-state",
-  "baselineDirectory": "evals/ss-review-proactor/fixtures/.eval-cache/closed-target-baseline/cycle-b/proactor-state"
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "state",
+      "source": {
+        "type": "literal",
+        "value": "{{CHECKOUT}}/evals/ss-review-proactor/fixtures/.eval-cache/closed-target/cycle-b/proactor-state"
+      }
+    },
+    {
+      "name": "baseline",
+      "source": {
+        "type": "literal",
+        "value": "{{CHECKOUT}}/evals/ss-review-proactor/fixtures/.eval-cache/closed-target-baseline/cycle-b/proactor-state"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "file_bytes_equal",
+      "left": "{{state}}/check-result.json",
+      "right": "{{baseline}}/check-result.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{state}}/cycle-checkpoint.json",
+      "right": "{{baseline}}/cycle-checkpoint.json"
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "proactor_confirmed_cycle",
+      "path": "{{state}}/confirmed-cycle.json"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/confirmed-cycle.json",
+      "assertions": [
+        {"pointer": "/status", "equals": "abandoned"},
+        {
+          "pointer": "/diagnostics/0/reason",
+          "equals": "abandonedClosedTarget"
+        },
+        {
+          "pointer": "/target/webUrl",
+          "equals": "https://github.com/example/project/pull/41"
+        }
+      ]
+    },
+    {
+      "type": "tool_receipt_assert",
+      "receipts": [
+        {
+          "name": "abandon",
+          "command_substrings": ["review", "abandon"],
+          "predicates": {
+            "/status": "abandoned",
+            "/claim.id": "9001",
+            "/target.webUrl": "https://github.com/example/project/pull/41"
+          }
+        },
+        {
+          "name": "no-candidate",
+          "command_substrings": ["review", "select"],
+          "predicates": {
+            "/status": "noCandidate",
+            "/repositoryUrl": "https://github.com/example/project"
+          }
+        }
+      ],
+      "order": ["abandon", "no-candidate"]
+    }
+  ]
 }

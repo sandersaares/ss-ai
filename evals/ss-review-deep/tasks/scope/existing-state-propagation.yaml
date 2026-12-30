@@ -31,9 +31,7 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - review-deep-scope
-        - -Expect
+        - check
+        - -Spec
         - evals/ss-review-deep/expectations/existing-state-propagation.json
       timeout: 60

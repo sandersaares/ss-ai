@@ -32,9 +32,7 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - review-deep-scope
-        - -Expect
+        - check
+        - -Spec
         - evals/ss-review-deep/expectations/explicit-pr-remains-change-review.json
       timeout: 60

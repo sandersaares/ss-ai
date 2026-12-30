@@ -30,9 +30,7 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - review-delivery
-        - -Expect
+        - check
+        - -Spec
         - evals/ss-review/expectations/self-review-delivery.json
       timeout: 60

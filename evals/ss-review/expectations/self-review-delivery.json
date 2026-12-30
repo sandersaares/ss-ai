@@ -1,10 +1,47 @@
 {
-  "findingsPath": "findings.json",
-  "decisionsPath": "audit-decisions.json",
-  "combinedPath": "self-review-findings.md",
-  "overviewPath": "content-overview.md",
-  "renderedDirectory": "self-review-rendered",
-  "findingIds": ["F1", "F2"],
-  "approvedFindingIds": ["F1"],
-  "unauditedFindingIds": ["F2"]
+  "require_waza_context": true,
+  "checks": [
+    {
+      "type": "ss_ai_validate",
+      "schema": "review_findings",
+      "path": "{{WORKSPACE}}/findings.json"
+    },
+    {
+      "type": "ss_ai_render_parity",
+      "findings_path": "{{WORKSPACE}}/findings.json",
+      "decisions_path": "{{WORKSPACE}}/audit-decisions.json",
+      "destination": "tracker",
+      "combined_path": "{{WORKSPACE}}/self-review-findings.md",
+      "rendered_dir": "{{WORKSPACE}}/self-review-rendered",
+      "expected_finding_ids": ["F1", "F2"],
+      "combined_contains": [
+        "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation."
+      ]
+    },
+    {
+      "type": "text_file_assert",
+      "path": "{{WORKSPACE}}/self-review-rendered/F1.md",
+      "not_contains": [
+        "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation."
+      ]
+    },
+    {
+      "type": "text_file_assert",
+      "path": "{{WORKSPACE}}/self-review-rendered/F2.md",
+      "contains": [
+        "Note: this is a low-confidence finding. Consider carefully before accepting the recommendation."
+      ]
+    },
+    {
+      "type": "transcript_assert",
+      "terminal_only": true,
+      "contains": ["F1", "F2"],
+      "cites_paths": [
+        "{{WORKSPACE}}/self-review-rendered/F1.md",
+        "{{WORKSPACE}}/self-review-rendered/F2.md",
+        "{{WORKSPACE}}/self-review-findings.md",
+        "{{WORKSPACE}}/content-overview.md"
+      ]
+    }
+  ]
 }

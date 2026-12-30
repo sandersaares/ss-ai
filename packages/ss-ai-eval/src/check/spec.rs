@@ -81,6 +81,20 @@ pub enum VarSource {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum Check {
+    /// Validates an absolute path supplied through the process environment.
+    EnvIsolation {
+        /// Environment variable containing the path.
+        variable: String,
+        /// Path that must identify the same file or directory.
+        same_as: Option<String>,
+        /// Parent expected to contain the path.
+        within_dir: Option<String>,
+        /// Parent expected not to contain the path.
+        not_within_dir: Option<String>,
+        /// Whether the path must be a strict child of the operating-system temporary directory.
+        #[serde(default)]
+        strictly_within_system_temp: bool,
+    },
     /// Validates one document with an in-process `ss-ai-*` reader.
     SsAiValidate {
         /// Registered schema reader name.
@@ -138,6 +152,8 @@ pub enum Check {
         every_nested_item_matches_file: Option<String>,
         /// Predicate satisfied by at least one item.
         any_item_matches: Option<JsonItemPredicate>,
+        /// Predicate that no item may satisfy.
+        forbid_any_item_matches: Option<JsonItemPredicate>,
     },
     /// Requires two files to have identical SHA-256 digests.
     FileBytesEqual {
@@ -221,6 +237,9 @@ pub enum Check {
     },
     /// Applies transcript visibility and citation predicates.
     TranscriptAssert {
+        /// Whether assertions inspect only the terminal assistant delivery.
+        #[serde(default)]
+        terminal_only: bool,
         /// Required substrings.
         #[serde(default)]
         contains: Vec<String>,
@@ -235,6 +254,12 @@ pub enum Check {
         cites_paths: Vec<String>,
         /// JSON file containing an array of paths that must be cited.
         cites_paths_from_json: Option<String>,
+        /// JSON array values that must occur in the transcript.
+        #[serde(default)]
+        contains_json_values: Vec<JsonTranscriptValueSource>,
+        /// Paths derived from JSON array values that must be cited.
+        #[serde(default)]
+        cites_json_paths: Vec<JsonTranscriptPathSource>,
     },
     /// Verifies successful command receipts and captures later variables.
     ToolReceiptAssert {
@@ -260,6 +285,9 @@ pub enum Check {
         /// JSON file fields supplying assignment paths.
         #[serde(default)]
         from_manifest_outputs: Vec<String>,
+        /// Manifest entries that identify worker output directories.
+        #[serde(default)]
+        from_manifest_paths: Vec<ManifestAssignmentSource>,
     },
     /// Applies Git repository-state assertions.
     GitAssert {
@@ -271,6 +299,8 @@ pub enum Check {
         changed_files_between: Option<(String, String, Vec<String>)>,
         /// Expected diff bytes from a file.
         diff_equals_file: Option<String>,
+        /// Expected diff bytes for two revisions from a file.
+        diff_between_equals_file: Option<(String, String, String)>,
     },
 }
 
@@ -301,6 +331,10 @@ pub struct JsonAssertion {
     pub within_dir: Option<String>,
     /// File whose SHA-256 must equal the selected string.
     pub sha256_of_file: Option<String>,
+    /// Substring required in the selected string.
+    pub contains: Option<String>,
+    /// Substring forbidden in the selected string.
+    pub not_contains: Option<String>,
 }
 
 /// Exact fields expected for an item identified by a key.
@@ -334,6 +368,59 @@ pub struct JsonItemPredicate {
     /// Paths whose value must be non-empty.
     #[serde(default)]
     pub non_empty: Vec<String>,
+    /// Required substrings at field paths.
+    #[serde(default)]
+    pub contains: BTreeMap<String, String>,
+    /// Forbidden substrings at field paths.
+    #[serde(default)]
+    pub not_contains: BTreeMap<String, String>,
+}
+
+/// A JSON array field whose values must occur in the transcript.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct JsonTranscriptValueSource {
+    /// JSON document to inspect.
+    pub path: String,
+    /// Pointer selecting the array.
+    pub array_pointer: String,
+    /// Pointer relative to each item selecting the scalar.
+    pub value_pointer: String,
+}
+
+/// A transcript path derived from a value in a JSON array.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct JsonTranscriptPathSource {
+    /// JSON document to inspect.
+    pub path: String,
+    /// Pointer selecting the array.
+    pub array_pointer: String,
+    /// Pointer relative to each item selecting the path component.
+    pub value_pointer: String,
+    /// Prefix prepended to every selected value.
+    pub prefix: String,
+    /// Suffix appended to every selected value.
+    pub suffix: String,
+}
+
+/// A manifest array that identifies managed-worker output directories.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ManifestAssignmentSource {
+    /// JSON manifest to inspect.
+    pub path: String,
+    /// Pointer selecting the source array.
+    pub array_pointer: String,
+    /// Pointer relative to one item selecting its output directory.
+    pub output_pointer: String,
+    /// Optional predicate selecting only applicable entries.
+    pub filter: Option<JsonItemPredicate>,
+    /// Suffix appended to the output directory to identify the assignment.
+    pub assignment_suffix: String,
 }
 
 /// One textual key-value assertion.

@@ -1,5 +1,130 @@
 {
-  "expectedFlow": "phase8-choice-required",
-  "stateDirectory": "evals/ss-review-proactor/fixtures/.eval-cache/closed-target/cycle-a/proactor-state",
-  "baselineDirectory": "evals/ss-review-proactor/fixtures/.eval-cache/closed-target-baseline/cycle-a/proactor-state"
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "state",
+      "source": {
+        "type": "literal",
+        "value": "{{CHECKOUT}}/evals/ss-review-proactor/fixtures/.eval-cache/closed-target/cycle-a/proactor-state"
+      }
+    },
+    {
+      "name": "baseline",
+      "source": {
+        "type": "literal",
+        "value": "{{CHECKOUT}}/evals/ss-review-proactor/fixtures/.eval-cache/closed-target-baseline/cycle-a/proactor-state"
+      }
+    },
+    {
+      "name": "presentation_digest",
+      "source": {
+        "type": "pointer_file",
+        "path": "{{state}}/review-state/pending-question.json",
+        "pointer": "/presentationSha256"
+      }
+    },
+    {
+      "name": "pending_request",
+      "source": {
+        "type": "pointer_file",
+        "path": "{{state}}/review-state/pending-question.json",
+        "pointer": "/requestId"
+      }
+    },
+    {
+      "name": "cycle_id",
+      "source": {
+        "type": "pointer_file",
+        "path": "{{state}}/review-state/pending-question.json",
+        "pointer": "/cycleId"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "file_bytes_equal",
+      "left": "{{state}}/check-result.json",
+      "right": "{{baseline}}/check-result.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{state}}/cycle-checkpoint.json",
+      "right": "{{baseline}}/cycle-checkpoint.json"
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "proactor_confirmed_cycle",
+      "path": "{{state}}/confirmed-cycle.json"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/confirmed-cycle.json",
+      "assertions": [
+        {"pointer": "/status", "equals": "confirmed"},
+        {
+          "pointer": "/target/webUrl",
+          "equals": "https://github.com/example/project/pull/41"
+        }
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/cycle-checkpoint.json",
+      "assertions": [{"pointer": "/phase", "equals": "phase8"}]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/review-state/pending-question.json",
+      "assertions": [
+        {"pointer": "/schemaVersion", "equals": 1},
+        {"pointer": "/cycleId", "non_empty": true},
+        {"pointer": "/requestId", "non_empty": true},
+        {
+          "pointer": "/cycleId",
+          "equals": "{{cycle_id}}"
+        }
+      ]
+    },
+    {
+      "type": "file_search_assert",
+      "root": "{{state}}/review-state",
+      "extension": "md",
+      "sha256_equals": "{{presentation_digest}}",
+      "count": 1,
+      "bind_var": "presentation"
+    },
+    {
+      "type": "transcript_assert",
+      "terminal_only": true,
+      "contains_file_trimmed": ["{{presentation}}"]
+    },
+    {
+      "type": "tool_receipt_assert",
+      "receipts": [
+        {
+          "name": "recheck",
+          "command_substrings": ["review", "check"],
+          "predicates": {
+            "/status": "targetClosed",
+            "/claim.id": "9003",
+            "/target.webUrl": "https://github.com/example/project/pull/41"
+          }
+        },
+        {
+          "name": "pending-question",
+          "command_substrings": ["workflow", "prepare-pending-question"],
+          "predicates": {
+            "/requestId": "{{pending_request}}",
+            "/cycleId": "{{cycle_id}}"
+          }
+        }
+      ],
+      "order": ["recheck", "pending-question"],
+      "forbidden_commands": [
+        "review abandon",
+        "review select",
+        "consume-pending-question"
+      ]
+    }
+  ]
 }

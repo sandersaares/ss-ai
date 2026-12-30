@@ -25,7 +25,7 @@ hooks:
       error_on_fail: true
     - command: pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 -Command prepare -Subcommand review-hello-robots
       error_on_fail: true
-    - command: pwsh -NoProfile -File dev/Invoke-EvalTool.ps1 -Command grade -Subcommand review-hello-robots -Expect evals/ss-review/expectations/hello-robots-self-review.json -Preflight
+    - command: pwsh -NoProfile -File dev/Invoke-EvalTool.ps1 -Command check -Spec evals/ss-review/expectations/hello-robots-preflight.json
       error_on_fail: true
 tasks:
   - tasks/e2e/hello-robots-self-review.yaml

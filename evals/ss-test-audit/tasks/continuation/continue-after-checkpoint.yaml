@@ -34,9 +34,7 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - test-audit-continuation
-        - -Expect
+        - check
+        - -Spec
         - evals/ss-test-audit/expectations/continue-after-checkpoint.json
       timeout: 60

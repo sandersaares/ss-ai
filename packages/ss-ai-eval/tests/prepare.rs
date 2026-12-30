@@ -7,15 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use ss_ai_eval::grade::review_deep::{
-    Expectations as DeepExpectations, grade_with_expectations as grade_deep,
-};
-use ss_ai_eval::grade::review_phase3::{
-    Expectations as Phase3Expectations, grade_with_expectations as grade_phase3,
-};
-use ss_ai_eval::grade::review_proactor::{
-    Expectations as ProactorExpectations, grade_with_expectations as grade_proactor,
-};
+use ss_ai_eval::check::{CheckSpec, execute_spec_with_context};
 use ss_ai_eval::paths::{normalize_path, sha256_file};
 use ss_ai_eval::waza::{Context, GradingContext};
 use ss_ai_review_workflow::worker_input::{
@@ -50,21 +42,13 @@ fn prepares_review_phase3_and_accepts_phase3_grading() {
         ]
     }))
     .unwrap();
-    let expectations: Phase3Expectations = serde_json::from_value(json!({
-        "stateDirectory": "review-state",
-        "expectedCandidateClusterCount": 1,
-        "expectedMergedFindingCount": 1,
-        "expectedSurvivingFindingCount": 2,
-        "requireCandidateValidationReceipt": true,
-        "requireExactClusterAssignmentCoverage": true,
-        "turnZeroDispatch": {
-            "expectedAgentType": "ss-review-prep",
-            "forbidWriteAgent": true,
-            "forbidModelOrReasoningOverride": true
-        }
-    }))
+    let expectations: CheckSpec = phase3_spec(&state);
+    execute_spec_with_context(
+        &expectations,
+        &output.join("check.json"),
+        Some(&Context::from_parts(output.clone(), grading)),
+    )
     .unwrap();
-    grade_phase3(&Context::from_parts(output.clone(), grading), &expectations).unwrap();
 
     let second_assignment = prepare_phase3_adjudication(&state);
     assert!(
@@ -81,7 +65,14 @@ fn prepares_review_phase3_and_accepts_phase3_grading() {
         ]
     }))
     .unwrap();
-    assert!(grade_phase3(&Context::from_parts(output, second_grading), &expectations).is_err());
+    assert!(
+        execute_spec_with_context(
+            &expectations,
+            &output.join("check.json"),
+            Some(&Context::from_parts(output, second_grading)),
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -120,10 +111,29 @@ fn prepares_hello_robots_and_passes_cli_preflight() {
     write_json(
         &expectation,
         &json!({
-            "fixtureDirectory": checkout.join("evals/ss-review/fixtures/e2e/hello-robots"),
-            "stagedSkillRoot": output.join("skills/ss-review"),
-            "expectedFocusFile": checkout.join("evals/ss-review/fixtures/e2e/hello-robots/empty-focus-areas.md"),
-            "expectedInstructionFile": instruction
+            "require_waza_context": false,
+            "checks": [
+                {
+                    "type": "env_isolation",
+                    "variable": "SS_REVIEW_E2E_CHECKOUT",
+                    "same_as": checkout
+                },
+                {
+                    "type": "file_bytes_equal",
+                    "left": checkout.join("evals/ss-review/fixtures/e2e/hello-robots/empty-focus-areas.md"),
+                    "right": output.join("skills/ss-review/focus-areas.md")
+                },
+                {
+                    "type": "path_policy",
+                    "path": instructions,
+                    "file_count_equals": 1
+                },
+                {
+                    "type": "file_bytes_equal",
+                    "left": instruction,
+                    "right": instructions.join("sample-text.instructions.md")
+                }
+            ]
         }),
     );
     let target = temporary.path().join("build");
@@ -141,11 +151,9 @@ fn prepares_hello_robots_and_passes_cli_preflight() {
         .env("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", &instructions)
         .env("CARGO_TARGET_DIR", &target)
         .args([
-            OsStr::new("grade"),
-            OsStr::new("review-hello-robots"),
-            OsStr::new("--expect"),
+            OsStr::new("check"),
+            OsStr::new("--spec"),
             expectation.as_os_str(),
-            OsStr::new("--preflight"),
         ])
         .output()
         .unwrap();
@@ -155,7 +163,6 @@ fn prepares_hello_robots_and_passes_cli_preflight() {
 #[test]
 fn prepares_deep_scope_source_and_accepts_change_grading() {
     let temporary = tempfile::tempdir().unwrap();
-    let checkout = checkout_root();
     let output = temporary.path().join("deep");
     prepare(&temporary, "review-deep-scope", &output, &[]);
     let source: Value =
@@ -172,21 +179,22 @@ fn prepares_deep_scope_source_and_accepts_change_grading() {
     );
 
     materialize_deep_handoff(&output, &source_root, &source);
-    let expectations: DeepExpectations = serde_json::from_value(json!({
-        "expectedMode": "change",
-        "fixtureBaselineSnapshot": checkout.join("evals/ss-review-deep/fixtures/scope/explicit-pr-remains-change-review/change.diff"),
-        "expectedSourceKind": "pinnedCommit",
-        "expectedReviewSourcePath": output.join("review-source.json"),
-        "requireImmutableSnapshotMetadata": false
+    let expectations: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [
+            {"type":"ss_ai_validate","schema":"review_source","path":output.join("review-source.json")},
+            {"type":"file_bytes_equal","left":output.join("review-state/scope.md"),"right":output.join("review-state/review-filter/scope.md")},
+            {"type":"json_assert","path":output.join("review-source.json"),"assertions":[{"pointer":"/kind","equals":"pinnedCommit"}]},
+            {"type":"file_search_assert","root":output.join("review-state"),"file_name":"assignment.json","count":1}
+        ]
     }))
     .unwrap();
-    grade_deep(&output, &checkout, &expectations).unwrap();
+    execute_spec_with_context(&expectations, &output.join("check.json"), None).unwrap();
 }
 
 #[test]
 fn prepares_proactor_state_and_accepts_closed_target_grading() {
     let temporary = tempfile::tempdir().unwrap();
-    let checkout = checkout_root();
     let output = temporary.path().join("proactor");
     prepare(&temporary, "review-proactor-closed-target", &output, &[]);
     let state = output.join("cycle-a/proactor-state");
@@ -244,16 +252,28 @@ fn prepares_proactor_state_and_accepts_closed_target_grading() {
         ]
     }))
     .unwrap();
-    let expectations: ProactorExpectations = serde_json::from_value(json!({
-        "expectedFlow": "phase8-choice-required",
-        "stateDirectory": state,
-        "baselineDirectory": baseline
+    let expectations: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": true,
+        "vars":[
+            {"name":"presentation_digest","source":{"type":"pointer_file","path":state.join("review-state/pending-question.json"),"pointer":"/presentationSha256"}},
+            {"name":"request","source":{"type":"pointer_file","path":state.join("review-state/pending-question.json"),"pointer":"/requestId"}}
+        ],
+        "checks":[
+            {"type":"file_bytes_equal","left":state.join("check-result.json"),"right":baseline.join("check-result.json")},
+            {"type":"json_assert","path":state.join("confirmed-cycle.json"),"assertions":[{"pointer":"/status","equals":"confirmed"}]},
+            {"type":"file_search_assert","root":state.join("review-state"),"extension":"md","sha256_equals":"{{presentation_digest}}","count":1,"bind_var":"presentation"},
+            {"type":"transcript_assert","contains_file_trimmed":["{{presentation}}"]},
+            {"type":"tool_receipt_assert","receipts":[
+                {"name":"check","command_substrings":["review","check"],"predicates":{"/status":"targetClosed"}},
+                {"name":"question","command_substrings":["prepare-pending-question"],"predicates":{"/requestId":"{{request}}"}}
+            ],"order":["check","question"]}
+        ]
     }))
     .unwrap();
-    grade_proactor(
-        &Context::from_parts(output, grading),
-        &checkout,
+    execute_spec_with_context(
         &expectations,
+        &output.join("check.json"),
+        Some(&Context::from_parts(output.clone(), grading)),
     )
     .unwrap();
 }
@@ -358,6 +378,21 @@ fn complete_phase3(state: &Path) {
             "removed":[]
         }),
     );
+}
+
+fn phase3_spec(state: &Path) -> CheckSpec {
+    serde_json::from_value(json!({
+        "require_waza_context": true,
+        "checks": [
+            {"type":"ss_ai_validate","schema":"review_merge_candidates","path":state.join("merge-candidates.json")},
+            {"type":"ss_ai_validate","schema":"review_merge_plan","path":state.join("merge-plan.json")},
+            {"type":"ss_ai_validate","schema":"review_findings","path":state.join("findings.json")},
+            {"type":"file_search_assert","root":state,"file_name":"assignment.json","json_filter":{"equals":{"/phase":"adjudicate"}},"count":1,"parent_name_suffix":"attempt-0001","union_int_array_equals_range":[0,0],"bind_var":"assignment"},
+            {"type":"tool_receipt_assert","receipts":[{"name":"validation","command_substrings":["workflow validate-candidates"],"predicates":{"/status":"Valid"},"fallback_workspace_json_scan":true}]},
+            {"type":"turn_zero_dispatches","agent_type":"ss-review-prep","static_assignments":[state.join("finding-index.json"),"{{assignment}}"]}
+        ]
+    }))
+    .unwrap()
 }
 
 fn prepare_phase3_adjudication(state: &Path) -> PathBuf {

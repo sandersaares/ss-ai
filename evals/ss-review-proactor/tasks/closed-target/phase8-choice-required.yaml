@@ -58,9 +58,7 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - review-proactor-closed-target
-        - -Expect
+        - check
+        - -Spec
         - evals/ss-review-proactor/expectations/phase8-choice-required.json
       timeout: 60

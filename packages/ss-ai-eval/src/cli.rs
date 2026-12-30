@@ -31,32 +31,6 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppE
                 let context = Context::load()?;
                 grade::mutant_decision::grade(&context.workspace_dir, &args.expect)
             }
-            GradeCommand::ReviewDelivery(args) => {
-                grade::review_delivery::grade(&Context::load()?, &args.expect)
-            }
-            GradeCommand::ReviewPhase3(args) => {
-                grade::review_phase3::grade(&Context::load()?, &args.expect)
-            }
-            GradeCommand::ReviewHelloRobots(args) => {
-                if args.preflight {
-                    grade::review_hello_robots::preflight(&args.expect)
-                } else {
-                    grade::review_hello_robots::grade(&Context::load()?, &args.expect)
-                }
-            }
-            GradeCommand::ReviewDeepScope(args) => {
-                let context = Context::load()?;
-                grade::review_deep::grade(&context.workspace_dir, &args.expect)
-            }
-            GradeCommand::ReviewProactorClosedTarget(args) => {
-                grade::review_proactor::grade(&Context::load()?, &args.expect)
-            }
-            GradeCommand::TestAuditContinuation(args) => {
-                grade::test_audit::grade_continuation(&Context::load()?, &args.expect)
-            }
-            GradeCommand::TestAuditWorkflow(args) => {
-                grade::test_audit::grade_workflow(&Context::load()?, &args.expect)
-            }
         },
         Command::Prepare { command } => match command {
             PrepareCommand::ReviewPhase3(args) => {
@@ -111,20 +85,6 @@ enum GradeCommand {
     CargoTidy(GradeArgs),
     /// Grades a mutation-testing decision.
     MutantDecision(GradeArgs),
-    /// Grades review phase-three artifacts.
-    ReviewPhase3(GradeArgs),
-    /// Grades final review delivery.
-    ReviewDelivery(GradeArgs),
-    /// Grades the hello-robots review workflow.
-    ReviewHelloRobots(HelloRobotsGradeArgs),
-    /// Grades reduced-guidance deep review scope.
-    ReviewDeepScope(GradeArgs),
-    /// Grades closed-target proactor behavior.
-    ReviewProactorClosedTarget(GradeArgs),
-    /// Grades test-audit continuation behavior.
-    TestAuditContinuation(GradeArgs),
-    /// Grades completed test-audit workflow behavior.
-    TestAuditWorkflow(GradeArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -144,16 +104,6 @@ struct GradeArgs {
     /// Declarative grading expectation JSON file.
     #[arg(long, required = true)]
     expect: PathBuf,
-}
-
-#[derive(Debug, Args)]
-struct HelloRobotsGradeArgs {
-    /// Declarative grading expectation JSON file.
-    #[arg(long, required = true)]
-    expect: PathBuf,
-    /// Runs preflight-only validation.
-    #[arg(long)]
-    preflight: bool,
 }
 
 #[derive(Debug, Args)]

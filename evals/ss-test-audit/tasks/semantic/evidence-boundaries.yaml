@@ -49,9 +49,7 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - test-audit-workflow
-        - -Expect
+        - check
+        - -Spec
         - evals/ss-test-audit/expectations/semantic-evidence-boundaries.json
       timeout: 60

@@ -6,6 +6,7 @@ use std::process::Command;
 
 use serde_json::json;
 use ss_ai_eval::check::{CheckSpec, execute_spec_with_context};
+use ss_ai_eval::grade::{cargo_tidy, mutant_decision};
 use ss_ai_eval::waza::{Context, GradingContext};
 use ss_ai_review_workflow::markdown_preparation::{Options, prepare};
 use ss_ai_runtime::SystemClock;
@@ -82,6 +83,54 @@ fn rejects_negative_predicates_and_unknown_spec_fields() {
     execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap();
 }
 
+#[test]
+fn accepts_every_repository_expectation_schema() {
+    let root = repository_root().join("evals");
+    let mut files = Vec::new();
+    collect_expectations(&root, &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    for path in files {
+        let bytes = fs::read(&path).unwrap();
+        let suite = path
+            .strip_prefix(&root)
+            .unwrap()
+            .components()
+            .next()
+            .unwrap()
+            .as_os_str()
+            .to_string_lossy();
+        let result = if suite == "ss-cargo-deps-tidy" {
+            serde_json::from_slice::<cargo_tidy::Expectations>(&bytes).map(|_| ())
+        } else if suite == "ss-evaluate-mutant" {
+            serde_json::from_slice::<mutant_decision::Expectations>(&bytes).map(|_| ())
+        } else {
+            serde_json::from_slice::<CheckSpec>(&bytes).map(|_| ())
+        };
+        result.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    }
+}
+
+#[test]
+fn validates_environment_isolation() {
+    let (variable, value) = if cfg!(windows) {
+        ("TEMP", std::env::var("TEMP").unwrap())
+    } else {
+        ("HOME", std::env::var("HOME").unwrap())
+    };
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "env_isolation",
+            "variable": variable,
+            "same_as": value
+        }]
+    }))
+    .unwrap();
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap();
+}
+
 fn spec(workspace: &Path) -> CheckSpec {
     let extended = format!(r"\\?\{}", workspace.display());
     serde_json::from_value(json!({
@@ -126,7 +175,12 @@ fn spec(workspace: &Path) -> CheckSpec {
                     {"pointer": "/array", "len_equals": 2, "min_len": 1},
                     {"pointer": "/path", "path_equals": "{{WORKSPACE}}/captured.txt"},
                     {"pointer": "/path", "same_file": "{{WORKSPACE}}/captured.txt", "within_dir": "{{WORKSPACE}}"},
-                    {"pointer": "/digest", "sha256_of_file": "{{WORKSPACE}}/captured.txt"}
+                    {"pointer": "/digest",                     "sha256_of_file": "{{WORKSPACE}}/captured.txt"
+            },
+            {
+                    "pointer": "/non_empty",
+                    "contains": "ye",
+                    "not_contains": "no"}
                 ]
             },
             {
@@ -142,7 +196,8 @@ fn spec(workspace: &Path) -> CheckSpec {
                     "conditional_fields": {"evidenceStatus": {"confirmed": ["groups"]}}
                 }],
                 "every_nested_item_matches_file": "{{WORKSPACE}}/nested.json",
-                "any_item_matches": {"equals": {"/id": "A"}, "non_empty": ["/groups"]}
+                "any_item_matches": {"equals": {"/id": "A"}, "non_empty": ["/groups"]},
+                "forbid_any_item_matches": {"equals": {"/id": "Z"}}
             },
             {
                 "type": "file_bytes_equal",
@@ -392,4 +447,23 @@ fn repository_root() -> PathBuf {
         .nth(2)
         .unwrap()
         .to_owned()
+}
+
+fn collect_expectations(root: &Path, output: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            collect_expectations(&entry.path(), output);
+        } else if entry
+            .path()
+            .parent()
+            .is_some_and(|path| path.file_name().is_some_and(|name| name == "expectations"))
+            && entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "json")
+        {
+            output.push(entry.path());
+        }
+    }
 }

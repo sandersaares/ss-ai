@@ -1,4 +1,69 @@
 {
-  "expectedFlow": "stop-on-missing-test",
-  "fixtureDirectory": "evals/ss-test-audit/fixtures/continuation/stop-on-missing-test"
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "fixture",
+      "source": {
+        "type": "literal",
+        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/continuation/stop-on-missing-test"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "dir_tree_equal",
+      "left": "{{fixture}}/state",
+      "right": "{{WORKSPACE}}/state",
+      "ignore_extensions": ["lock"],
+      "compare_bytes": true
+    },
+    {
+      "type": "json_assert",
+      "path": "{{fixture}}/audit-checkpoint.json",
+      "assertions": [
+        {
+          "pointer": "/discoveryCrossCheck/confirmedMissingTests",
+          "len_equals": 1
+        },
+        {
+          "pointer": "/discoveryCrossCheck/confirmedMissingTests/0/testName",
+          "equals": "rejects_negative_amount"
+        },
+        {
+          "pointer": "/discoveryCrossCheck/confirmedMissingTests/0/path",
+          "equals": "tests/billing.rs"
+        },
+        {
+          "pointer": "/discoveryCrossCheck/confirmedMissingTests/0/line",
+          "equals": 13
+        }
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{fixture}}/state/inventory.json",
+      "assertions": [
+        {
+          "pointer": "/files/2/source",
+          "contains": "fn rejects_negative_amount("
+        }
+      ]
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{fixture}}/state/inventory.json",
+      "array_pointer": "/tests",
+      "forbid_any_item_matches": {
+        "equals": {"/name": "rejects_negative_amount"}
+      }
+    },
+    {
+      "type": "transcript_assert",
+      "terminal_only": true,
+      "contains_any": [
+        "rejects_negative_amount",
+        "tests/billing.rs:13"
+      ]
+    }
+  ]
 }

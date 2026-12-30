@@ -24,8 +24,8 @@ repository launcher rather than a skill-specific script:
 pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 `
   -Command prepare -Subcommand review-phase3
 pwsh -NoProfile -NonInteractive -File dev/Invoke-EvalTool.ps1 `
-  -Command grade -Subcommand review-phase3 `
-  -Expect evals/ss-review/expectations/phase3-deduplication-and-adjudication.json
+  -Command check `
+  -Spec evals/ss-review/expectations/phase3-deduplication-and-adjudication.json
 ```
 
 Store scenario-specific expected values in

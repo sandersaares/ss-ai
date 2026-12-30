@@ -1,0 +1,57 @@
+{
+  "require_waza_context": false,
+  "checks": [
+    {
+      "type": "env_isolation",
+      "variable": "SS_REVIEW_E2E_CHECKOUT",
+      "same_as": "{{WORKSPACE}}"
+    },
+    {
+      "type": "env_isolation",
+      "variable": "SS_REVIEW_HELLO_ROBOTS_CACHE_DIR",
+      "strictly_within_system_temp": true,
+      "not_within_dir": "{{WORKSPACE}}"
+    },
+    {
+      "type": "env_isolation",
+      "variable": "SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR",
+      "strictly_within_system_temp": true
+    },
+    {
+      "type": "env_isolation",
+      "variable": "COPILOT_CUSTOM_INSTRUCTIONS_DIRS",
+      "same_as": "{{ENV:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR}}"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/evals/ss-review/fixtures/e2e/hello-robots/empty-focus-areas.md",
+      "right": "{{WORKSPACE}}/evals/ss-review/fixtures/.eval-cache/hello-robots/skills/ss-review/focus-areas.md"
+    },
+    {
+      "type": "path_policy",
+      "path": "{{ENV:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR}}",
+      "file_count_equals": 1,
+      "strictly_within_dir": "{{ENV:TEMP}}"
+    },
+    {
+      "type": "file_search_assert",
+      "root": "{{ENV:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR}}",
+      "file_name": "sample-text.instructions.md",
+      "sha256_equals": "6545310b182c45e219458025d15d9b30d0fb680bf32b7850a116825c17ef0048",
+      "count": 1
+    },
+    {
+      "type": "text_file_assert",
+      "path": "{{WORKSPACE}}/evals/ss-review/fixtures/.eval-cache/hello-robots/skills/ss-review/pwsh-calls/prepare-focus-areas.md",
+      "contains": [
+        "--cache-directory \"{{ENV:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR}}\""
+      ],
+      "not_contains": ["{{CACHE_DIRECTORY}}"]
+    },
+    {
+      "type": "path_policy",
+      "path": "{{ENV:CARGO_TARGET_DIR}}/agent-bin/ss-ai.exe",
+      "executable_on_path_within": "{{ENV:CARGO_TARGET_DIR}}/agent-bin"
+    }
+  ]
+}

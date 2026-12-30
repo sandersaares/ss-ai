@@ -26,9 +26,32 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - review-hello-robots
-        - -Expect
+        - check
+        - -Spec
         - evals/ss-review/expectations/hello-robots-self-review.json
       timeout: 60
+  - name: hello-robots-required-phase-artifacts
+    type: file
+    config:
+      must_exist:
+        - review-output/scope.md
+        - review-output/references.md
+        - review-output/content-overview.md
+        - review-output/file-inventory.json
+        - review-output/file-inventory-grouped.json
+        - review-output/focus-area-generation.json
+        - review-output/instruction-source-snapshot.json
+        - review-output/focus-area-source-identity.json
+        - review-output/focus-area-cache-diagnostics.json
+        - review-output/review-filter/manifest.json
+        - review-output/review-filter/sealed-decisions.json
+        - review-output/review-work/filter-decisions.json
+        - review-output/review-work/manifest.json
+        - review-output/review-work/review-detection.json
+        - review-output/review-work/writeup-manifest.json
+        - review-output/finding-index.json
+        - review-output/merge-candidates.json
+        - review-output/merge-plan.json
+        - review-output/findings.json
+        - review-output/audit-decisions.json
+        - review-output/self-review-findings.md

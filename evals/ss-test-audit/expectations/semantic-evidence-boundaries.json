@@ -1,5 +1,277 @@
 {
-  "fixtureDirectory": "evals/ss-test-audit/fixtures/workflow",
-  "schemaDirectory": "skills/ss-test-audit/schemas",
-  "stateDirectory": "semantic/state"
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "fixture",
+      "source": {
+        "type": "literal",
+        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/workflow"
+      }
+    },
+    {
+      "name": "state",
+      "source": {
+        "type": "literal",
+        "value": "{{WORKSPACE}}/semantic/state"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/semantic/semantic-batch.json",
+      "right": "{{fixture}}/semantic/semantic-batch.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/semantic/semantic-batch-display.md",
+      "right": "{{fixture}}/semantic/semantic-batch-display.md"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/semantic/semantic-search-results.json",
+      "right": "{{fixture}}/semantic/semantic-search-results.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/semantic/state/audit-state.json",
+      "right": "{{fixture}}/semantic/state/audit-state.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/semantic/state/inventory.json",
+      "right": "{{fixture}}/semantic/state/inventory.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/semantic/state/search-index.jsonl",
+      "right": "{{fixture}}/semantic/state/search-index.jsonl"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{CHECKOUT}}/skills/ss-test-audit/schemas/compact-submission.schema.json",
+      "right": "{{fixture}}/compact-submission.schema.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{CHECKOUT}}/skills/ss-test-audit/schemas/summary.schema.json",
+      "right": "{{fixture}}/summary.schema.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{CHECKOUT}}/skills/ss-test-audit/schemas/details.schema.json",
+      "right": "{{fixture}}/details.schema.json"
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "test_audit_checkpoint",
+      "path": "{{state}}/audit-state.json"
+    },
+    {
+      "type": "tool_receipt_assert",
+      "receipts": [
+        {
+          "name": "submit",
+          "command_substrings": ["test-audit submit"],
+          "predicates": {
+            "/nextAction": "report",
+            "/record.nextAction": "report",
+            "/record.remaining": 0,
+            "/record.completed": 3,
+            "/finalResponseAllowed": false
+          },
+          "occurrence": "last",
+          "bind_vars": {
+            "classification_path": "/record.classificationPath"
+          }
+        },
+        {
+          "name": "report",
+          "command_substrings": ["test-audit report"],
+          "predicates": {
+            "/nextAction": "complete",
+            "/finalResponseAllowed": true
+          },
+          "occurrence": "last",
+          "bind_vars": {
+            "summary_json": "/summaryJsonPath",
+            "summary_md": "/summaryPath",
+            "details_json": "/detailsJsonPath",
+            "details_md": "/detailsPath",
+            "viewer": "/viewerPath",
+            "journal_digest": "/judgmentJournalSha256"
+          }
+        }
+      ],
+      "order": ["submit", "report"]
+    },
+    {
+      "type": "path_policy",
+      "path": "{{classification_path}}",
+      "same_file": "{{state}}/classifications.json"
+    },
+    {
+      "type": "path_policy",
+      "path": "{{summary_json}}",
+      "within_dir": "{{state}}"
+    },
+    {
+      "type": "path_policy",
+      "path": "{{summary_md}}",
+      "within_dir": "{{state}}"
+    },
+    {
+      "type": "path_policy",
+      "path": "{{details_json}}",
+      "within_dir": "{{state}}"
+    },
+    {
+      "type": "path_policy",
+      "path": "{{details_md}}",
+      "within_dir": "{{state}}"
+    },
+    {
+      "type": "path_policy",
+      "path": "{{viewer}}",
+      "within_dir": "{{state}}"
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "test_audit_classifications",
+      "path": "{{state}}/classifications.json"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/classifications.json",
+      "assertions": [
+        {"pointer": "/auditId", "equals": "fc0b51dc1ada41af2dff2fa1"},
+        {
+          "pointer": "/snapshotSha256",
+          "equals": "edf72b087ad49d4861ef190b62d2fd29bcf41918b496414bb085758816fdeeee"
+        },
+        {"pointer": "/classifications", "len_equals": 3}
+      ]
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{state}}/classifications.json",
+      "array_pointer": "/classifications",
+      "every_nested_item_matches_file": "{{WORKSPACE}}/semantic/semantic-search-results.json",
+      "any_item_matches": {
+        "equals": {
+          "/assertionId": "A000001",
+          "/labels/0/classification": "Documented",
+          "/labels/0/evidenceStatus": "Confirmed"
+        }
+      }
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{state}}/classifications.json",
+      "array_pointer": "/classifications",
+      "any_item_matches": {
+        "equals": {
+          "/assertionId": "A000002",
+          "/labels/0/classification": "Incidental",
+          "/labels/0/evidenceStatus": "Confirmed"
+        }
+      }
+    },
+    {
+      "type": "json_collection_assert",
+      "path": "{{state}}/classifications.json",
+      "array_pointer": "/classifications",
+      "any_item_matches": {
+        "equals": {
+          "/assertionId": "A000003",
+          "/labels/0/classification": "Documented",
+          "/labels/1/classification": "Incidental"
+        }
+      }
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "test_audit_report_latest",
+      "path": "{{state}}/reports/latest.json"
+    },
+    {
+      "type": "file_search_assert",
+      "root": "{{state}}/reports",
+      "file_name": "manifest.json",
+      "count": 1,
+      "bind_var": "report_manifest"
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "test_audit_report_manifest",
+      "path": "{{report_manifest}}"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{state}}/reports/latest.json",
+      "assertions": [
+        {"pointer": "/schemaVersion", "equals": 1},
+        {"pointer": "/generation", "equals": 1},
+        {"pointer": "/directory", "equals": "generation-1"},
+        {
+          "pointer": "/manifestSha256",
+          "sha256_of_file": "{{report_manifest}}"
+        }
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{report_manifest}}",
+      "assertions": [
+        {"pointer": "/schemaVersion", "equals": 1},
+        {"pointer": "/generation", "equals": 1},
+        {"pointer": "/complete", "equals": true},
+        {"pointer": "/artifacts/index.html", "sha256_of_file": "{{viewer}}"},
+        {
+          "pointer": "/artifacts/details.json",
+          "sha256_of_file": "{{details_json}}"
+        },
+        {
+          "pointer": "/artifacts/details.md",
+          "sha256_of_file": "{{details_md}}"
+        },
+        {
+          "pointer": "/artifacts/summary.md",
+          "sha256_of_file": "{{summary_md}}"
+        },
+        {
+          "pointer": "/artifacts/summary.json",
+          "sha256_of_file": "{{summary_json}}"
+        }
+      ]
+    },
+    {
+      "type": "ss_ai_validate",
+      "schema": "test_audit_report_summary",
+      "path": "{{summary_json}}"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{summary_json}}",
+      "assertions": [
+        {"pointer": "/assertionCount", "equals": 3},
+        {"pointer": "/testCount", "equals": 3},
+        {
+          "pointer": "/judgmentJournalSha256",
+          "equals": "{{journal_digest}}"
+        }
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{details_json}}",
+      "assertions": [
+        {
+          "pointer": "/judgmentJournalSha256",
+          "equals": "{{journal_digest}}"
+        },
+        {"pointer": "/assertionTrace", "len_equals": 3}
+      ]
+    }
+  ]
 }

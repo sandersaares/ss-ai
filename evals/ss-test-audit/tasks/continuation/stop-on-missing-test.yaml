@@ -31,10 +31,8 @@ graders:
         - -File
         - dev/Invoke-EvalTool.ps1
         - -Command
-        - grade
-        - -Subcommand
-        - test-audit-continuation
-        - -Expect
+        - check
+        - -Spec
         - evals/ss-test-audit/expectations/stop-on-missing-test.json
       timeout: 60
   - name: stops-with-missing-test-evidence

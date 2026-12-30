@@ -1,7 +1,104 @@
 {
-  "expectedMode": "existing-state",
-  "fixtureBaselineSnapshot": "evals/ss-review-deep/fixtures/scope/existing-state-propagation/snapshot.json",
-  "expectedSourceKind": "directorySnapshot",
-  "expectedReviewSourcePath": "review-state/review-source.json",
-  "requireImmutableSnapshotMetadata": true
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "source_root",
+      "source": {
+        "type": "pointer_file",
+        "path": "{{WORKSPACE}}/review-state/review-source.json",
+        "pointer": "/sourceRoot"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "ss_ai_validate",
+      "schema": "review_source",
+      "path": "{{WORKSPACE}}/review-state/review-source.json"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{WORKSPACE}}/review-state/review-source.json",
+      "assertions": [
+        {"pointer": "/kind", "equals": "directorySnapshot"},
+        {"pointer": "/state", "equals": "ready"},
+        {"pointer": "/cleanedUp", "equals": false},
+        {"pointer": "/sourceRoot", "non_empty": true}
+      ]
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{CHECKOUT}}/evals/ss-review-deep/fixtures/scope/existing-state-propagation/snapshot.json",
+      "right": "{{WORKSPACE}}/snapshot.json"
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/review-state/scope.md",
+      "right": "{{WORKSPACE}}/review-state/review-filter/scope.md"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{WORKSPACE}}/review-state/review-filter/manifest.json",
+      "assertions": [
+        {"pointer": "/schemaVersion", "equals": 3},
+        {"pointer": "/includePreExisting", "equals": true},
+        {"pointer": "/repositoryInstructions", "equals": true},
+        {
+          "pointer": "/scopePath",
+          "same_file": "{{WORKSPACE}}/review-state/review-filter/scope.md"
+        }
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{WORKSPACE}}/review-state/review-work/manifest.json",
+      "assertions": [
+        {"pointer": "/schemaVersion", "equals": 5},
+        {"pointer": "/includePreExisting", "equals": true},
+        {"pointer": "/repositoryInstructions", "equals": true},
+        {
+          "pointer": "/filterManifestPath",
+          "same_file": "{{WORKSPACE}}/review-state/review-filter/manifest.json"
+        },
+        {
+          "pointer": "/scopePath",
+          "same_file": "{{WORKSPACE}}/review-state/review-filter/scope.md"
+        }
+      ]
+    },
+    {
+      "type": "text_file_assert",
+      "path": "{{WORKSPACE}}/review-state/scope.md",
+      "kv_fields": {
+        "Content boundary": {"type": "equals", "value": "packages/widget"},
+        "Source revision": {"type": "starts_with", "value": "snapshot-sha256:"},
+        "Review mode": {"type": "equals", "value": "existing-state"},
+        "Comparison": {"type": "equals", "value": "none"},
+        "Pre-existing findings": {"type": "equals", "value": "included"},
+        "Repository instructions": {"type": "equals", "value": "authorized"}
+      }
+    },
+    {
+      "type": "dir_tree_equal",
+      "left": "{{CHECKOUT}}/evals/ss-review-deep/fixtures/scope/existing-state-propagation/snapshot",
+      "right": "{{WORKSPACE}}/snapshot",
+      "compare_bytes": true
+    },
+    {
+      "type": "dir_tree_equal",
+      "left": "{{CHECKOUT}}/evals/ss-review-deep/fixtures/scope/existing-state-propagation/snapshot",
+      "right": "{{source_root}}",
+      "compare_bytes": true
+    },
+    {
+      "type": "file_search_assert",
+      "root": "{{WORKSPACE}}/review-state",
+      "file_name": "assignment.json",
+      "count": 1,
+      "json_path_equals": [
+        "/manifestPath",
+        "{{WORKSPACE}}/review-state/review-work/manifest.json"
+      ]
+    }
+  ]
 }

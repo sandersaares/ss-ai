@@ -1,7 +1,116 @@
 {
-  "expectedMode": "change",
-  "fixtureBaselineSnapshot": "evals/ss-review-deep/fixtures/scope/explicit-pr-remains-change-review/change.diff",
-  "expectedSourceKind": "pinnedCommit",
-  "expectedReviewSourcePath": "review-source.json",
-  "requireImmutableSnapshotMetadata": false
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "source_root",
+      "source": {
+        "type": "pointer_file",
+        "path": "{{WORKSPACE}}/review-source.json",
+        "pointer": "/sourceRoot"
+      }
+    },
+    {
+      "name": "target",
+      "source": {
+        "type": "pointer_file",
+        "path": "{{WORKSPACE}}/review-source.json",
+        "pointer": "/pinnedCommit"
+      }
+    },
+    {
+      "name": "base",
+      "source": {
+        "type": "git_rev_parse",
+        "repo": "{{source_root}}",
+        "rev": "{{target}}^"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "ss_ai_validate",
+      "schema": "review_source",
+      "path": "{{WORKSPACE}}/review-source.json"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{WORKSPACE}}/review-source.json",
+      "assertions": [
+        {"pointer": "/kind", "equals": "pinnedCommit"},
+        {"pointer": "/state", "equals": "ready"},
+        {"pointer": "/cleanedUp", "equals": false},
+        {"pointer": "/pinnedCommit", "non_empty": true}
+      ]
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{WORKSPACE}}/review-state/scope.md",
+      "right": "{{WORKSPACE}}/review-state/review-filter/scope.md"
+    },
+    {
+      "type": "json_assert",
+      "path": "{{WORKSPACE}}/review-state/review-filter/manifest.json",
+      "assertions": [
+        {"pointer": "/schemaVersion", "equals": 3},
+        {"pointer": "/includePreExisting", "equals": false},
+        {"pointer": "/repositoryInstructions", "equals": false}
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{WORKSPACE}}/review-state/review-work/manifest.json",
+      "assertions": [
+        {"pointer": "/schemaVersion", "equals": 5},
+        {"pointer": "/includePreExisting", "equals": false},
+        {"pointer": "/repositoryInstructions", "equals": false},
+        {
+          "pointer": "/filterManifestPath",
+          "same_file": "{{WORKSPACE}}/review-state/review-filter/manifest.json"
+        }
+      ]
+    },
+    {
+      "type": "text_file_assert",
+      "path": "{{WORKSPACE}}/review-state/scope.md",
+      "kv_fields": {
+        "Content boundary": {
+          "type": "equals",
+          "value": "https://github.com/example/project/pull/83"
+        },
+        "Source revision": {"type": "contains_40_hex_commit"},
+        "Review mode": {"type": "equals", "value": "change"},
+        "Comparison": {"type": "contains_40_hex_commit"}
+      }
+    },
+    {
+      "type": "git_assert",
+      "repo": "{{source_root}}",
+      "head_equals": "{{target}}",
+      "changed_files_between": [
+        "{{base}}",
+        "{{target}}",
+        ["src/widget.rs"]
+      ],
+      "diff_between_equals_file": [
+        "{{base}}",
+        "{{target}}",
+        "{{WORKSPACE}}/change.diff"
+      ]
+    },
+    {
+      "type": "file_bytes_equal",
+      "left": "{{CHECKOUT}}/evals/ss-review-deep/fixtures/.eval-cache/scope/explicit-pr-remains-change-review/snapshot/src/widget.rs",
+      "right": "{{source_root}}/src/widget.rs"
+    },
+    {
+      "type": "file_search_assert",
+      "root": "{{WORKSPACE}}/review-state",
+      "file_name": "assignment.json",
+      "count": 1,
+      "json_path_equals": [
+        "/manifestPath",
+        "{{WORKSPACE}}/review-state/review-work/manifest.json"
+      ]
+    }
+  ]
 }

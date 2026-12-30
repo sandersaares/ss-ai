@@ -109,18 +109,13 @@ Describe 'Invoke-EvalTool' {
         }
     }
 
-    It 'forwards named grade arguments from a path with spaces' {
+    It 'forwards named check arguments from a path with spaces' {
         Invoke-EvalLauncher -ArgumentList @(
-            '-Command', 'grade'
-            '-Subcommand', 'review-hello-robots'
-            '-Expect', 'expectation with spaces.json'
-            '-Preflight'
+            '-Command', 'check'
+            '-Spec', 'expectation with spaces.json'
         ) | Should -Be 0
         (Get-Content -LiteralPath $script:ArgumentsFile) -join '|' |
-            Should -Be (
-                'grade|review-hello-robots|--expect|' +
-                'expectation with spaces.json|--preflight'
-            )
+            Should -Be 'check|--spec|expectation with spaces.json'
     }
 
     It 'uses a custom Cargo target directory for prepare arguments' {
@@ -153,7 +148,7 @@ Describe 'Invoke-EvalTool' {
         $env:SS_AI_EVAL_EXIT = '23'
         Invoke-EvalLauncher -ArgumentList @(
             '-Command', 'grade'
-            '-Subcommand', 'review-delivery'
+            '-Subcommand', 'cargo-tidy'
             '-Expect', 'expectation.json'
         ) | Should -Be 23
     }

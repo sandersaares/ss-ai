@@ -3,10 +3,10 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('grade', 'prepare')]
+    [ValidateSet('check', 'grade', 'prepare')]
     [string]$Command,
-    [Parameter(Mandatory)]
     [string]$Subcommand,
+    [string]$Spec,
     [string]$Expect,
     [switch]$Preflight,
     [string]$OutputRoot,
@@ -45,7 +45,17 @@ try {
         throw "The eval executable was not produced at '$executable'."
     }
 
-    $arguments = @($Command, $Subcommand)
+    if ($Command -eq 'check') {
+        if ([string]::IsNullOrWhiteSpace($Spec)) {
+            throw 'Specify -Spec when using -Command check.'
+        }
+        $arguments = @('check', '--spec', $Spec)
+    } else {
+        if ([string]::IsNullOrWhiteSpace($Subcommand)) {
+            throw "Specify -Subcommand when using -Command $Command."
+        }
+        $arguments = @($Command, $Subcommand)
+    }
     if ($PSBoundParameters.ContainsKey('Expect')) {
         $arguments += @('--expect', $Expect)
     }

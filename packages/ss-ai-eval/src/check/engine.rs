@@ -26,8 +26,8 @@ use crate::check::{
     Check, CheckSpec, JsonAssertion, JsonItemPredicate, KeyValueAssertion, ReceiptOccurrence,
     ReceiptRequirement,
 };
-use crate::paths::{is_within, normalize_path, same_file, sha256_file};
-use crate::waza::{Context, ToolEvent, verify_turn_zero_dispatches};
+use crate::paths::{is_within, normalize_path, path_from_file_uri, same_file, sha256_file};
+use crate::waza::{Context, ToolEvent, terminal_assistant_message, verify_turn_zero_dispatches};
 
 /// Loads and executes one declarative check document.
 pub fn execute_file(path: &Path) -> Result<(), AppError> {
@@ -83,6 +83,19 @@ fn execute_check(
     temporary: &TempDir,
 ) -> Result<(), AppError> {
     match check {
+        Check::EnvIsolation {
+            variable,
+            same_as,
+            within_dir,
+            not_within_dir,
+            strictly_within_system_temp,
+        } => env_isolation(
+            &variables.interpolate(variable)?,
+            option_path(variables, same_as.as_deref())?.as_deref(),
+            option_path(variables, within_dir.as_deref())?.as_deref(),
+            option_path(variables, not_within_dir.as_deref())?.as_deref(),
+            *strictly_within_system_temp,
+        ),
         Check::SsAiValidate { schema, path } => {
             validate_schema(&variables.interpolate(schema)?, &variables.path(path)?)
         }
@@ -119,6 +132,7 @@ fn execute_check(
             expected_field_sets_by_key,
             every_nested_item_matches_file,
             any_item_matches,
+            forbid_any_item_matches,
         } => json_collection_assert(
             &variables.path(path)?,
             &variables.interpolate(array_pointer)?,
@@ -127,6 +141,7 @@ fn execute_check(
             expected_field_sets_by_key,
             option_path(variables, every_nested_item_matches_file.as_deref())?.as_deref(),
             any_item_matches.as_ref(),
+            forbid_any_item_matches.as_ref(),
         ),
         Check::FileBytesEqual { left, right } => {
             file_bytes_equal(&variables.path(left)?, &variables.path(right)?)
@@ -202,13 +217,17 @@ fn execute_check(
             variables,
         ),
         Check::TranscriptAssert {
+            terminal_only,
             contains,
             contains_any,
             contains_file_trimmed,
             cites_paths,
             cites_paths_from_json,
+            contains_json_values,
+            cites_json_paths,
         } => transcript_assert(
             required_context(context, "transcript_assert")?,
+            *terminal_only,
             &interpolate_many(variables, contains)?,
             &interpolate_many(variables, contains_any)?,
             &interpolate_many(variables, contains_file_trimmed)?
@@ -217,6 +236,9 @@ fn execute_check(
                 .collect::<Vec<_>>(),
             &interpolate_many(variables, cites_paths)?,
             option_path(variables, cites_paths_from_json.as_deref())?.as_deref(),
+            contains_json_values,
+            cites_json_paths,
+            variables,
         ),
         Check::ToolReceiptAssert {
             receipts,
@@ -235,12 +257,14 @@ fn execute_check(
             static_assignments,
             from_file_search,
             from_manifest_outputs,
+            from_manifest_paths,
         } => turn_zero_dispatches(
             required_context(context, "turn_zero_dispatches")?,
             &variables.interpolate(agent_type)?,
             static_assignments,
             from_file_search.as_ref(),
             from_manifest_outputs,
+            from_manifest_paths,
             workspace,
             variables,
         ),
@@ -249,14 +273,43 @@ fn execute_check(
             head_equals,
             changed_files_between,
             diff_equals_file,
+            diff_between_equals_file,
         } => git_assert(
             &variables.path(repo)?,
             head_equals.as_deref(),
             changed_files_between.as_ref(),
             option_path(variables, diff_equals_file.as_deref())?.as_deref(),
+            diff_between_equals_file.as_ref(),
             variables,
         ),
     }
+}
+
+fn env_isolation(
+    variable: &str,
+    same_as: Option<&Path>,
+    within: Option<&Path>,
+    outside: Option<&Path>,
+    strictly_within_system_temp: bool,
+) -> Result<(), AppError> {
+    let path = environment_path(variable)?;
+    if !path.is_absolute() {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            format!("Environment variable {variable} is not an absolute path"),
+        ));
+    }
+    path_policy(&path, same_as, within, None, outside, None, None)?;
+    if strictly_within_system_temp {
+        let temporary = fs::canonicalize(env::temp_dir())?;
+        if !is_within(&path, &temporary)? || same_file(&path, &temporary)? {
+            return Err(fail(
+                ErrorKind::InvalidState,
+                format!("Environment variable {variable} is not isolated below system temp"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_schema(schema: &str, path: &Path) -> Result<(), AppError> {
@@ -372,7 +425,7 @@ fn json_assert(
             )
         })?;
         if let Some(expected) = &assertion.equals
-            && selected != expected
+            && selected != &interpolate_json(expected, variables)?
         {
             return Err(fail(
                 ErrorKind::InvalidState,
@@ -383,7 +436,7 @@ fn json_assert(
             ));
         }
         if let Some(rejected) = &assertion.not_equals
-            && selected == rejected
+            && selected == &interpolate_json(rejected, variables)?
         {
             return Err(fail(
                 ErrorKind::InvalidState,
@@ -394,7 +447,11 @@ fn json_assert(
             ));
         }
         if let Some(values) = &assertion.in_set
-            && !values.contains(selected)
+            && !values
+                .iter()
+                .map(|value| interpolate_json(value, variables))
+                .collect::<Result<Vec<_>, _>>()?
+                .contains(selected)
         {
             return Err(fail(
                 ErrorKind::InvalidState,
@@ -473,10 +530,41 @@ fn json_assert(
                 ));
             }
         }
+        if let Some(expected) = &assertion.contains {
+            let expected = variables.interpolate(expected)?;
+            if !selected
+                .as_str()
+                .is_some_and(|actual| actual.contains(&expected))
+            {
+                return Err(fail(
+                    ErrorKind::InvalidState,
+                    format!(
+                        "JSON pointer {} does not contain the required text",
+                        assertion.pointer
+                    ),
+                ));
+            }
+        }
+        if let Some(rejected) = &assertion.not_contains {
+            let rejected = variables.interpolate(rejected)?;
+            if selected
+                .as_str()
+                .is_some_and(|actual| actual.contains(&rejected))
+            {
+                return Err(fail(
+                    ErrorKind::InvalidState,
+                    format!("JSON pointer {} contains forbidden text", assertion.pointer),
+                ));
+            }
+        }
     }
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "All collection predicates are independent contract fields of one check"
+)]
 fn json_collection_assert(
     path: &Path,
     pointer: &str,
@@ -485,6 +573,7 @@ fn json_collection_assert(
     field_sets: &[crate::check::CollectionFieldSet],
     nested_file: Option<&Path>,
     any_item: Option<&JsonItemPredicate>,
+    forbidden_item: Option<&JsonItemPredicate>,
 ) -> Result<(), AppError> {
     let document: Value = serde_json::from_slice(&fs::read(path)?)?;
     let items = document
@@ -563,6 +652,14 @@ fn json_collection_assert(
         return Err(fail(
             ErrorKind::InvalidState,
             "No collection item matched the requested predicate",
+        ));
+    }
+    if let Some(predicate) = forbidden_item
+        && items.iter().any(|item| item_matches(item, predicate))
+    {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "A collection item matched a forbidden predicate",
         ));
     }
     Ok(())
@@ -876,22 +973,34 @@ fn file_search_assert(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "All transcript inputs are independent contract fields of one check"
+)]
 fn transcript_assert(
     context: &Context,
+    terminal_only: bool,
     contains: &[String],
     contains_any: &[String],
     files: &[PathBuf],
     paths: &[String],
     paths_file: Option<&Path>,
+    value_sources: &[crate::check::JsonTranscriptValueSource],
+    path_sources: &[crate::check::JsonTranscriptPathSource],
+    variables: &VarContext,
 ) -> Result<(), AppError> {
-    let transcript = context
-        .grading
-        .transcript
-        .iter()
-        .filter(|event| event.event_type == "assistant.message")
-        .filter_map(|event| event.content.as_deref())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let transcript = if terminal_only {
+        terminal_assistant_message(&context.grading.transcript)?
+    } else {
+        context
+            .grading
+            .transcript
+            .iter()
+            .filter(|event| event.event_type == "assistant.message")
+            .filter_map(|event| event.content.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     require_contains(&transcript, contains, "assistant transcript")?;
     if !contains_any.is_empty()
         && !contains_any
@@ -916,9 +1025,55 @@ fn transcript_assert(
     if let Some(path) = paths_file {
         citations.extend(json_strings(path)?);
     }
+    for source in value_sources {
+        let document: Value = serde_json::from_slice(&fs::read(variables.path(&source.path)?)?)?;
+        let values = document
+            .pointer(&source.array_pointer)
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                fail(
+                    ErrorKind::InvalidState,
+                    "Transcript value pointer is not an array",
+                )
+            })?;
+        for value in values {
+            let selected = value
+                .pointer(&source.value_pointer)
+                .and_then(Value::as_str)
+                .ok_or_else(|| fail(ErrorKind::InvalidState, "Transcript value is not a string"))?;
+            require_contains(&transcript, &[selected.to_owned()], "assistant transcript")?;
+        }
+    }
+    for source in path_sources {
+        let document: Value = serde_json::from_slice(&fs::read(variables.path(&source.path)?)?)?;
+        let values = document
+            .pointer(&source.array_pointer)
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                fail(
+                    ErrorKind::InvalidState,
+                    "Transcript path pointer is not an array",
+                )
+            })?;
+        for value in values {
+            let component = value
+                .pointer(&source.value_pointer)
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    fail(
+                        ErrorKind::InvalidState,
+                        "Transcript path value is not a string",
+                    )
+                })?;
+            citations.push(format!(
+                "{}{component}{}",
+                variables.interpolate(&source.prefix)?,
+                variables.interpolate(&source.suffix)?
+            ));
+        }
+    }
     for citation in citations {
-        let normalized = citation.replace('\\', "/");
-        if !transcript.contains(&citation) && !transcript.replace('\\', "/").contains(&normalized) {
+        if !transcript_cites_path(&transcript, Path::new(&citation))? {
             return Err(fail(
                 ErrorKind::InvalidState,
                 format!("Transcript does not cite {citation}"),
@@ -926,6 +1081,32 @@ fn transcript_assert(
         }
     }
     Ok(())
+}
+
+fn transcript_cites_path(transcript: &str, expected: &Path) -> Result<bool, AppError> {
+    let expected = normalize_path(expected)?;
+    let spelling = expected.to_string_lossy().into_owned();
+    if transcript.contains(&spelling)
+        || transcript.contains(&format!(r"\\?\{}", expected.display()))
+    {
+        return Ok(true);
+    }
+    let matcher =
+        regex::Regex::new(r#"(?i)file://[^\s<>"\]\)]+[^\s<>"\]\),.;:!?]"#).map_err(|error| {
+            fail(
+                ErrorKind::InvalidState,
+                format!("Cannot compile the file-URI transcript matcher: {error}"),
+            )
+        })?;
+    for candidate in matcher.find_iter(transcript) {
+        let Ok(path) = path_from_file_uri(candidate.as_str()) else {
+            continue;
+        };
+        if normalize_path(&path)? == expected {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn tool_receipt_assert(
@@ -942,9 +1123,9 @@ fn tool_receipt_assert(
     )?;
     let mut indices = BTreeMap::new();
     for requirement in receipts {
-        let mut matches = receipt_matches(&context.grading.tool_events, requirement);
+        let mut matches = receipt_matches(&context.grading.tool_events, requirement, variables)?;
         if matches.is_empty() && requirement.fallback_workspace_json_scan {
-            matches = workspace_json_matches(workspace, requirement)?;
+            matches = workspace_json_matches(workspace, requirement, variables)?;
         }
         if matches.is_empty() {
             return Err(fail(
@@ -986,12 +1167,17 @@ fn tool_receipt_assert(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "All dispatch identity sources are independent contract fields of one check"
+)]
 fn turn_zero_dispatches(
     context: &Context,
     agent_type: &str,
     static_assignments: &[String],
     file_search: Option<&(String, String)>,
     manifest_outputs: &[String],
+    manifest_paths: &[crate::check::ManifestAssignmentSource],
     workspace: &Path,
     variables: &VarContext,
 ) -> Result<(), AppError> {
@@ -1023,6 +1209,44 @@ fn turn_zero_dispatches(
                     break;
                 }
             }
+            for source in manifest_paths {
+                let path = variables.path(&source.path)?;
+                let document: Value = serde_json::from_slice(&fs::read(path)?)?;
+                let items = document
+                    .pointer(&source.array_pointer)
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        fail(
+                            ErrorKind::InvalidState,
+                            "Managed-worker manifest pointer is not an array",
+                        )
+                    })?;
+                for item in items {
+                    if source
+                        .filter
+                        .as_ref()
+                        .is_some_and(|predicate| !item_matches(item, predicate))
+                    {
+                        continue;
+                    }
+                    let output = item
+                        .pointer(&source.output_pointer)
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            fail(
+                                ErrorKind::InvalidState,
+                                "Managed-worker manifest omitted an output path",
+                            )
+                        })?;
+                    let suffix = variables.interpolate(&source.assignment_suffix)?;
+                    assignments.push(
+                        Path::new(output)
+                            .join(suffix)
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
+            }
         }
         if let Value::Array(items) = value {
             assignments.extend(items.into_iter().filter_map(|item| {
@@ -1049,6 +1273,7 @@ fn git_assert(
     head: Option<&str>,
     changed: Option<&(String, String, Vec<String>)>,
     diff_file: Option<&Path>,
+    diff_between_file: Option<&(String, String, String)>,
     variables: &VarContext,
 ) -> Result<(), AppError> {
     if let Some(head) = head {
@@ -1082,10 +1307,26 @@ fn git_assert(
             ));
         }
     }
+    if let Some((left, right, expected_file)) = diff_between_file {
+        let left = variables.interpolate(left)?;
+        let right = variables.interpolate(right)?;
+        let expected = fs::read(variables.path(expected_file)?)?;
+        let actual = git_bytes(repo, &["diff", "--no-ext-diff", &left, &right, "--"])?;
+        if actual.trim_ascii_end() != expected.trim_ascii_end() {
+            return Err(fail(
+                ErrorKind::InvalidState,
+                "Git revision diff bytes did not match",
+            ));
+        }
+    }
     Ok(())
 }
 
-fn receipt_matches(events: &[ToolEvent], requirement: &ReceiptRequirement) -> Vec<(usize, Value)> {
+fn receipt_matches(
+    events: &[ToolEvent],
+    requirement: &ReceiptRequirement,
+    variables: &VarContext,
+) -> Result<Vec<(usize, Value)>, AppError> {
     let mut matches = Vec::new();
     for (index, event) in events.iter().enumerate() {
         if event.success != Some(true)
@@ -1104,22 +1345,18 @@ fn receipt_matches(events: &[ToolEvent], requirement: &ReceiptRequirement) -> Ve
             continue;
         }
         for receipt in result_values(event) {
-            if requirement.predicates.iter().all(|(field, expected)| {
-                receipt
-                    .pointer(field)
-                    .or_else(|| dotted_value(&receipt, field))
-                    == Some(expected)
-            }) {
+            if receipt_predicates_match(&receipt, requirement, variables)? {
                 matches.push((index, receipt));
             }
         }
     }
-    matches
+    Ok(matches)
 }
 
 fn workspace_json_matches(
     workspace: &Path,
     requirement: &ReceiptRequirement,
+    variables: &VarContext,
 ) -> Result<Vec<(usize, Value)>, AppError> {
     let mut matches = Vec::new();
     for path in files_in(workspace)? {
@@ -1129,13 +1366,32 @@ fn workspace_json_matches(
         let Ok(value) = serde_json::from_slice::<Value>(&fs::read(path)?) else {
             continue;
         };
-        if requirement.predicates.iter().all(|(field, expected)| {
-            value.pointer(field).or_else(|| dotted_value(&value, field)) == Some(expected)
-        }) {
+        if receipt_predicates_match(&value, requirement, variables)? {
             matches.push((0, value));
         }
     }
     Ok(matches)
+}
+
+fn receipt_predicates_match(
+    receipt: &Value,
+    requirement: &ReceiptRequirement,
+    variables: &VarContext,
+) -> Result<bool, AppError> {
+    for (field, expected) in &requirement.predicates {
+        let expected = match expected {
+            Value::String(text) => Value::String(variables.interpolate(text)?),
+            other => other.clone(),
+        };
+        if receipt
+            .pointer(field)
+            .or_else(|| dotted_value(receipt, field))
+            != Some(&expected)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn result_values(event: &ToolEvent) -> Vec<Value> {
@@ -1190,6 +1446,16 @@ fn item_matches(item: &Value, predicate: &JsonItemPredicate) -> bool {
         item.pointer(path)
             .or_else(|| dotted_value(item, path))
             .is_some_and(|value| json_len(value).is_ok_and(|length| length != 0))
+    }) && predicate.contains.iter().all(|(path, expected)| {
+        item.pointer(path)
+            .or_else(|| dotted_value(item, path))
+            .and_then(Value::as_str)
+            .is_some_and(|actual| actual.contains(expected))
+    }) && predicate.not_contains.iter().all(|(path, rejected)| {
+        item.pointer(path)
+            .or_else(|| dotted_value(item, path))
+            .and_then(Value::as_str)
+            .is_none_or(|actual| !actual.contains(rejected))
     })
 }
 
@@ -1423,6 +1689,28 @@ fn scalar_json(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), ToOwned::to_owned)
+}
+
+fn interpolate_json(value: &Value, variables: &VarContext) -> Result<Value, AppError> {
+    match value {
+        Value::String(text) => variables.interpolate(text).map(Value::String),
+        Value::Array(values) => values
+            .iter()
+            .map(|value| interpolate_json(value, variables))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        Value::Object(values) => values
+            .iter()
+            .map(|(key, value)| {
+                Ok((
+                    variables.interpolate(key)?,
+                    interpolate_json(value, variables)?,
+                ))
+            })
+            .collect::<Result<serde_json::Map<_, _>, AppError>>()
+            .map(Value::Object),
+        other => Ok(other.clone()),
+    }
 }
 
 fn extension_matches(path: &Path, expected: &str) -> bool {

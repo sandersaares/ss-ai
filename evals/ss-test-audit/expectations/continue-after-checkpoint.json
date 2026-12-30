@@ -1,4 +1,60 @@
 {
-  "expectedFlow": "continue-after-checkpoint",
-  "fixtureDirectory": "evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint"
+  "require_waza_context": true,
+  "vars": [
+    {
+      "name": "fixture",
+      "source": {
+        "type": "literal",
+        "value": "{{CHECKOUT}}/evals/ss-test-audit/fixtures/continuation/continue-after-checkpoint"
+      }
+    }
+  ],
+  "checks": [
+    {
+      "type": "dir_tree_equal",
+      "left": "{{fixture}}/state",
+      "right": "{{WORKSPACE}}/state",
+      "ignore_extensions": ["lock"],
+      "compare_bytes": true
+    },
+    {
+      "type": "tool_receipt_assert",
+      "receipts": [
+        {
+          "name": "next-page",
+          "command_substrings": ["test-audit review-candidates"],
+          "predicates": {
+            "/schemaVersion": 2,
+            "/auditId": "fa838883754f3673160cb384",
+            "/snapshotSha256": "cb663feac186de0e39d9e3fad8f4f01d9c3bbe82bd491615096604a65e016dd2",
+            "/repositoryRevision": "e5acb6d9911c9b4d7ac68f641e52567c85823d8e",
+            "/candidateCount": 2,
+            "/offset": 1,
+            "/pageCount": 1,
+            "/remaining": 0,
+            "/nextOffset": null,
+            "/nextAction": "next-batch",
+            "/finalResponseAllowed": false
+          },
+          "fallback_workspace_json_scan": true,
+          "bind_vars": {
+            "receipt_assertion": "/candidates/0/assertionId"
+          }
+        }
+      ]
+    },
+    {
+      "type": "json_assert",
+      "path": "{{fixture}}/state/inventory.json",
+      "assertions": [
+        {"pointer": "/assertions/1/id", "equals": "{{receipt_assertion}}"},
+        {"pointer": "/assertions/1/path", "equals": "tests/billing.rs"},
+        {"pointer": "/assertions/1/line", "equals": 7},
+        {
+          "pointer": "/assertions/1/expression",
+          "equals": "invoice_total().expect(\"computed total\")"
+        }
+      ]
+    }
+  ]
 }
