@@ -137,8 +137,13 @@ context, not prerequisites for native or review-helper work.
 
 - `skills/<skill-name>/SKILL.md` - skill entry point; runtime commands
   live under `scripts/`, libraries under `scripts/lib/`.
-- `dev/<skill-name>/` - development-only commands. Cargo evaluation
-  preparation and graders live under `dev/ss-cargo-deps-tidy/evals/`.
+- `dev/<skill-name>/` - development-only commands and experiments. Skill
+  evaluation preparation and grading are not implemented in per-skill `evals/`
+  script trees.
+- `dev/Invoke-EvalTool.ps1` - builds and runs the `ss-ai-eval` binary for
+  Waza fixture preparation and grading.
+- `packages/ss-ai-eval/` - typed Rust evaluation preparers, graders, Waza
+  context handling, and their deterministic tests.
 - `evals/<skill-name>/`
   - `<lane>.eval.yaml` - one spec per cost lane (e.g.
     `trigger.eval.yaml`, `workflow.eval.yaml`); lanes isolate
@@ -148,6 +153,8 @@ context, not prerequisites for native or review-helper work.
     ([tag reference](DEVELOPMENT.md#tag-reference)).
   - `fixtures/` - files copied into the per-task workspace (default
     `./fixtures` relative to the eval YAML).
+  - `expectations/` - declarative per-task JSON consumed by
+    `packages/ss-ai-eval`.
 - `tests/<skill-name>/` - Pester tests for skill helpers (see
   [DEVELOPMENT.md](DEVELOPMENT.md)).
 

@@ -24,6 +24,13 @@ offline provider transactions at this layer.
 Use Pester only at PowerShell and script boundaries where PowerShell owns the behavior under test.
 Do not use an LLM evaluation to recheck a deterministic assertion that an automated test can make.
 
+The `ss-ai-eval` crate is the deterministic evaluation implementation boundary.
+Its typed Rust preparers create isolated fixtures and its typed Rust graders
+validate Waza context, persisted artifacts, receipts, and tool telemetry. Tests
+under `packages/ss-ai-eval/tests/` verify those behaviors without model calls.
+Waza invokes the binary through `dev/Invoke-EvalTool.ps1`; custom per-skill
+PowerShell tool shims are not part of the harness.
+
 ### Stage decomposition and pre-seeding
 
 Decompose workflows into bounded, independently evaluable instruction modules or subagents with
@@ -113,6 +120,10 @@ Do not grade unschematized prose with regular expressions or wording matches. Do
 particular PowerShell variable name, cmdlet, pipeline shape, or equivalent implementation syntax.
 Execute the generated behavior in an isolated environment and inspect its observable result, exit
 behavior, and persisted state.
+
+Represent task-specific grader values as declarative JSON under
+`evals/<skill>/expectations/`. Parse those records into typed Rust expectations
+so the grader contract is explicit and covered by deterministic crate tests.
 
 ## Turn-zero acceptance and recovery isolation
 

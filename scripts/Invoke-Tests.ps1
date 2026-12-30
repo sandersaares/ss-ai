@@ -86,7 +86,6 @@ if ($Suite -in @('All', 'Pester')) {
     # Build only when those suites are selected, never use a developer's installed
     # executable or run unrelated Rust tests for a focused Pester invocation.
     $nativeConsumers = @(
-        'tests/ss-cargo-deps-tidy/Graders.Tests.ps1',
         'tests/SsReviewEvaluationInstructionFixture.Tests.ps1',
         'tests/SsReviewPowerShellInterop.Tests.ps1'
     )

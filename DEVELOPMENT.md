@@ -47,6 +47,20 @@ Required for eval tooling that reads/writes YAML:
 
 Some skills ship with executable helper scripts that have their own unit tests. Tests live under `tests/<skill-name>/` (parallel to `skills/`) and use [Pester](https://pester.dev/) 5.x.
 
+The `packages/ss-ai-eval` crate owns deterministic Waza fixture preparation,
+grader behavior, and the `ss-ai-eval` command-line interface. Run its tests with:
+
+```powershell
+cargo test -p ss-ai-eval
+cargo nextest run -p ss-ai-eval
+```
+
+Waza specs call `dev/Invoke-EvalTool.ps1`, which builds the eval binary when
+needed and dispatches typed `grade` or `prepare` subcommands. Keep
+scenario-specific expectations in declarative
+`evals/<skill>/expectations/*.json`; the Rust graders validate these records
+and grade the observable Waza workspace or telemetry.
+
 ## Test fixture isolation
 
 Treat the checkout as read-only during tests. Immutable fixtures may live in the
@@ -82,9 +96,9 @@ independently of review services and authentication. Its unit tests cover
 in-process parsing; integration tests cover filesystem behavior. The executable
 package owns command-line tests, while the workflow and native component
 contracts live in Rust integration tests under `packages/*/tests/`.
-Pester covers PowerShell scripts, grader behavior, schemas exercised with
-runtime-generated records, and the cross-language PowerShell/native boundary
-in `tests/SsReviewPowerShellInterop.Tests.ps1`.
+Pester covers PowerShell scripts, schemas exercised with runtime-generated
+records, and the cross-language PowerShell/native boundary in
+`tests/SsReviewPowerShellInterop.Tests.ps1`.
 Targeted component builds need only that component's dependency graph. Building
 the complete executable still builds all of its components; crate separation
 does not eliminate cold-build or final-link costs.
@@ -99,7 +113,7 @@ as consecutive arguments, for example `just test-rust -RustTest native git`.
 contains spaces; commas in paths and filters remain literal. Direct PowerShell
 runner calls use PowerShell arrays, for example `-RustTest native,git`.
 An explicit Pester path does not run Rust checks, but builds the local
-native utility when selected PowerShell scripts, graders, or interop suites
+native utility when selected PowerShell scripts or interop suites
 invoke it. The runner never uses
 the user's installed utility as the test prerequisite. With
 `-FullNameFilter`, the runner discovers matching runnable tests before
@@ -460,3 +474,10 @@ upstream guides are also required reading:
 - <https://microsoft.github.io/waza/guides/graders/>
 - <https://microsoft.github.io/waza/reference/schema/>
 - <https://microsoft.github.io/waza/reference/cli/>
+
+Implement custom fixture preparation and grading in
+`packages/ss-ai-eval/src/prepare/` and `packages/ss-ai-eval/src/grade/`.
+Invoke the corresponding typed subcommand from the eval YAML through
+`dev/Invoke-EvalTool.ps1`, and store task-specific expected values in
+`evals/<skill>/expectations/*.json`. The eval specs do not use custom
+per-skill PowerShell tool shims.

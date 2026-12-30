@@ -299,7 +299,6 @@ Describe 'Repository test entry point' {
 
     It 'builds the native prerequisite for every native consumer' {
         $names = @(
-            'ss-cargo-deps-tidy\Graders.Tests.ps1'
             'SsReviewEvaluationInstructionFixture.Tests.ps1'
             'SsReviewPowerShellInterop.Tests.ps1'
         )

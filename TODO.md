@@ -31,11 +31,11 @@ Improvement ideas to revisit when the repo matures.
   scenarios after the methodology is proven. Add adverse worker-boundary
   scenarios, including partial detection recovery, when deterministic harness
   fault injection is available.
-- **`ss-autoreapprove`.** Workflow evals are deferred because they relied on
-  custom `gh` and `git` shims. Reintroduce them only with real remote
-  resources, such as real pull requests in a throwaway repository. Retain
-  Azure DevOps self-authored requests, excess scope, external-bot-only changes,
-  and freshness revalidation as deferred scenarios.
+- **`ss-autoreapprove`.** Workflow evals are deferred until they can exercise
+  real remote resources, such as pull requests in a throwaway repository,
+  without custom `gh` or `git` tool shims. Keep Azure DevOps self-authored
+  requests, excess scope, external-bot-only changes, and freshness
+  revalidation in scope for that work.
 - **`ss-test-audit`.** Add a multi-clarification structured coverage audit
   graded through native reports and journals.
 - **`ss-review-proactor`.** Add an optional LLM-level pending-question
