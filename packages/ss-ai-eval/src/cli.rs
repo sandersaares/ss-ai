@@ -7,6 +7,7 @@ use clap::{Args, Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_runtime::{ErrorKind, fail};
 
+use crate::check;
 use crate::grade;
 use crate::prepare;
 use crate::waza::Context;
@@ -20,6 +21,7 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppE
         )
     })?;
     match cli.command {
+        Command::Check(args) => check::execute_file(&args.spec),
         Command::Grade { command } => match command {
             GradeCommand::CargoTidy(args) => {
                 let context = Context::load()?;
@@ -82,6 +84,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Runs a generic declarative check specification.
+    Check(CheckArgs),
     /// Grades a Waza evaluation outcome.
     Grade {
         #[command(subcommand)]
@@ -92,6 +96,13 @@ enum Command {
         #[command(subcommand)]
         command: PrepareCommand,
     },
+}
+
+#[derive(Debug, Args)]
+struct CheckArgs {
+    /// Declarative check specification JSON file.
+    #[arg(long, required = true)]
+    spec: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]

@@ -1,6 +1,6 @@
 //! Grades the declarative Cargo dependency-tidiness contract.
 
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use jiff::Timestamp;
@@ -32,6 +32,12 @@ pub struct Expectations {
     /// Whether minimum-version bump checks are part of this task.
     #[serde(default)]
     pub require_bumps: bool,
+    /// Universal feature names accepted for every workspace dependency.
+    #[serde(default)]
+    pub default_allowed_features: Vec<String>,
+    /// Additional accepted feature names keyed by dependency.
+    #[serde(default)]
+    pub crate_allowed_features: BTreeMap<String, Vec<String>>,
 }
 
 /// Names one dependency declaration.
@@ -132,9 +138,18 @@ pub fn violations(
                     dependency.name
                 ));
             }
-            let allowed = allowed_features(&dependency.name);
+            let default_allowed = &expectations.default_allowed_features;
+            let crate_allowed = expectations
+                .crate_allowed_features
+                .get(&dependency.name)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             for feature in dependency.features.as_deref().unwrap_or_default() {
-                if !allowed.contains(feature.as_str()) {
+                if !default_allowed
+                    .iter()
+                    .chain(crate_allowed)
+                    .any(|allowed| allowed == feature)
+                {
                     violations.push(format!(
                         "{} declares non-allowlisted feature {feature}",
                         dependency.name
@@ -327,12 +342,4 @@ fn pad_requirement(requirement: &str) -> String {
         components.push("0");
     }
     components.join(".")
-}
-
-fn allowed_features(name: &str) -> HashSet<&'static str> {
-    let mut allowed = HashSet::from(["std", "alloc", "use_std", "use_alloc", "async"]);
-    if matches!(name, "clap" | "argh") {
-        allowed.insert("default");
-    }
-    allowed
 }

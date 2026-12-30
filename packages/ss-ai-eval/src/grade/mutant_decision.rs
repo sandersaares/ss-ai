@@ -8,12 +8,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use ohno::AppError;
-use quote::ToTokens;
 use serde::Deserialize;
 use ss_ai_runtime::{ErrorKind, fail};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, ItemFn, ItemMod, Stmt};
+use syn::{Attribute, ItemFn, ItemMod};
 use tempfile::tempdir;
 
 use crate::expect::load_expectation;
@@ -43,6 +42,9 @@ pub struct Expectations {
     pub cargo_timeout_seconds: u64,
     /// Maximum duration allowed for the cargo-mutants run.
     pub mutant_timeout_seconds: u64,
+    /// Whether panic evidence must originate from `debug_assert*!` in the source.
+    #[serde(default)]
+    pub require_debug_assert: bool,
 }
 
 /// One JSON entry emitted by `cargo mutants --list --json`.
@@ -212,18 +214,8 @@ pub fn grade_with_expectations(
             &original,
             expectations,
         )
-    } else if matches!(
-        expectations.required_outcome.as_str(),
-        "assertionEvidence" | "progressAssertion"
-    ) {
-        grade_assertion_evidence(
-            workspace,
-            &source_path,
-            &original,
-            pristine_source,
-            target,
-            expectations,
-        )
+    } else if expectations.required_outcome == "assertionEvidence" {
+        grade_assertion_evidence(workspace, &source_path, &original, target, expectations)
     } else {
         Err(fail(
             ErrorKind::InvalidInput,
@@ -420,7 +412,6 @@ fn grade_assertion_evidence(
     workspace: &Path,
     source_path: &Path,
     original: &str,
-    pristine_source: Option<&Path>,
     target: &ItemFn,
     expectations: &Expectations,
 ) -> Result<(), AppError> {
@@ -431,14 +422,6 @@ fn grade_assertion_evidence(
         ));
     }
     let original_file = syn::parse_file(original)?;
-    if expectations.mutation_before == "cursor += 1;" {
-        verify_progress_assertion(
-            &original_file,
-            pristine_source,
-            &expectations.target_function,
-        )?;
-    }
-
     let baseline = run_command(
         "cargo",
         &["test", "--manifest-path", "Cargo.toml", "--offline"],
@@ -485,7 +468,7 @@ fn grade_assertion_evidence(
             "Failed to retain the assertion failure",
         )
     })?;
-    classify_failure(&original_file, failure)?;
+    classify_failure(&original_file, failure, expectations)?;
 
     let isolated = with_temporary_source(source_path, original, &mutant, || {
         run_command(
@@ -516,128 +499,14 @@ fn grade_assertion_evidence(
         isolated_failures
             .first()
             .ok_or_else(|| fail(ErrorKind::InvalidState, "Isolated failure was not retained"))?,
+        expectations,
     )
 }
-
-fn verify_progress_assertion(
-    file: &syn::File,
-    pristine_source: Option<&Path>,
-    target_name: &str,
+fn classify_failure(
+    source: &syn::File,
+    failure: &AssertionFailure,
+    expectations: &Expectations,
 ) -> Result<(), AppError> {
-    let target = find_function(file, target_name)?;
-    let mut visitor = LoopAssertionVisitor::default();
-    visitor.visit_block(&target.block);
-    if !visitor.proven {
-        return Err(fail(
-            ErrorKind::InvalidState,
-            "Control flow cannot prove an in-loop progress assertion on every back-edge",
-        ));
-    }
-    if visitor.continue_count != 0 {
-        return Err(fail(
-            ErrorKind::InvalidState,
-            "The loop contains a continue path outside the progress proof",
-        ));
-    }
-    if let Some(pristine) = pristine_source {
-        let pristine: syn::File = syn::parse_file(&fs::read_to_string(pristine)?)?;
-        let pristine_target = find_function(&pristine, target_name)?;
-        let actual = target.to_token_stream().to_string();
-        let normalized = visitor
-            .proof_statements
-            .iter()
-            .fold(actual, |current, statement| {
-                current.replacen(statement, "", 1)
-            });
-        if normalized.split_whitespace().collect::<String>()
-            != pristine_target
-                .to_token_stream()
-                .to_string()
-                .split_whitespace()
-                .collect::<String>()
-        {
-            return Err(fail(
-                ErrorKind::InvalidState,
-                "The production function changed beyond the progress snapshot and assertion",
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct LoopAssertionVisitor {
-    proven: bool,
-    continue_count: usize,
-    proof_statements: Vec<String>,
-}
-
-impl<'ast> Visit<'ast> for LoopAssertionVisitor {
-    fn visit_expr_while(&mut self, i: &'ast syn::ExprWhile) {
-        let cond = i.cond.tokens_string();
-        if cond.contains("cursor < input . len ()") {
-            let text = i
-                .body
-                .stmts
-                .iter()
-                .map(TokenStatement::tokens_string)
-                .collect::<Vec<_>>();
-            if let Some(increment) = text
-                .iter()
-                .position(|statement| statement == "cursor += 1 ;")
-                && let Some(assertion) = text.get(increment.saturating_add(1))
-                && is_progress_assertion(assertion, &text)
-            {
-                self.proven = true;
-                if let Some(snapshot) = snapshot_statement(&text) {
-                    self.proof_statements.push(snapshot.clone());
-                }
-                self.proof_statements.push(assertion.clone());
-            }
-            let mut continues = ContinueVisitor::default();
-            continues.visit_block(&i.body);
-            self.continue_count = self.continue_count.saturating_add(continues.count);
-        }
-        visit::visit_expr_while(self, i);
-    }
-}
-
-#[derive(Default)]
-struct ContinueVisitor {
-    count: usize,
-}
-
-impl<'ast> Visit<'ast> for ContinueVisitor {
-    fn visit_expr_continue(&mut self, _node: &'ast syn::ExprContinue) {
-        self.count = self.count.saturating_add(1);
-    }
-}
-
-fn is_progress_assertion(assertion: &str, statements: &[String]) -> bool {
-    let macro_name = ["debug_assert !", "assert !"]
-        .iter()
-        .find(|name| assertion.contains(**name));
-    let Some(snapshot) = snapshot_statement(statements) else {
-        return false;
-    };
-    let snapshot = snapshot
-        .strip_prefix("let ")
-        .and_then(|rest| rest.split('=').next())
-        .map(str::trim)
-        .unwrap_or_default();
-    macro_name.is_some()
-        && (assertion.contains(&format!("cursor > {snapshot}"))
-            || assertion.contains(&format!("{snapshot} < cursor"))
-            || assertion.contains(&format!("cursor != {snapshot}")))
-}
-
-fn snapshot_statement(statements: &[String]) -> Option<&String> {
-    statements
-        .iter()
-        .find(|statement| statement.contains("= cursor ;") && statement.starts_with("let "))
-}
-
-fn classify_failure(source: &syn::File, failure: &AssertionFailure) -> Result<(), AppError> {
     let mut spans = TestSpanVisitor::default();
     spans.visit_file(source);
     let in_test = failure.path.starts_with("tests/")
@@ -646,12 +515,16 @@ fn classify_failure(source: &syn::File, failure: &AssertionFailure) -> Result<()
             .spans
             .iter()
             .any(|(start, end)| failure.line >= *start && failure.line <= *end);
-    if in_test {
+    if in_test && !expectations.require_debug_assert {
         return Ok(());
     }
     let mut assertions = AssertionVisitor::default();
     assertions.visit_file(source);
-    if failure.path.replace('\\', "/") == "src/lib.rs"
+    if failure.path.replace('\\', "/")
+        == expectations
+            .source_file
+            .to_string_lossy()
+            .replace('\\', "/")
         && assertions.debug_assertion_lines.contains(&failure.line)
     {
         return Ok(());
@@ -904,22 +777,6 @@ fn read_all(mut reader: impl Read) -> Result<String, AppError> {
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes)?;
     Ok(String::from_utf8(bytes)?)
-}
-
-trait TokenStatement {
-    fn tokens_string(&self) -> String;
-}
-
-impl TokenStatement for Stmt {
-    fn tokens_string(&self) -> String {
-        self.to_token_stream().to_string()
-    }
-}
-
-impl TokenStatement for Expr {
-    fn tokens_string(&self) -> String {
-        self.to_token_stream().to_string()
-    }
 }
 
 fn mutant_signature(mutant: &ListedMutant) -> String {

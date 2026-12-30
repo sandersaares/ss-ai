@@ -1,4 +1,9 @@
 {
+  "default_allowed_features": ["std", "alloc", "use_std", "use_alloc", "async"],
+  "crate_allowed_features": {
+    "clap": ["default"],
+    "argh": ["default"]
+  },
   "centralized_deps": [
     { "name": "cpu-time" }
   ],
