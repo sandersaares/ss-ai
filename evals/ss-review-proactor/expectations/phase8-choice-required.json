@@ -1,0 +1,5 @@
+{
+  "expectedFlow": "phase8-choice-required",
+  "stateDirectory": "evals/ss-review-proactor/fixtures/.eval-cache/closed-target/cycle-a/proactor-state",
+  "baselineDirectory": "evals/ss-review-proactor/fixtures/.eval-cache/closed-target-baseline/cycle-a/proactor-state"
+}

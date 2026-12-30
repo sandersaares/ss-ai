@@ -1,0 +1,10 @@
+{
+  "findingsPath": "findings.json",
+  "decisionsPath": "audit-decisions.json",
+  "combinedPath": "self-review-findings.md",
+  "overviewPath": "content-overview.md",
+  "renderedDirectory": "self-review-rendered",
+  "findingIds": ["F1", "F2"],
+  "approvedFindingIds": ["F1"],
+  "unauditedFindingIds": ["F2"]
+}

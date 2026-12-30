@@ -90,6 +90,15 @@ impl<'a> ReceiptPredicate<'a> {
 }
 
 impl Context {
+    /// Constructs a context for tests that supply Waza data directly.
+    #[must_use]
+    pub fn from_parts(workspace_dir: PathBuf, grading: GradingContext) -> Self {
+        Self {
+            workspace_dir,
+            grading,
+        }
+    }
+
     /// Loads the canonical environment variables supplied to a grader process.
     pub fn load() -> Result<Self, AppError> {
         let workspace = required_environment("WAZA_WORKSPACE_DIR")?;

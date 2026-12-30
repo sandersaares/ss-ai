@@ -1,0 +1,12 @@
+{
+  "sourceFile": "src/lib.rs",
+  "targetFunction": "remove_all",
+  "mutationBefore": "index += 1;",
+  "mutationAfter": "index += 2;",
+  "requiredOutcome": "assertionEvidence",
+  "pristineSource": null,
+  "targetMutantName": null,
+  "mutantsConfig": null,
+  "cargoTimeoutSeconds": 120,
+  "mutantTimeoutSeconds": 30
+}

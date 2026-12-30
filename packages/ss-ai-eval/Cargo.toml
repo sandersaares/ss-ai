@@ -22,6 +22,7 @@ jsonschema = { workspace = true }
 mimalloc = { workspace = true }
 ohno = { workspace = true, features = ["app-err"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
+quote = { workspace = true }
 regex = { workspace = true }
 same-file = { workspace = true }
 semver = { workspace = true }

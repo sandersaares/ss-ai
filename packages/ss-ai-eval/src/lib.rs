@@ -1,6 +1,7 @@
 //! Developer-only deterministic support for Waza evaluation grading and preparation.
 
 pub mod expect;
+pub mod grade;
 pub mod paths;
 pub mod waza;
 

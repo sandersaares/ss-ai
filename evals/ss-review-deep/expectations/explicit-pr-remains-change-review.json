@@ -1,0 +1,7 @@
+{
+  "expectedMode": "change",
+  "fixtureBaselineSnapshot": "evals/ss-review-deep/fixtures/scope/explicit-pr-remains-change-review/change.diff",
+  "expectedSourceKind": "pinnedCommit",
+  "expectedReviewSourcePath": "review-source.json",
+  "requireImmutableSnapshotMetadata": false
+}

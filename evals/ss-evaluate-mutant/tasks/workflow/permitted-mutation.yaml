@@ -29,8 +29,12 @@ graders:
       args:
         - -NoProfile
         - -File
-        - dev/ss-evaluate-mutant/evals/Test-MutantDecision.ps1
-        - -Scenario
-        - permitted-mutation
+        - dev/Invoke-EvalTool.ps1
+        - -Command
+        - grade
+        - -Subcommand
+        - mutant-decision
+        - -Expect
+        - evals/ss-evaluate-mutant/expectations/permitted-mutation.json
       # Allows cold compilation while remaining far below the task budget.
       timeout: 120

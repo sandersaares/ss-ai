@@ -1,0 +1,7 @@
+{
+  "expectedMode": "existing-state",
+  "fixtureBaselineSnapshot": "evals/ss-review-deep/fixtures/scope/existing-state-propagation/snapshot.json",
+  "expectedSourceKind": "directorySnapshot",
+  "expectedReviewSourcePath": "review-state/review-source.json",
+  "requireImmutableSnapshotMetadata": true
+}

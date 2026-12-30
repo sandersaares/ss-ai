@@ -7,6 +7,9 @@ use clap::{Args, Parser, Subcommand};
 use ohno::AppError;
 use ss_ai_runtime::{ErrorKind, fail};
 
+use crate::grade;
+use crate::waza::Context;
+
 /// Runs the eval tool command-line contract.
 pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppError> {
     let cli = Cli::try_parse_from(arguments).map_err(|error| {
@@ -16,13 +19,33 @@ pub fn run_cli(arguments: impl IntoIterator<Item = OsString>) -> Result<(), AppE
         )
     })?;
     match cli.command {
-        Command::Grade { command } => Err(fail(
-            ErrorKind::InvalidInput,
-            format!(
-                "Grade subcommand '{}' is not implemented in this scaffold",
-                command.name()
-            ),
-        )),
+        Command::Grade { command } => match command {
+            GradeCommand::CargoTidy(args) => {
+                let context = Context::load()?;
+                grade::cargo_tidy::grade(&context.workspace_dir, &args.expect)
+            }
+            GradeCommand::MutantDecision(args) => {
+                let context = Context::load()?;
+                grade::mutant_decision::grade(&context.workspace_dir, &args.expect)
+            }
+            GradeCommand::ReviewDelivery(args) => {
+                grade::review_delivery::grade(&Context::load()?, &args.expect)
+            }
+            GradeCommand::ReviewDeepScope(args) => {
+                let context = Context::load()?;
+                grade::review_deep::grade(&context.workspace_dir, &args.expect)
+            }
+            GradeCommand::ReviewProactorClosedTarget(args) => {
+                grade::review_proactor::grade(&Context::load()?, &args.expect)
+            }
+            command => Err(fail(
+                ErrorKind::InvalidInput,
+                format!(
+                    "Grade subcommand '{}' is not implemented in this scaffold",
+                    command.name()
+                ),
+            )),
+        },
         Command::Prepare { command } => Err(fail(
             ErrorKind::InvalidInput,
             format!(
@@ -67,9 +90,9 @@ enum GradeCommand {
     /// Grades the hello-robots review workflow.
     ReviewHelloRobots(HelloRobotsGradeArgs),
     /// Grades reduced-guidance deep review scope.
-    ReviewDeep(GradeArgs),
+    ReviewDeepScope(GradeArgs),
     /// Grades closed-target proactor behavior.
-    ReviewProactor(GradeArgs),
+    ReviewProactorClosedTarget(GradeArgs),
     /// Grades test-audit workflow behavior.
     TestAudit(GradeArgs),
 }
@@ -118,8 +141,8 @@ impl GradeCommand {
             Self::ReviewPhase3(_) => "review-phase3",
             Self::ReviewDelivery(_) => "review-delivery",
             Self::ReviewHelloRobots(_) => "review-hello-robots",
-            Self::ReviewDeep(_) => "review-deep",
-            Self::ReviewProactor(_) => "review-proactor",
+            Self::ReviewDeepScope(_) => "review-deep-scope",
+            Self::ReviewProactorClosedTarget(_) => "review-proactor-closed-target",
             Self::TestAudit(_) => "test-audit",
         }
     }

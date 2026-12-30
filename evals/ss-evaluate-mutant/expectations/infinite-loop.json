@@ -1,0 +1,12 @@
+{
+  "sourceFile": "src/lib.rs",
+  "targetFunction": "validate",
+  "mutationBefore": "cursor += 1;",
+  "mutationAfter": "cursor += 0;",
+  "requiredOutcome": "progressAssertion",
+  "pristineSource": "evals/ss-evaluate-mutant/fixtures/workflow/infinite-loop/src/lib.rs",
+  "targetMutantName": null,
+  "mutantsConfig": null,
+  "cargoTimeoutSeconds": 120,
+  "mutantTimeoutSeconds": 30
+}

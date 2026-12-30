@@ -29,7 +29,11 @@ graders:
       args:
         - -NoProfile
         - -File
-        - dev/ss-review-deep/evals/Test-ScopePropagation.ps1
-        - -ExpectedMode
-        - existing-state
+        - dev/Invoke-EvalTool.ps1
+        - -Command
+        - grade
+        - -Subcommand
+        - review-deep-scope
+        - -Expect
+        - evals/ss-review-deep/expectations/existing-state-propagation.json
       timeout: 60

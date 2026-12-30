@@ -90,7 +90,11 @@ graders:
       args:
         - -NoProfile
         - -File
-        - dev/ss-cargo-deps-tidy/evals/Test-CargoTidied.ps1
-        - -ExpectationsPath
-        - evals/ss-cargo-deps-tidy/fixtures/folo-3e1f241-expectations.json
+        - dev/Invoke-EvalTool.ps1
+        - -Command
+        - grade
+        - -Subcommand
+        - cargo-tidy
+        - -Expect
+        - evals/ss-cargo-deps-tidy/expectations/folo-3e1f241-cargo-only.json
       timeout: 60

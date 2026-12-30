@@ -1,0 +1,12 @@
+{
+  "sourceFile": "src/lib.rs",
+  "targetFunction": "identity",
+  "mutationBefore": "value + 0",
+  "mutationAfter": "value - 0",
+  "requiredOutcome": "suppression",
+  "pristineSource": "evals/ss-evaluate-mutant/fixtures/workflow/permitted-mutation/src/lib.rs",
+  "targetMutantName": "src/lib.rs:3:11: replace + with - in identity",
+  "mutantsConfig": ".cargo/mutants.toml",
+  "cargoTimeoutSeconds": 120,
+  "mutantTimeoutSeconds": 30
+}

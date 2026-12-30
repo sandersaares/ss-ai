@@ -56,7 +56,11 @@ graders:
       args:
         - -NoProfile
         - -File
-        - dev/ss-review-proactor/evals/Test-ClosedTargetFlow.ps1
-        - -ExpectedFlow
-        - phase8-choice-required
+        - dev/Invoke-EvalTool.ps1
+        - -Command
+        - grade
+        - -Subcommand
+        - review-proactor-closed-target
+        - -Expect
+        - evals/ss-review-proactor/expectations/phase8-choice-required.json
       timeout: 60

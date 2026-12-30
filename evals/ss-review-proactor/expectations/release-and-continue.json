@@ -1,0 +1,5 @@
+{
+  "expectedFlow": "release-and-continue",
+  "stateDirectory": "evals/ss-review-proactor/fixtures/.eval-cache/closed-target/cycle-b/proactor-state",
+  "baselineDirectory": "evals/ss-review-proactor/fixtures/.eval-cache/closed-target-baseline/cycle-b/proactor-state"
+}

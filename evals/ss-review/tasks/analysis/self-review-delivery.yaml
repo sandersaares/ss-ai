@@ -28,5 +28,11 @@ graders:
       args:
         - -NoProfile
         - -File
-        - dev/ss-review/evals/Grade-SelfReviewDeliveryTask.ps1
+        - dev/Invoke-EvalTool.ps1
+        - -Command
+        - grade
+        - -Subcommand
+        - review-delivery
+        - -Expect
+        - evals/ss-review/expectations/self-review-delivery.json
       timeout: 60
