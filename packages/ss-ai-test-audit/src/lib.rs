@@ -7,6 +7,7 @@ mod compare;
 mod coverage;
 mod inventory;
 mod model;
+mod readers;
 mod report;
 mod scan;
 mod schema;
@@ -23,6 +24,11 @@ pub use compare::compare;
 pub use inventory::{
     initialize_from_diff_comparison, initialize_from_refs, initialize_with_profile, reinitialize,
     review_candidates,
+};
+pub use readers::{
+    AuditCheckpointRead, AuditClassificationRead, AuditClassificationsRead, AuditReportLatestRead,
+    AuditReportManifestRead, AuditReportSummaryRead, read_audit_checkpoint,
+    read_audit_classifications, read_report_latest, read_report_manifest, read_report_summary,
 };
 pub use report::report;
 pub use schema::generated_contract_schemas;

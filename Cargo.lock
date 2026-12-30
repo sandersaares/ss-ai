@@ -1903,6 +1903,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "ss-ai-eval"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "glob",
+ "jiff",
+ "jsonschema",
+ "mimalloc",
+ "ohno",
+ "proc-macro2",
+ "regex",
+ "same-file",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ss-ai-cargo",
+ "ss-ai-review",
+ "ss-ai-review-workflow",
+ "ss-ai-runtime",
+ "ss-ai-test-audit",
+ "syn 2.0.119",
+ "tempfile",
+ "toml_edit",
+ "url",
+]
+
+[[package]]
 name = "ss-ai-git"
 version = "0.1.0"
 dependencies = [

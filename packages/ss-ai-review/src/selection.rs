@@ -123,7 +123,7 @@ impl std::fmt::Debug for State {
 }
 
 /// Identifies the current selection-journal schema version.
-const SELECTION_SCHEMA_VERSION: u32 = 4;
+pub(crate) const SELECTION_SCHEMA_VERSION: u32 = 4;
 
 impl State {
     /// Starts an unclaimed record from authenticated, explicit invocation inputs.

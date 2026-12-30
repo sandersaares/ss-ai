@@ -1,0 +1,42 @@
+[package]
+name = "ss-ai-eval"
+description = "Developer-only grading and fixture tooling for ss-ai evaluations"
+version = "0.1.0"
+publish = false
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+include.workspace = true
+
+[[bin]]
+name = "ss-ai-eval"
+path = "src/bin/ss_ai_eval.rs"
+
+[dependencies]
+clap = { workspace = true, features = ["derive"] }
+glob = { workspace = true }
+jiff = { workspace = true }
+jsonschema = { workspace = true }
+mimalloc = { workspace = true }
+ohno = { workspace = true, features = ["app-err"] }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+regex = { workspace = true }
+same-file = { workspace = true }
+semver = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+ss-ai-cargo = { workspace = true }
+ss-ai-review = { workspace = true }
+ss-ai-review-workflow = { workspace = true }
+ss-ai-runtime = { workspace = true }
+ss-ai-test-audit = { workspace = true }
+syn = { workspace = true, features = ["full", "visit", "parsing"] }
+tempfile = { workspace = true }
+toml_edit = { workspace = true }
+url = { workspace = true }
+
+[lints]
+workspace = true
