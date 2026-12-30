@@ -1,5 +1,6 @@
 {
   "stateDirectory": "review-state",
+  "preparedStateDirectory": "evals/ss-review/fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication/review-state",
   "expectedCandidateClusterCount": 1,
   "expectedMergedFindingCount": 1,
   "expectedSurvivingFindingCount": 2,

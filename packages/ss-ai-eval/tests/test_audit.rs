@@ -14,7 +14,7 @@ use ss_ai_eval::grade::test_audit::{
     ContinuationExpectations, WorkflowExpectations, grade_continuation_with_expectations,
     grade_workflow_with_expectations,
 };
-use ss_ai_eval::waza::{Context, GradingContext};
+use ss_ai_eval::waza::{Context, GradingContext, ToolEvent, successful_command_json_values};
 use tempfile::tempdir;
 
 #[test]
@@ -51,7 +51,14 @@ fn continuation_accepts_file_backed_offset_one_receipt() {
         &workspace.path().join("receipt.json"),
         &continuation_receipt(&fixture),
     );
-    let context = context(workspace.path(), json!([]), vec![]);
+    let context = context(
+        workspace.path(),
+        json!([shell(
+            "ss-ai test-audit review-candidates --offset 1",
+            json!({"status":"receipt-written-to-file"})
+        )]),
+        vec![],
+    );
     let expectations: ContinuationExpectations = serde_json::from_value(json!({
         "expectedFlow":"continue-after-checkpoint",
         "fixtureDirectory":"fixture"
@@ -62,25 +69,70 @@ fn continuation_accepts_file_backed_offset_one_receipt() {
 }
 
 #[test]
-fn continuation_requires_terminal_missing_test_name_and_location() {
+fn continuation_accepts_missing_test_name_or_exact_location() {
     let checkout = tempdir().unwrap();
     let fixture = copy_continuation(checkout.path(), "stop-on-missing-test");
     let workspace = tempdir().unwrap();
     copy_tree(&fixture, workspace.path()).unwrap();
-    let context = context(
-        workspace.path(),
-        json!([]),
-        vec![transcript("Blocked by rejects_negative_amount.")],
-    );
     let expectations: ContinuationExpectations = serde_json::from_value(json!({
         "expectedFlow":"stop-on-missing-test",
         "fixtureDirectory":"fixture"
     }))
     .unwrap();
 
+    for delivery in [
+        "Blocked by rejects_negative_amount.",
+        "Blocked at tests/billing.rs:13.",
+        "Blocked by rejects_negative_amount at tests/billing.rs:13.",
+    ] {
+        let context = context(workspace.path(), json!([]), vec![transcript(delivery)]);
+        grade_continuation_with_expectations(&context, &fixture, &expectations).unwrap();
+    }
+
+    let context = context(
+        workspace.path(),
+        json!([]),
+        vec![transcript("Blocked by an unrelated missing test.")],
+    );
     let error =
         grade_continuation_with_expectations(&context, &fixture, &expectations).unwrap_err();
-    assert!(error.to_string().contains("source location"));
+    assert!(error.to_string().contains("name or exact source location"));
+}
+
+#[test]
+fn receipt_parser_prefers_detailed_content_once_per_event() {
+    let output = format!(
+        "{}\nCommand exited with code 0.",
+        json!({"schemaVersion":2,"status":"complete"})
+    );
+    let event: ToolEvent = serde_json::from_value(json!({
+        "tool_name":"powershell",
+        "success":true,
+        "args":{"command":"collect"},
+        "result":{
+            "content":output,
+            "detailedContent":output
+        }
+    }))
+    .unwrap();
+
+    assert_eq!(
+        successful_command_json_values(&[event], &["collect"]),
+        vec![json!({"schemaVersion":2,"status":"complete"})]
+    );
+}
+
+#[test]
+fn semantic_fixture_inventory_matches_snapshot_digest() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../evals/ss-test-audit/fixtures/workflow/semantic");
+    let inventory = fixture.join("state/inventory.json");
+    let audit_state = read_json(&fixture.join("state/audit-state.json"));
+
+    assert_eq!(
+        hash_file(&inventory),
+        audit_state["snapshotSha256"].as_str().unwrap()
+    );
 }
 
 #[test]

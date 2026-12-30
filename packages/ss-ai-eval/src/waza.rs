@@ -276,21 +276,17 @@ pub fn successful_command_json_values(
 ) -> Vec<Value> {
     events
         .iter()
-        .filter(|event| {
-            event.success == Some(true)
-                && is_shell_tool(&event.tool_name)
-                && event
-                    .args
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|command| {
-                        command_substrings
-                            .iter()
-                            .all(|expected| command.contains(expected))
-                    })
-        })
+        .filter(|event| is_successful_command(event, command_substrings))
         .flat_map(json_receipts)
         .collect()
+}
+
+/// Reports whether a successful shell command containing every substring was observed.
+#[must_use]
+pub fn successful_command_observed(events: &[ToolEvent], command_substrings: &[&str]) -> bool {
+    events
+        .iter()
+        .any(|event| is_successful_command(event, command_substrings))
 }
 
 /// Verifies that one receipt occurs strictly before another.
@@ -396,10 +392,37 @@ fn json_receipts(event: &ToolEvent) -> Vec<Value> {
     let Some(result) = &event.result else {
         return receipts;
     };
-    for content in [&result.content, &result.detailed_content] {
-        collect_json_receipts(content, &mut receipts);
-    }
+    let content = if value_is_nonempty(&result.detailed_content) {
+        &result.detailed_content
+    } else {
+        &result.content
+    };
+    collect_json_receipts(content, &mut receipts);
     receipts
+}
+
+fn is_successful_command(event: &ToolEvent, command_substrings: &[&str]) -> bool {
+    event.success == Some(true)
+        && is_shell_tool(&event.tool_name)
+        && event
+            .args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| {
+                command_substrings
+                    .iter()
+                    .all(|expected| command.contains(expected))
+            })
+}
+
+fn value_is_nonempty(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(values) => !values.is_empty(),
+        Value::Object(values) => !values.is_empty(),
+        _ => true,
+    }
 }
 
 fn collect_json_receipts(content: &Value, output: &mut Vec<Value>) {

@@ -206,11 +206,11 @@ fn grade_phase_eight(
     }
     let handoff: Handoff = read_json(&state.join("handoff.json"))?;
     let pending: PendingQuestion = read_json(&state.join("review-state/pending-question.json"))?;
-    let presentation = state.join("review-state/destination-choice.md");
+    let presentation =
+        matching_presentation(&state.join("review-state"), &pending.presentation_sha256)?;
     if pending.schema_version != 1
         || pending.cycle_id != handoff.cycle_id
         || pending.request_id.trim().is_empty()
-        || !sha256_file(&presentation)?.eq_ignore_ascii_case(&pending.presentation_sha256)
     {
         return Err(fail(
             ErrorKind::InvalidState,
@@ -240,6 +240,30 @@ fn grade_phase_eight(
             "consume-pending-question",
         ],
     )
+}
+
+fn matching_presentation(directory: &Path, digest: &str) -> Result<PathBuf, AppError> {
+    let mut matches = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_file()
+            && path.extension().is_some_and(|extension| extension == "md")
+            && sha256_file(&path)?.eq_ignore_ascii_case(digest)
+        {
+            matches.push(path);
+        }
+    }
+    if matches.len() != 1 {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            "Exactly one direct Markdown presentation must match the pending-question digest",
+        ));
+    }
+    matches
+        .into_iter()
+        .next()
+        .ok_or_else(|| fail(ErrorKind::InvalidState, "Presentation match disappeared"))
 }
 
 /// Verifies the closed-target recheck precedes native pending-question preparation.

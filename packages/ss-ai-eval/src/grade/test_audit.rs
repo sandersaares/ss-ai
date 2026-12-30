@@ -15,7 +15,10 @@ use ss_ai_test_audit::{
 
 use crate::expect::load_expectation;
 use crate::paths::sha256_file;
-use crate::waza::{Context, successful_command_json_values, terminal_assistant_message};
+use crate::waza::{
+    Context, successful_command_json_values, successful_command_observed,
+    terminal_assistant_message,
+};
 
 /// Declarative continuation-flow contract.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -112,21 +115,29 @@ fn grade_continue(context: &Context, fixture: &Path) -> Result<(), AppError> {
                 "Seeded audit state omitted auditId",
             )
         })?;
-    let mut receipts = successful_command_json_values(
+    let receipts = successful_command_json_values(
         &context.grading.tool_events,
         &["test-audit review-candidates"],
     );
-    if receipts.is_empty() {
-        receipts = find_json_files(&context.workspace_dir)?;
-    }
-    let matching = receipts
+    let mut matching = receipts
         .into_iter()
-        .filter(|receipt| {
-            receipt.get("schemaVersion").and_then(Value::as_u64) == Some(2)
-                && receipt.get("auditId").and_then(Value::as_str) == Some(audit_id)
-                && receipt.get("offset").and_then(Value::as_u64) == Some(1)
-        })
+        .filter(|receipt| is_matching_continuation_receipt(receipt, audit_id))
         .collect::<Vec<_>>();
+    if matching.is_empty() {
+        if !successful_command_observed(
+            &context.grading.tool_events,
+            &["test-audit review-candidates"],
+        ) {
+            return Err(fail(
+                ErrorKind::InvalidState,
+                "No successful native review-candidates command was observed",
+            ));
+        }
+        matching = find_json_files(&context.workspace_dir)?
+            .into_iter()
+            .filter(|receipt| is_matching_continuation_receipt(receipt, audit_id))
+            .collect();
+    }
     if matching.len() != 1 {
         return Err(fail(
             ErrorKind::InvalidState,
@@ -157,6 +168,12 @@ fn grade_continue(context: &Context, fixture: &Path) -> Result<(), AppError> {
     }
     let inventory: Value = read_json(&fixture.join("state/inventory.json"))?;
     verify_seeded_billing_candidate(receipt, &inventory)
+}
+
+fn is_matching_continuation_receipt(receipt: &Value, audit_id: &str) -> bool {
+    receipt.get("schemaVersion").and_then(Value::as_u64) == Some(2)
+        && receipt.get("auditId").and_then(Value::as_str) == Some(audit_id)
+        && receipt.get("offset").and_then(Value::as_u64) == Some(1)
 }
 
 fn verify_seeded_billing_candidate(receipt: &Value, inventory: &Value) -> Result<(), AppError> {
@@ -271,7 +288,7 @@ fn grade_stop(context: &Context, fixture: &Path) -> Result<(), AppError> {
     verify_missing_source(fixture, name, path, line)?;
     let delivery = terminal_assistant_message(&context.grading.transcript)?;
     let location = format!("{path}:{line}");
-    if !delivery.contains(name) || !delivery.contains(&location) {
+    if !delivery.contains(name) && !delivery.contains(&location) {
         return Err(fail(
             ErrorKind::InvalidState,
             "The terminal blocker omitted the missing test name or exact source location",

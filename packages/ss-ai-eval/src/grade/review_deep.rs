@@ -403,7 +403,18 @@ fn checkout_root(expectations_path: &Path) -> Result<&Path, AppError> {
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, AppError> {
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    let bytes = fs::read(path).map_err(|error| {
+        fail(
+            ErrorKind::InvalidState,
+            format!("Failed to read JSON file {}: {error}", path.display()),
+        )
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        fail(
+            ErrorKind::InvalidState,
+            format!("Failed to parse JSON file {}: {error}", path.display()),
+        )
+    })
 }
 
 fn scope_field<'a>(scope: &'a str, field: &str) -> Result<&'a str, AppError> {

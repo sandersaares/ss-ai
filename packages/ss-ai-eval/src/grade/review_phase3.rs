@@ -12,6 +12,7 @@ use ss_ai_review_workflow::workflow_plan::{PlanItem, PlanKind, read};
 use ss_ai_runtime::{ErrorKind, SystemClock, fail};
 
 use crate::expect::load_expectation;
+use crate::paths::{canonicalize_path, normalize_path};
 use crate::waza::{Context, successful_command_json_values, verify_turn_zero_dispatches};
 
 /// Declarative Phase 3 outcome counts and dispatch policy.
@@ -21,6 +22,9 @@ use crate::waza::{Context, successful_command_json_values, verify_turn_zero_disp
 pub struct Expectations {
     /// Repository-relative state directory.
     pub state_directory: PathBuf,
+    /// Evaluator-owned prepared state relative to the trusted checkout root.
+    #[serde(default)]
+    pub prepared_state_directory: Option<PathBuf>,
     /// Expected number of candidate clusters.
     pub expected_candidate_cluster_count: usize,
     /// Expected number of merged findings.
@@ -58,7 +62,7 @@ struct Assignment {
 /// Grades Phase 3 from a Waza context.
 pub fn grade(context: &Context, expectations_path: &Path) -> Result<(), AppError> {
     let expectations: Expectations = load_expectation(expectations_path)?;
-    grade_with_expectations(context, &expectations)
+    grade_with_checkout(context, &checkout_root(expectations_path)?, &expectations)
 }
 
 /// Grades parsed expectations for deterministic integration tests.
@@ -66,7 +70,40 @@ pub fn grade_with_expectations(
     context: &Context,
     expectations: &Expectations,
 ) -> Result<(), AppError> {
-    let state = context.workspace_dir.join(&expectations.state_directory);
+    if expectations.prepared_state_directory.is_some() {
+        return Err(fail(
+            ErrorKind::InvalidInput,
+            "Prepared Phase 3 state requires a trusted checkout root",
+        ));
+    }
+    grade_phase3(
+        context,
+        &context.workspace_dir.join(&expectations.state_directory),
+        expectations,
+    )
+}
+
+/// Grades parsed expectations against prepared state from a trusted checkout.
+pub fn grade_with_checkout(
+    context: &Context,
+    checkout: &Path,
+    expectations: &Expectations,
+) -> Result<(), AppError> {
+    let state = if let Some(prepared) = &expectations.prepared_state_directory {
+        let trusted = checkout.join(prepared);
+        verify_prepared_state_pointer(context, checkout, &trusted)?;
+        trusted
+    } else {
+        context.workspace_dir.join(&expectations.state_directory)
+    };
+    grade_phase3(context, &state, expectations)
+}
+
+fn grade_phase3(
+    context: &Context,
+    state: &Path,
+    expectations: &Expectations,
+) -> Result<(), AppError> {
     let clock = SystemClock::default();
     let candidates = read(
         PlanKind::MergeCandidates,
@@ -103,12 +140,12 @@ pub fn grade_with_expectations(
         ));
     }
     verify_merged_sources(final_findings, &merge_plan)?;
-    verify_assignments(&state, expectations, candidates.items().len())?;
+    verify_assignments(state, expectations, candidates.items().len())?;
     if expectations.require_candidate_validation_receipt {
-        verify_candidate_validation(&state, context)?;
+        verify_candidate_validation(state, context)?;
     }
 
-    let assignments = assignment_paths(&state)?;
+    let assignments = assignment_paths(state)?;
     let mut identities = vec![
         state
             .join("finding-index.json")
@@ -137,6 +174,46 @@ pub fn grade_with_expectations(
         ));
     }
     Ok(())
+}
+
+fn verify_prepared_state_pointer(
+    context: &Context,
+    checkout: &Path,
+    trusted: &Path,
+) -> Result<(), AppError> {
+    let pointer_path = context.workspace_dir.join("review-state-path.txt");
+    if !pointer_path.exists() {
+        return Ok(());
+    }
+    let pointer = fs::read_to_string(&pointer_path)?;
+    let raw = Path::new(pointer.trim());
+    let candidates = if raw.is_absolute() {
+        vec![raw.to_path_buf()]
+    } else {
+        vec![context.workspace_dir.join(raw), checkout.join(raw)]
+    };
+    let trusted = canonicalize_path(trusted)?;
+    if !candidates
+        .iter()
+        .any(|candidate| canonicalize_path(candidate).is_ok_and(|candidate| candidate == trusted))
+    {
+        return Err(fail(
+            ErrorKind::InvalidState,
+            format!(
+                "review-state-path.txt does not point to trusted Phase 3 state {}",
+                normalize_path(&trusted)?.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn checkout_root(expectations_path: &Path) -> Result<PathBuf, AppError> {
+    expectations_path
+        .ancestors()
+        .nth(4)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| fail(ErrorKind::InvalidInput, "Cannot locate repository root"))
 }
 
 fn verify_merged_sources(

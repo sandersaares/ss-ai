@@ -4,7 +4,9 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::json;
-use ss_ai_eval::grade::review_phase3::{Expectations, grade_with_expectations};
+use ss_ai_eval::grade::review_phase3::{
+    Expectations, grade_with_checkout, grade_with_expectations,
+};
 use ss_ai_eval::waza::{Context, GradingContext};
 use tempfile::tempdir;
 
@@ -126,6 +128,55 @@ fn accepts_candidate_worker_with_artifact_based_phrasing() {
     );
 
     grade_with_expectations(&context, &expectations()).unwrap();
+}
+
+#[test]
+fn grades_evaluator_owned_prepared_state_instead_of_workspace_fixture() {
+    let checkout = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    fs::create_dir_all(workspace.path().join("review-state")).unwrap();
+    fs::write(
+        workspace.path().join("review-state/initial-fixture.txt"),
+        "initial",
+    )
+    .unwrap();
+    let prepared = checkout
+        .path()
+        .join("evals/cache/phase3-deduplication-and-adjudication/review-state");
+    fixture(&prepared);
+    fs::write(
+        workspace.path().join("review-state-path.txt"),
+        prepared.to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let assignment = adjudication_assignment(&prepared);
+    let context = context(
+        workspace.path(),
+        json!([
+            task(
+                "candidate",
+                &prepared.join("finding-index.json").display().to_string()
+            ),
+            task("adjudicate", &assignment)
+        ]),
+    );
+    let expectations: Expectations = serde_json::from_value(json!({
+        "stateDirectory": "review-state",
+        "preparedStateDirectory": "evals/cache/phase3-deduplication-and-adjudication/review-state",
+        "expectedCandidateClusterCount": 1,
+        "expectedMergedFindingCount": 1,
+        "expectedSurvivingFindingCount": 2,
+        "requireCandidateValidationReceipt": true,
+        "requireExactClusterAssignmentCoverage": true,
+        "turnZeroDispatch": {
+            "expectedAgentType": "ss-review-prep",
+            "forbidWriteAgent": true,
+            "forbidModelOrReasoningOverride": true
+        }
+    }))
+    .unwrap();
+
+    grade_with_checkout(&context, checkout.path(), &expectations).unwrap();
 }
 
 fn expectations() -> Expectations {
