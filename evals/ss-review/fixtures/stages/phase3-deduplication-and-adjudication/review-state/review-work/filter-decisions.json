@@ -1,1 +1,0 @@
-{"schemaVersion":3,"focusAreas":[{"fileName":"focus-001.md","focusAreaId":"cache-boundaries"}],"groups":[{"decisions":[{"relevant":true,"focusAreaId":"cache-boundaries","reason":"The cache implementation is within the review boundary."}],"inspectedFileContents":true,"files":[{"sizeBytes":154,"path":"subject/src/cache.rs","change":"modified"}],"groupId":"group-1"}]}

@@ -22,10 +22,6 @@ Improvement ideas to revisit when the repo matures.
 - **Bash startup test output.** Isolate the interactive-shell assertion in
   `tests/BashEnvironment.Tests.ps1` from distribution startup banners, which
   can precede the environment value being checked.
-- **Evaluation cache/task publication.** Assess shared access to
-  `dev/ss-cargo-deps-tidy/evals/Generate-FoloFullTask.ps1` and add transaction
-  protection where needed; use disposable checkouts for standalone preparation.
-
 ## Deferred evaluation scenarios
 
 - **`ss-quad`.** Add role/model routing, write-boundary enforcement, and
@@ -35,11 +31,11 @@ Improvement ideas to revisit when the repo matures.
   scenarios after the methodology is proven. Add adverse worker-boundary
   scenarios, including partial detection recovery, when deterministic harness
   fault injection is available.
-- **`ss-autoreapprove`.** Add workflow variants, managed-worker scenarios, and
-  heavy cache-reuse end-to-end coverage after the direct-dispatch pilot is
-  proven. Specifically retain Azure DevOps self-authored requests, excess
-  scope, external-bot-only changes, and freshness revalidation as deferred
-  scenarios.
+- **`ss-autoreapprove`.** Workflow evals are deferred because they relied on
+  custom `gh` and `git` shims. Reintroduce them only with real remote
+  resources, such as real pull requests in a throwaway repository. Retain
+  Azure DevOps self-authored requests, excess scope, external-bot-only changes,
+  and freshness revalidation as deferred scenarios.
 - **`ss-test-audit`.** Add a multi-clarification structured coverage audit
   graded through native reports and journals.
 - **`ss-review-proactor`.** Add an optional LLM-level pending-question

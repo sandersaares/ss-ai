@@ -300,7 +300,6 @@ Describe 'Repository test entry point' {
     It 'builds the native prerequisite for every native consumer' {
         $names = @(
             'ss-cargo-deps-tidy\Graders.Tests.ps1'
-            'ss-review-measurement\SsReviewCoverageBatch.Tests.ps1'
             'SsReviewEvaluationInstructionFixture.Tests.ps1'
             'SsReviewPowerShellInterop.Tests.ps1'
         )
@@ -316,9 +315,8 @@ Describe 'Repository test entry point' {
 
     It 'matches native consumers by repository-relative path' {
         $names = @(
-            'ss-review-measurement\SsReviewCoverageBatch.Tests.ps1'
-            'SsReviewCoverageBatch.Tests.ps1'
-            'unregistered\SsReviewCoverageBatch.Tests.ps1'
+            'SsReviewPowerShellInterop.Tests.ps1'
+            'unregistered\SsReviewPowerShellInterop.Tests.ps1'
         )
         $result = Invoke-TestRunnerFixture -FailNativePester -NativePesterNames $names -LightweightPester
 
@@ -328,7 +326,7 @@ Describe 'Repository test entry point' {
             $_.Replace('\', '/').Substring($_.Replace('\', '/').IndexOf('/tests/') + 1)
         } | Sort-Object)
         $relativeExclusions | Should -Be @(@(
-            'tests/ss-review-measurement/SsReviewCoverageBatch.Tests.ps1'
+            'tests/SsReviewPowerShellInterop.Tests.ps1'
         ) | Sort-Object)
     }
 

@@ -30,8 +30,7 @@ Required for skill-helper unit tests:
   Install-Module Pester -Scope CurrentUser -RequiredVersion 5.7.1 -Force
   ```
 
-Required for eval tooling that reads/writes YAML (e.g. the
-`Generate-FoloFullTask.ps1` task generator):
+Required for eval tooling that reads/writes YAML:
 
 - [`powershell-yaml`](https://github.com/cloudbase/powershell-yaml) 0.4.12 or newer:
 
@@ -238,10 +237,6 @@ changing evals.
   it does not run hooks, graders, or models. Model execution requires
   explicit authorization. Confirm model availability and supply `--model`
   for an authorized run rather than assuming a configured model remains available.
-- `dev/ss-cargo-deps-tidy/evals/Generate-FoloFullTask.ps1` prepares the
-  pinned Folo fixture and generated task. Run preparation in a disposable
-  checkout when checking it independently; it downloads public source.
-
 ## Running an eval
 
 Eval specs are split per cost tier so the cheap lane doesn't pay for
@@ -346,7 +341,6 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 waza run evals/ss-review/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
 waza run evals/ss-autoreapprove/trigger.eval.yaml --tags trigger --model gpt-6.1-terra --output-dir .\eval-results
-waza run evals/ss-autoreapprove/workflow.eval.yaml --tags workflow --model gpt-6.1-terra --output-dir .\eval-results
 ```
 
 ## Tag reference

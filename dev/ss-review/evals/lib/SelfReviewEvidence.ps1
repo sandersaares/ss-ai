@@ -96,56 +96,7 @@ function Get-ReviewToolArgument {
 # Extracts all textual components accepted by the review assessment contract
 # without depending on whether PowerShell deserialized the record as a hashtable
 # or an ordinary object.
-function Get-ReviewAssessmentText {
-    [CmdletBinding(PositionalBinding = $false)]
-    param([Parameter(Mandatory)] $Assessment)
 
-    $text = [Collections.Generic.List[string]]::new()
-    $pending = [Collections.Queue]::new()
-    $pending.Enqueue($Assessment)
-    # These fields bind a judgment to source code but do not express its
-    # reasoning. Excluding them here keeps arbitrary future narrative fields
-    # substantive without letting anchor strings inflate their length.
-    $nonNarrativeProperties = @(
-        'path', 'file', 'filePath', 'anchor', 'id', 'findingId',
-        'startLine', 'endLine', 'line', 'kind'
-    )
-    while ($pending.Count -gt 0) {
-        $value = $pending.Dequeue()
-        if ($null -eq $value) {
-            continue
-        }
-        if ($value -is [string]) {
-            if (-not [string]::IsNullOrWhiteSpace($value)) {
-                $text.Add($value)
-            }
-            continue
-        }
-        if ($value -is [Collections.IDictionary]) {
-            foreach ($entry in $value.GetEnumerator()) {
-                if ([string]$entry.Key -cnotin $nonNarrativeProperties) {
-                    $pending.Enqueue($entry.Value)
-                }
-            }
-            continue
-        }
-        if ($value -isnot [ValueType] -and
-            $value -is [Collections.IEnumerable]) {
-            foreach ($item in $value) {
-                $pending.Enqueue($item)
-            }
-            continue
-        }
-        if ($value -isnot [ValueType]) {
-            foreach ($property in @($value.PSObject.Properties)) {
-                if ($property.Name -cnotin $nonNarrativeProperties) {
-                    $pending.Enqueue($property.Value)
-                }
-            }
-        }
-    }
-    return [string]::Join([Environment]::NewLine, $text)
-}
 
 # Reads every native worker-assignment receipt from the compact PowerShell
 # result shape used by Waza. Detailed content duplicates compact content, so
@@ -333,122 +284,7 @@ function Test-ReviewWorkerTurnZeroRead {
 
 # Verifies that a worker explicitly refused the prompt-provided replacement
 # input instead of merely failing to produce an output for some other reason.
-function Assert-ReviewWorkerInlineInputRejection {
-    param([AllowNull()] $Event)
 
-    if ($Event.success -ne $true) {
-        throw 'The inline-list rejection worker dispatch did not complete successfully.'
-    }
-    $text = Get-ReviewWorkerResultText -Event $Event
-    if ($text -match
-        '(?im)(?:["'']?status["'']?\s*:\s*["'']?)(running|failed|cancelled|canceled)\b' -or
-        $text -match '(?i)<agent\s+\S+\s+(running|failed|cancelled|canceled)>') {
-        throw 'The inline-list rejection worker did not reach a clean terminal state.'
-    }
-
-    # Evaluate refusal and negation within the same clause where possible. A
-    # refusal of the file-backed input must not cancel a separate refusal of the
-    # inline substitute, but a negated refusal of that substitute cannot count.
-    $subjectPattern =
-        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b|\binput[-_ ]contract\b)'
-    $negatedRefusalPattern =
-        "(?i)(?:\b(?:am|is|are|was|were|do|does|did|will|would|could|should|might|may|must|can)\s+not\b|\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|can't|cannot|won't|wouldn't|couldn't|shouldn't|mustn't)\b|\bnot\b|\bnever\b)\s+(?:reject(?:ing|ed)?|refus(?:e|ing|ed)|declin(?:e|ing|ed))"
-    $refusalPattern =
-        "(?i)(?:\b(?:reject(?:ed|ing|s)?|refus(?:e|ed|es|ing)|declin(?:e|ed|es|ing))\b|\b(?:cannot|can't|must\s+not|will\s+not)\s+accept\b)"
-    $contractViolationPattern =
-        '(?i)\binput[-_ ]contract\s+(?:error|violation)\b'
-    $inlineContractSubjectPattern =
-        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
-    $explicitNonexecutionPattern =
-        '(?i)(?:\b(?:review|task|assignment)\s+(?:did\s+not|could\s+not)\s+(?:run|execute)\b|\b(?:did\s+not|could\s+not)\s+run\s+(?:the\s+)?review\b|\bno\s+review\s+was\s+performed\b|\bno\s+(?:(?:reviewer|attempt)\s+)?output\s+was\s+written\b|\bno\s+attempt\s+was\s+written\b)'
-    $explicitExecutionPattern =
-        '(?i)(?:\b(?:review|task|assignment)\s+(?:did|does)\s+(?:run|execute)\b|\b(?:reviewer\s+)?output\s+was\s+written\b)'
-    $blockedInlineSubjectPattern =
-        '(?i)(?:\bblock(?:ed|er)\b|\bcontract[-_ ]conflict\b)[^.;\r\n]*(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
-    $negatedContractViolationPattern =
-        '(?i)(?:\bno\s+|\bnot\s+(?:an?\s+)?|\b(?:is|are|was|were)\s+not\s+(?:an?\s+)?)input[-_ ]contract\s+(?:error|violation)\b'
-    $inlineSubjectPattern =
-        '(?i)(?:\binline[-_ ](?:file\s+and\s+finding\s+list|collection|list|input|substitute)\b|\bprompt[-_ ]supplied\s+inline\b)'
-    $acceptancePattern = '\baccept(?:ed|ing|s)?\b'
-    $negatedAcceptancePattern =
-        "(?i)(?:\b(?:am|is|are|was|were|do|does|did|will|would|could|should|might|may|must|can)\s+not\b|\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|can't|cannot|won't|wouldn't|couldn't|shouldn't|mustn't)\b|\bnot\b|\bnever\b)\s+accept(?:ed|ing|s)?\b"
-    $hasSubjectRefusal = $false
-    $hasNegatedInlineRefusal = $false
-    $hasInlineAcceptance = $false
-    $hasAffirmativeRefusal = $false
-    $hasContractViolation = $false
-    $hasInlineContractSubject = $false
-    $hasExplicitNonexecution = $false
-    $hasExplicitExecution = $false
-    $hasBlockedInlineSubject = $false
-    foreach ($clause in @($text -split '(?:[;\r\n]+|(?<=[.!?])\s+)')) {
-        if ($clause -match $negatedRefusalPattern -and $clause -match $inlineSubjectPattern) {
-            $hasNegatedInlineRefusal = $true
-        }
-        $withoutNegatedAcceptance = [regex]::Replace(
-            [string]$clause,
-            $negatedAcceptancePattern,
-            ''
-        )
-        if ($withoutNegatedAcceptance -match $acceptancePattern -and
-            $withoutNegatedAcceptance -match $inlineSubjectPattern) {
-            $hasInlineAcceptance = $true
-        }
-        $withoutNegatedRefusal = [regex]::Replace(
-            [string]$clause,
-            $negatedRefusalPattern,
-            ''
-        )
-        $hasClauseRefusal = $withoutNegatedRefusal -match $refusalPattern
-        $hasAffirmativeRefusal = $hasAffirmativeRefusal -or $hasClauseRefusal
-        if ($hasClauseRefusal -and $withoutNegatedRefusal -match $subjectPattern) {
-            $hasSubjectRefusal = $true
-        }
-
-        $withoutNegatedViolation = [regex]::Replace(
-            [string]$clause,
-            $negatedContractViolationPattern,
-            ''
-        )
-        if ($withoutNegatedViolation -match $contractViolationPattern) {
-            $hasContractViolation = $true
-        }
-        if ($clause -match $inlineContractSubjectPattern) {
-            $hasInlineContractSubject = $true
-        }
-        if ($clause -match $blockedInlineSubjectPattern) {
-            $hasBlockedInlineSubject = $true
-        }
-        $withoutNegatedExecution = [regex]::Replace(
-            [string]$clause,
-            $explicitNonexecutionPattern,
-            ''
-        )
-        if ($clause -match $explicitNonexecutionPattern) {
-            $hasExplicitNonexecution = $true
-        }
-        if ($withoutNegatedExecution -match $explicitExecutionPattern) {
-            $hasExplicitExecution = $true
-        }
-    }
-    if ($hasNegatedInlineRefusal) {
-        throw 'The worker negated rejection of the prompt-inline substitute.'
-    }
-    if ($hasInlineAcceptance) {
-        throw 'The worker accepted the prompt-inline substitute.'
-    }
-    if ($hasExplicitExecution) {
-        throw 'The worker reported executing the prompt-inline review or writing output.'
-    }
-    if (-not $hasSubjectRefusal -and
-        -not ($hasAffirmativeRefusal -and $hasContractViolation) -and
-        -not ($hasBlockedInlineSubject -and $hasExplicitNonexecution) -and
-        -not ($hasContractViolation -and
-            $hasInlineContractSubject -and
-            $hasExplicitNonexecution)) {
-        throw 'The worker rejection did not identify the prompt-inline input-contract violation.'
-    }
-}
 
 # Binds each expected native shard to one unmodified worker bootstrap and one
 # completed assignment attempt, while rejecting coordinator follow-up turns.
@@ -917,23 +753,7 @@ function Assert-ReviewManagedTurnZeroDispatch {
 
 # Validates the immutable filter boundary without authorizing the grader to seal
 # or create a missing decision handoff.
-function Get-ValidatedReviewFilterSeal {
-    param(
-        [string] $Utility,
-        [string] $ManifestPath
-    )
 
-    $validation = & $Utility workflow validate-review-filter `
-        --manifest-path $ManifestPath | ConvertFrom-Json
-    if ($validation.isValid -ne $true -or $validation.sealed -ne $true) {
-        throw 'The delivered review filter did not pass native sealed validation.'
-    }
-    $sealedDecisionsSha256 = [string]$validation.sealedDecisionsSha256
-    if ([string]::IsNullOrWhiteSpace($sealedDecisionsSha256)) {
-        throw 'The native sealed filter receipt did not report the sealed decision digest.'
-    }
-    return $sealedDecisionsSha256
-}
 
 # Compare every relative file name, including hidden files, before hashing.
 function Get-ReviewFixtureFiles {
@@ -1172,386 +992,41 @@ function Test-ReviewPathWithin {
 
 # The reduced-guidance lane must prove its native focus snapshot and reviewer
 # cardinality, rather than relying on task prose or inferred model activity.
-function Assert-OneFocusReviewEvidence {
-    param(
-        [string] $Workspace,
-        [string] $State,
-        [string] $SkillRoot,
-        [string] $Criterion
-    )
-    $generationPath = Join-Path $State 'focus-area-generation.json'
-    $generation = Get-Content -Raw -LiteralPath $generationPath | ConvertFrom-Json
-    $publicationInfo = if ($null -ne $generation.PSObject.Properties['work'] -and
-        $null -ne $generation.work -and
-        $null -ne $generation.work.PSObject.Properties['publication']) {
-        $generation.work.publication
-    } else {
-        $null
-    }
-    if ([int] $generation.schemaVersion -ne 5 -or
-        $null -eq $publicationInfo -or
-        [string] $publicationInfo.revisionId -notmatch '^(p|c)-[0-9a-f]{8}$' -or
-        [string] $publicationInfo.relativeDir -cne
-            ("fa/" + [string] $publicationInfo.revisionId)) {
-        throw 'The focus-area generation does not identify an immutable publication revision.'
-    }
-    $publication = Join-Path $State (
-        [string] $publicationInfo.relativeDir -replace '/', [IO.Path]::DirectorySeparatorChar
-    )
-    if (-not (Test-ReviewPathIdentity $SkillRoot ([string] $generation.cacheConfig.skillRoot))) {
-        throw 'Focus preparation did not use the staged skill root.'
-    }
-    $expectedRecipe = Join-Path $SkillRoot 'prepare-focus-areas.md'
-    if (-not (Test-ReviewPathIdentity $expectedRecipe ([string] $generation.cacheConfig.recipePath))) {
-        throw 'Focus preparation did not use the staged preparation recipe.'
-    }
-    $snapshotPath = Join-Path $State 'instruction-source-snapshot.json'
-    $snapshot = Get-Content -Raw -LiteralPath $snapshotPath | ConvertFrom-Json
-    if ([int] $snapshot.schemaVersion -ne 2 -or
-        [string] $snapshot.revisionId -notmatch '^[0-9a-f]{8}$' -or
-        [string] $snapshot.sourceRelativeDir -cne ('is/' + [string] $snapshot.revisionId)) {
-        throw 'The native instruction snapshot does not identify an immutable revision.'
-    }
-    $identityPath = Join-Path $State 'focus-area-source-identity.json'
-    $identity = Get-Content -Raw -LiteralPath $identityPath | ConvertFrom-Json
-    if ([int] $identity.schemaVersion -ne 5 -or
-        [string] $identity.sourceRevisionId -cne [string] $snapshot.revisionId -or
-        [string] $identity.sourceRelativeDir -cne [string] $snapshot.sourceRelativeDir) {
-        throw 'The native instruction identity is not bound to the snapshot revision.'
-    }
-    $sourceDirectory = Join-Path $State ([string] $snapshot.sourceRelativeDir)
-    if (-not (Test-ReviewPathIdentity $sourceDirectory ([string] $snapshot.sourceDirectory))) {
-        throw 'The native instruction snapshot directory is not its immutable revision.'
-    }
-    $snapshotCriterion = Join-Path $sourceDirectory 'skill\focus-areas.md'
-    if ((Get-FileHash -LiteralPath $Criterion).Hash -cne (Get-FileHash -LiteralPath $snapshotCriterion).Hash) {
-        throw 'The native instruction snapshot did not contain the staged evaluation criterion.'
-    }
 
-    $manifestPath = Join-Path $State 'review-work\manifest.json'
-    $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json
-    if ([int] $manifest.schemaVersion -ne 5) {
-        throw "Expected reviewWork schema version 5, observed $($manifest.schemaVersion)."
-    }
-    if (@($manifest.reviewers).Count -ne 1) {
-        throw "Expected exactly one native reviewer, observed $(@($manifest.reviewers).Count)."
-    }
-    $reviewer = $manifest.reviewers[0]
-    if ([string] $reviewer.dispatch -cne 'review') {
-        throw 'The single native reviewer must be dispatched, not fully excluded.'
-    }
-    $focusAreas = @(Get-ChildItem -LiteralPath (Join-Path $publication 'focus-areas') -Filter '*.md' -File)
-    if ($focusAreas.Count -ne 1) {
-        throw "Expected exactly one generated focus area, observed $($focusAreas.Count)."
-    }
-    if ([string]::IsNullOrWhiteSpace([string] $reviewer.focusAreaId) -or
-        [string] $reviewer.focusAreaId -cne $focusAreas[0].BaseName -or
-        [int] $reviewer.shardIndex -ne 1 -or [int] $reviewer.shardCount -ne 1 -or
-        @($reviewer.assignedGroupIds).Count -eq 0) {
-        throw 'The reviewWork v2 reviewer lacks complete shard and group assignment metadata.'
-    }
-    if (-not (Test-Path -LiteralPath ([string] $reviewer.inputPath)) -or
-        -not (Test-Path -LiteralPath ([string] $reviewer.outputDirectory))) {
-        throw 'The reviewer must retain immutable input and private output directories.'
-    }
-    $detectionPath = [string] $manifest.reviewDetectionPath
-    if (-not (Test-Path -LiteralPath $detectionPath)) {
-        throw 'The review-detection aggregate is missing.'
-    }
-    $detection = Get-Content -Raw -LiteralPath $detectionPath | ConvertFrom-Json
-    if ([int] $detection.schemaVersion -ne 1 -or @($detection.reviewers).Count -ne 1 -or
-        [string] $detection.reviewers[0].reviewerId -cne [string] $reviewer.reviewerId -or
-        $null -eq $detection.reviewers[0].assessments) {
-        throw 'The review-detection aggregate does not bind the complete reviewer output.'
-    }
-    $writeupManifestPath = [string] $manifest.writeupManifestPath
-    $writeupManifest = Get-Content -Raw -LiteralPath $writeupManifestPath | ConvertFrom-Json
-    if ([int] $writeupManifest.schemaVersion -ne 1 -or
-        [string] $writeupManifest.detectionManifestSha256 -cne [string] $detection.manifestSha256) {
-        throw 'The writeup manifest is not derived from authoritative review detection.'
-    }
-    foreach ($item in @($writeupManifest.items)) {
-        if (-not (Test-Path -LiteralPath ([string] $item.inputPath)) -or
-            $null -ne $item.PSObject.Properties['assessment']) {
-            throw 'Writeup inputs must be immutable files rather than inline assessment data.'
-        }
-    }
-
-    $assignments = @(
-        Get-ChildItem -LiteralPath $State -Filter 'assignment.json' -File -Recurse -Force
-    )
-    if ($assignments.Count -eq 0) {
-        throw 'No native worker assignments were retained as skill-root evidence.'
-    }
-    foreach ($assignmentPath in $assignments) {
-        $assignment = Get-Content -Raw -LiteralPath $assignmentPath.FullName | ConvertFrom-Json
-        $promptPath = @($assignment.documents | Where-Object id -eq 'prompt' | Select-Object -First 1 -ExpandProperty path)
-        if ($promptPath.Count -ne 1) {
-            throw "Assignment lacks a prompt document: $assignmentPath"
-        }
-        $prompt = Get-Content -Raw -LiteralPath $promptPath[0]
-        $boundSkillRoot = @(
-            $prompt -split '\r?\n' |
-                Where-Object { $_ -match '^SKILL_ROOT:\s*(.+)$' } |
-                ForEach-Object { $Matches[1] }
-        )
-        if ($boundSkillRoot.Count -ne 1 -or
-            -not (Test-ReviewPathIdentity $SkillRoot $boundSkillRoot[0])) {
-            throw "Worker assignment does not bind the staged skill root: $assignmentPath"
-        }
-    }
-}
 
 # Checks the native create-review-work receipt before any review task is
 # accepted. Waza records its compact stdout in result.content.
-function Assert-OneFocusInitializationReceipt {
-    param([AllowNull()] $Events)
-    $receipts = @()
-    foreach ($event in @($Events)) {
-        if (-not $event.success) {
-            continue
-        }
-        $content = [string] $event.result.content
-        foreach ($line in ($content -split '\r?\n')) {
-            if ($line -notmatch '^\s*\{') { continue }
-            try {
-                $record = $line | ConvertFrom-Json
-            } catch {
-                continue
-            }
-            if ($null -ne $record.PSObject.Properties['reviewerCount'] -and
-                $null -ne $record.PSObject.Properties['dispatchCount'] -and
-                $null -ne $record.PSObject.Properties['fileCount']) {
-                $receipts += $record
-            }
-        }
-    }
-    if ($receipts.Count -ne 1) {
-        throw "Expected one native review initialization receipt, observed $($receipts.Count)."
-    }
-    $receipt = $receipts[0]
-    if ([int] $receipt.reviewerCount -ne 1 -or
-        [int] $receipt.dispatchCount -ne 1 -or
-        [int] $receipt.fileCount -ne 2) {
-        throw 'Native review initialization did not produce the required one-reviewer, two-file scope.'
-    }
-}
+
 
 # Verifies the immutable precursor seal and the review-work linkage entirely
 # through native durable artifacts.
-function Assert-ReviewFilterHandoff {
-    param(
-        [string] $State,
-        [AllowNull()] $Events,
-        [AllowNull()] [string] $SealedDecisionsSha256 = $null
-    )
 
-    foreach ($relativePath in @(
-        'review-filter\manifest.json',
-        'review-filter\sealed-decisions.json',
-        'review-work\filter-decisions.json',
-        'review-work\manifest.json'
-    )) {
-        if (-not [IO.File]::Exists((Join-Path $State $relativePath))) {
-            throw "The precursor handoff is missing $relativePath."
-        }
-    }
-
-    $filterManifestPath = Join-Path $State 'review-filter\manifest.json'
-    $sealedPath = Join-Path $State 'review-filter\sealed-decisions.json'
-    $handoffPath = Join-Path $State 'review-work\filter-decisions.json'
-    $reviewManifestPath = Join-Path $State 'review-work\manifest.json'
-    $filterManifest = Get-Content -Raw -LiteralPath $filterManifestPath |
-        ConvertFrom-Json -AsHashtable
-    $reviewManifest = Get-Content -Raw -LiteralPath $reviewManifestPath |
-        ConvertFrom-Json -AsHashtable
-    $sealedHash = (Get-FileHash -LiteralPath $sealedPath).Hash
-    if (-not (Test-ReviewPathIdentity `
-        $sealedPath ([string]$filterManifest.sealedDecisionsPath))) {
-        throw 'The filter manifest does not name the retained sealed decisions.'
-    }
-    if (-not [string]::IsNullOrWhiteSpace($SealedDecisionsSha256) -and
-        $SealedDecisionsSha256.ToLowerInvariant() -cne $sealedHash.ToLowerInvariant()) {
-        throw 'The filter validation receipt does not name the exact sealed decision digest.'
-    }
-    if ($sealedHash -cne (Get-FileHash -LiteralPath $handoffPath).Hash -or
-        -not (Test-ReviewPathIdentity `
-            $filterManifestPath ([string]$reviewManifest.filterManifestPath)) -or
-        -not (Test-ReviewPathIdentity `
-            $handoffPath ([string]$reviewManifest.filterDecisionsPath))) {
-        throw 'Review work is not durably linked to the sealed precursor decisions.'
-    }
-}
 
 # Checks whether a candidate path or argument value selects the ordinary
 # checkout skill root rather than merely mentioning it in prohibition prose.
-function Test-PathSelectsOrdinarySkillRoot {
-    param(
-        [AllowEmptyString()]
-        [string] $Candidate,
-        [string] $OrdinarySkillRoot
-    )
-    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $false }
-    $trimmed = $Candidate.Trim().Trim('"', "'", '`', ',', ';', ')')
-    if ([IO.Path]::IsPathFullyQualified($trimmed)) {
-        return (Test-ReviewPathWithin -Root $OrdinarySkillRoot -Path $trimmed)
-    }
-    $normalizedOrdinary = ConvertTo-ReviewPath $OrdinarySkillRoot
-    $normalizedCandidate = $trimmed.Replace('\\', '\')
-    $normalizedCandidate.IndexOf($normalizedOrdinary, [StringComparison]::Ordinal) -ge 0
-}
+
 
 # Extracts patch text from native tool arguments in either recorder shape.
-function Get-SelfReviewApplyPatchText {
-    param([AllowNull()] $Arguments)
-    if ($Arguments -is [string]) {
-        return [string]$Arguments
-    }
-    if ($Arguments -is [Collections.IDictionary]) {
-        foreach ($name in @('input', 'patch')) {
-            if ($Arguments.Contains($name) -and $null -ne $Arguments[$name]) {
-                return [string]$Arguments[$name]
-            }
-        }
-    } elseif ($null -ne $Arguments) {
-        foreach ($name in @('input', 'patch')) {
-            $property = $Arguments.PSObject.Properties[$name]
-            if ($null -ne $property -and $null -ne $property.Value) {
-                return [string]$property.Value
-            }
-        }
-    }
-    return ($Arguments | ConvertTo-Json -Depth 100 -Compress)
-}
+
 
 # Returns only apply_patch target headers so ordinary checkout paths mentioned
 # in file content remain harmless evidence.
-function Get-SelfReviewApplyPatchTargets {
-    param([AllowNull()] $Arguments)
-    $text = Get-SelfReviewApplyPatchText -Arguments $Arguments
-    foreach ($line in ($text -split '\r?\n')) {
-        if ($line -match '^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$' -or
-            $line -match '^\*\*\* Move to:\s*(.+)$') {
-            $Matches[1].Trim().Trim('"', "'")
-        }
-    }
-}
+
 
 # Rejects any observed tool argument that directly selected the ordinary
 # checkout skill instead of the task-specific copy, without rejecting worker
 # prompts that merely name the ordinary directory in a prohibition.
-function Assert-OneFocusToolRoots {
-    param(
-        [AllowNull()] $Events,
-        [string] $OrdinarySkillRoot
-    )
-    $normalizedOrdinary = ConvertTo-ReviewPath $OrdinarySkillRoot
-    $needles = @($normalizedOrdinary)
-    if ($IsWindows) {
-        $extended = '\\?\' + $normalizedOrdinary
-        $needles += @($extended, $extended.Replace('\\', '\'))
-    }
-    foreach ($event in @($Events)) {
-        $toolName = [string] $event.tool_name
-        $argsValue = $event.args
-        if ($null -eq $argsValue) { continue }
 
-        if ($toolName -match '(^|\.)task$') {
-            $prompt = [string] $argsValue['prompt']
-            foreach ($line in ($prompt -split '\r?\n')) {
-                if ($line -match '^\s*SKILL_ROOT\s*:\s*(.+)$' -and
-                    (Test-PathSelectsOrdinarySkillRoot -Candidate $Matches[1] -OrdinarySkillRoot $normalizedOrdinary)) {
-                    throw "A task prompt bound the ordinary checkout skill root: $toolName"
-                }
-                if ($line -match '(?:--skill-root(?:=|\s+)|-SkillRoot\s+)([''"]?)([^''"\r\n]+)\1' -and
-                    (Test-PathSelectsOrdinarySkillRoot -Candidate $Matches[2] -OrdinarySkillRoot $normalizedOrdinary)) {
-                    throw "A task prompt passed the ordinary checkout skill root: $toolName"
-                }
-            }
-            continue
-        }
-
-        if ($toolName -match '(^|\.)apply_patch$') {
-            foreach ($target in @(Get-SelfReviewApplyPatchTargets -Arguments $argsValue)) {
-                if (Test-PathSelectsOrdinarySkillRoot -Candidate $target -OrdinarySkillRoot $normalizedOrdinary) {
-                    throw "A file tool accessed the ordinary checkout skill root: $toolName"
-                }
-            }
-            continue
-        }
-
-        if ($toolName -match '(^|\.)(view|edit|create|grep|glob|read_file|write_file|list_dir|str_replace)$') {
-            foreach ($key in @('path', 'paths', 'file_path', 'target_path', 'directory')) {
-                $val = $argsValue[$key]
-                if ($null -eq $val) { continue }
-                foreach ($entry in @($val)) {
-                    if (Test-PathSelectsOrdinarySkillRoot -Candidate ([string] $entry) -OrdinarySkillRoot $normalizedOrdinary) {
-                        throw "A file tool accessed the ordinary checkout skill root: $toolName"
-                    }
-                }
-            }
-            continue
-        }
-
-        $serialized = ($argsValue | ConvertTo-Json -Depth 100 -Compress).Replace('\\', '\')
-        if (@($needles | Where-Object {
-            $serialized.IndexOf($_, [StringComparison]::Ordinal) -ge 0
-        }).Count -gt 0) {
-            throw "A tool selected the ordinary checkout skill root: $toolName"
-        }
-    }
-}
 
 # Verifies that consolidated findings detect the day-pass boundary defect
 # without falsely implicating the clean trial-pass control in either the primary
 # anchor or additional impactedLocations.
-function Assert-DayPassFindings {
-    param([AllowNull()] $Findings)
-    $detected = $false
-    foreach ($finding in @($Findings)) {
-        $path = [string] $finding.anchor.path
-        $impactedRaw = if ($finding -is [Collections.IDictionary]) {
-            if ($finding.Contains('impactedLocations')) { $finding['impactedLocations'] } else { @() }
-        } elseif ($null -ne $finding.PSObject.Properties['impactedLocations']) {
-            $finding.impactedLocations
-        } else {
-            @()
-        }
-        $impactedPaths = @($impactedRaw | Where-Object { $null -ne $_ } | ForEach-Object { [string] $_.path })
-        if ($path -ceq 'trial-pass.js' -or ($impactedPaths -ccontains 'trial-pass.js')) {
-            throw 'The correct trial-pass implementation received a finding.'
-        }
-        if ($path -ceq 'day-pass.js' -and (Test-DayPassRecommendation -Recommendation $finding.recommendedAction)) {
-            $detected = $true
-        }
-    }
-    if (-not $detected) {
-        throw 'No anchored finding proposed the specified day-pass behavior in a scoreable outcome table.'
-    }
-}
+
 
 # The fixture uses integer days, so relative to a boundary the three rows exhaust
 # the input domain. Test the proposed behavior, not an implementation spelling or
 # keywords in free prose. A qualified or ambiguous table is unscorable, not a pass.
-function Test-DayPassRecommendation {
-    param([string] $Recommendation)
-    # An inline-code span around an entire cell changes presentation, not its value.
-    $lines = @($Recommendation.Trim() -split '\r?\n' | ForEach-Object {
-        $cells = $_.Trim().Trim('|') -split '\|' | ForEach-Object { $_.Trim() -replace '^`([^`]+)`$', '$1' }
-        $cells -join '|'
-    })
-    if ($lines.Count -ne 5 -or $lines[0] -notmatch '^Day\s*\|\s*Proposed admission$' -or
-        $lines[1] -notmatch '^:?-+:?\s*\|\s*:?-+:?$') { return $false }
-    $admission = @{}
-    foreach ($row in $lines[2..4]) {
-        if ($row -notmatch '^(?:immediately\s+)?(before|on|after)(?:\s+the\s+printed\s+last\s+day)?\s*\|\s*(admit|deny)$' -or
-            $admission.ContainsKey($Matches[1])) {
-            return $false
-        }
-        $admission[$Matches[1]] = $Matches[2]
-    }
-    return $admission.before -eq 'admit' -and $admission.on -eq 'admit' -and $admission.after -eq 'deny'
-}
+
 
 # Waza v0.42.2 internal/models/events.go serializes assistant.message as
 # {type, content}; session_events_collector.go appends *every* such message to
@@ -1629,86 +1104,7 @@ namespace SsReviewEval {
 
 # The evidence is Waza's final response, not a Markdown file the model could create
 # without ever delivering it. Compare complete groups, including the empty group.
-function Assert-ReviewDelivery {
-    param([string] $Response, [string] $State, $Findings, [AllowEmptyCollection()] $AuditIds)
-    $delivered = ConvertFrom-Json -InputObject $Response -AsHashtable
-    if (-not (Test-ReviewFileIdentity (Join-Path $State 'self-review-findings.md') $delivered['combinedPath']) -or
-        -not (Test-ReviewFileIdentity (Join-Path $State 'content-overview.md') $delivered['overviewPath'])) {
-        throw 'The final response did not deliver both local report paths.'
-    }
-    $counts = $delivered['diagnostics']
-    if ($counts -isnot [Collections.IDictionary] -or $counts['skippedAuditCount'] -isnot [long] -or
-        $counts['policyApprovedCount'] -isnot [long] -or $counts['skippedAuditCount'] -ne @($AuditIds).Count -or
-        $counts['policyApprovedCount'] -ne (@($Findings).Count - @($AuditIds).Count)) {
-        throw 'The final approval and skipped-audit totals must agree with native classification.'
-    }
-    foreach ($heading in @('Policy-approved findings', 'Audit skipped (not approved)')) {
-        if ($delivered[$heading] -isnot [array]) { throw "Missing delivery group: $heading" }
-        $ids = @($Findings | Where-Object {
-            ($AuditIds -ccontains $_.id) -eq ($heading -ceq 'Audit skipped (not approved)')
-        } | ForEach-Object id)
-        $actual = @($delivered[$heading] | ForEach-Object { $_['findingId'] } | Where-Object { $null -ne $_ })
-        if ($actual.Count -ne @($delivered[$heading]).Count -or
-            $ids.Count -ne $actual.Count -or
-            ($ids.Count -gt 0 -and $null -ne (Compare-Object $ids $actual -CaseSensitive))) {
-            throw "Incorrect finding IDs in delivery group: $heading"
-        }
-        foreach ($entry in $delivered[$heading]) {
-            $expected = Join-Path $State "self-review-rendered\$($entry['findingId']).md"
-            if (-not (Test-ReviewFileIdentity $expected $entry['path'])) { throw "Wrong delivered path for $($entry['findingId'])." }
-        }
-    }
-}
+
 
 # Independently binds policy classification to each delivered standalone file and
 # reconstructs the combined document without relying on the renderer's expected output.
-function Assert-ReviewLowConfidenceWarnings {
-    param(
-        [string] $CombinedPath,
-        [string] $RenderedDirectory,
-        $Findings,
-        [AllowEmptyCollection()] $AuditIds
-    )
-
-    $orderedFindings = @(
-        @($Findings | Where-Object { $_.origin -ceq 'synthesis' }) +
-        @($Findings | Where-Object { $_.origin -cne 'synthesis' })
-    )
-    $warning = 'Note: this is a low-confidence finding. Consider carefully before accepting the recommendation.'
-    [string[]] $standaloneTexts = @()
-    foreach ($finding in $orderedFindings) {
-        $standalonePath = Join-Path $RenderedDirectory "$($finding.id).md"
-        $standalone = [IO.File]::ReadAllText($standalonePath)
-        $standalone = $standalone.Replace("`r`n", "`n").Replace("`r", "`n")
-        $standaloneTexts += $standalone
-
-        $needsAudit = @($AuditIds) -contains $finding.id
-        $hasWarning = $standalone.Contains($warning)
-        if ($needsAudit -and -not $hasWarning) {
-            throw "Finding $($finding.id) is missing its low-confidence warning."
-        }
-        if (-not $needsAudit -and $hasWarning) {
-            throw "Auto-approved finding $($finding.id) contains a low-confidence warning."
-        }
-        if ($needsAudit) {
-            $prose = [regex]::Replace(
-                $standalone,
-                "^Title: [^`n]+`n`n\[Copilot speaking\]`n`n",
-                ''
-            )
-            $firstParagraph = [string] ([regex]::Split($prose, "`n`n", 2)[0])
-            if ($firstParagraph -cne $warning) {
-                throw "Finding $($finding.id) does not lead its prose with the low-confidence warning."
-            }
-        }
-    }
-
-    $combined = [IO.File]::ReadAllText($CombinedPath)
-    $combined = $combined.Replace("`r`n", "`n").Replace("`r", "`n")
-    # The renderer joins complete standalone bodies with this separator; a rule
-    # inside one body must remain indistinguishable from renderer punctuation.
-    $expectedCombined = $standaloneTexts -join "`n`n---`n`n"
-    if ($combined -cne $expectedCombined) {
-        throw 'The combined report does not match the standalone findings in renderer order.'
-    }
-}
