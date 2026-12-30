@@ -49,7 +49,7 @@ pub struct TurnZeroDispatchExpectations {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Assignment {
     phase: String,
     cluster_indices: Vec<usize>,

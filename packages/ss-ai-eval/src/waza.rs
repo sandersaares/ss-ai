@@ -365,14 +365,30 @@ fn is_shell_tool(tool_name: &str) -> bool {
 }
 
 fn text_contains_assignment(text: &str, expected: &&str) -> bool {
-    if text.contains(*expected) {
+    if text_contains_path_with_boundary(text, expected) {
         return true;
     }
     if !expected.contains(['/', '\\']) {
         return false;
     }
-    text.replace('\\', "/")
-        .contains(&expected.replace('\\', "/"))
+    text_contains_path_with_boundary(&text.replace('\\', "/"), &expected.replace('\\', "/"))
+}
+
+fn text_contains_path_with_boundary(text: &str, expected: &str) -> bool {
+    text.match_indices(expected).any(|(start, matched)| {
+        text.get(start..)
+            .and_then(|suffix| suffix.strip_prefix(matched))
+            .is_some_and(|suffix| {
+                suffix
+                    .chars()
+                    .next()
+                    .is_none_or(|next| !is_path_token(next))
+            })
+    })
+}
+
+fn is_path_token(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '-' | '.' | '/' | '\\')
 }
 
 fn json_receipts(event: &ToolEvent) -> Vec<Value> {

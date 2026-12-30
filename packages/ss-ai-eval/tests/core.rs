@@ -143,6 +143,27 @@ fn turn_zero_dispatch_binds_only_to_prompt() {
 }
 
 #[test]
+fn turn_zero_dispatch_requires_an_assignment_path_boundary() {
+    let expected = r"C:\review-state\assignment.json";
+
+    for prompt in [
+        r"C:\review-state\assignment.json.bak",
+        r"C:\review-state\assignment.json2",
+    ] {
+        let events = [task(true, "worker", prompt, None, None)];
+        verify_turn_zero_dispatches(&events, "worker", &[expected]).unwrap_err();
+    }
+
+    for prompt in [
+        "`C:\\review-state\\assignment.json`",
+        "C:\\review-state\\assignment.json ",
+    ] {
+        let events = [task(true, "worker", prompt, None, None)];
+        verify_turn_zero_dispatches(&events, "worker", &[expected]).unwrap();
+    }
+}
+
+#[test]
 fn turn_zero_dispatch_rejects_model_and_reasoning_overrides() {
     for events in [
         [task(

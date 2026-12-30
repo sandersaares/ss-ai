@@ -18,6 +18,10 @@ use ss_ai_eval::grade::review_proactor::{
 };
 use ss_ai_eval::paths::{normalize_path, sha256_file};
 use ss_ai_eval::waza::{Context, GradingContext};
+use ss_ai_review_workflow::worker_input::{
+    OUTPUT_LIMIT, PrepareAdjudicatorAssignmentsOptions, prepare_adjudicator_assignments,
+};
+use ss_ai_runtime::SystemClock;
 use tempfile::TempDir;
 
 #[test]
@@ -37,13 +41,12 @@ fn prepares_review_phase3_and_accepts_phase3_grading() {
     );
 
     complete_phase3(&state);
+    let assignment = prepare_phase3_adjudication(&state);
     let grading: GradingContext = serde_json::from_value(json!({
         "transcript": [],
         "tool_events": [
             task("candidate", &state.join("finding-index.json").display().to_string()),
-            task("adjudicate", &state
-                .join("adjudication/component-clusters-000-attempt-0001/assignment.json")
-                .to_string_lossy())
+            task("adjudicate", &assignment.to_string_lossy())
         ]
     }))
     .unwrap();
@@ -61,7 +64,24 @@ fn prepares_review_phase3_and_accepts_phase3_grading() {
         }
     }))
     .unwrap();
-    grade_phase3(&Context::from_parts(output, grading), &expectations).unwrap();
+    grade_phase3(&Context::from_parts(output.clone(), grading), &expectations).unwrap();
+
+    let second_assignment = prepare_phase3_adjudication(&state);
+    assert!(
+        second_assignment
+            .to_string_lossy()
+            .contains("-attempt-0002")
+    );
+    let second_grading: GradingContext = serde_json::from_value(json!({
+        "transcript": [],
+        "tool_events": [
+            task("candidate", &state.join("finding-index.json").display().to_string()),
+            task("adjudicate", &assignment.to_string_lossy()),
+            task("adjudicate", &second_assignment.to_string_lossy())
+        ]
+    }))
+    .unwrap();
+    assert!(grade_phase3(&Context::from_parts(output, second_grading), &expectations).is_err());
 }
 
 #[test]
@@ -295,10 +315,22 @@ fn checkout_root() -> PathBuf {
 }
 
 fn complete_phase3(state: &Path) {
+    let index = state.join("review-work/findings-index.json");
+    let findings_index: Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    let finding_ids = findings_index
+        .get("findings")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding.get("id").and_then(Value::as_str))
+        .take(2)
+        .collect::<Vec<_>>();
+    assert_eq!(finding_ids.len(), 2);
     write_json(
         &state.join("merge-candidates.json"),
-        &json!({"schemaVersion":1,"clusters":[{"findingIds":["F-a","F-b"]}]}),
+        &json!({"schemaVersion":1,"clusters":[{"findingIds":finding_ids}]}),
     );
+    fs::copy(index, state.join("finding-index.json")).unwrap();
     write_json(
         &state.join("merge-plan.json"),
         &json!({
@@ -315,10 +347,6 @@ fn complete_phase3(state: &Path) {
         &json!({"status":"Valid","clusterCount":1}),
     );
     write_json(
-        &state.join("adjudication/component-clusters-000-attempt-0001/assignment.json"),
-        &json!({"phase":"adjudicate","clusterIndices":[0]}),
-    );
-    write_json(
         &state.join("findings.json"),
         &json!({
             "schemaVersion":1,
@@ -330,6 +358,39 @@ fn complete_phase3(state: &Path) {
             "removed":[]
         }),
     );
+}
+
+fn prepare_phase3_adjudication(state: &Path) -> PathBuf {
+    let prepared = prepare_adjudicator_assignments(
+        &PrepareAdjudicatorAssignmentsOptions {
+            candidates_path: &state.join("merge-candidates.json"),
+            reviewer_directory: &state.join("findings"),
+            session_state: state,
+            scope_path: None,
+            output_directory: &state.join("adjudication"),
+            skill_root: &checkout_root().join("skills/ss-review"),
+            executable: Path::new(env!("CARGO_BIN_EXE_ss-ai-eval")),
+            manifest_path: Some(&state.join("review-work/manifest.json")),
+            context_path: None,
+            cluster_indices: &[],
+            repository_instructions: None,
+            include_pre_existing: None,
+            max_bytes: OUTPUT_LIMIT,
+            expected_commit: None,
+            expected_generation: None,
+        },
+        &SystemClock::default(),
+    )
+    .unwrap();
+    PathBuf::from(
+        prepared
+            .get("prepared")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("assignmentPath"))
+            .and_then(Value::as_str)
+            .unwrap(),
+    )
 }
 
 fn finding(id: &str, sources: &[&str]) -> Value {
