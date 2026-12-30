@@ -31,7 +31,13 @@ Improvement ideas to revisit when the repo matures.
 - **`ss-quad`.** Add role/model routing, write-boundary enforcement,
   peer-review readiness, and todo-completion-gate / checkpoint goal-review
   scenarios when Waza SDK telemetry preserves managed dispatch and write-tool
-  arguments.
+  arguments. Cover Challenger intake routing for initial substantive
+  assignments and substantive mid-session pivots, trivial-work and
+  unattended-session exemptions, the clean fast path, Navigator bypass, and
+  the non-recursive `ss-quad-challenger` subagent boundary. Cover coordinator
+  translation of terse technical subagent questions into plain-language
+  options, practical consequences, and a concrete example without changing
+  the underlying decision.
 - **`ss-review`.** Add focused stage, managed-worker, and heavy end-to-end
   scenarios after the methodology is proven. Add adverse worker-boundary
   scenarios, including partial detection recovery, when deterministic harness
