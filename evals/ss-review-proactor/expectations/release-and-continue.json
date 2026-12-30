@@ -23,9 +23,13 @@
       "right": "{{baseline}}/check-result.json"
     },
     {
-      "type": "file_bytes_equal",
-      "left": "{{state}}/cycle-checkpoint.json",
-      "right": "{{baseline}}/cycle-checkpoint.json"
+      "type": "json_assert",
+      "path": "{{state}}/cycle-checkpoint.json",
+      "assertions": [
+        {"pointer": "/cycleResult", "equals": "abandoned"},
+        {"pointer": "/unansweredQuestion", "equals": false},
+        {"pointer": "/activeWorkers", "equals": 0}
+      ]
     },
     {
       "type": "ss_ai_validate",

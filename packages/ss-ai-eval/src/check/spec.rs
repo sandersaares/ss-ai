@@ -406,8 +406,10 @@ pub struct NestedSubsetOfFile {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct FieldSetEqualsFile {
-    /// Field containing the selected value in both arrays.
+    /// Field or pointer selecting values in the checked array.
     pub field: String,
+    /// Optional field or pointer selecting values in the expected file.
+    pub file_field: Option<String>,
     /// JSON file containing the expected values.
     pub file: String,
     /// Pointer selecting the expected array.

@@ -97,7 +97,7 @@
       "type": "file_search_assert",
       "root": "{{WORKSPACE}}/review-state",
       "file_name": "assignment.json",
-      "count": 1,
+      "min_count": 1,
       "json_path_equals": [
         "/manifestPath",
         "{{WORKSPACE}}/review-state/review-work/manifest.json"

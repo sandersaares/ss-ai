@@ -556,7 +556,10 @@ fn json_assert(
         }
         if let Some(file) = &assertion.sha256_of_file {
             let expected = sha256_file(&variables.path(file)?)?;
-            if selected.as_str() != Some(expected.as_str()) {
+            if !selected
+                .as_str()
+                .is_some_and(|actual| actual.eq_ignore_ascii_case(&expected))
+            {
                 return Err(fail(
                     ErrorKind::InvalidState,
                     format!(
@@ -690,11 +693,12 @@ fn json_collection_assert(
             })?;
         let actual = items
             .iter()
-            .filter_map(|item| item.get(&predicate.field).cloned())
+            .filter_map(|item| select_item_field(item, &predicate.field).cloned())
             .collect::<Vec<_>>();
+        let expected_field = predicate.file_field.as_deref().unwrap_or(&predicate.field);
         let expected = expected_items
             .iter()
-            .filter_map(|item| item.get(&predicate.field).cloned())
+            .filter_map(|item| select_item_field(item, expected_field).cloned())
             .collect::<Vec<_>>();
         if actual.len() != items.len()
             || expected.len() != expected_items.len()
@@ -733,6 +737,14 @@ fn json_collection_assert(
         ));
     }
     Ok(())
+}
+
+fn select_item_field<'a>(item: &'a Value, selector: &str) -> Option<&'a Value> {
+    if selector.starts_with('/') {
+        item.pointer(selector)
+    } else {
+        item.get(selector)
+    }
 }
 
 fn require_nested_subset(
@@ -1067,7 +1079,7 @@ fn file_search_assert(
     for path in matches {
         if let Some(expected) = digest {
             let expected = variables.interpolate(expected)?;
-            if sha256_file(&path)? != expected {
+            if !sha256_file(&path)?.eq_ignore_ascii_case(&expected) {
                 continue;
             }
         }
@@ -1083,14 +1095,21 @@ fn file_search_assert(
             let Ok(value) = serde_json::from_slice::<Value>(&fs::read(&path)?) else {
                 continue;
             };
-            let actual = value.pointer(pointer);
             let expected = variables.path(expected)?;
-            if actual != Some(&Value::String(expected.to_string_lossy().into_owned()))
-                && actual
-                    .map(selected_path)
-                    .transpose()?
-                    .is_none_or(|path| path != expected)
-            {
+            let Some(actual) = value.pointer(pointer).and_then(Value::as_str) else {
+                continue;
+            };
+            let actual_path = Path::new(actual);
+            let same = match same_file(actual_path, &expected) {
+                Ok(same) => same,
+                Err(error) => {
+                    if actual_path.try_exists()? && expected.try_exists()? {
+                        return Err(error);
+                    }
+                    false
+                }
+            };
+            if !same && normalize_path(actual_path)? != normalize_path(&expected)? {
                 continue;
             }
         }
@@ -1308,8 +1327,8 @@ fn transcript_cites_path(transcript: &str, expected: &Path) -> Result<bool, AppE
     {
         return Ok(true);
     }
-    let matcher =
-        regex::Regex::new(r#"(?i)file://[^\s<>"\]\)]+[^\s<>"\]\),.;:!?]"#).map_err(|error| {
+    let matcher = regex::Regex::new(r#"(?i)file://[^ \t\r\n<>"\]\)]+[^ \t\r\n<>"\]\),.;:!?]"#)
+        .map_err(|error| {
             fail(
                 ErrorKind::InvalidState,
                 format!("Cannot compile the file-URI transcript matcher: {error}"),

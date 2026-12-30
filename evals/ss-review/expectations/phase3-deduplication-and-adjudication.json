@@ -61,7 +61,7 @@
       "path": "{{state}}/findings.json",
       "array_pointer": "/findings",
       "any_item_matches": {
-        "equals": {"/id": "focus-001-2"}
+        "equals": {"/sourceFindingIds": ["focus-001-2"]}
       }
     },
     {

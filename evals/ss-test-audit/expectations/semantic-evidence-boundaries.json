@@ -246,7 +246,8 @@
       "path": "{{details_json}}",
       "array_pointer": "/assertionTrace",
       "field_set_equals_file": {
-        "field": "assertionId",
+        "field": "/classification/assertionId",
+        "file_field": "/assertionId",
         "file": "{{state}}/classifications.json",
         "file_array_pointer": "/classifications"
       }

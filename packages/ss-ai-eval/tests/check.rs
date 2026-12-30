@@ -84,6 +84,152 @@ fn rejects_negative_predicates_and_unknown_spec_fields() {
 }
 
 #[test]
+fn accepts_uppercase_sha256_equals_digest() {
+    let workspace = tempdir().unwrap();
+    let file = workspace.path().join("result.txt");
+    fs::write(&file, "uppercase digest").unwrap();
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "file_search_assert",
+            "root": workspace.path(),
+            "file_name": "result.txt",
+            "sha256_equals": digest(&file).to_ascii_uppercase(),
+            "count": 1
+        }]
+    }))
+    .unwrap();
+
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn file_bytes_equal_resolves_forward_slashes_after_verbatim_directory() {
+    let workspace = tempdir().unwrap();
+    let nested = workspace.path().join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let expected = workspace.path().join("expected.txt");
+    let actual = nested.join("file.txt");
+    fs::write(&expected, "verbatim path").unwrap();
+    fs::write(&actual, "verbatim path").unwrap();
+    let verbatim_dir = format!(r"\\?\{}", workspace.path().display());
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "vars": [{
+            "name": "verbatim_dir",
+            "source": {"type": "literal", "value": verbatim_dir}
+        }],
+        "checks": [{
+            "type": "file_bytes_equal",
+            "left": "{{verbatim_dir}}/nested/file.txt",
+            "right": expected
+        }]
+    }))
+    .unwrap();
+
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap();
+}
+
+#[test]
+fn transcript_assert_accepts_file_uri_citations() {
+    let workspace = tempdir().unwrap();
+    let cited = workspace.path().join("cited.txt");
+    fs::write(&cited, "cited").unwrap();
+    let citation = url::Url::from_file_path(&cited).unwrap();
+    let grading: GradingContext = serde_json::from_value(json!({
+        "transcript": [{
+            "type": "assistant.message",
+            "content": format!("See [{citation}].")
+        }],
+        "tool_events": []
+    }))
+    .unwrap();
+    let context = Context::from_parts(workspace.path().to_owned(), grading);
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": true,
+        "checks": [{
+            "type": "transcript_assert",
+            "cites_paths": [cited]
+        }]
+    }))
+    .unwrap();
+
+    execute_spec_with_context(&spec, Path::new("check.json"), Some(&context)).unwrap();
+}
+
+#[test]
+#[cfg(windows)]
+fn file_search_json_path_equals_skips_null_and_matches_mixed_windows_path() {
+    let workspace = tempdir().unwrap();
+    let manifest = workspace.path().join("manifest.json");
+    fs::write(&manifest, "{}").unwrap();
+    let references = workspace.path().join("references");
+    let overview = workspace.path().join("overview");
+    fs::create_dir_all(&references).unwrap();
+    fs::create_dir_all(&overview).unwrap();
+    fs::write(
+        references.join("assignment.json"),
+        r#"{"manifestPath":null}"#,
+    )
+    .unwrap();
+    let mixed = format!(
+        r"\\?\{}",
+        manifest.display().to_string().replacen('\\', "/", 2)
+    );
+    fs::write(
+        overview.join("assignment.json"),
+        serde_json::to_vec(&json!({"manifestPath": mixed})).unwrap(),
+    )
+    .unwrap();
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "file_search_assert",
+            "root": workspace.path(),
+            "file_name": "assignment.json",
+            "json_path_equals": ["/manifestPath", manifest],
+            "count": 1
+        }]
+    }))
+    .unwrap();
+
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap();
+}
+
+#[test]
+fn field_set_equals_file_supports_nested_and_distinct_selectors() {
+    let workspace = tempdir().unwrap();
+    fs::write(
+        workspace.path().join("items.json"),
+        r#"{"items":[{"classification":{"assertionId":"A2"}},{"classification":{"assertionId":"A1"}}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        workspace.path().join("expected.json"),
+        r#"{"expected":[{"assertionId":"A1"},{"assertionId":"A2"}]}"#,
+    )
+    .unwrap();
+    let spec: CheckSpec = serde_json::from_value(json!({
+        "require_waza_context": false,
+        "checks": [{
+            "type": "json_collection_assert",
+            "path": workspace.path().join("items.json"),
+            "array_pointer": "/items",
+            "field_set_equals_file": {
+                "field": "/classification/assertionId",
+                "file_field": "/assertionId",
+                "file": workspace.path().join("expected.json"),
+                "file_array_pointer": "/expected"
+            }
+        }]
+    }))
+    .unwrap();
+
+    execute_spec_with_context(&spec, Path::new("check.json"), None).unwrap();
+}
+
+#[test]
 fn accepts_every_repository_expectation_schema() {
     let root = repository_root().join("evals");
     let mut files = Vec::new();

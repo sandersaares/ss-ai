@@ -117,7 +117,13 @@ impl VarContext {
 
     /// Resolves a template to a filesystem path.
     pub(crate) fn path(&self, text: &str) -> Result<PathBuf, AppError> {
-        Ok(PathBuf::from(self.interpolate(text)?))
+        let path = self.interpolate(text)?;
+        let path = if path.starts_with(r"\\?\") {
+            path.replace('/', r"\")
+        } else {
+            path
+        };
+        Ok(PathBuf::from(path))
     }
 
     /// Returns one bound value.

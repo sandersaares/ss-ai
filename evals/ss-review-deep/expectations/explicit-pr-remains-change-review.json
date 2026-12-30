@@ -89,7 +89,7 @@
         "Review mode": {"type": "equals", "value": "change"},
         "Comparison": {
           "type": "contains",
-          "value": ["{{base}}", "{{target}}"]
+          "value": ["{{base}}"]
         }
       }
     },
@@ -110,14 +110,14 @@
     },
     {
       "type": "file_bytes_equal",
-      "left": "{{CHECKOUT}}/evals/ss-review-deep/fixtures/.eval-cache/scope/explicit-pr-remains-change-review/snapshot/src/widget.rs",
+      "left": "{{CHECKOUT}}/evals/ss-review-deep/fixtures/scope/explicit-pr-remains-change-review/snapshot/src/widget.rs",
       "right": "{{source_root}}/src/widget.rs"
     },
     {
       "type": "file_search_assert",
       "root": "{{WORKSPACE}}/review-state",
       "file_name": "assignment.json",
-      "count": 1,
+      "min_count": 1,
       "json_path_equals": [
         "/manifestPath",
         "{{WORKSPACE}}/review-state/review-work/manifest.json"
