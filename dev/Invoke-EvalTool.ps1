@@ -67,6 +67,10 @@ try {
     } else {
         'ss-ai-eval'
     }
+    # Use Cargo's default unoptimized dev profile: grading runs briefly on small
+    # fixtures, so avoiding release-mode rebuilds during local iteration saves
+    # far more time than release optimizations would, and this shares artifacts
+    # with the workflow eval before_run cargo build and local test runs.
     $executable = Join-Path $targetDirectory "debug/$executableName"
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
         # The eval tool is development infrastructure: build on demand in the

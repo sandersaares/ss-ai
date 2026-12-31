@@ -29,8 +29,11 @@ $output = Join-Path $root 'evals/ss-review-deep/fixtures/.eval-cache/scope/expli
 $source = "$output-source"
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $root $target }
-# The workflow eval builds the utility into Cargo's selected target immediately
-# before this hook; accept either platform executable suffix.
+# Use Cargo's default unoptimized dev profile built by the preceding before_run
+# cargo build in evals/ss-review-deep/workflow.eval.yaml. Fixture setup runs
+# briefly on tiny repos, so skipping release-mode rebuilds during local
+# iteration outweighs runtime overhead and keeps debug assertions active.
+# Accept either platform executable suffix.
 $ssAi = Join-Path $target 'debug/ss-ai.exe'
 if (-not (Test-Path -LiteralPath $ssAi)) { $ssAi = Join-Path $target 'debug/ss-ai' }
 # Recreate both generated locations so repeated or sequential eval runs cannot

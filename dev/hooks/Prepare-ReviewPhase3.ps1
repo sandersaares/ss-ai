@@ -29,6 +29,11 @@ $fixture = Join-Path $root 'evals/ss-review/fixtures/stages/phase3-deduplication
 $output = Join-Path $root 'evals/ss-review/fixtures/.eval-cache/stages/phase3-deduplication-and-adjudication'
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path $root $target }
+# Use Cargo's default unoptimized dev profile built by the preceding before_run
+# cargo build in evals/ss-review/workflow.eval.yaml. Fixture setup runs briefly
+# on small inputs, so skipping release-mode rebuilds during local iteration
+# outweighs runtime overhead and keeps debug assertions active. Accept either
+# platform executable suffix.
 $ssAi = Join-Path $target 'debug/ss-ai.exe'
 if (-not (Test-Path -LiteralPath $ssAi)) { $ssAi = Join-Path $target 'debug/ss-ai' }
 
