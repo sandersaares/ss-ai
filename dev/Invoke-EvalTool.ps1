@@ -1,5 +1,33 @@
 #Requires -Version 7.6
 
+<#
+.SYNOPSIS
+Builds and invokes the repository-local ss-ai evaluation executable.
+
+.DESCRIPTION
+This developer-only launcher is the common process boundary for Waza program
+graders and shared specialized validators. It resolves Cargo's effective target
+directory, builds the evaluation binary only when that directory lacks it, and
+executes the binary without adding a repository-owned tool to PATH. The launcher
+is invoked from evaluation tasks such as
+evals/ss-review/tasks/stages/phase3-deduplication-and-adjudication.yaml and
+evals/ss-test-audit/tasks/semantic/evidence-boundaries.yaml; the hello-robots
+preflight also invokes it from evals/ss-review/hello-robots-self-review.eval.yaml
+through the eval-self-review-hello-robots recipe in justfile.
+
+.PARAMETER Command
+Selects the evaluation operation implemented by the ss-ai-eval binary.
+
+.PARAMETER Spec
+Names the expectation JSON consumed by the selected evaluation operation.
+
+.EXAMPLE
+pwsh -NoProfile -File dev/Invoke-EvalTool.ps1 -Command check -Spec evals/ss-review/expectations/phase3-deduplication-and-adjudication.json
+
+Runs the same contract used by a Waza program grader. WAZA_WORKSPACE_DIR and
+WAZA_TRANSCRIPT_PATH must already be set because the Phase 3 expectation
+requires Waza context.
+#>
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
@@ -13,16 +41,22 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+# Anchor command interpretation at the checkout, not the caller's working
+# directory, so Cargo metadata and relative evaluation paths share one root.
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 Push-Location -LiteralPath $repositoryRoot
 try {
     if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+        # Cargo metadata is authoritative when no target override exists.
         $metadata = & cargo metadata --format-version 1 --no-deps |
             ConvertFrom-Json
         $targetDirectory = [string]$metadata.target_directory
     } else {
         $configuredTarget = $env:CARGO_TARGET_DIR
         if (-not [IO.Path]::IsPathRooted($configuredTarget)) {
+            # Cargo and this wrapper run from the repository root, so a relative
+            # target override must use that same origin regardless of where the
+            # launcher was started.
             $configuredTarget = [IO.Path]::Combine($repositoryRoot, $configuredTarget)
         }
         $targetDirectory = [IO.Path]::GetFullPath($configuredTarget)
@@ -35,6 +69,8 @@ try {
     }
     $executable = Join-Path $targetDirectory "debug/$executableName"
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+        # The eval tool is development infrastructure: build on demand in the
+        # configured Cargo target and keep it off PATH, as required by AGENTS.md.
         & cargo build --locked --quiet --package ss-ai-eval --bin ss-ai-eval
     }
     if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
@@ -45,8 +81,13 @@ try {
 
     try {
         & $executable @arguments
+        # Propagate the evaluator's process result so Waza can distinguish a
+        # successful launch from a failed expectation check.
         exit $LASTEXITCODE
     } catch {
+        # Native command failures can surface as PowerShell exceptions. Preserve
+        # an already-recorded process result rather than replacing it with the
+        # wrapper's own status.
         if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
         }
