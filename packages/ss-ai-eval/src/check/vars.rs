@@ -95,6 +95,7 @@ impl VarContext {
                 "WORKSPACE" => self.workspace.to_string_lossy().into_owned(),
                 "CHECKOUT" => self.checkout.to_string_lossy().into_owned(),
                 "TEMP" => self.temp.to_string_lossy().into_owned(),
+                "DIRECTORY_SEPARATOR" => std::path::MAIN_SEPARATOR_STR.to_owned(),
                 token => {
                     if let Some(name) = token.strip_prefix("ENV:") {
                         env::var(name).map_err(|error| {

@@ -241,7 +241,7 @@ Describe 'ss-review evaluation runner' {
     It 'forwards the surviving <Task> task selector exactly' -ForEach @(
         @{ Task = 'phase3-deduplication-and-adjudication'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
         @{ Task = 'self-review-delivery'; Workflow = 'evals\ss-review\workflow.eval.yaml' }
-        @{ Task = 'hello-robots-self-review'; Workflow = 'evals\ss-review\hello-robots-self-review.eval.yaml' }
+        @{ Task = 'hello-robots-self-review'; Workflow = 'evals\ss-review\heavy.eval.yaml' }
     ) {
         $exitCode = Invoke-EvaluationRunner -CapturePath $script:Capture `
             -Task $Task `

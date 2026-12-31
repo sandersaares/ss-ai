@@ -11,27 +11,6 @@
   ],
   "checks": [
     {
-      "type": "env_isolation",
-      "variable": "SS_REVIEW_E2E_CHECKOUT",
-      "same_as": "{{CHECKOUT}}"
-    },
-    {
-      "type": "env_isolation",
-      "variable": "SS_REVIEW_HELLO_ROBOTS_CACHE_DIR",
-      "strictly_within_system_temp": true,
-      "not_within_dir": "{{CHECKOUT}}"
-    },
-    {
-      "type": "env_isolation",
-      "variable": "SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR",
-      "strictly_within_system_temp": true
-    },
-    {
-      "type": "env_isolation",
-      "variable": "COPILOT_CUSTOM_INSTRUCTIONS_DIRS",
-      "same_as": "{{ENV:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR}}"
-    },
-    {
       "type": "path_policy",
       "path": "{{WORKSPACE}}",
       "strictly_within_dir": "{{ENV:TEMP}}"
@@ -51,7 +30,7 @@
         },
         {
           "pointer": "/cacheConfig/cacheDirectory",
-          "same_file": "{{ENV:SS_REVIEW_HELLO_ROBOTS_CACHE_DIR}}"
+          "same_file": "{{CHECKOUT}}/evals/ss-review/fixtures/.eval-cache/hello-robots/cache"
         }
       ]
     },
@@ -61,7 +40,11 @@
       "assertions": [
         {"pointer": "/schemaVersion", "equals": 2},
         {"pointer": "/externalFileCount", "equals": 1},
-        {"pointer": "/repositoryFileCount", "equals": 0}
+        {"pointer": "/repositoryFileCount", "equals": 0},
+        {
+          "pointer": "/roots/0/path",
+          "same_file": "{{CHECKOUT}}/evals/ss-review/fixtures/.eval-cache/hello-robots/instructions"
+        }
       ]
     },
     {

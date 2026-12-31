@@ -284,7 +284,7 @@ fn resolves_checkout_from_environment_or_spec_ancestor() {
         let spec = spec_for_checkout_check();
         let result = execute_spec_with_context(&spec, &root.join("evals/nested/check.json"), None);
         match mode.as_str() {
-            "waza" | "ss" | "ancestor" => result.unwrap(),
+            "waza" | "ancestor" => result.unwrap(),
             other => panic!("unknown checkout test mode {other}"),
         }
         return;
@@ -295,7 +295,7 @@ fn resolves_checkout_from_environment_or_spec_ancestor() {
     fs::create_dir_all(root.path().join("evals/nested")).unwrap();
     fs::write(root.path().join("Cargo.toml"), "").unwrap();
     fs::write(override_checkout.path().join("Cargo.toml"), "").unwrap();
-    for mode in ["waza", "ss", "ancestor"] {
+    for mode in ["waza", "ancestor"] {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -305,23 +305,15 @@ fn resolves_checkout_from_environment_or_spec_ancestor() {
             ])
             .env("SS_AI_EVAL_CHECKOUT_TEST", mode)
             .env("SS_AI_EVAL_CHECKOUT_ROOT", root.path())
-            .env_remove("WAZA_CHECKOUT_DIR")
-            .env_remove("SS_REVIEW_E2E_CHECKOUT");
+            .env_remove("WAZA_CHECKOUT_DIR");
         match mode {
             "waza" => {
                 command
                     .env("WAZA_CHECKOUT_DIR", override_checkout.path())
                     .env("EXPECTED_CHECKOUT", override_checkout.path());
             }
-            "ss" => {
-                command
-                    .env("SS_REVIEW_E2E_CHECKOUT", override_checkout.path())
-                    .env("EXPECTED_CHECKOUT", override_checkout.path());
-            }
             "ancestor" => {
-                command
-                    .env("SS_REVIEW_E2E_CHECKOUT", "relative-checkout")
-                    .env("EXPECTED_CHECKOUT", root.path());
+                command.env("EXPECTED_CHECKOUT", root.path());
             }
             _ => unreachable!(),
         }

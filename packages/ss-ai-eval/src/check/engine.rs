@@ -43,11 +43,19 @@ pub fn execute_spec(spec: &CheckSpec, spec_path: &Path) -> Result<(), AppError> 
     } else {
         None
     };
-    execute_spec_with_context(spec, spec_path, context.as_ref())
+    execute_spec_with_workspace_context(spec, spec_path, context.as_ref())
 }
 
 /// Executes checks with an explicitly supplied Waza context.
 pub fn execute_spec_with_context(
+    spec: &CheckSpec,
+    spec_path: &Path,
+    context: Option<&Context>,
+) -> Result<(), AppError> {
+    execute_spec_with_workspace_context(spec, spec_path, context)
+}
+
+fn execute_spec_with_workspace_context(
     spec: &CheckSpec,
     spec_path: &Path,
     context: Option<&Context>,
@@ -294,13 +302,6 @@ fn execute_check(
 fn resolve_checkout(spec_path: &Path) -> Result<PathBuf, AppError> {
     if let Some(checkout) = env::var_os("WAZA_CHECKOUT_DIR").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(checkout));
-    }
-    if let Some(checkout) = env::var_os("SS_REVIEW_E2E_CHECKOUT").filter(|value| !value.is_empty())
-    {
-        let checkout = PathBuf::from(checkout);
-        if checkout.is_absolute() {
-            return Ok(checkout);
-        }
     }
     let absolute_spec = if spec_path.is_absolute() {
         spec_path.to_path_buf()

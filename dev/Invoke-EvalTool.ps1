@@ -12,8 +12,8 @@ executes the binary without adding a repository-owned tool to PATH. The launcher
 is invoked from evaluation tasks such as
 evals/ss-review/tasks/stages/phase3-deduplication-and-adjudication.yaml and
 evals/ss-test-audit/tasks/semantic/evidence-boundaries.yaml; the hello-robots
-preflight also invokes it from evals/ss-review/hello-robots-self-review.eval.yaml
-through the eval-self-review-hello-robots recipe in justfile.
+preflight also invokes it from evals/ss-review/heavy.eval.yaml through the
+generic just eval recipe.
 
 .PARAMETER Command
 Selects the evaluation operation implemented by the ss-ai-eval binary.
@@ -82,20 +82,31 @@ try {
     }
 
     $arguments = @($Command, '--spec', $Spec)
-
+    $previousTargetDir = $env:CARGO_TARGET_DIR
+    # Expectations using ENV:CARGO_TARGET_DIR must see Cargo's resolved target
+    # directory even when the caller did not configure an override.
+    $env:CARGO_TARGET_DIR = $targetDirectory
     try {
-        & $executable @arguments
-        # Propagate the evaluator's process result so Waza can distinguish a
-        # successful launch from a failed expectation check.
-        exit $LASTEXITCODE
-    } catch {
-        # Native command failures can surface as PowerShell exceptions. Preserve
-        # an already-recorded process result rather than replacing it with the
-        # wrapper's own status.
-        if ($LASTEXITCODE -ne 0) {
+        try {
+            & $executable @arguments
+            # Propagate the evaluator's process result so Waza can distinguish a
+            # successful launch from a failed expectation check.
             exit $LASTEXITCODE
+        } catch {
+            # Native command failures can surface as PowerShell exceptions.
+            # Preserve an already-recorded process result rather than replacing
+            # it with the wrapper's own status.
+            if ($LASTEXITCODE -ne 0) {
+                exit $LASTEXITCODE
+            }
+            throw
         }
-        throw
+    } finally {
+        if ($null -eq $previousTargetDir) {
+            Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        } else {
+            $env:CARGO_TARGET_DIR = $previousTargetDir
+        }
     }
 } finally {
     Pop-Location

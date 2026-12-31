@@ -267,8 +267,7 @@ the first attempt without retries or ad-hoc fixes; reserve retry behavior for
 dedicated recovery tasks.
 
 Ordinary eval commands are `just` recipes that wrap `waza run` and write
-results to `./eval-results`; dedicated heavy runners keep their results with
-their private build state. Workflow recipes build the active checkout's `ss-ai`
+results to `./eval-results`. Workflow recipes build the active checkout's `ss-ai`
 and prepend `<target>/debug` to `PATH` for the `waza run` process so skills
 under evaluation invoke the branch's binary rather than a globally installed
 copy. Any extra arguments you pass after the
@@ -290,13 +289,10 @@ just eval-triggers
 just eval-workflows
 ```
 
-`just eval-all` runs every `.eval.yaml` spec, including the hello-robots
-`heavy` lane. It routes that lane through its dedicated setup recipe, which
-establishes the checkout, isolated target and cache directories, checkout-built
-`ss-ai` executable, and instruction fixture required by its evaluator. A tag
-filter that excludes `workflow` and `heavy` skips this paid setup path. Extra
-`waza run` arguments go to the ordinary specs; the selected heavy recipe runs
-its fixed task and model after preparing the specialized environment.
+`just eval-all` runs every `evals/*/*.eval.yaml` spec, including
+`heavy.eval.yaml`, through `waza run --output-dir ./eval-results`, and forwards
+all extra arguments to every invocation. The hello-robots heavy spec stages its
+own isolated inputs through its `before_run` hook.
 
 `eval-workflows` excludes the hello-robots `heavy` end-to-end spec. Filter the
 selected non-heavy lanes further by tag:
@@ -428,23 +424,21 @@ instruction roots, and inspect both finding quality and execution costs.
 Separate cold preparation from cache hits and agent execution from human
 waiting time. Native coverage measurements do not predict model-review time.
 
-`evals/ss-review/hello-robots-self-review.eval.yaml` is a smaller all-phase
+`evals/ss-review/heavy.eval.yaml` is a smaller all-phase
 workflow check with an isolated staged skill, one synthetic user-instruction
 file and one JavaScript sample. The instruction says that the sample should use
-`hello robots` instead of `hello world`. Its dedicated recipe stages the isolated skill in the
-gitignored evaluation cache and copies only that instruction into an isolated
-temporary directory, so
-`COPILOT_CUSTOM_INSTRUCTIONS_DIRS` cannot select personal or repository
-instructions:
+`hello robots` instead of `hello world`. Its `before_run` hook stages the
+isolated skill, cache and instruction in the gitignored evaluation cache, so
+the copied skill recipe selects only that synthetic instruction:
 
 ```powershell
-just eval-self-review-hello-robots
+just eval evals/ss-review/heavy.eval.yaml
 ```
 
 These custom-agent end-to-end evals require Waza v0.42.6 or later for
-`config.agent_directories`. The opt-in recipes retain the temporary build,
-cache, instruction copy, Waza workspace and results for inspection and
-re-grading. Waza loads the staged skill from the gitignored evaluation cache.
+`config.agent_directories`. The generic recipe builds the local tools and
+prepends their debug directory to `PATH`. Waza loads the staged skill from the
+gitignored evaluation cache.
 
 The Waza trial count or task timeout is not a hard cap on total task
 time, descendant workers, or AI spending. Reusing focus preparation does not

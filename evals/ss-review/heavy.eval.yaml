@@ -1,5 +1,4 @@
-# The workflow task carries the heavy tag; the dedicated recipe stages its
-# synthetic user instruction.
+# The workflow task carries the heavy tag; its hook stages every synthetic input.
 name: ss-review-hello-robots-self-review
 description: >
   Opt-in end-to-end local self-review of a tiny JavaScript sample against one
