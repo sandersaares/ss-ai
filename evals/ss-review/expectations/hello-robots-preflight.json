@@ -50,8 +50,8 @@
     },
     {
       "type": "path_policy",
-      "path": "{{ENV:CARGO_TARGET_DIR}}/agent-bin/ss-ai.exe",
-      "executable_on_path_within": "{{ENV:CARGO_TARGET_DIR}}/agent-bin"
+      "path": "{{ENV:CARGO_TARGET_DIR}}/debug/ss-ai.exe",
+      "executable_on_path_within": "{{ENV:CARGO_TARGET_DIR}}/debug"
     }
   ]
 }

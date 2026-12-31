@@ -61,6 +61,13 @@ test-all *ARGS:
 #   just eval evals/ss-cargo-deps-tidy/trigger.eval.yaml
 #   just eval evals/ss-cargo-deps-tidy/trigger.eval.yaml --task trigger-negative-unrelated
 eval SPEC *ARGS:
+    Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; \
+    if ((Split-Path -Leaf '{{SPEC}}') -ne 'trigger.eval.yaml') { \
+        cargo build --locked --quiet --package ss-ai --bin ss-ai --package ss-ai-eval --bin ss-ai-eval; \
+        $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location).ProviderPath 'target' }; \
+        if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path (Get-Location).ProviderPath $target }; \
+        $env:PATH = (Join-Path $target 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
+    }; \
     waza run {{SPEC}} --output-dir ./eval-results {{ARGS}}
 
 # Run every skill's trigger-lane eval. Extra args are forwarded to `waza run`.
@@ -73,6 +80,11 @@ eval-triggers *ARGS:
 #   just eval-workflows
 #   just eval-workflows --tags workflow
 eval-workflows *ARGS:
+    Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; \
+    cargo build --locked --quiet --package ss-ai --bin ss-ai --package ss-ai-eval --bin ss-ai-eval; \
+    $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location).ProviderPath 'target' }; \
+    if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path (Get-Location).ProviderPath $target }; \
+    $env:PATH = (Join-Path $target 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
     $heavySpecs = @('hello-robots-self-review.eval.yaml'); \
     Get-ChildItem evals/*/*.eval.yaml | Where-Object { $_.Name -ne 'trigger.eval.yaml' -and $_.Name -notin $heavySpecs } | ForEach-Object { waza run $_.FullName --output-dir ./eval-results {{ARGS}}; if ($LASTEXITCODE -ne 0) { throw "Waza failed: $($_.FullName)" } }
 
@@ -86,10 +98,7 @@ eval-self-review-hello-robots:
     $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR = Join-Path $root 'instructions'; \
     Copy-Item -LiteralPath ./evals/ss-review/fixtures/e2e/hello-robots/instructions -Destination $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR -Recurse; \
     cargo build --locked --package ss-ai --bin ss-ai --package ss-ai-eval --bin ss-ai-eval; \
-    $bin = Join-Path $env:CARGO_TARGET_DIR 'agent-bin'; [void] [IO.Directory]::CreateDirectory($bin); \
-    $utilityName = if ([OperatingSystem]::IsWindows()) { 'ss-ai.exe' } else { 'ss-ai' }; \
-    Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR "debug/$utilityName") -Destination (Join-Path $bin $utilityName); \
-    $env:PATH = $bin + [IO.Path]::PathSeparator + $env:PATH; \
+    $env:PATH = (Join-Path $env:CARGO_TARGET_DIR 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
     pwsh -NoProfile -File dev/hooks/Prepare-ReviewHelloRobots.ps1; \
     $env:COPILOT_CUSTOM_INSTRUCTIONS_DIRS = $env:SS_REVIEW_HELLO_ROBOTS_INSTRUCTION_DIR; \
     waza run evals/ss-review/hello-robots-self-review.eval.yaml --task hello-robots-self-review --model gpt-6.1-terra --output-dir (Join-Path $root 'results') --keep-workspace
@@ -99,10 +108,15 @@ eval-self-review-hello-robots:
 #   just eval-all --tags trigger
 [positional-arguments]
 eval-all *ARGS:
+    Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true; \
     $forwarded = @($args | Select-Object -Skip 1); \
     $tagFilter = $null; \
     for ($index = 0; $index -lt $forwarded.Count; $index++) { if ($forwarded[$index] -ceq '--tags' -and $index + 1 -lt $forwarded.Count) { $tagFilter = [string]$forwarded[$index + 1] } elseif ($forwarded[$index] -like '--tags=*') { $tagFilter = ([string]$forwarded[$index]).Substring(7) } }; \
     $heavySelected = [string]::IsNullOrWhiteSpace($tagFilter) -or @($tagFilter -split '[, ]+' | Where-Object { $_ -cin @('workflow', 'heavy') }).Count -gt 0; \
+    cargo build --locked --quiet --package ss-ai --bin ss-ai --package ss-ai-eval --bin ss-ai-eval; \
+    $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location).ProviderPath 'target' }; \
+    if (-not [IO.Path]::IsPathRooted($target)) { $target = Join-Path (Get-Location).ProviderPath $target }; \
+    $env:PATH = (Join-Path $target 'debug') + [IO.Path]::PathSeparator + $env:PATH; \
     $heavySpecs = @('hello-robots-self-review.eval.yaml'); \
     Get-ChildItem evals/*/*.eval.yaml | Where-Object { $_.Name -notin $heavySpecs } | ForEach-Object { waza run $_.FullName --output-dir ./eval-results @forwarded; if ($LASTEXITCODE -ne 0) { throw "Waza failed: $($_.FullName)" } }; \
     if ($heavySelected) { \

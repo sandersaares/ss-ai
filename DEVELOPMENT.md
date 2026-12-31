@@ -268,7 +268,10 @@ dedicated recovery tasks.
 
 Ordinary eval commands are `just` recipes that wrap `waza run` and write
 results to `./eval-results`; dedicated heavy runners keep their results with
-their private build state. Any extra arguments you pass after the
+their private build state. Workflow recipes build the active checkout's `ss-ai`
+and prepend `<target>/debug` to `PATH` for the `waza run` process so skills
+under evaluation invoke the branch's binary rather than a globally installed
+copy. Any extra arguments you pass after the
 recipe name are forwarded verbatim to direct `waza run` invocations, so every `waza run`
 flag (`--model`, `--tags`, `--task`, etc.) works without editing the
 `justfile`. Run `just --list` to enumerate recipes.
